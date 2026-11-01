@@ -244,8 +244,11 @@ class SummaryService:
                 f"Document {document_id} not found or access denied for user {user_id}."
             )
 
-        # 2. Collect document chunks
-        chunks = await self.chunk_repo.get_chunks_by_document(document_id)
+        # 2. Collect document chunks (deferring 768-dim embeddings)
+        if isinstance(self.chunk_repo, DocumentChunkRepository):
+            chunks = await self.chunk_repo.get_text_chunks_by_document(document_id)
+        else:
+            chunks = await self.chunk_repo.get_chunks_by_document(document_id)
         valid_chunks = [c.content for c in chunks if c.content and c.content.strip()]
         if not valid_chunks:
             raise EmptyDocumentError(

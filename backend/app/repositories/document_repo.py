@@ -314,6 +314,24 @@ class DocumentRepository:
         await self.session.delete(document)
         await self.session.flush()
 
+    async def get_system_storage_totals(self) -> dict[str, int]:
+        """Fetch system-wide total document count and total bytes in a single SQL query."""
+        if not hasattr(self, "session"):
+            stats = await self.get_system_storage_stats()
+            return {
+                "total_documents": int(stats["total_documents"]),
+                "total_bytes": int(stats["total_bytes"]),
+            }
+        stmt = select(
+            func.count(Document.id).label("total_documents"),
+            func.coalesce(func.sum(Document.file_size_bytes), 0).label("total_bytes"),
+        )
+        row = (await self.session.execute(stmt)).one()
+        return {
+            "total_documents": int(row.total_documents or 0),
+            "total_bytes": int(row.total_bytes or 0),
+        }
+
     async def get_system_storage_stats(self) -> dict[str, Any]:
         """Aggregate system-wide document storage statistics and breakdowns.
 

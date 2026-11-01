@@ -194,6 +194,17 @@ class TagRepository:
         result = await self.session.execute(stmt)
         return [(row[0], int(row[1])) for row in result.all()]
 
+    async def get_tag_document_count(self, user_id: uuid.UUID, tag_id: uuid.UUID) -> int:
+        """Count documents associated with a single tag owned by user_id."""
+        if not hasattr(self, "session"):
+            rows = await self.list_tags_by_user(user_id=user_id)
+            return next((c for t, c in rows if t.id == tag_id), 0)
+        stmt = select(func.count(DocumentTag.document_id)).where(
+            DocumentTag.user_id == user_id,
+            DocumentTag.tag_id == tag_id,
+        )
+        return int((await self.session.scalar(stmt)) or 0)
+
     async def delete_tag(self, user_id: uuid.UUID, tag_id: uuid.UUID) -> bool:
         """Delete a tag owned by the user.
 

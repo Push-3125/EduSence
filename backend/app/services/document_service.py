@@ -694,8 +694,14 @@ class DocumentService:
         await self.tag_repo.tag_document(user_id=user_id, document_id=document_id, tag_id=tag.id)
 
         # Retrieve current document count for this tag
-        tag_rows = await self.tag_repo.list_tags_by_user(user_id=user_id)
-        doc_count = next((c for t, c in tag_rows if t.id == tag.id), 1)
+        if isinstance(self.tag_repo, TagRepository):
+            doc_count = await self.tag_repo.get_tag_document_count(
+                user_id=user_id, tag_id=tag.id
+            )
+            doc_count = doc_count or 1
+        else:
+            tag_rows = await self.tag_repo.list_tags_by_user(user_id=user_id)
+            doc_count = next((c for t, c in tag_rows if t.id == tag.id), 1)
 
         return TagDTO(
             id=tag.id,

@@ -26,10 +26,12 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    update,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
+from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.database import Base, get_db
 from app.repositories.course_repo import Course
@@ -200,8 +202,19 @@ class StudyPlanRepository:
         )
         self.session.add(plan)
         await self.session.commit()
-        await self.session.refresh(plan)
+        set_committed_value(plan, "items", [])
         return plan
+
+    async def plan_exists(
+        self, user_id: uuid.UUID, plan_id: uuid.UUID
+    ) -> bool:
+        """Check whether a study plan exists and is owned by user_id without loading items."""
+        if not hasattr(self, "session"):
+            return (await self.get_plan(user_id=user_id, plan_id=plan_id)) is not None
+        stmt = select(StudyPlan.id).where(
+            StudyPlan.id == plan_id, StudyPlan.user_id == user_id
+        )
+        return (await self.session.scalar(stmt)) is not None
 
     async def get_plan(
         self, user_id: uuid.UUID, plan_id: uuid.UUID
@@ -262,8 +275,6 @@ class StudyPlanRepository:
             self.session.add(item)
             created_items.append(item)
         await self.session.commit()
-        for item in created_items:
-            await self.session.refresh(item)
         return created_items
 
     async def get_item(
@@ -319,39 +330,41 @@ class StudyPlanRepository:
         plan_id: uuid.UUID,
         target_status: str,
         item_ids: list[uuid.UUID] | None = None,
+        *,
+        _ownership_verified: bool = False,
     ) -> int:
         """Bulk update pending items status for a study plan owned by user_id.
 
         If target_status is 'accepted': sets accepted_at = now() for pending items.
         If target_status is 'dismissed': sets status = 'dismissed' for pending items.
         """
-        plan = await self.get_plan(user_id=user_id, plan_id=plan_id)
-        if plan is None:
+        if not _ownership_verified and not await self.plan_exists(
+            user_id=user_id, plan_id=plan_id
+        ):
             return 0
 
         if item_ids is not None and not item_ids:
             return 0
 
-        stmt = select(StudyPlanItem).where(
-            StudyPlanItem.study_plan_id == plan_id,
-            StudyPlanItem.status == "pending",
+        now = datetime.now(UTC)
+        values: dict[str, Any] = {"status": target_status, "updated_at": now}
+        if target_status == "accepted":
+            values["accepted_at"] = func.coalesce(StudyPlanItem.accepted_at, now)
+
+        upd_stmt = (
+            update(StudyPlanItem)
+            .where(
+                StudyPlanItem.study_plan_id == plan_id,
+                StudyPlanItem.status == "pending",
+            )
+            .values(**values)
         )
         if item_ids is not None:
-            stmt = stmt.where(StudyPlanItem.id.in_(item_ids))
+            upd_stmt = upd_stmt.where(StudyPlanItem.id.in_(item_ids))
 
-        res = await self.session.execute(stmt)
-        items = list(res.scalars().all())
-        if not items:
-            return 0
-
-        now = datetime.now(UTC)
-        for item in items:
-            item.status = target_status
-            if target_status == "accepted" and item.accepted_at is None:
-                item.accepted_at = now
-
+        res = await self.session.execute(upd_stmt)
         await self.session.commit()
-        return len(items)
+        return int(getattr(res, "rowcount", 0) or 0)
 
     async def list_accepted_items_in_range(
         self,

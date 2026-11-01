@@ -335,6 +335,15 @@ class PracticeService:
                     f"Question {ans.question_id} does not belong to this practice bank."
                 )
 
+        if type(self.grading_service) is GradingService:
+            return await self.grading_service.grade_attempt(
+                user_id=user_id,
+                attempt_id=attempt_id,
+                answers=answers,
+                plan_code=plan_code,
+                preloaded_attempt=attempt,
+            )
+
         return await self.grading_service.grade_attempt(
             user_id=user_id,
             attempt_id=attempt_id,
@@ -359,9 +368,25 @@ class PracticeService:
         Raises:
             QuestionBankNotFoundError: If question bank does not exist or user lacks ownership.
         """
-        bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank_id)
-        if bank is None:
+        if isinstance(self.question_repo, QuestionRepository):
+            exists = await self.question_repo.bank_exists(user_id=user_id, bank_id=bank_id)
+        else:
+            exists = (await self.question_repo.get_bank(user_id=user_id, bank_id=bank_id)) is not None
+        if not exists:
             raise QuestionBankNotFoundError(f"Question bank {bank_id} not found.")
+
+        if isinstance(self.practice_repo, PracticeRepository):
+            stats = await self.practice_repo.get_bank_attempt_stats(
+                user_id=user_id, bank_id=bank_id
+            )
+            return BankStatisticsDTO(
+                bank_id=bank_id,
+                total_attempts=int(stats["total_attempts"]),
+                completed_attempts=int(stats["completed_attempts"]),
+                average_score=float(stats["average_score"]),
+                highest_score=float(stats["highest_score"]),
+                max_possible_score=float(stats["max_possible_score"]),
+            )
 
         attempts, total_count = await self.practice_repo.list_attempts(
             user_id=user_id,

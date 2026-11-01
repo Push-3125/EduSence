@@ -21,7 +21,14 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import INET, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, joinedload, mapped_column, relationship, selectinload
+from sqlalchemy.orm import (
+    Mapped,
+    contains_eager,
+    joinedload,
+    mapped_column,
+    relationship,
+    selectinload,
+)
 from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.auth_cache import invalidate_cached_auth_user
@@ -655,17 +662,22 @@ class UserRepository:
         Returns:
             Tuple of (list_of_users_for_page, total_matching_user_count).
         """
-        stmt = (
-            select(User)
-            .options(selectinload(User.profile), selectinload(User.roles))
-        )
+        has_search = bool(search and search.strip())
+        if has_search:
+            stmt = select(User).options(
+                contains_eager(User.profile), selectinload(User.roles)
+            )
+        else:
+            stmt = select(User).options(
+                joinedload(User.profile), selectinload(User.roles)
+            )
         count_stmt = select(func.count(func.distinct(User.id)))
 
         if role_name and role_name.strip():
             stmt = stmt.join(User.roles).where(func.lower(Role.name) == role_name.strip().lower())
             count_stmt = count_stmt.join(User.roles).where(func.lower(Role.name) == role_name.strip().lower())
 
-        if search and search.strip():
+        if has_search and search is not None:
             pattern = f"%{search.strip()}%"
             stmt = stmt.outerjoin(User.profile).where(
                 or_(
@@ -731,6 +743,19 @@ class UserRepository:
         stmt = select(func.count(User.id))
         result = await self.session.execute(stmt)
         return int(result.scalar_one() or 0)
+
+    async def get_user_counts(self) -> tuple[int, int]:
+        """Fetch (total_users, active_users) in a single SQL query."""
+        if not hasattr(self, "session"):
+            total = await self.get_total_users_count()
+            active = await self.get_active_users_count()
+            return total, active
+        stmt = select(
+            func.count(User.id).label("total_users"),
+            func.count(User.id).filter(User.is_active.is_(True)).label("active_users"),
+        )
+        row = (await self.session.execute(stmt)).one()
+        return int(row.total_users or 0), int(row.active_users or 0)
 
 
 

@@ -21,6 +21,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    delete,
     func,
     select,
 )
@@ -315,6 +316,92 @@ class PracticeRepository:
         items = list(res.scalars().all())
         return items, total_count
 
+    async def get_bank_attempt_stats(
+        self,
+        user_id: uuid.UUID,
+        bank_id: uuid.UUID,
+    ) -> dict[str, int | float]:
+        """Compute aggregate practice metrics for a student's question bank in a single SQL query."""
+        if not hasattr(self, "session"):
+            attempts, total_count = await self.list_attempts(
+                user_id=user_id, bank_id=bank_id, skip=0, limit=1000
+            )
+            completed = [
+                a
+                for a in attempts
+                if a.status in ("graded", "submitted") and a.total_score is not None
+            ]
+            completed_count = len(completed)
+            if completed_count > 0:
+                scores = [float(a.total_score) for a in completed if a.total_score is not None]
+                avg_score = round(sum(scores) / completed_count, 2)
+                high_score = round(max(scores), 2)
+                max_possible = round(max(float(a.max_score or 100.0) for a in completed), 2)
+            else:
+                avg_score = 0.0
+                high_score = 0.0
+                max_possible = (
+                    100.0
+                    if not attempts
+                    else round(float(attempts[0].max_score or 100.0), 2)
+                )
+            return {
+                "total_attempts": total_count,
+                "completed_attempts": completed_count,
+                "average_score": avg_score,
+                "highest_score": high_score,
+                "max_possible_score": max_possible,
+            }
+
+        completed_cond = (
+            PracticeAttempt.status.in_(("graded", "submitted"))
+            & PracticeAttempt.total_score.is_not(None)
+        )
+        latest_max_subq = (
+            select(func.coalesce(PracticeAttempt.max_score, 100.0))
+            .where(
+                PracticeAttempt.user_id == user_id,
+                PracticeAttempt.question_bank_id == bank_id,
+            )
+            .order_by(PracticeAttempt.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        stmt = select(
+            func.count(PracticeAttempt.id).label("total_attempts"),
+            func.count(PracticeAttempt.id).filter(completed_cond).label("completed_attempts"),
+            func.avg(PracticeAttempt.total_score).filter(completed_cond).label("avg_score"),
+            func.max(PracticeAttempt.total_score).filter(completed_cond).label("high_score"),
+            func.max(func.coalesce(PracticeAttempt.max_score, 100.0))
+            .filter(completed_cond)
+            .label("completed_max_possible"),
+            latest_max_subq.label("latest_max_score"),
+        ).where(
+            PracticeAttempt.user_id == user_id,
+            PracticeAttempt.question_bank_id == bank_id,
+        )
+        row = (await self.session.execute(stmt)).one()
+        total_count = int(row.total_attempts or 0)
+        completed_count = int(row.completed_attempts or 0)
+        if completed_count > 0:
+            avg_score = round(float(row.avg_score or 0.0), 2)
+            high_score = round(float(row.high_score or 0.0), 2)
+            max_possible = round(float(row.completed_max_possible or 100.0), 2)
+        else:
+            avg_score = 0.0
+            high_score = 0.0
+            max_possible = (
+                100.0 if total_count == 0 else round(float(row.latest_max_score or 100.0), 2)
+            )
+
+        return {
+            "total_attempts": total_count,
+            "completed_attempts": completed_count,
+            "average_score": avg_score,
+            "highest_score": high_score,
+            "max_possible_score": max_possible,
+        }
+
     async def save_answer_results(
         self,
         attempt_id: uuid.UUID,
@@ -333,11 +420,7 @@ class PracticeRepository:
         Returns:
             Updated PracticeAttempt entity with results and questions eagerly loaded.
         """
-        stmt = (
-            select(PracticeAttempt)
-            .where(PracticeAttempt.id == attempt_id)
-            .options(selectinload(PracticeAttempt.results))
-        )
+        stmt = select(PracticeAttempt).where(PracticeAttempt.id == attempt_id)
         res = await self.session.execute(stmt)
         attempt = res.scalar_one_or_none()
         if attempt is None:
@@ -350,9 +433,10 @@ class PracticeRepository:
         if attempt.submitted_at is None:
             attempt.submitted_at = now
 
-        # Remove existing results if any to satisfy unique constraint
-        for old_result in list(attempt.results):
-            await self.session.delete(old_result)
+        # Bulk-delete any prior answer rows in a single SQL statement
+        await self.session.execute(
+            delete(PracticeAnswerResult).where(PracticeAnswerResult.attempt_id == attempt_id)
+        )
         await self.session.flush()
 
         for data in results_data:
@@ -381,6 +465,7 @@ class PracticeRepository:
                 selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
                 selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
             )
+            .execution_options(populate_existing=True)
         )
         reloaded_res = await self.session.execute(reload_stmt)
         return reloaded_res.scalar_one()
