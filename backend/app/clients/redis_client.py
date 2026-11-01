@@ -40,6 +40,7 @@ def get_redis_client() -> Redis:
             socket_timeout=2.0,
         )
         _redis_loop_id = current_loop_id
+    assert _redis_client is not None
     return _redis_client
 
 
@@ -73,6 +74,7 @@ def get_shared_http_client() -> httpx.AsyncClient:
             limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
         )
         _http_loop_id = current_loop_id
+    assert _http_client is not None
     return _http_client
 
 
