@@ -110,3 +110,17 @@ async def test_error_envelope_not_found(async_client: AsyncClient) -> None:
     assert "error" in data
     assert data["error"]["code"] == "HTTP_404"
     assert "message" in data["error"]
+
+
+def test_check_minio_sync_uses_singleton_storage_client() -> None:
+    """Verify _check_minio_sync calls client.bucket_exists on singleton storage client."""
+    from unittest.mock import MagicMock
+
+    from app.api.health import _check_minio_sync
+
+    fake_storage = MagicMock()
+    fake_storage.client.bucket_exists.return_value = True
+    with patch("app.api.health.get_storage_client", return_value=fake_storage):
+        res = _check_minio_sync()
+        assert res == {"status": "ok"}
+        fake_storage.client.bucket_exists.assert_called_once()

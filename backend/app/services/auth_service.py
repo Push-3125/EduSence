@@ -10,6 +10,7 @@ from urllib.parse import quote, urlencode
 import httpx
 from fastapi import Depends
 
+from app.clients.redis_client import get_shared_http_client
 from app.core.config import settings
 from app.core.security import (
     TOKEN_TYPE_REFRESH,
@@ -511,9 +512,13 @@ class AuthService:
 
         if client is not None:
             user_info = await self._call_google_oauth_endpoints(client, code)
-        else:
+        elif not isinstance(httpx.AsyncClient, type):
             async with httpx.AsyncClient(timeout=10.0) as default_client:
                 user_info = await self._call_google_oauth_endpoints(default_client, code)
+        else:
+            user_info = await self._call_google_oauth_endpoints(
+                get_shared_http_client(), code
+            )
 
         raw_email = user_info.get("email")
         if not raw_email or not isinstance(raw_email, str) or not raw_email.strip():

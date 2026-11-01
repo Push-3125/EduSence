@@ -18,10 +18,9 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import Redis
-from redis.asyncio import from_url as redis_from_url
 from redis.exceptions import RedisError
 
-from app.core.config import settings
+from app.clients.redis_client import get_redis_client
 
 logger = logging.getLogger("edusense.services.quota")
 
@@ -142,11 +141,7 @@ class AIQuotaService:
     def redis(self) -> Any:
         """Return asynchronous Redis client instance."""
         if self._redis is None:
-            self._redis = redis_from_url(
-                settings.redis_url,
-                encoding="utf-8",
-                decode_responses=True,
-            )
+            return get_redis_client()
         return self._redis
 
     @staticmethod

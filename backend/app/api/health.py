@@ -4,9 +4,10 @@ import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Response, status
-from redis.asyncio import from_url as redis_from_url
 from sqlalchemy import text
 
+from app.clients.redis_client import get_redis_client
+from app.clients.storage_client import get_storage_client
 from app.core.config import settings
 from app.core.database import async_session_factory
 
@@ -27,44 +28,27 @@ async def check_database() -> dict[str, Any]:
                 return {"status": "error", "message": f"Unexpected query result: {row}"}
     except TimeoutError:
         return {"status": "error", "message": f"Database timed out after {CHECK_TIMEOUT_SECONDS}s"}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
 
 async def check_redis() -> dict[str, Any]:
-    """Verify Redis server connectivity with PING."""
+    """Verify Redis server connectivity with PING using shared connection pool."""
     try:
         async with asyncio.timeout(CHECK_TIMEOUT_SECONDS):
-            client = redis_from_url(
-                settings.redis_url,
-                socket_connect_timeout=CHECK_TIMEOUT_SECONDS,
-                socket_timeout=CHECK_TIMEOUT_SECONDS,
-            )
-            try:
-                pong = await client.ping()
-                if pong:
-                    return {"status": "ok"}
-                return {"status": "error", "message": "Redis PING returned False"}
-            finally:
-                await client.aclose()
+            pong = await get_redis_client().ping()
+            if pong:
+                return {"status": "ok"}
+            return {"status": "error", "message": "Redis PING returned False"}
     except TimeoutError:
         return {"status": "error", "message": f"Redis timed out after {CHECK_TIMEOUT_SECONDS}s"}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
 
 def _check_minio_sync() -> dict[str, Any]:
-    """Synchronous check for MinIO client bucket inspection."""
-    from minio import Minio
-
-    client = Minio(
-        settings.minio_endpoint,
-        access_key=settings.minio_access_key,
-        secret_key=settings.minio_secret_key,
-        secure=settings.minio_secure,
-    )
-    # Check if bucket exists, or just query bucket list / existence
-    client.bucket_exists(settings.minio_bucket_name)
+    """Synchronous check for MinIO bucket inspection using singleton storage client."""
+    get_storage_client().client.bucket_exists(settings.minio_bucket_name)
     return {"status": "ok"}
 
 
@@ -75,7 +59,7 @@ async def check_minio() -> dict[str, Any]:
             return await asyncio.to_thread(_check_minio_sync)
     except TimeoutError:
         return {"status": "error", "message": f"MinIO timed out after {CHECK_TIMEOUT_SECONDS}s"}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return {"status": "error", "message": str(exc)}
 
 
