@@ -23,10 +23,7 @@ CLAUDE.md           Import AGENTS.md + con trỏ tới rule/skill cho Claude Cod
 docs/
 ├── DESIGN.md           Design system / token (nguồn chuẩn cho Tailwind)
 ├── ui-agent-team.md    Quy trình phase-gated của nhóm agent thiết kế UI
-├── agent-setup.md      Tài liệu này
-└── reference/
-    └── stitch-build/   react-components, react-vite-dashboard, shadcn-ui, react-native, remotion
-                        (chỉ tham khảo, agent không tự nạp)
+└── agent-setup.md      Tài liệu này
 ```
 
 ## Danh sách agent
@@ -69,8 +66,7 @@ backend: `backend-architect` → `test-engineer` → `code-reviewer` (+ `edusens
 ## Quyết định đã chốt
 
 - **Frontend: Vue 3 + TypeScript + Tailwind CSS** (AGENTS.md §2). Token màu nằm ở `docs/DESIGN.md`, không hard-code hex.
-- Các skill `stitch-build` chỉ sinh code React nên đã được dời ra `docs/reference/stitch-build/`, ngoài `.agents/`,
-  để agent không tự chọn nhầm. Chỉ dùng làm **mẫu tham khảo** về cách chuyển thiết kế Stitch thành component.
+- Các skill `stitch-build` sinh code React đã được loại bỏ khỏi repo để tránh nhiễu ngữ cảnh và ngăn agent chọn nhầm.
   Agent **không được** sinh code React vào `frontend/` (AGENTS.md §16).
 - Chuyển thiết kế Stitch sang Vue dùng skill `stitch-to-vue`, chỉ sau khi màn hình đạt kiểm duyệt (xem `ui-agent-team.md`).
 - Thiết kế gốc nằm ở Stitch project `12694985645523425274`.

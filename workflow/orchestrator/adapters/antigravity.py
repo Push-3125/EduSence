@@ -234,7 +234,8 @@ class SimulatedAdapter(AntigravityAdapter):
 
         # Write or touch affected files for harmless dummy tasks
         for fpath in spec.affected_files:
-            full_path = REPO_ROOT / fpath
+            target = Path(fpath)
+            full_path = target if target.is_absolute() else (REPO_ROOT / target)
             full_path.parent.mkdir(parents=True, exist_ok=True)
             content = f"# Autonomous Task Execution Artifact\n# Task: {spec.task_id}\n# Attempt: {spec.attempt_number}\n# Feedback: {spec.review_feedback or 'None'}\n"
             full_path.write_text(content, encoding="utf-8")

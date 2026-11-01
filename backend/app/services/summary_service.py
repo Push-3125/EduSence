@@ -348,7 +348,7 @@ class SummaryService:
                 clean_type,
                 plan_code,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Celery dispatch exception (e.g. running in eager/test mode): %s", exc)
 
         return JobDTO.from_orm(job)

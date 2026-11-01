@@ -28,7 +28,7 @@ so use the pointers below.
 - Git: `git-workflow`
 
 ## Do not use
-- `docs/reference/stitch-build/*` (React-based reference only). The frontend is Vue 3.
+- Third-party React-based Stitch skills (`react-components`, `react-native`, `remotion`, `shadcn-ui`, `react-vite-dashboard`). The frontend is Vue 3.
 
 ## Personal overrides
 Put machine-specific preferences in `CLAUDE.local.md` (git-ignored), not in this file.
