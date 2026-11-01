@@ -3,7 +3,8 @@ target-version = "py312"
 
 [lint]
 ignore = [
-    "E402",  # Module level import not at top of file (sys.path manipulation in tests)
-    "E741",  # Ambiguous variable name (e.g. l for log item)
-    "BLE001", # Do not catch blind exception
+    "E402",   # Module level import not at top of file (sys.path manipulation in tests)
+    "E741",   # Ambiguous variable name (e.g. l for log item)
+    "BLE001",  # Do not catch blind exception
+    "UP047",  # Generic function should use type parameters (PEP 695)
 ]

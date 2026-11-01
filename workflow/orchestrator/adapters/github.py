@@ -33,10 +33,16 @@ def _run_git(args: list[str]) -> tuple[int, str, str]:
 class GitHubAdapter:
     """Manages Git branch workflows, pull requests, CI status verification, and approver access control."""
 
-    def __init__(self, token: Optional[str] = None, repo_slug: Optional[str] = None) -> None:
-        self.token = token or os.getenv("GITHUB_TOKEN")
+    def __init__(
+        self,
+        token: Optional[str] = None,
+        repo_slug: Optional[str] = None,
+        review_dir: Optional[Path] = None,
+    ) -> None:
+        self.token = token if token is not None else os.getenv("GITHUB_TOKEN")
         self.repo_slug = repo_slug or self._detect_repo_slug()
         self.api_base = "https://api.github.com"
+        self.review_dir = review_dir or (REPO_ROOT / "workflow" / "reviews")
 
     def _detect_repo_slug(self) -> str:
         """Extract owner/repo from git remote origin."""
@@ -161,7 +167,7 @@ class GitHubAdapter:
                 pass
 
         # Local Review Artifact Fallback
-        review_dir = REPO_ROOT / "workflow" / "reviews"
+        review_dir = self.review_dir
         review_dir.mkdir(parents=True, exist_ok=True)
         artifact_file = review_dir / f"PR_{task_id}.md"
 
@@ -176,8 +182,13 @@ class GitHubAdapter:
 {body}
 """
         artifact_file.write_text(pr_content, encoding="utf-8")
+        rel_artifact = (
+            artifact_file.relative_to(REPO_ROOT)
+            if artifact_file.is_relative_to(REPO_ROOT)
+            else artifact_file
+        )
         msg = (
-            f"Review artifact prepared locally at '{artifact_file.relative_to(REPO_ROOT)}'.\n"
+            f"Review artifact prepared locally at '{rel_artifact}'.\n"
             f"(Note: To push to GitHub and open remote PRs, set GITHUB_TOKEN in .env)"
         )
         return True, msg, str(artifact_file)

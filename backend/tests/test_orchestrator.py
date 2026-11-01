@@ -279,14 +279,16 @@ def test_interactive_fallback_adapter_does_not_fake():
 # ==============================================================================
 
 
-def test_dummy_task_end_to_end_lifecycle(tmp_path):
+def test_dummy_task_end_to_end_lifecycle(tmp_path, monkeypatch):
     """Test full cycle: select -> run dummy task -> verify -> stage review -> approve -> complete."""
+    monkeypatch.setenv("EDUSENSE_NO_COMMIT", "1")
     _, orig_branch, _ = _run_git(["rev-parse", "--abbrev-ref", "HEAD"])
     try:
         dummy_backlog = tmp_path / "backlog.json"
         dummy_state = tmp_path / "orchestrator_state.json"
         dummy_decisions = tmp_path / "decisions.json"
         dummy_target_file = tmp_path / "test_artifact.txt"
+        dummy_review_dir = tmp_path / "reviews"
 
         # Setup test backlog
         initial_backlog = {
@@ -302,7 +304,7 @@ def test_dummy_task_end_to_end_lifecycle(tmp_path):
                     "requires_approval": False,
                     "approval_status": "not_required",
                     "unresolved_decisions": [],
-                    "affected_files": [str(dummy_target_file.relative_to(REPO_ROOT).as_posix()) if dummy_target_file.is_relative_to(REPO_ROOT) else "workflow/tests/dummy_target.txt"],
+                    "affected_files": [str(dummy_target_file)],
                     "verification_commands": ["python -c \"print('Verification passed')\""],
                 }
             ],
@@ -312,17 +314,21 @@ def test_dummy_task_end_to_end_lifecycle(tmp_path):
 
         fsm = TaskStateMachine(state_file=dummy_state)
         adapter = SimulatedAdapter()
+        github = GitHubAdapter(token="", review_dir=dummy_review_dir)
         runner = OrchestratorRunner(
             backlog_path=dummy_backlog,
             decisions_path=dummy_decisions,
             state_machine=fsm,
             adapter=adapter,
+            github_adapter=github,
         )
 
         # 1. Execute task step -> Transitions to REVIEW
         res = runner.execute_next_task(target_task_id="TASK-DUMMY-TEST")
         assert res["status"] == "review_ready"
         assert fsm.state.current_state == TaskState.REVIEW
+        assert dummy_target_file.exists()
+        assert (dummy_review_dir / "PR_TASK-DUMMY-TEST.md").exists()
 
         # 2. Attempt approval by unauthorized user -> Fails
         auth_fail_res = runner.process_review_decision(

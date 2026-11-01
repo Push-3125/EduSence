@@ -124,5 +124,5 @@ End each task with: what changed, how it was verified (commands run), and remain
 
 ## 16. Agent Configuration
 - Rules: `.agents/rules/` (read the relevant one before working in its area). Skills: `.agents/skills/`. Agents: `.agents/agents/`. Overview: `docs/agent-setup.md`.
-- `.agents/plugins/` is third-party material. The React-based Stitch skills (react-components, react-native, remotion, shadcn-ui, react-vite-dashboard) live in `docs/reference/stitch-build/` as reference only. Do not use them or generate React: the frontend is Vue 3.
+- `.agents/plugins/` is third-party material. Do not use React-based Stitch skills (`react-components`, `react-native`, `remotion`, `shadcn-ui`, `react-vite-dashboard`) or generate React: the frontend is Vue 3.
 - UI work follows `docs/ui-agent-team.md`: the design is approved in Stitch before any Vue code is written. Use the `stitch-to-vue` skill for conversion.

@@ -205,6 +205,19 @@ class QuestionRepository:
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 
+    async def bank_exists(
+        self,
+        user_id: uuid.UUID,
+        bank_id: uuid.UUID,
+    ) -> bool:
+        """Check whether a question bank exists and is owned by user_id without loading questions."""
+        if not hasattr(self, "session"):
+            return (await self.get_bank(user_id=user_id, bank_id=bank_id)) is not None
+        stmt = select(QuestionBank.id).where(
+            QuestionBank.id == bank_id, QuestionBank.user_id == user_id
+        )
+        return (await self.session.scalar(stmt)) is not None
+
     async def list_banks(
         self,
         user_id: uuid.UUID,

@@ -1,5 +1,6 @@
 """Document service handling file validation, storage uploads, and lifecycle (US 2.10)."""
 
+import asyncio
 import inspect
 import logging
 import re
@@ -370,9 +371,10 @@ class DocumentService:
 
         storage_key = f"documents/{user_id}/{doc_id}/{sanitized_filename}"
 
-        # 7. Upload binary to MinIO
+        # 7. Upload binary to MinIO off the asyncio event loop
         try:
-            self.storage_client.upload_file(
+            await asyncio.to_thread(
+                self.storage_client.upload_file,
                 object_name=storage_key,
                 file_data=file_bytes,
                 length=file_size,
@@ -400,7 +402,7 @@ class DocumentService:
             # Avoid orphaned objects in MinIO on DB error
             logger.error("Database persistence failed for document '%s'; rolling back storage upload", doc_id)
             try:
-                self.storage_client.delete_file(storage_key)
+                await asyncio.to_thread(self.storage_client.delete_file, storage_key)
             except (StorageError, OSError) as cleanup_err:
                 logger.warning("Failed to clean up storage object '%s': %s", storage_key, cleanup_err)
             raise
@@ -568,9 +570,11 @@ class DocumentService:
         if not document:
             raise DocumentNotFoundError(f"Document '{document_id}' was not found.")
 
-        # Delete object from MinIO
+        # Delete object from MinIO off the asyncio event loop
         try:
-            self.storage_client.delete_file(document.storage_object_key)
+            await asyncio.to_thread(
+                self.storage_client.delete_file, document.storage_object_key
+            )
         except (StorageError, OSError) as exc:
             logger.warning(
                 "Failed to delete storage object '%s' during document deletion: %s",
@@ -690,8 +694,14 @@ class DocumentService:
         await self.tag_repo.tag_document(user_id=user_id, document_id=document_id, tag_id=tag.id)
 
         # Retrieve current document count for this tag
-        tag_rows = await self.tag_repo.list_tags_by_user(user_id=user_id)
-        doc_count = next((c for t, c in tag_rows if t.id == tag.id), 1)
+        if isinstance(self.tag_repo, TagRepository):
+            doc_count = await self.tag_repo.get_tag_document_count(
+                user_id=user_id, tag_id=tag.id
+            )
+            doc_count = doc_count or 1
+        else:
+            tag_rows = await self.tag_repo.list_tags_by_user(user_id=user_id)
+            doc_count = next((c for t, c in tag_rows if t.id == tag.id), 1)
 
         return TagDTO(
             id=tag.id,
@@ -810,18 +820,21 @@ class DocumentService:
         )
 
         try:
-            file_bytes = self.storage_client.download_file(document.storage_object_key)
+            file_bytes = await asyncio.to_thread(
+                self.storage_client.download_file, document.storage_object_key
+            )
 
             extraction_svc = self._get_extraction_service()
             extract_fn = getattr(extraction_svc, "extract_text", extraction_svc.extract)
-            extracted = extract_fn(
+            extracted = await asyncio.to_thread(
+                extract_fn,
                 file_bytes=file_bytes,
                 file_type=document.file_type,
                 filename=document.original_file_name,
             )
 
             chunking_svc = self._get_chunking_service()
-            chunks = chunking_svc.chunk_document(extracted)
+            chunks = await asyncio.to_thread(chunking_svc.chunk_document, extracted)
 
             if not extracted.full_text.strip() or not chunks:
                 document = await self.document_repo.update(

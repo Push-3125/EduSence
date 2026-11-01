@@ -591,10 +591,10 @@ async def request_password_reset(
     )
     if raw_token and settings.smtp_user and settings.smtp_password:
         try:
-            from app.services.email_service import EmailService
+            from app.services.email_service import get_email_service
 
-            email_svc = EmailService()
-            email_svc.send_email(
+            email_svc = get_email_service()
+            email_svc.send_email_background(
                 to_email=payload.email,
                 subject="[EduSense] Mã xác nhận đặt lại mật khẩu",
                 body_text=(
@@ -613,7 +613,7 @@ async def request_password_reset(
                     "</div>"
                 ),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Failed to dispatch password reset email: %s", exc)
 
     is_dev_mode = settings.debug and settings.app_env.strip().lower() != "production"

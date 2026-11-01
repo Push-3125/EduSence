@@ -110,8 +110,7 @@
       "approval_status": "not_required",
       "unresolved_decisions": [],
       "affected_files": [
-        "backend/migrations/versions/0001_initial_baseline.py",
-        "backend/scripts/generate_baseline_migration.py"
+        "backend/migrations/versions/0001_initial_baseline.py"
       ]
     },
     {
@@ -828,9 +827,9 @@
         "TASK-M4-07"
       ],
       "status": "completed",
-      "evidence": "Verified: All tests in backend/tests/test_document_summaries.py and test_summarization.py passed",
+      "evidence": "Verified: All tests in backend/tests/test_document_summaries.py passed",
       "verification_commands": [
-        "pytest backend/tests/test_summarization.py -v"
+        "pytest backend/tests/test_document_summaries.py -v"
       ],
       "requires_approval": false,
       "approval_status": "not_required",

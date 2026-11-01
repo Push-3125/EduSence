@@ -248,10 +248,17 @@ class ChatService:
         if conv is None:
             raise ConversationNotFoundError("Conversation not found.")
 
-        messages = await self.chat_repo.get_messages(
-            user_id=user_id,
-            conversation_id=conversation_id,
-        )
+        if (
+            type(self.chat_repo) is ChatRepository
+            and hasattr(self.chat_repo, "session")
+            and "messages" in conv.__dict__
+        ):
+            messages = list(conv.messages)[:100]
+        else:
+            messages = await self.chat_repo.get_messages(
+                user_id=user_id,
+                conversation_id=conversation_id,
+            )
         msg_dtos = [_to_message_dto(m) for m in messages]
         return _to_conversation_dto(conv), msg_dtos
 

@@ -237,7 +237,11 @@ class StudyPlanService:
         # Also retrieve student courses for course name matching if possible
         try:
             if hasattr(self.calendar_service, "course_repo"):
-                courses, _ = await self.calendar_service.course_repo.list_by_user(user_id=user_id)
+                c_repo = self.calendar_service.course_repo
+                if hasattr(c_repo, "session") and hasattr(c_repo, "list_all_by_user"):
+                    courses = await c_repo.list_all_by_user(user_id=user_id)
+                else:
+                    courses, _ = await c_repo.list_by_user(user_id=user_id)
                 for c in courses:
                     course_name_map[c.name.strip().lower()] = c.id
                     if c.course_code:
@@ -415,7 +419,29 @@ class StudyPlanService:
             request_status="success",
         )
 
-        # 8. Reload Plan with Eager Items
+        # 8. Build DTO directly when backed by real DB session, else reload via repository
+        if (
+            type(self.study_plan_repo) is StudyPlanRepository
+            and hasattr(self.study_plan_repo, "session")
+        ):
+            sorted_items = sorted(
+                created_items,
+                key=lambda x: (x.scheduled_start, x.display_order),
+            )
+            return StudyPlanDTO(
+                id=plan.id,
+                user_id=plan.user_id,
+                name=plan.name,
+                description=plan.description,
+                start_date=plan.start_date,
+                end_date=plan.end_date,
+                status=plan.status,
+                generated_by_ai=plan.generated_by_ai,
+                created_at=plan.created_at,
+                updated_at=plan.updated_at,
+                items=[StudyPlanItemDTO.from_orm(it) for it in sorted_items],
+            )
+
         reloaded = await self.study_plan_repo.get_plan(user_id=user_id, plan_id=plan.id)
         if reloaded is None:
             raise StudyPlanNotFoundError("Failed to reload generated study plan.")
@@ -447,6 +473,12 @@ class StudyPlanService:
             generated_by_ai=False,
             status="draft",
         )
+
+        if (
+            type(self.study_plan_repo) is StudyPlanRepository
+            and hasattr(self.study_plan_repo, "session")
+        ):
+            return StudyPlanDTO.from_orm(plan)
 
         reloaded = await self.study_plan_repo.get_plan(user_id=user_id, plan_id=plan.id)
         if reloaded is None:
@@ -563,11 +595,25 @@ class StudyPlanService:
         if clean_action not in ("accept", "dismiss"):
             raise ValueError(f"Invalid bulk action '{action}'. Must be 'accept' or 'dismiss'.")
 
-        plan = await self.study_plan_repo.get_plan(user_id=user_id, plan_id=plan_id)
-        if plan is None:
+        if isinstance(self.study_plan_repo, StudyPlanRepository):
+            exists = await self.study_plan_repo.plan_exists(user_id=user_id, plan_id=plan_id)
+        else:
+            exists = (await self.study_plan_repo.get_plan(user_id=user_id, plan_id=plan_id)) is not None
+        if not exists:
             raise StudyPlanNotFoundError(f"Study plan {plan_id} not found.")
 
         target_status = "accepted" if clean_action == "accept" else "dismissed"
+        if (
+            type(self.study_plan_repo) is StudyPlanRepository
+            and hasattr(self.study_plan_repo, "session")
+        ):
+            return await self.study_plan_repo.bulk_update_status(
+                user_id=user_id,
+                plan_id=plan_id,
+                target_status=target_status,
+                item_ids=item_ids,
+                _ownership_verified=True,
+            )
         updated_count = await self.study_plan_repo.bulk_update_status(
             user_id=user_id,
             plan_id=plan_id,

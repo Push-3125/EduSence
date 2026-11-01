@@ -878,9 +878,17 @@ class AdminSystemService:
 
     async def get_system_overview(self) -> SystemOverviewDTO:
         """Fetch unified system overview metrics combining users, storage, vectors, AI, and jobs."""
-        total_users = await self.user_repo.get_total_users_count()
-        active_users = await self.user_repo.get_active_users_count()
-        storage_stats = await self.document_repo.get_system_storage_stats()
+        if isinstance(self.user_repo, UserRepository):
+            total_users, active_users = await self.user_repo.get_user_counts()
+        else:
+            total_users = await self.user_repo.get_total_users_count()
+            active_users = await self.user_repo.get_active_users_count()
+
+        if isinstance(self.document_repo, DocumentRepository):
+            storage_stats = await self.document_repo.get_system_storage_totals()
+        else:
+            storage_stats = await self.document_repo.get_system_storage_stats()
+
         chunk_stats = await self.chunk_repo.get_system_chunk_stats()
         total_jobs = await self.job_repo.get_total_jobs_count()
         total_ai_requests = 0

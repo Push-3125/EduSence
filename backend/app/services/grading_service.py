@@ -342,6 +342,8 @@ class GradingService:
         attempt_id: uuid.UUID,
         answers: list[AnswerSubmissionDTO],
         plan_code: str = "free",
+        *,
+        preloaded_attempt: PracticeAttempt | None = None,
     ) -> AttemptResultDTO:
         """Evaluate all student answers in a practice attempt and record grades.
 
@@ -371,9 +373,13 @@ class GradingService:
             QuotaServiceUnavailableError: If quota service is unreachable.
         """
         # 1. Validate attempt existence and status
-        attempt = await self.practice_repo.get_attempt(
-            user_id=user_id, attempt_id=attempt_id
-        )
+        attempt = preloaded_attempt
+        if attempt is None:
+            attempt = await self.practice_repo.get_attempt(
+                user_id=user_id, attempt_id=attempt_id
+            )
+        elif attempt.user_id != user_id or attempt.id != attempt_id:
+            attempt = None
         if attempt is None:
             raise AttemptNotFoundError(f"Practice attempt {attempt_id} not found.")
 

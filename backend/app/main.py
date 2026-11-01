@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
@@ -209,6 +210,9 @@ if settings.cors_origins:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+# Standardized Error Envelope Handlers
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # Standardized Error Envelope Handlers
 register_exception_handlers(app)

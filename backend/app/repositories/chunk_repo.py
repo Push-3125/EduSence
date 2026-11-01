@@ -31,7 +31,7 @@ from sqlalchemy.dialects.postgresql import (
     insert as pg_insert,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, backref, contains_eager, mapped_column, relationship
+from sqlalchemy.orm import Mapped, backref, contains_eager, defer, mapped_column, relationship
 
 from app.core.database import Base, get_db
 from app.repositories.document_repo import Document
@@ -150,6 +150,19 @@ class DocumentChunkRepository:
         """
         stmt = (
             select(DocumentChunk)
+            .where(DocumentChunk.document_id == document_id)
+            .order_by(DocumentChunk.chunk_index.asc())
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def get_text_chunks_by_document(self, document_id: uuid.UUID) -> list[DocumentChunk]:
+        """Fetch chunks belonging to a document ordered sequentially without loading 768-dim embedding vectors."""
+        if not hasattr(self, "session"):
+            return await self.get_chunks_by_document(document_id)
+        stmt = (
+            select(DocumentChunk)
+            .options(defer(DocumentChunk.embedding))
             .where(DocumentChunk.document_id == document_id)
             .order_by(DocumentChunk.chunk_index.asc())
         )

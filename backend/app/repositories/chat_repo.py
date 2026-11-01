@@ -342,14 +342,13 @@ class ChatRepository:
         Returns:
             List of AIMessage in chronological order (created_at ASC).
         """
-        # Strict tenant check: verify user owns conversation
-        conv = await self.get_conversation(user_id=user_id, conversation_id=conversation_id)
-        if conv is None:
-            return []
-
         stmt = (
             select(AIMessage)
-            .where(AIMessage.conversation_id == conversation_id)
+            .join(AIConversation, AIMessage.conversation_id == AIConversation.id)
+            .where(
+                AIMessage.conversation_id == conversation_id,
+                AIConversation.user_id == user_id,
+            )
             .order_by(AIMessage.created_at.asc())
             .limit(limit)
         )

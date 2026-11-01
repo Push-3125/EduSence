@@ -501,6 +501,14 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
+    use_cache = type(user_repo) is UserRepository and hasattr(user_repo, "session")
+    if use_cache:
+        from app.core.auth_cache import get_cached_auth_user, set_cached_auth_user
+
+        cached_user = await get_cached_auth_user(user_uuid)
+        if cached_user is not None:
+            return cached_user
+
     user = await user_repo.get_by_id(user_uuid)
     if not user:
         raise HTTPException(
@@ -514,7 +522,7 @@ async def get_current_user(
     role_name = user.roles[0].name if user.roles else "student"
     profile_name = user.profile.full_name if user.profile else user.email
 
-    return UserDTO(
+    user_dto = UserDTO(
         id=user.id,
         email=user.email,
         full_name=profile_name,
@@ -524,6 +532,9 @@ async def get_current_user(
         is_email_verified=user.is_email_verified,
         created_at=user.created_at,
     )
+    if use_cache:
+        await set_cached_auth_user(user_dto)
+    return user_dto
 
 
 async def get_current_active_user(

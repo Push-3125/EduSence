@@ -501,6 +501,7 @@ def get_storage_client() -> MinIOStorageClient:
     global _storage_client_instance
     if _storage_client_instance is None:
         _storage_client_instance = MinIOStorageClient()
+    assert _storage_client_instance is not None
     return _storage_client_instance
 
 
