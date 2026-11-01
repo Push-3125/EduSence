@@ -400,6 +400,44 @@ class StudyPlanRepository:
         res = await self.session.execute(stmt)
         return list(res.scalars().all())
 
+    async def get_item_counts_by_courses(
+        self,
+        user_id: uuid.UUID,
+        course_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, tuple[int, int]]:
+        """Return (total_non_dismissed, completed_count) per course_id in a single SQL query."""
+        if not course_ids:
+            return {}
+        if not hasattr(self, "session"):
+            counts_fake: dict[uuid.UUID, tuple[int, int]] = {}
+            for cid in course_ids:
+                items = await self.get_items_by_course(user_id=user_id, course_id=cid)
+                total = len(items)
+                completed = sum(1 for item in items if item.status == "completed")
+                counts_fake[cid] = (total, completed)
+            return counts_fake
+
+        stmt = (
+            select(
+                StudyPlanItem.course_id,
+                func.count(StudyPlanItem.id),
+                func.count(StudyPlanItem.id).filter(StudyPlanItem.status == "completed"),
+            )
+            .join(StudyPlan, StudyPlanItem.study_plan_id == StudyPlan.id)
+            .where(
+                StudyPlan.user_id == user_id,
+                StudyPlanItem.course_id.in_(course_ids),
+                StudyPlanItem.status != "dismissed",
+            )
+            .group_by(StudyPlanItem.course_id)
+        )
+        res = await self.session.execute(stmt)
+        counts: dict[uuid.UUID, tuple[int, int]] = {cid: (0, 0) for cid in course_ids}
+        for cid, total_cnt, completed_cnt in res.all():
+            if cid is not None:
+                counts[cid] = (int(total_cnt or 0), int(completed_cnt or 0))
+        return counts
+
 
 def get_study_plan_repo(
     session: Annotated[AsyncSession, Depends(get_db)],

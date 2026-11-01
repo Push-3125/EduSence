@@ -217,20 +217,36 @@ class CourseRepository:
         courses = list(result.scalars().all())
         return courses, total
 
-    async def list_all_by_user(self, user_id: uuid.UUID) -> list[Course]:
-        """Fetch all courses owned by the specified user without pagination limit.
+    async def list_all_by_user(
+        self,
+        user_id: uuid.UUID,
+        status: str | None = None,
+        limit: int | None = None,
+    ) -> list[Course]:
+        """Fetch courses owned by the specified user without a separate COUNT(*) query.
 
         Args:
             user_id: Authenticated user UUID.
+            status: Optional status filter ('active' or 'archived').
+            limit: Optional row cap.
 
         Returns:
-            List of all Course records belonging to the student.
+            List of Course records belonging to the student.
         """
-        stmt = (
-            select(Course)
-            .where(Course.user_id == user_id)
-            .order_by(Course.created_at.desc())
-        )
+        if not hasattr(self, "session"):
+            courses, _ = await self.list_by_user(
+                user_id=user_id,
+                status=status,
+                limit=limit if limit is not None else 1000,
+            )
+            return courses
+
+        stmt = select(Course).where(Course.user_id == user_id)
+        if status:
+            stmt = stmt.where(Course.status == status)
+        stmt = stmt.order_by(Course.created_at.desc())
+        if limit is not None:
+            stmt = stmt.limit(limit)
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 

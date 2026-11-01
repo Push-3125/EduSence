@@ -313,6 +313,37 @@ class AssignmentRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def list_by_courses(
+        self,
+        user_id: uuid.UUID,
+        course_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, list[Assignment]]:
+        """Fetch all assignments grouped by course_id for a batch of owned courses."""
+        if not course_ids:
+            return {}
+        if not hasattr(self, "session"):
+            grouped_fake: dict[uuid.UUID, list[Assignment]] = {}
+            for cid in course_ids:
+                grouped_fake[cid] = await self.list_by_course(
+                    user_id=user_id, course_id=cid
+                )
+            return grouped_fake
+
+        stmt = (
+            select(Assignment)
+            .join(Course, Assignment.course_id == Course.id)
+            .where(
+                Course.user_id == user_id,
+                Assignment.course_id.in_(course_ids),
+            )
+            .order_by(Assignment.due_at.asc().nullslast(), Assignment.created_at.asc())
+        )
+        result = await self.session.execute(stmt)
+        grouped: dict[uuid.UUID, list[Assignment]] = {cid: [] for cid in course_ids}
+        for assignment in result.scalars().all():
+            grouped.setdefault(assignment.course_id, []).append(assignment)
+        return grouped
+
     async def list_pending_due_between(
         self,
         start_dt: datetime,

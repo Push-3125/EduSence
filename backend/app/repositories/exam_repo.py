@@ -253,6 +253,43 @@ class ExamRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def list_upcoming_by_courses(
+        self,
+        user_id: uuid.UUID,
+        course_ids: list[uuid.UUID],
+        from_dt: datetime | None = None,
+    ) -> dict[uuid.UUID, list[Exam]]:
+        """Fetch upcoming exams grouped by course_id in a single query without COUNT(*)."""
+        if not course_ids:
+            return {}
+        if not hasattr(self, "session"):
+            all_exams, _ = await self.list_by_user(
+                user_id=user_id, upcoming_only=True, limit=1000
+            )
+            target_set = set(course_ids)
+            grouped_fake: dict[uuid.UUID, list[Exam]] = {cid: [] for cid in course_ids}
+            for exam in all_exams:
+                if exam.course_id in target_set:
+                    grouped_fake[exam.course_id].append(exam)
+            return grouped_fake
+
+        cutoff = from_dt or datetime.now(UTC)
+        stmt = (
+            select(Exam)
+            .join(Course, Exam.course_id == Course.id)
+            .where(
+                Course.user_id == user_id,
+                Exam.course_id.in_(course_ids),
+                Exam.exam_at >= cutoff,
+            )
+            .order_by(Exam.exam_at.asc())
+        )
+        result = await self.session.execute(stmt)
+        grouped: dict[uuid.UUID, list[Exam]] = {cid: [] for cid in course_ids}
+        for exam in result.scalars().all():
+            grouped.setdefault(exam.course_id, []).append(exam)
+        return grouped
+
     async def list_exams_between(
         self,
         start_dt: datetime,

@@ -1297,3 +1297,47 @@ async def test_api_recalculate_progress(
     assert data["success"] is True
     assert data["message"] == "Academic progress recalculated successfully."
     assert len(data["data"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_dashboard_uses_single_batched_pass_without_per_course_reload(
+    progress_service: ProgressService,
+    fake_course_repo: FakeCourseRepository,
+    fake_assignment_repo: FakeAssignmentRepository,
+    fake_exam_repo: FakeExamRepository,
+    student_a: User,
+) -> None:
+    """Verify get_dashboard executes one batched calculation pass across multiple courses."""
+    now = datetime.now(UTC)
+    for idx in range(5):
+        course = await fake_course_repo.create(
+            user_id=student_a.id,
+            name=f"Batch Course {idx}",
+            course_code=f"BC{idx}",
+        )
+        await fake_assignment_repo.create(
+            course_id=course.id,
+            title=f"HW {idx}",
+            status="pending",
+            due_at=now + timedelta(days=2),
+        )
+        await fake_exam_repo.create(
+            course_id=course.id,
+            title=f"Exam {idx}",
+            exam_at=now + timedelta(days=4),
+        )
+
+    get_by_id_calls = 0
+    orig_get_by_id = fake_course_repo.get_by_id_and_user
+
+    async def tracked_get_by_id(course_id: uuid.UUID, user_id: uuid.UUID) -> Course | None:
+        nonlocal get_by_id_calls
+        get_by_id_calls += 1
+        return await orig_get_by_id(course_id, user_id)
+
+    fake_course_repo.get_by_id_and_user = tracked_get_by_id  # type: ignore[method-assign]
+
+    dashboard = await progress_service.get_dashboard(user_id=student_a.id)
+    assert dashboard.total_courses == 5
+    assert dashboard.upcoming_urgent_deadlines == 10
+    assert get_by_id_calls == 0

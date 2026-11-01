@@ -16,16 +16,17 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 
 from app.repositories.assignment_repo import (
+    Assignment,
     AssignmentRepository,
     get_assignment_repo,
 )
-from app.repositories.course_repo import CourseRepository, get_course_repo
-from app.repositories.exam_repo import ExamRepository, get_exam_repo
+from app.repositories.course_repo import Course, CourseRepository, get_course_repo
+from app.repositories.exam_repo import Exam, ExamRepository, get_exam_repo
 from app.repositories.progress_repo import (
     ProgressRepository,
     get_progress_repo,
@@ -90,6 +91,61 @@ class ProgressService:
         self.study_plan_repo = study_plan_repo
         self.exam_repo = exam_repo
 
+    @staticmethod
+    def _evaluate_course_metrics(
+        user_id: uuid.UUID,
+        course: Course,
+        assignments: list[Assignment],
+        study_counts: tuple[int, int],
+        exams: list[Exam],
+        now: datetime,
+        seven_days_later: datetime,
+    ) -> dict[str, Any]:
+        """Compute blended completion percentage and risk classification for a course."""
+        assignments_total = len(assignments)
+        assignments_completed = sum(1 for a in assignments if a.status == "completed")
+        study_items_total, study_items_completed = study_counts
+
+        total_tasks = assignments_total + study_items_total
+        completed_tasks = assignments_completed + study_items_completed
+        if total_tasks > 0:
+            raw_percent = (completed_tasks / total_tasks) * 100.0
+            progress_percent = round(min(100.0, max(0.0, raw_percent)), 2)
+        else:
+            progress_percent = 0.0
+
+        has_overdue_assignment = any(
+            a.due_at is not None
+            and (a.due_at if a.due_at.tzinfo else a.due_at.replace(tzinfo=UTC)) < now
+            and a.status == "pending"
+            for a in assignments
+        )
+
+        has_exam_within_7_days = any(
+            now
+            <= (e.exam_at if e.exam_at.tzinfo else e.exam_at.replace(tzinfo=UTC))
+            <= seven_days_later
+            for e in exams
+        )
+
+        if has_overdue_assignment:
+            risk_status = "overdue"
+        elif progress_percent < 50.0 and has_exam_within_7_days:
+            risk_status = "at_risk"
+        else:
+            risk_status = "on_track"
+
+        return {
+            "user_id": user_id,
+            "course_id": course.id,
+            "assignments_total": assignments_total,
+            "assignments_completed": assignments_completed,
+            "study_items_total": study_items_total,
+            "study_items_completed": study_items_completed,
+            "progress_percent": progress_percent,
+            "risk_status": risk_status,
+        }
+
     async def calculate_course_progress(
         self, user_id: uuid.UUID, course_id: uuid.UUID
     ) -> CourseProgressDTO:
@@ -108,83 +164,37 @@ class ProgressService:
         7. Saves via upsert_course_progress.
         8. Returns CourseProgressDTO.
         """
-        # 1. Verify course ownership
         course = await self.course_repo.get_by_id_and_user(
             course_id=course_id, user_id=user_id
         )
         if not course:
             raise CourseNotFoundError(f"Course '{course_id}' was not found.")
 
-        # 2. Gather actual assignments count
-        assignments = await self.assignment_repo.list_by_course(
-            user_id=user_id, course_id=course_id
-        )
-        assignments_total = len(assignments)
-        assignments_completed = sum(1 for a in assignments if a.status == "completed")
-
-        # 3. Gather study plan items count (excluding dismissed)
-        study_items = await self.study_plan_repo.get_items_by_course(
-            user_id=user_id, course_id=course_id
-        )
-        study_items_total = len(study_items)
-        study_items_completed = sum(
-            1 for item in study_items if item.status == "completed"
-        )
-
-        # 4. Check upcoming exams
-        exams, _ = await self.exam_repo.list_by_user(
-            user_id=user_id, course_id=course_id, upcoming_only=True, limit=100
-        )
-
-        # 5. Calculate blended progress_percent
-        total_tasks = assignments_total + study_items_total
-        completed_tasks = assignments_completed + study_items_completed
-        if total_tasks > 0:
-            raw_percent = (completed_tasks / total_tasks) * 100.0
-            progress_percent = round(min(100.0, max(0.0, raw_percent)), 2)
-        else:
-            progress_percent = 0.0
-
-        # 6. Evaluate risk_status
         now = datetime.now(UTC)
         seven_days_later = now + timedelta(days=7)
 
-        # Check overdue pending assignments
-        has_overdue_assignment = any(
-            a.due_at is not None
-            and (a.due_at if a.due_at.tzinfo else a.due_at.replace(tzinfo=UTC)) < now
-            and a.status == "pending"
-            for a in assignments
+        assignments = await self.assignment_repo.list_by_course(
+            user_id=user_id, course_id=course_id
+        )
+        study_counts_map = await self.study_plan_repo.get_item_counts_by_courses(
+            user_id=user_id, course_ids=[course_id]
+        )
+        exams_map = await self.exam_repo.list_upcoming_by_courses(
+            user_id=user_id, course_ids=[course_id], from_dt=now
         )
 
-        # Check upcoming exam within 7 days
-        has_exam_within_7_days = any(
-            now
-            <= (e.exam_at if e.exam_at.tzinfo else e.exam_at.replace(tzinfo=UTC))
-            <= seven_days_later
-            for e in exams
-        )
-
-        if has_overdue_assignment:
-            risk_status = "overdue"
-        elif progress_percent < 50.0 and has_exam_within_7_days:
-            risk_status = "at_risk"
-        else:
-            risk_status = "on_track"
-
-        # 7. Persist via repository UPSERT
-        progress = await self.progress_repo.upsert_course_progress(
+        metrics = self._evaluate_course_metrics(
             user_id=user_id,
-            course_id=course_id,
-            assignments_total=assignments_total,
-            assignments_completed=assignments_completed,
-            study_items_total=study_items_total,
-            study_items_completed=study_items_completed,
-            progress_percent=progress_percent,
-            risk_status=risk_status,
+            course=course,
+            assignments=assignments,
+            study_counts=study_counts_map.get(course_id, (0, 0)),
+            exams=exams_map.get(course_id, []),
+            now=now,
+            seven_days_later=seven_days_later,
         )
 
-        # 8. Return decoupled DTO
+        progress = await self.progress_repo.upsert_course_progress(**metrics)
+
         return CourseProgressDTO(
             course_id=course.id,
             course_name=course.name,
@@ -198,19 +208,75 @@ class ProgressService:
             last_calculated_at=progress.last_calculated_at,
         )
 
+    async def _recalculate_all_with_context(
+        self,
+        user_id: uuid.UUID,
+    ) -> tuple[
+        list[CourseProgressDTO],
+        dict[uuid.UUID, list[Assignment]],
+        dict[uuid.UUID, list[Exam]],
+        datetime,
+        datetime,
+    ]:
+        """Batch-recalculate progress for all active courses in 5 constant SQL queries."""
+        now = datetime.now(UTC)
+        seven_days_later = now + timedelta(days=7)
+
+        courses = await self.course_repo.list_all_by_user(
+            user_id=user_id, status="active", limit=100
+        )
+        if not courses:
+            return [], {}, {}, now, seven_days_later
+
+        course_ids = [course.id for course in courses]
+        assignments_by_course = await self.assignment_repo.list_by_courses(
+            user_id=user_id, course_ids=course_ids
+        )
+        study_counts_by_course = await self.study_plan_repo.get_item_counts_by_courses(
+            user_id=user_id, course_ids=course_ids
+        )
+        exams_by_course = await self.exam_repo.list_upcoming_by_courses(
+            user_id=user_id, course_ids=course_ids, from_dt=now
+        )
+
+        upsert_rows = [
+            self._evaluate_course_metrics(
+                user_id=user_id,
+                course=course,
+                assignments=assignments_by_course.get(course.id, []),
+                study_counts=study_counts_by_course.get(course.id, (0, 0)),
+                exams=exams_by_course.get(course.id, []),
+                now=now,
+                seven_days_later=seven_days_later,
+            )
+            for course in courses
+        ]
+        progress_by_course = await self.progress_repo.bulk_upsert_course_progress(
+            upsert_rows
+        )
+
+        results = [
+            CourseProgressDTO(
+                course_id=course.id,
+                course_name=course.name,
+                course_code=course.course_code or "",
+                assignments_total=progress_by_course[course.id].assignments_total,
+                assignments_completed=progress_by_course[course.id].assignments_completed,
+                study_items_total=progress_by_course[course.id].study_items_total,
+                study_items_completed=progress_by_course[course.id].study_items_completed,
+                progress_percent=float(progress_by_course[course.id].progress_percent),
+                risk_status=progress_by_course[course.id].risk_status,
+                last_calculated_at=progress_by_course[course.id].last_calculated_at,
+            )
+            for course in courses
+        ]
+        return results, assignments_by_course, exams_by_course, now, seven_days_later
+
     async def recalculate_all_progress(
         self, user_id: uuid.UUID
     ) -> list[CourseProgressDTO]:
         """Recalculate and persist progress for all active courses owned by user."""
-        courses, _ = await self.course_repo.list_by_user(
-            user_id=user_id, status="active", limit=100
-        )
-        results: list[CourseProgressDTO] = []
-        for course in courses:
-            dto = await self.calculate_course_progress(
-                user_id=user_id, course_id=course.id
-            )
-            results.append(dto)
+        results, _, _, _, _ = await self._recalculate_all_with_context(user_id=user_id)
         return results
 
     async def get_course_progress(
@@ -227,7 +293,13 @@ class ProgressService:
 
     async def get_dashboard(self, user_id: uuid.UUID) -> DashboardProgressDTO:
         """Get full aggregated academic progress dashboard for authenticated student."""
-        courses_progress = await self.recalculate_all_progress(user_id=user_id)
+        (
+            courses_progress,
+            assignments_by_course,
+            exams_by_course,
+            now,
+            seven_days_later,
+        ) = await self._recalculate_all_with_context(user_id=user_id)
         total_courses = len(courses_progress)
 
         if total_courses > 0:
@@ -241,16 +313,8 @@ class ProgressService:
         at_risk_count = sum(1 for c in courses_progress if c.risk_status == "at_risk")
         overdue_count = sum(1 for c in courses_progress if c.risk_status == "overdue")
 
-        # Upcoming urgent deadlines (pending assignments due in next 7 days + exams in next 7 days)
-        now = datetime.now(UTC)
-        seven_days_later = now + timedelta(days=7)
-        active_course_ids = {c.course_id for c in courses_progress}
-
         urgent_assignments = 0
-        for course_id in active_course_ids:
-            course_assignments = await self.assignment_repo.list_by_course(
-                user_id=user_id, course_id=course_id
-            )
+        for course_assignments in assignments_by_course.values():
             for a in course_assignments:
                 if a.due_at and a.status == "pending":
                     due_at_utc = (
@@ -259,12 +323,9 @@ class ProgressService:
                     if now <= due_at_utc <= seven_days_later:
                         urgent_assignments += 1
 
-        all_upcoming_exams, _ = await self.exam_repo.list_by_user(
-            user_id=user_id, upcoming_only=True, limit=100
-        )
         urgent_exams = 0
-        for e in all_upcoming_exams:
-            if e.course_id in active_course_ids:
+        for course_exams in exams_by_course.values():
+            for e in course_exams:
                 exam_at_utc = (
                     e.exam_at if e.exam_at.tzinfo else e.exam_at.replace(tzinfo=UTC)
                 )
