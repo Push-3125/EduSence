@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 
+from app.core.auth_cache import invalidate_cached_auth_user
 from app.core.database import Base, get_db
 from app.repositories.user_repo import SubscriptionPlan, User
 
@@ -301,6 +302,7 @@ class PaymentRepository:
 
         await self.session.commit()
         await self.session.refresh(transaction)
+        await invalidate_cached_auth_user(transaction.user_id)
         return transaction
 
     async def get_active_subscription(
@@ -378,6 +380,7 @@ class PaymentRepository:
 
         await self.session.commit()
         await self.session.refresh(subscription)
+        await invalidate_cached_auth_user(user_id)
         return subscription
 
     async def expire_subscription_and_downgrade(
@@ -410,6 +413,7 @@ class PaymentRepository:
 
         await self.session.commit()
         await self.session.refresh(subscription)
+        await invalidate_cached_auth_user(user_id)
         return subscription
 
     async def get_expired_active_subscriptions(
@@ -466,6 +470,7 @@ class PaymentRepository:
         )
 
         await self.session.commit()
+        await invalidate_cached_auth_user(user_id)
         return True
 
     async def override_user_subscription(
@@ -523,6 +528,7 @@ class PaymentRepository:
         await self.session.commit()
         if sub:
             await self.session.refresh(sub)
+        await invalidate_cached_auth_user(user_id)
         return sub
 
 

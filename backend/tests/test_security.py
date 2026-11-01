@@ -410,3 +410,56 @@ def test_verify_jwt_token_missing_subject() -> None:
 
     with pytest.raises(InvalidTokenError, match="missing subject claim"):
         verify_jwt_token(token=bad_token, secret_key=TEST_SECRET_KEY)
+
+
+@pytest.mark.asyncio
+async def test_auth_cache_roundtrip_invalidation_and_fail_open() -> None:
+    """Verify auth user Redis cache stores, retrieves, invalidates, and fails open on error."""
+    from unittest.mock import AsyncMock, patch
+
+    from app.core.auth_cache import (
+        get_cached_auth_user,
+        invalidate_cached_auth_user,
+        set_cached_auth_user,
+    )
+    from app.services.auth_service import UserDTO
+
+    store: dict[str, str] = {}
+    fake_redis = AsyncMock()
+    fake_redis.get.side_effect = lambda k: store.get(k)
+
+    async def _set(k: str, v: str, ex: int = 60) -> None:
+        store[k] = v
+
+    async def _delete(k: str) -> None:
+        store.pop(k, None)
+
+    fake_redis.set.side_effect = _set
+    fake_redis.delete.side_effect = _delete
+
+    uid = uuid.uuid4()
+    dto = UserDTO(
+        id=uid,
+        email="cached@edusense.edu.vn",
+        full_name="Cached User",
+        role="student",
+        current_plan_code="pro",
+        is_active=True,
+        is_email_verified=True,
+        created_at=datetime.now(UTC),
+    )
+
+    with patch("app.core.auth_cache.get_redis_client", return_value=fake_redis):
+        assert await get_cached_auth_user(uid) is None
+        await set_cached_auth_user(dto)
+        loaded = await get_cached_auth_user(uid)
+        assert loaded is not None
+        assert loaded.id == uid
+        assert loaded.current_plan_code == "pro"
+        await invalidate_cached_auth_user(uid)
+        assert await get_cached_auth_user(uid) is None
+
+    broken_redis = AsyncMock()
+    broken_redis.get.side_effect = RuntimeError("Redis unreachable")
+    with patch("app.core.auth_cache.get_redis_client", return_value=broken_redis):
+        assert await get_cached_auth_user(uid) is None

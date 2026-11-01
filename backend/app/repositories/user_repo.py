@@ -17,12 +17,14 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    update,
 )
 from sqlalchemy.dialects.postgresql import INET, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
+from sqlalchemy.orm import Mapped, joinedload, mapped_column, relationship, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
+from app.core.auth_cache import invalidate_cached_auth_user
 from app.core.database import Base, get_db
 
 
@@ -258,7 +260,7 @@ class UserRepository:
         """Fetch user by primary UUID with profile and roles eagerly loaded."""
         stmt = (
             select(User)
-            .options(selectinload(User.profile), selectinload(User.roles))
+            .options(joinedload(User.profile), selectinload(User.roles))
             .where(User.id == user_id)
         )
         result = await self.session.execute(stmt)
@@ -268,7 +270,7 @@ class UserRepository:
         """Fetch user by email (case-insensitive) with profile and roles eagerly loaded."""
         stmt = (
             select(User)
-            .options(selectinload(User.profile), selectinload(User.roles))
+            .options(joinedload(User.profile), selectinload(User.roles))
             .where(func.lower(User.email) == email.lower().strip())
         )
         result = await self.session.execute(stmt)
@@ -362,12 +364,14 @@ class UserRepository:
 
     async def mark_email_verified(self, user_id: uuid.UUID) -> None:
         """Mark user's email address as verified."""
-        stmt = select(User).where(User.id == user_id)
-        result = await self.session.execute(stmt)
-        user = result.scalar_one_or_none()
-        if user:
-            user.is_email_verified = True
-            await self.session.flush()
+        stmt = (
+            update(User)
+            .where(User.id == user_id)
+            .values(is_email_verified=True, updated_at=datetime.now(UTC))
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
+        await invalidate_cached_auth_user(user_id)
 
     async def get_profile_by_user_id(
         self, user_id: uuid.UUID
@@ -375,7 +379,7 @@ class UserRepository:
         """Fetch user profile by user UUID with user relationship loaded."""
         stmt = (
             select(UserProfile)
-            .options(selectinload(UserProfile.user))
+            .options(joinedload(UserProfile.user))
             .where(UserProfile.user_id == user_id)
         )
         result = await self.session.execute(stmt)
@@ -387,7 +391,7 @@ class UserRepository:
         """Update fields on a user profile record and flush changes."""
         stmt = (
             select(UserProfile)
-            .options(selectinload(UserProfile.user))
+            .options(joinedload(UserProfile.user))
             .where(UserProfile.user_id == user_id)
         )
         result = await self.session.execute(stmt)
@@ -410,18 +414,21 @@ class UserRepository:
 
         profile.updated_at = datetime.now(UTC)
         await self.session.flush()
+        await invalidate_cached_auth_user(user_id)
         return profile
 
     async def update_profile_avatar(
         self, user_id: uuid.UUID, avatar_url: str
     ) -> None:
         """Update user profile avatar URL."""
-        stmt = select(UserProfile).where(UserProfile.user_id == user_id)
-        result = await self.session.execute(stmt)
-        profile = result.scalar_one_or_none()
-        if profile:
-            profile.avatar_url = avatar_url
-            await self.session.flush()
+        stmt = (
+            update(UserProfile)
+            .where(UserProfile.user_id == user_id)
+            .values(avatar_url=avatar_url, updated_at=datetime.now(UTC))
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
+        await invalidate_cached_auth_user(user_id)
 
     async def update_last_login(
         self,
@@ -429,12 +436,13 @@ class UserRepository:
         login_at: datetime | None = None,
     ) -> None:
         """Update last_login_at timestamp on a user record."""
-        stmt = select(User).where(User.id == user_id)
-        result = await self.session.execute(stmt)
-        user = result.scalar_one_or_none()
-        if user:
-            user.last_login_at = login_at or datetime.now(UTC)
-            await self.session.flush()
+        stmt = (
+            update(User)
+            .where(User.id == user_id)
+            .values(last_login_at=login_at or datetime.now(UTC))
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
 
     async def create_refresh_session(
         self,
@@ -470,17 +478,17 @@ class UserRepository:
         revoked_at: datetime | None = None,
     ) -> bool:
         """Revoke an active refresh session by its token hash."""
-        stmt = select(RefreshSession).where(
-            RefreshSession.token_hash == token_hash,
-            RefreshSession.revoked_at.is_(None),
+        stmt = (
+            update(RefreshSession)
+            .where(
+                RefreshSession.token_hash == token_hash,
+                RefreshSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at or datetime.now(UTC))
         )
         result = await self.session.execute(stmt)
-        session = result.scalar_one_or_none()
-        if not session:
-            return False
-        session.revoked_at = revoked_at or datetime.now(UTC)
         await self.session.flush()
-        return True
+        return bool((getattr(result, "rowcount", 0) or 0) > 0)
 
     async def revoke_all_user_sessions(
         self,
@@ -488,18 +496,17 @@ class UserRepository:
         revoked_at: datetime | None = None,
     ) -> int:
         """Revoke all active refresh sessions for a specific user."""
-        now = revoked_at or datetime.now(UTC)
-        stmt = select(RefreshSession).where(
-            RefreshSession.user_id == user_id,
-            RefreshSession.revoked_at.is_(None),
+        stmt = (
+            update(RefreshSession)
+            .where(
+                RefreshSession.user_id == user_id,
+                RefreshSession.revoked_at.is_(None),
+            )
+            .values(revoked_at=revoked_at or datetime.now(UTC))
         )
         result = await self.session.execute(stmt)
-        sessions = result.scalars().all()
-        for s in sessions:
-            s.revoked_at = now
-        if sessions:
-            await self.session.flush()
-        return len(sessions)
+        await self.session.flush()
+        return int(getattr(result, "rowcount", 0) or 0)
 
     async def update_session_last_used(
         self,
@@ -507,12 +514,13 @@ class UserRepository:
         last_used_at: datetime | None = None,
     ) -> None:
         """Update last_used_at timestamp on a refresh session."""
-        stmt = select(RefreshSession).where(RefreshSession.id == session_id)
-        result = await self.session.execute(stmt)
-        session = result.scalar_one_or_none()
-        if session:
-            session.last_used_at = last_used_at or datetime.now(UTC)
-            await self.session.flush()
+        stmt = (
+            update(RefreshSession)
+            .where(RefreshSession.id == session_id)
+            .values(last_used_at=last_used_at or datetime.now(UTC))
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
 
     async def create_verification_token(
         self,
@@ -567,25 +575,27 @@ class UserRepository:
         consumed_at: datetime | None = None,
     ) -> bool:
         """Mark a verification token as consumed at current or specified timestamp."""
-        stmt = select(VerificationToken).where(VerificationToken.id == token_id)
+        stmt = (
+            update(VerificationToken)
+            .where(VerificationToken.id == token_id)
+            .values(consumed_at=consumed_at or datetime.now(UTC))
+        )
         result = await self.session.execute(stmt)
-        token_record = result.scalar_one_or_none()
-        if not token_record:
-            return False
-        token_record.consumed_at = consumed_at or datetime.now(UTC)
         await self.session.flush()
-        return True
+        return bool((getattr(result, "rowcount", 0) or 0) > 0)
 
     async def increment_token_attempts(self, token_id: uuid.UUID) -> int:
         """Increment attempt_count for a verification token."""
-        stmt = select(VerificationToken).where(VerificationToken.id == token_id)
+        stmt = (
+            update(VerificationToken)
+            .where(VerificationToken.id == token_id)
+            .values(attempt_count=VerificationToken.attempt_count + 1)
+            .returning(VerificationToken.attempt_count)
+        )
         result = await self.session.execute(stmt)
-        token_record = result.scalar_one_or_none()
-        if token_record:
-            token_record.attempt_count += 1
-            await self.session.flush()
-            return token_record.attempt_count
-        return 0
+        await self.session.flush()
+        new_count = result.scalar_one_or_none()
+        return int(new_count) if new_count is not None else 0
 
     async def update_user_password(
         self,
@@ -593,15 +603,17 @@ class UserRepository:
         password_hash: str,
     ) -> bool:
         """Update password_hash for a user."""
-        stmt = select(User).where(User.id == user_id)
+        stmt = (
+            update(User)
+            .where(User.id == user_id)
+            .values(password_hash=password_hash, updated_at=datetime.now(UTC))
+        )
         result = await self.session.execute(stmt)
-        user = result.scalar_one_or_none()
-        if not user:
-            return False
-        user.password_hash = password_hash
-        user.updated_at = datetime.now(UTC)
         await self.session.flush()
-        return True
+        updated = bool((getattr(result, "rowcount", 0) or 0) > 0)
+        if updated:
+            await invalidate_cached_auth_user(user_id)
+        return updated
 
     async def update_user_plan(
         self,
@@ -609,15 +621,17 @@ class UserRepository:
         plan_code: str,
     ) -> bool:
         """Update current_plan_code for a user."""
-        stmt = select(User).where(User.id == user_id)
+        stmt = (
+            update(User)
+            .where(User.id == user_id)
+            .values(current_plan_code=plan_code, updated_at=datetime.now(UTC))
+        )
         result = await self.session.execute(stmt)
-        user = result.scalar_one_or_none()
-        if not user:
-            return False
-        user.current_plan_code = plan_code
-        user.updated_at = datetime.now(UTC)
         await self.session.flush()
-        return True
+        updated = bool((getattr(result, "rowcount", 0) or 0) > 0)
+        if updated:
+            await invalidate_cached_auth_user(user_id)
+        return updated
 
     async def list_users(
         self,
@@ -692,7 +706,7 @@ class UserRepository:
         """Update active status for a user account."""
         stmt = (
             select(User)
-            .options(selectinload(User.profile), selectinload(User.roles))
+            .options(joinedload(User.profile), selectinload(User.roles))
             .where(User.id == user_id)
         )
         result = await self.session.execute(stmt)
@@ -703,6 +717,7 @@ class UserRepository:
         user.is_active = is_active
         user.updated_at = datetime.now(UTC)
         await self.session.flush()
+        await invalidate_cached_auth_user(user_id)
         return user
 
     async def get_active_users_count(self) -> int:
