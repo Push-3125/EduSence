@@ -1,5 +1,6 @@
 """Authentication service handling registration, login, refresh sessions, and credential lifecycle."""
 
+import asyncio
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -29,8 +30,21 @@ from app.core.security import (
 from app.repositories.audit_repo import AuditRepository, get_audit_repo
 from app.repositories.user_repo import UserRepository, get_user_repo
 
-# Constant dummy hash for timing-safe password verification when user is not found
-_DUMMY_PASSWORD_HASH = hash_password("EduSense_Timing_Safe_Dummy_Password_123!")
+# Lazy-initialized dummy hash for timing-safe password verification when user is not found
+_DUMMY_PASSWORD_HASH: str | None = None
+
+
+def _get_dummy_password_hash() -> str:
+    """Return cached Argon2id dummy hash without blocking module import."""
+    global _DUMMY_PASSWORD_HASH
+    if _DUMMY_PASSWORD_HASH is None:
+        _DUMMY_PASSWORD_HASH = hash_password("EduSense_Timing_Safe_Dummy_Password_123!")
+    return _DUMMY_PASSWORD_HASH
+
+
+def _verify_dummy_password(password: str) -> bool:
+    """Verify password against timing-safe dummy hash inside a worker thread."""
+    return verify_password(password, _get_dummy_password_hash())
 
 
 class AuthServiceError(Exception):
@@ -171,8 +185,8 @@ class AuthService:
                 f"An account with email '{clean_email}' already exists."
             )
 
-        # 3. Hash password using Argon2id
-        hashed_password = hash_password(password)
+        # 3. Hash password using Argon2id off the asyncio event loop
+        hashed_password = await asyncio.to_thread(hash_password, password)
 
         # 4. Create user, user profile, and assign default 'student' role
         user = await self.user_repo.create_user(
@@ -245,8 +259,8 @@ class AuthService:
         user = await self.user_repo.get_by_email(clean_email)
 
         if user is None:
-            # Perform dummy Argon2 verification to maintain constant computation time
-            verify_password(password, _DUMMY_PASSWORD_HASH)
+            # Perform dummy Argon2 verification in worker thread to maintain constant time
+            await asyncio.to_thread(_verify_dummy_password, password)
             if self.audit_repo is not None:
                 await self.audit_repo.record_login_attempt(
                     identifier_hash=identifier_hash,
@@ -255,7 +269,7 @@ class AuthService:
                 )
             raise InvalidCredentialsError("Invalid email or password.")
 
-        if not verify_password(password, user.password_hash):
+        if not await asyncio.to_thread(verify_password, password, user.password_hash):
             if self.audit_repo is not None:
                 await self.audit_repo.record_login_attempt(
                     identifier_hash=identifier_hash,
@@ -550,7 +564,9 @@ class AuthService:
                 user.profile.avatar_url = google_picture
         else:
             random_password = secrets.token_urlsafe(48)
-            random_password_hash = hash_password(random_password)
+            random_password_hash = await asyncio.to_thread(
+                hash_password, random_password
+            )
 
             user = await self.user_repo.create_oauth_user(
                 email=clean_email,
@@ -696,8 +712,8 @@ class AuthService:
                 await self.user_repo.increment_token_attempts(existing_token.id)
             raise InvalidTokenError("Invalid or expired password reset token.")
 
-        # 3. Hash new password with Argon2id
-        hashed_password = hash_password(new_password)
+        # 3. Hash new password with Argon2id off the asyncio event loop
+        hashed_password = await asyncio.to_thread(hash_password, new_password)
 
         # 4. Update user's password in database
         await self.user_repo.update_user_password(
