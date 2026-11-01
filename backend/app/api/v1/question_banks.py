@@ -23,6 +23,7 @@ from app.providers.gemini_adapter import (
 )
 from app.services.auth_service import UserDTO
 from app.services.question_generation_service import (
+    CourseNotFoundError,
     DocumentNotFoundError,
     EmptyDocumentError,
     InvalidQuestionConfigError,
@@ -151,7 +152,7 @@ async def generate_question_bank(
             data=bank,
             message="Question bank generated successfully.",
         )
-    except DocumentNotFoundError as exc:
+    except (DocumentNotFoundError, CourseNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except EmptyDocumentError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -211,7 +212,7 @@ async def create_question_bank(
             data=bank,
             message="Question bank created successfully.",
         )
-    except DocumentNotFoundError as exc:
+    except (DocumentNotFoundError, CourseNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except InvalidQuestionConfigError as exc:
         raise HTTPException(

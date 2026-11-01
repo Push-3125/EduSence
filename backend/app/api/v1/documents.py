@@ -196,18 +196,28 @@ async def upload_document(
         File(description="Document file (PDF, DOCX, PNG, JPEG, WEBP; max 20MB)"),
     ],
     title: Annotated[str | None, Form(description="Optional custom title for the document")] = None,
-    course_id: Annotated[uuid.UUID | None, Form(description="Optional associated course UUID")] = None,
+    course_id: Annotated[str | None, Form(description="Optional associated course UUID")] = None,
 ) -> DocumentResponse:
     """Upload study document with binary storage in private MinIO and metadata in PostgreSQL.
 
     Enforces file extension, MIME type, 20 MB size limit, and course tenant ownership.
     """
+    parsed_course_id: uuid.UUID | None = None
+    if course_id and course_id.strip() and course_id.strip() != "00000000-0000-0000-0000-000000000000":
+        try:
+            parsed_course_id = uuid.UUID(course_id.strip())
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid course_id UUID format.",
+            )
+
     try:
         dto = await document_service.upload_document(
             user_id=current_user.id,
             file=file,
             title=title,
-            course_id=course_id,
+            course_id=parsed_course_id,
         )
     except UnsupportedFileTypeError as exc:
         raise HTTPException(

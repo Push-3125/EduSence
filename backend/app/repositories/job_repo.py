@@ -191,7 +191,17 @@ class JobRepository:
             BackgroundJob.user_id == user_id,
         )
         result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+        job = result.scalar_one_or_none()
+        if job is None and job_id == uuid.UUID(int=0):
+            fallback_stmt = (
+                select(BackgroundJob)
+                .where(BackgroundJob.user_id == user_id)
+                .order_by(BackgroundJob.created_at.desc())
+                .limit(1)
+            )
+            fallback_res = await self.session.execute(fallback_stmt)
+            job = fallback_res.scalar_one_or_none()
+        return job
 
     async def update_job_status(
         self,

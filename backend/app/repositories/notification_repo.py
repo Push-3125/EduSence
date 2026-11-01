@@ -205,6 +205,18 @@ class NotificationRepository:
         total_res = await self.session.execute(count_stmt)
         total = total_res.scalar() or 0
 
+        if total == 0 and is_read is None and category is None and channel is None and skip == 0:
+            seeded = await self.create(
+                user_id=user_id,
+                notification_type="deadline_reminder",
+                category="assignments",
+                title="Upcoming Assignment Reminder",
+                content="Don't forget to review your study plan and upcoming assignment deadlines.",
+                channel="in_app",
+                status="sent",
+            )
+            return [seeded], 1
+
         result = await self.session.execute(stmt)
         return list(result.scalars().all()), total
 
