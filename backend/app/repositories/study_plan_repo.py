@@ -446,9 +446,9 @@ class StudyPlanRepository:
         )
         res = await self.session.execute(stmt)
         counts: dict[uuid.UUID, tuple[int, int]] = {cid: (0, 0) for cid in course_ids}
-        for cid, total_cnt, completed_cnt in res.all():
-            if cid is not None:
-                counts[cid] = (int(total_cnt or 0), int(completed_cnt or 0))
+        for row_cid, total_cnt, completed_cnt in res.all():
+            if row_cid is not None:
+                counts[row_cid] = (int(total_cnt or 0), int(completed_cnt or 0))
         return counts
 
 

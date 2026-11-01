@@ -613,7 +613,7 @@ async def request_password_reset(
                     "</div>"
                 ),
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.warning("Failed to dispatch password reset email: %s", exc)
 
     is_dev_mode = settings.debug and settings.app_env.strip().lower() != "production"
