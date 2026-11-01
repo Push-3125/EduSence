@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import smtplib
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -17,6 +18,27 @@ from typing import Any
 from app.core.config import settings
 
 logger = logging.getLogger("edusense.services.email")
+
+_email_executor: ThreadPoolExecutor | None = None
+
+
+def _get_email_executor() -> ThreadPoolExecutor:
+    """Return a bounded background thread pool for non-blocking SMTP I/O."""
+    global _email_executor
+    if _email_executor is None:
+        _email_executor = ThreadPoolExecutor(
+            max_workers=4,
+            thread_name_prefix="edusense-smtp",
+        )
+    return _email_executor
+
+
+def shutdown_email_executor(wait: bool = False) -> None:
+    """Shut down the background SMTP thread pool if initialized."""
+    global _email_executor
+    if _email_executor is not None:
+        _email_executor.shutdown(wait=wait, cancel_futures=not wait)
+        _email_executor = None
 
 
 class EmailService:
@@ -115,6 +137,35 @@ class EmailService:
             )
             return False
 
+    def send_email_background(
+        self,
+        to_email: str,
+        subject: str,
+        body_text: str,
+        body_html: str | None = None,
+    ) -> None:
+        """Dispatch an email asynchronously off the asyncio event loop.
+
+        In test mode, records synchronously in memory for deterministic assertions.
+        In live environments, offloads blocking SMTP I/O to a bounded thread pool.
+        """
+        if self.test_mode or settings.app_env == "test":
+            self.send_email(
+                to_email=to_email,
+                subject=subject,
+                body_text=body_text,
+                body_html=body_html,
+            )
+            return
+
+        _get_email_executor().submit(
+            self.send_email,
+            to_email,
+            subject,
+            body_text,
+            body_html,
+        )
+
     def clear_sent_emails(self) -> None:
         """Clear the in-memory recorded emails buffer."""
         self.sent_emails.clear()
@@ -142,4 +193,5 @@ __all__ = [
     "EmailService",
     "get_email_service",
     "set_email_service",
+    "shutdown_email_executor",
 ]

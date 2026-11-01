@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from app.core.config import settings
 from app.core.database import engine
+from app.services.email_service import shutdown_email_executor
 
 logger = logging.getLogger("edusense.lifespan")
 
@@ -19,6 +20,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     yield
 
-    logger.info("Shutting down %s: closing database connection pool...", settings.app_name)
+    logger.info("Shutting down %s: closing background pools and database engine...", settings.app_name)
+    shutdown_email_executor(wait=False)
     await engine.dispose()
     logger.info("Database engine disposed cleanly.")

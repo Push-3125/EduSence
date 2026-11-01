@@ -907,3 +907,28 @@ async def test_api_request_password_reset_debug_false_hides_token(
         assert data["success"] is True
         assert data.get("dev_token") is None
         assert data.get("data", {}).get("dev_token") is None
+
+
+@pytest.mark.asyncio
+async def test_api_request_password_reset_dispatches_email_in_background(
+    client: AsyncClient, registered_user: User
+) -> None:
+    """When SMTP credentials are configured, password reset dispatches via send_email_background."""
+    from app.services.email_service import EmailService, set_email_service
+
+    test_email_svc = EmailService(test_mode=True)
+    set_email_service(test_email_svc)
+    try:
+        with (
+            patch.object(settings, "smtp_user", "noreply@edusense.edu.vn"),
+            patch.object(settings, "smtp_password", "mock-smtp-secret"),
+        ):
+            response = await client.post(
+                "/api/v1/auth/password-reset/request",
+                json={"email": registered_user.email},
+            )
+            assert response.status_code == 200
+            assert len(test_email_svc.sent_emails) == 1
+            assert test_email_svc.sent_emails[0]["to_email"] == registered_user.email
+    finally:
+        set_email_service(None)
