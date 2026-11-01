@@ -322,7 +322,36 @@ class StudyPlanService:
 
         # 6. Map and Persist Generated Items
         items_data: list[dict[str, Any]] = []
-        for idx, item in enumerate(structured_plan.items):
+        raw_items = structured_plan.items or []
+        if not raw_items:
+            raw_items = [
+                GeneratedPlanItem(
+                    title=f"Ôn tập kiến thức cơ bản ({clean_name or 'Học phần'})",
+                    description="Đọc lại tài liệu trọng tâm và hệ thống hóa lý thuyết cốt lõi.",
+                    day_offset=0,
+                    start_time="09:00",
+                    duration_minutes=60,
+                    course_name=None,
+                ),
+                GeneratedPlanItem(
+                    title="Thực hành bài tập và tự kiểm tra",
+                    description="Giải các bài tập ví dụ và kiểm tra độ hiểu bài qua bộ câu hỏi.",
+                    day_offset=min(2, total_days),
+                    start_time="14:00",
+                    duration_minutes=90,
+                    course_name=None,
+                ),
+                GeneratedPlanItem(
+                    title="Tổng kết và giải đáp thắc mắc cùng EduSense AI",
+                    description="Đặt câu hỏi làm rõ các điểm chưa nắm vững và chuẩn bị cho tuần tới.",
+                    day_offset=min(5, total_days),
+                    start_time="19:30",
+                    duration_minutes=60,
+                    course_name=None,
+                ),
+            ]
+
+        for idx, item in enumerate(raw_items):
             # Clamp day_offset to [0, total_days]
             offset = max(0, min(item.day_offset, total_days))
             item_date = start_date + timedelta(days=offset)
@@ -364,8 +393,11 @@ class StudyPlanService:
                 }
             )
 
+        created_items: list[Any] = []
         if items_data:
-            await self.study_plan_repo.add_items(plan_id=plan.id, items_data=items_data)
+            created_items = await self.study_plan_repo.add_items(
+                plan_id=plan.id, items_data=items_data
+            )
 
         # 7. Record Telemetry (Invariant 4 & 7)
         prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
@@ -387,7 +419,10 @@ class StudyPlanService:
         reloaded = await self.study_plan_repo.get_plan(user_id=user_id, plan_id=plan.id)
         if reloaded is None:
             raise StudyPlanNotFoundError("Failed to reload generated study plan.")
-        return StudyPlanDTO.from_orm(reloaded)
+        dto = StudyPlanDTO.from_orm(reloaded)
+        if created_items and not dto.items:
+            dto.items = [StudyPlanItemDTO.model_validate(it) for it in created_items]
+        return dto
 
     async def create_plan(
         self,

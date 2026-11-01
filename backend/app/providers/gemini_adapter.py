@@ -140,10 +140,12 @@ class GeminiAdapter:
 
         resolved_api_key = api_key or settings.gemini_api_key
 
+        self._allow_dev_fallback = False
         if client is not None:
             self._client: Any = client
         elif resolved_api_key and not self.test_mode:
             self._client = genai.Client(api_key=resolved_api_key)
+            self._allow_dev_fallback = settings.app_env == "development"
         else:
             self._client = None
             self.test_mode = True
@@ -290,14 +292,26 @@ class GeminiAdapter:
         if hasattr(response, "usage_metadata") and response.usage_metadata is not None:
             u = response.usage_metadata
             prompt_tokens = getattr(u, "prompt_token_count", 0) or 0
-            completion_tokens = getattr(u, "candidates_token_count", 0) or 0
-            total_tokens = getattr(u, "total_token_count", 0) or (prompt_tokens + completion_tokens)
+            raw_candidates = getattr(u, "candidates_token_count", 0) or 0
+            thoughts_tokens = getattr(u, "thoughts_token_count", 0) or 0
+            raw_total = getattr(u, "total_token_count", 0) or 0
+            completion_tokens = max(
+                raw_candidates + thoughts_tokens,
+                raw_total - prompt_tokens if raw_total >= prompt_tokens else raw_candidates,
+            )
+            total_tokens = prompt_tokens + completion_tokens
         elif isinstance(response, dict) and "usage_metadata" in response:
             u = response["usage_metadata"]
             if isinstance(u, dict):
                 prompt_tokens = u.get("prompt_token_count", 0) or 0
-                completion_tokens = u.get("candidates_token_count", 0) or 0
-                total_tokens = u.get("total_token_count", prompt_tokens + completion_tokens) or 0
+                raw_candidates = u.get("candidates_token_count", 0) or 0
+                thoughts_tokens = u.get("thoughts_token_count", 0) or 0
+                raw_total = u.get("total_token_count", 0) or 0
+                completion_tokens = max(
+                    raw_candidates + thoughts_tokens,
+                    raw_total - prompt_tokens if raw_total >= prompt_tokens else raw_candidates,
+                )
+                total_tokens = prompt_tokens + completion_tokens
 
         finish_reason: str | None = None
         if hasattr(response, "candidates") and response.candidates:
@@ -513,7 +527,15 @@ class GeminiAdapter:
             )
             return self._extract_response(res)
 
-        return self._execute_with_retry_sync(_call)
+        try:
+            return self._execute_with_retry_sync(_call)
+        except GeminiAdapterError as exc:
+            if self._allow_dev_fallback:
+                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
+                self.test_mode = True
+                self._client = None
+                return self._mock_text_response(prompt)
+            raise
 
     async def agenerate_text(
         self,
@@ -554,7 +576,15 @@ class GeminiAdapter:
                 response = await res if inspect.isawaitable(res) else res
             return self._extract_response(response)
 
-        return await self._execute_with_retry_async(_call)
+        try:
+            return await self._execute_with_retry_async(_call)
+        except GeminiAdapterError as exc:
+            if self._allow_dev_fallback:
+                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
+                self.test_mode = True
+                self._client = None
+                return self._mock_text_response(prompt)
+            raise
 
     def generate_structured(
         self,
@@ -589,7 +619,15 @@ class GeminiAdapter:
             )
             return self._parse_structured_response(res, response_schema)
 
-        return self._execute_with_retry_sync(_call)
+        try:
+            return self._execute_with_retry_sync(_call)
+        except GeminiAdapterError as exc:
+            if self._allow_dev_fallback:
+                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
+                self.test_mode = True
+                self._client = None
+                return self._mock_structured_response(response_schema)
+            raise
 
     async def agenerate_structured(
         self,
@@ -633,7 +671,15 @@ class GeminiAdapter:
                 response = await res if inspect.isawaitable(res) else res
             return self._parse_structured_response(response, response_schema)
 
-        return await self._execute_with_retry_async(_call)
+        try:
+            return await self._execute_with_retry_async(_call)
+        except GeminiAdapterError as exc:
+            if self._allow_dev_fallback:
+                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
+                self.test_mode = True
+                self._client = None
+                return self._mock_structured_response(response_schema)
+            raise
 
     def generate_chat(
         self,
@@ -664,7 +710,15 @@ class GeminiAdapter:
             )
             return self._extract_response(res)
 
-        return self._execute_with_retry_sync(_call)
+        try:
+            return self._execute_with_retry_sync(_call)
+        except GeminiAdapterError as exc:
+            if self._allow_dev_fallback:
+                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
+                self.test_mode = True
+                self._client = None
+                return self._mock_chat_response(messages)
+            raise
 
     async def agenerate_chat(
         self,
@@ -704,7 +758,15 @@ class GeminiAdapter:
                 response = await res if inspect.isawaitable(res) else res
             return self._extract_response(response)
 
-        return await self._execute_with_retry_async(_call)
+        try:
+            return await self._execute_with_retry_async(_call)
+        except GeminiAdapterError as exc:
+            if self._allow_dev_fallback:
+                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
+                self.test_mode = True
+                self._client = None
+                return self._mock_chat_response(messages)
+            raise
 
 
 # ---------------------------------------------------------------------------
@@ -717,4 +779,6 @@ def get_gemini_adapter() -> GeminiAdapter:
     """FastAPI and dependency injection provider returning cached GeminiAdapter singleton."""
     return GeminiAdapter(
         test_mode=settings.app_env in ("test", "development") and not settings.gemini_api_key,
+        max_retries=1 if settings.app_env == "development" else 3,
+        initial_retry_delay=0.1 if settings.app_env == "development" else 0.5,
     )

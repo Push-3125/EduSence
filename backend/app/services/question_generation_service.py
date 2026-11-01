@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
+from app.repositories.course_repo import CourseRepository, get_course_repo
 from app.repositories.document_repo import DocumentRepository, get_document_repo
 from app.repositories.question_repo import (
     Question,
@@ -40,6 +41,7 @@ from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 logger = logging.getLogger("edusense.services.questions")
 
 __all__ = [
+    "CourseNotFoundError",
     "DocumentNotFoundError",
     "EmptyDocumentError",
     "GeneratedQuestionItem",
@@ -80,6 +82,10 @@ class InvalidQuestionConfigError(QuestionServiceError):
 
 class DocumentNotFoundError(QuestionServiceError):
     """Raised when target document does not exist or user lacks ownership."""
+
+
+class CourseNotFoundError(QuestionServiceError):
+    """Raised when target course does not exist or user lacks ownership."""
 
 
 class EmptyDocumentError(QuestionServiceError):
@@ -223,6 +229,7 @@ class QuestionGenerationService:
         usage_logger: AIUsageLogger,
         quota_service: AIQuotaService,
         sanitizer: PromptSanitizer,
+        course_repo: CourseRepository | None = None,
     ) -> None:
         self.question_repo = question_repo
         self.document_repo = document_repo
@@ -231,6 +238,7 @@ class QuestionGenerationService:
         self.usage_logger = usage_logger
         self.quota_service = quota_service
         self.sanitizer = sanitizer
+        self.course_repo = course_repo
 
     async def generate_questions_from_document(
         self,
@@ -456,6 +464,13 @@ class QuestionGenerationService:
         if not clean_name:
             raise InvalidQuestionConfigError("Question bank name cannot be empty.")
 
+        if course_id is not None and self.course_repo is not None:
+            course = await self.course_repo.get_by_id_and_user(course_id=course_id, user_id=user_id)
+            if not course:
+                raise CourseNotFoundError(
+                    f"Course {course_id} not found or access denied for user {user_id}."
+                )
+
         if document_id is not None:
             doc = await self.document_repo.get_by_id_and_user(document_id, user_id)
             if not doc:
@@ -674,6 +689,7 @@ def get_question_service(
     usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
+    course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
 ) -> QuestionGenerationService:
     """FastAPI dependency yielding a configured QuestionGenerationService instance."""
     return QuestionGenerationService(
@@ -684,4 +700,5 @@ def get_question_service(
         usage_logger=usage_logger,
         quota_service=quota_service,
         sanitizer=sanitizer,
+        course_repo=course_repo,
     )

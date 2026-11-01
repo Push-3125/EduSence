@@ -31,7 +31,7 @@ from sqlalchemy.dialects.postgresql import (
     insert as pg_insert,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, contains_eager, mapped_column, relationship
+from sqlalchemy.orm import Mapped, backref, contains_eager, mapped_column, relationship
 
 from app.core.database import Base, get_db
 from app.repositories.document_repo import Document
@@ -64,7 +64,11 @@ class DocumentChunk(Base):
     )
 
     # Relationship back to Document
-    document: Mapped["Document"] = relationship("Document", backref="chunks", lazy="select")
+    document: Mapped["Document"] = relationship(
+        "Document",
+        backref=backref("chunks", cascade="all, delete-orphan", passive_deletes=True),
+        lazy="select",
+    )
 
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_index"),
