@@ -1,12 +1,13 @@
 # EduSense Frontend
 
-Giao diện web của EduSense, viết bằng Vue 3, TypeScript và Tailwind CSS. Tài liệu này ghi lại những việc đã làm ở nhánh `frontend-v1`, cách chạy và những phần còn thiếu.
+Giao diện web của EduSense, trợ lý học tập AI cho sinh viên. Viết bằng Vue 3, TypeScript và Tailwind CSS, bố cục theo thiết kế Figma và lấy dữ liệu từ API backend.
 
 ## Trạng thái
 
-- Đã có 22 màn hình theo thiết kế Figma, nối với API thật của backend, cùng trang làm bài luyện tập và trang nhận kết quả đăng nhập Google.
-- Frontend dùng 97/113 thao tác API của backend.
-- **Chưa sẵn sàng cho các tính năng AI trên tài liệu:** backend chưa xử lý tài liệu sau khi upload, xem [Lỗi backend cần sửa](#lỗi-backend-cần-sửa).
+- **Giao diện:** 22 màn hình theo Figma, cùng màn Làm bài và trang nhận kết quả đăng nhập Google.
+- **API:** dùng 97/113 thao tác của backend. Xem [phần chưa dùng](#api-chưa-dùng).
+- **Nhánh:** `frontend-v2`, chưa merge vào `main`.
+- **Hạn chế lớn nhất:** các tính năng AI trên tài liệu chưa dùng được vì backend chưa xử lý tài liệu sau khi tải lên. Xem [Lỗi backend cần sửa](#lỗi-backend-cần-sửa).
 
 ## Cách chạy
 
@@ -32,53 +33,74 @@ npm run dev
 
 Địa chỉ backend mặc định là `http://localhost:8000`. Để đổi, chép `.env.example` thành `.env` rồi sửa `VITE_API_BASE_URL`.
 
+Database mới không có tài khoản admin. Muốn vào trang quản trị, cần cấp quyền admin cho một tài khoản trong database.
+
 ## Lệnh thường dùng
+
+Chạy trong thư mục `frontend/`.
 
 | Lệnh | Tác dụng |
 |---|---|
+| `npm run dev` | Chạy giao diện ở chế độ phát triển |
 | `npm run test:unit -- --run` | Chạy unit test |
 | `npm run lint` | Kiểm tra và tự sửa lỗi code |
 | `npm run build` | Kiểm tra kiểu và build bản production |
 | `node scripts/generate-api-types.mjs` | Sinh lại `src/api/schema.ts` khi API đổi (backend phải đang chạy) |
 
-## Những việc đã làm
+## Cấu trúc thư mục
 
-### Nền tảng
+```text
+src/
+├── api/          API client, token và type sinh tự động từ OpenAPI
+├── assets/       main.css: token màu, font và các class dùng chung
+├── components/   Component dùng chung
+├── composables/  Logic dùng lại: useAsync, useConfirmAction, useCourses, useJobPolling, useToast
+├── layouts/      AppLayout (sau đăng nhập), AuthLayout (đăng nhập, đăng ký)
+├── router/       Khai báo route và route guard
+├── stores/       Pinia: auth, appearance, notifications
+├── test/         Cấu hình test
+├── utils/        Hàm thuần: định dạng, nhãn, lịch, kế hoạch, ca thi, tải file
+└── views/        Màn hình, chia theo auth, settings, admin, plans
+```
 
-- **Type cho API:** sinh tự động từ OpenAPI của backend, nên gọi sai đường dẫn hoặc sai dữ liệu sẽ báo lỗi khi type-check.
-- **API client:** tự gắn token, tự refresh khi access token hết hạn và hỗ trợ upload file. Khi mất mạng, người dùng không bị đăng xuất.
-- **Đăng nhập và phân quyền:** có auth store và route guard. Guard chỉ phục vụ điều hướng, quyền thật vẫn do backend kiểm tra.
-- **Thiết kế:** token màu, font và bo góc lấy từ `docs/DESIGN.md`, khớp với ảnh Figma. Component không chứa mã màu hex.
-- **Component dùng chung:** trạng thái tải, trống và lỗi; hộp thoại; thông báo nhanh; phân trang; thanh tiến độ.
-- **Dọn dẹp:** đã xóa toàn bộ code mẫu của Vue.
+## Quy ước khi viết code
 
-### Màn hình
+- **Gọi API:** luôn dùng `apiRequest` trong `src/api/client.ts`. Gọi sai đường dẫn hoặc sai dữ liệu sẽ báo lỗi khi type-check.
+- **Màu sắc:** chỉ dùng token trong `src/assets/main.css`, không viết mã hex trong component.
+- **Trạng thái màn hình:** mỗi màn cần có trạng thái tải, trống và lỗi. Dùng `AsyncState` cho việc này.
+- **Xóa có xác nhận:** dùng `useConfirmAction` cùng `ConfirmDialog`.
+- **Quyền truy cập:** route guard chỉ phục vụ điều hướng, quyền thật do backend kiểm tra.
+- **Dữ liệu chưa có API:** giữ chỗ trên giao diện và ghi "Chưa khả dụng", không hiển thị số giả.
+
+## Màn hình
 
 | Nhóm | Màn hình | Chức năng chính |
 |---|---|---|
-| Công khai | Giới thiệu, Đăng nhập, Đăng ký, Khôi phục mật khẩu | Đăng ký, đăng nhập, Google login, đặt lại mật khẩu qua mã |
-| Học tập | Trang chủ | Hạn nộp gần nhất, tiến độ các môn, lịch hôm nay |
-| | Lịch | Xem theo tuần và tháng, thêm lịch học, cập nhật buổi học, cảnh báo trùng lịch |
-| | Môn học | Thêm, sửa, lưu trữ, xóa, xem tiến độ |
+| Công khai | Giới thiệu, Đăng nhập, Đăng ký, Khôi phục mật khẩu | Ghi nhớ đăng nhập, đăng nhập Google, đặt lại mật khẩu qua mã |
+| Học tập | Trang chủ | Hạn nộp gần nhất, tiến độ các môn, kế hoạch hôm nay, thống kê tuần |
+| | Lịch | Lưới theo khung giờ và theo tháng, thêm lịch học, cảnh báo trùng lịch, tải trọng |
+| | Môn học | Thêm, sửa, lưu trữ, xóa, xem tiến độ, nhóm học kỳ trước |
 | | Bài tập | Nhóm theo quá hạn, tuần này, sắp tới, đã xong; lọc và cập nhật trạng thái |
-| | Lịch thi | Thêm, sửa, xóa, đếm ngày đến kỳ thi |
-| | Kế hoạch | Tạo bằng AI hoặc thủ công, duyệt và hoàn thành từng mục |
-| Tài liệu và AI | Tài liệu | Upload, tìm kiếm, sắp xếp, gắn thẻ, xóa |
-| | Tóm tắt tài liệu | Tạo tóm tắt theo tác vụ nền, đọc, sao chép, xóa |
-| | Trợ lý AI | Chat theo phạm vi tài liệu, lịch sử, đổi tên, xóa |
-| | Câu hỏi ôn tập | Tạo bộ câu hỏi bằng AI hoặc thủ công, thống kê, làm bài và xem kết quả |
+| | Lịch thi | Thêm, sửa, xóa, chọn ca thi, đếm ngày đến kỳ thi |
+| | Kế hoạch | Tạo bằng AI hoặc thủ công, duyệt và hoàn thành nhiệm vụ, xem theo tuần hoặc theo môn |
+| Tài liệu và AI | Tài liệu | Tải lên, tìm kiếm, lọc theo môn, sắp xếp, gắn thẻ, xóa |
+| | Tóm tắt tài liệu | Tạo tóm tắt theo tác vụ nền, đọc, sao chép, tải `.txt`, xóa |
+| | Trợ lý AI | Chat theo phạm vi tài liệu, lịch sử, đổi tên, xóa, xuất ghi chú |
+| | Câu hỏi ôn tập | Tạo bộ câu hỏi bằng AI hoặc thủ công, thống kê, làm bài, mức độ sẵn sàng |
 | Tài khoản | Thông báo | Lọc theo loại, đánh dấu đã đọc, xóa |
 | | Hồ sơ | Xem và sửa thông tin cá nhân |
-| | Hạn mức sử dụng AI | Xem gói, mã QR nâng cấp Pro, lịch sử gói, hủy gói, thống kê sử dụng |
-| | Bảo mật | Đổi mật khẩu qua mã email, đăng xuất |
-| | Cài đặt thông báo | Email nhận nhắc nhở và lịch sử thông báo |
-| | Cài đặt giao diện | Chế độ sáng/tối, màu chủ đạo, cỡ chữ, phông chữ; lưu trên trình duyệt |
+| | Hạn mức sử dụng AI | Gói hiện tại, mã QR nâng cấp Pro, lịch sử gói, hủy gói, thống kê sử dụng |
+| | Bảo mật | Đổi mật khẩu bằng mã email, đăng xuất |
+| | Cài đặt thông báo | Kênh nhận, các nhắc nhở đang bật, lịch sử thông báo |
+| | Cài đặt giao diện | Sáng/tối, màu chủ đạo, cỡ chữ, phông chữ, Zen Focus; lưu trên trình duyệt |
 | Quản trị | Người dùng | Tìm kiếm, khóa và mở tài khoản, đổi gói, xuất CSV |
 | | Thống kê & hạn mức AI | Hệ thống, lưu trữ, sử dụng AI, tác vụ nền, nhật ký, sửa hạn mức |
 
 ## Khác biệt so với Figma
 
-Bố cục các màn hình bám theo Figma. Backend chưa có API cho các phần sau, nên giao diện giữ chỗ và ghi "Chưa khả dụng", hoặc dùng dữ liệu thật gần nhất, thay vì hiển thị số giả:
+Bố cục bám theo Figma nhưng chưa giống hoàn toàn; việc so sánh được làm bằng mắt qua ảnh chụp, không so từng pixel.
+
+**Backend chưa có dữ liệu.** Các khối này được giữ chỗ và ghi "Chưa khả dụng", hoặc dùng dữ liệu thật gần nhất:
 
 | Màn hình | Figma | Giao diện hiện tại |
 |---|---|---|
@@ -93,40 +115,60 @@ Bố cục các màn hình bám theo Figma. Backend chưa có API cho các phầ
 | Lịch | Tải trọng theo tín chỉ | Tổng giờ đã xếp lịch so với mốc 40 giờ/tuần do giao diện tự đặt |
 | Tài liệu | Hạn mức 5 GB, mã hóa AES-256, "khái niệm AI" | Dung lượng đã dùng, số đoạn AI |
 | Tóm tắt | Loại "Cấp tốc", xuất PDF, tỷ lệ cô đọng | Ba loại của backend (Ngắn gọn, Tổng quát, Chi tiết), tải `.txt`, tỷ lệ đoạn đã lập chỉ mục |
-| Kế hoạch | Ảnh minh họa, gợi ý giờ học của AI | Số ngày liên tiếp, tỷ lệ hoàn thành |
+| Kế hoạch | Gợi ý giờ học của AI | Số ngày liên tiếp, tỷ lệ hoàn thành |
 | Hồ sơ | Mã học viên, tải ảnh đại diện | "Chưa khả dụng", nhập đường dẫn ảnh |
 | Thống kê quản trị | Biểu đồ theo ngày, khoa/lớp, định mức tổng, hành vi khi vượt hạn mức | Biểu đồ theo tính năng, token và tài liệu, hạn mức theo từng gói |
 | Người dùng (quản trị) | Mã sinh viên, lọc theo khoa và vai trò | Chuyên ngành, lọc theo gói và trạng thái |
 
-Các khác biệt khác:
+**Bố cục làm khác, có thể sửa ngay trên frontend:**
 
-- Giới hạn upload là 20MB theo backend, không phải 50MB như Figma.
+- Lịch: các ô trong lưới tuần rộng đều nhau; Figma có ô rộng hẹp khác nhau.
+- Kế hoạch: thẻ "Chuỗi tập trung" dùng số lớn thay cho ảnh minh họa.
+- Trợ lý AI: câu trả lời là văn bản thường, không chia khối có tiêu đề và icon.
+- Hồ sơ: icon nằm bên trái ô nhập, có thêm các ô Trường, Tên hiển thị, Số điện thoại, Năm học.
+- Lịch thi: có thêm ô Ghi chú.
+
+**Khác biệt khác:**
+
+- Giới hạn tải lên là 20MB theo backend, không phải 50MB như Figma.
 - Ca thi 3 và 4 do giao diện tự đặt vì Figma chỉ có Ca 1 và Ca 2; backend chỉ lưu giờ bắt đầu và thời lượng.
-- **Trang giới thiệu cần kiểm chứng trước khi công bố:** con số "86%" (Digital Education Council 2024), bảng so sánh với ChatGPT, NotebookLM, Notion AI, và các câu về trích dẫn nguồn. Các câu này lấy từ Figma, chưa có nguồn đối chiếu; backend hiện cũng chưa trả trích dẫn.
-- Lấy Figma làm thiết kế đã duyệt thay cho bước duyệt trên Google Stitch trong `docs/ui-agent-team.md`, theo quyết định của chủ dự án.
+- Figma được dùng làm thiết kế đã duyệt thay cho bước duyệt trên Google Stitch trong `docs/ui-agent-team.md`, theo quyết định của chủ dự án.
+
+**Cần kiểm chứng trước khi công bố trang Giới thiệu:** con số "86%" (Digital Education Council 2024), bảng so sánh với ChatGPT, NotebookLM, Notion AI, và các câu về trích dẫn nguồn. Các nội dung này lấy từ Figma, chưa có nguồn đối chiếu; backend hiện cũng chưa trả trích dẫn.
+
+## API chưa dùng
+
+| Nhóm | Thao tác | Lý do |
+|---|---|---|
+| Kiểm tra hệ thống | `GET /health`, `GET /health/ready` | Dành cho vận hành |
+| Thanh toán | `POST /api/v1/payments/sepay/webhook` | Do cổng thanh toán gọi |
+| Thay thế | `PUT` hồ sơ, môn học, bài tập, lịch thi | Giao diện dùng `PATCH` |
+| Lấy một bản ghi | `GET` môn học, bài tập, lịch thi, lịch học, tiến độ môn theo id | Dữ liệu đã có trong danh sách |
+| Khác | `GET /api/v1/schedules/sessions`, `POST /api/v1/tags` | Buổi học lấy qua lịch tổng hợp; thẻ được tạo khi gắn vào tài liệu |
+| Quản trị | `GET` và `PATCH /api/v1/admin/quotas` | Giao diện dùng nhóm `/api/v1/admin/ai/quotas` |
 
 ## Lỗi backend cần sửa
 
 1. **Tài liệu không được xử lý (nghiêm trọng nhất):** backend có `ingest_document_task` nhưng không nơi nào gọi, nên tài liệu mãi ở trạng thái `pending`. Tóm tắt, tạo câu hỏi AI và chat theo tài liệu vì vậy chưa dùng được.
-2. **Chat trả lời giả khi thiếu key:** không có `GEMINI_API_KEY` thì câu trả lời có dạng `[Mock Gemini Chat] Response to: ...`.
+2. **AI trả lời giả khi thiếu key:** không có `GEMINI_API_KEY` thì chat trả về dạng `[Mock Gemini Chat] Response to: ...`, còn kế hoạch AI có nội dung `mock_rationale`.
 3. **Google login chưa chạy trọn luồng:** cần đặt `GOOGLE_REDIRECT_URI=http://localhost:5173/auth/google/callback`, vì đường dẫn mặc định ở backend chỉ nhận POST.
 4. **Vai trò bị xác định sai:** backend lấy `roles[0]`, nên tài khoản có cả student và admin có thể bị coi là student.
 5. **Worker báo lỗi event loop:** tác vụ `scan_and_downgrade_expired_subscriptions` gặp `RuntimeError` ở lần đầu và phải retry.
 
 ## Kiểm tra
 
-Kết quả chạy ngày 02/11/2026, sau khi đổi bố cục theo Figma:
+Kết quả chạy ngày 02/11/2026:
 
 - **Tự động:** 82/82 unit test qua; `npm run lint` và `npm run build` đều sạch.
-- **Chrome với API giả:** mở 22 trang, không có lỗi console, không tràn ngang ở độ rộng 390px. Bước này chỉ kiểm tra bố cục, dữ liệu là dữ liệu mẫu.
+- **Chrome với API giả:** mở 22 trang, không có lỗi console, không tràn ngang ở độ rộng 390px. Bước này chỉ kiểm tra bố cục.
 - **Chrome với backend thật:** đăng ký; tạo và xóa môn học, bài tập, lịch thi theo ca, lịch học; hoàn thành, mở lại nhiệm vụ và xóa kế hoạch; đổi mật khẩu trong trang Bảo mật.
 
-Script chạy trên Chrome và API giả không nằm trong repo, nên hiện chưa có test end-to-end chạy lại được.
+Script chạy trên Chrome không nằm trong repo, nên hiện chưa có test end-to-end chạy lại được.
 
 **Chưa kiểm tra:**
 
 - Trên bố cục mới với backend thật: trang quản trị, thanh toán QR, gửi chat, sửa bài tập, sửa lịch thi.
-- Luồng AI thật: tóm tắt, tạo câu hỏi, chấm tự luận, kế hoạch AI. Ở môi trường hiện tại, kế hoạch AI trả về dữ liệu giả (`mock_rationale`), chưa phải nội dung thật từ Gemini.
+- Luồng AI thật: tóm tắt, tạo câu hỏi, chấm tự luận, kế hoạch AI.
 - Google login đầy đủ, kích hoạt gói Pro sau thanh toán, email thật.
 
 ## Rủi ro đã biết
