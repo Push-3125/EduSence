@@ -3,10 +3,12 @@ import { computed, ref } from 'vue'
 
 import { apiRequest } from '@/api/client'
 import AppIcon from '@/components/common/AppIcon.vue'
+import IconField from '@/components/common/IconField.vue'
 import PasswordField from '@/components/common/PasswordField.vue'
+import PasswordRuleList from '@/components/common/PasswordRuleList.vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage } from '@/utils/format'
-import { isStrongPassword, passwordRules } from '@/utils/password'
+import { isStrongPassword } from '@/utils/password'
 
 const STEPS = ['Nhập email', 'Xác thực mã', 'Mật khẩu mới']
 
@@ -21,7 +23,6 @@ const busy = ref(false)
 const error = ref('')
 const done = ref(false)
 
-const rules = computed(() => passwordRules(password.value))
 const canReset = computed(() => isStrongPassword(password.value) && password.value === confirmPassword.value)
 
 async function requestCode(): Promise<void> {
@@ -57,10 +58,10 @@ async function resetPassword(): Promise<void> {
 
 <template>
   <div class="text-center">
-    <span class="mx-auto flex size-12 items-center justify-center rounded-full bg-primary-tint text-primary-strong">
+    <span class="mx-auto flex size-12 items-center justify-center rounded-full bg-primary-tint text-primary">
       <AppIcon name="lock_reset" />
     </span>
-    <h1 class="mt-4 text-2xl font-bold">Khôi phục mật khẩu</h1>
+    <h1 class="mt-4 text-3xl font-bold">Khôi phục mật khẩu</h1>
     <p v-if="!done" class="mt-1 text-sm text-ink-2">Nhập email học tập của bạn để nhận mã xác minh khôi phục.</p>
   </div>
 
@@ -70,33 +71,25 @@ async function resetPassword(): Promise<void> {
   </div>
 
   <template v-else>
-    <ol class="mt-6 flex justify-between gap-2">
-      <li v-for="(label, index) in STEPS" :key="label" class="flex flex-col items-center gap-1 text-center">
+    <ol class="mt-7 flex items-start">
+      <li v-for="(label, index) in STEPS" :key="label" class="relative flex flex-1 flex-col items-center gap-1 text-center">
+        <span v-if="index > 0" class="absolute top-4 right-1/2 h-0.5 w-[calc(100%-2.5rem)] -translate-x-5 bg-line" aria-hidden="true" />
         <span
-          class="flex size-8 items-center justify-center rounded-full text-sm"
+          class="relative flex size-8 items-center justify-center rounded-full text-sm"
           :class="index + 1 <= step ? 'bg-primary text-on-primary' : 'bg-muted-strong text-ink-2'"
           :aria-current="index + 1 === step ? 'step' : undefined"
         >
           {{ index + 1 }}
         </span>
-        <span class="text-xs" :class="index + 1 === step ? 'font-semibold text-primary' : 'text-ink-2'">
-          {{ label }}
-        </span>
+        <span class="text-xs" :class="index + 1 === step ? 'font-semibold text-primary' : 'text-ink-2'">{{ label }}</span>
       </li>
     </ol>
 
     <form v-if="step === 1" class="mt-6 space-y-4" @submit.prevent="requestCode">
       <div>
-        <label class="field-label" for="reset-email">Email tài khoản</label>
-        <input
-          id="reset-email"
-          v-model="email"
-          class="field-input"
-          type="email"
-          placeholder="sinhvien@duytan.edu.vn"
-          autocomplete="email"
-          required
-        />
+        <IconField id="reset-email" label="Email tài khoản" icon="mail">
+          <input id="reset-email" v-model="email" class="field-input" type="email" placeholder="sinhvien@duytan.edu.vn" autocomplete="email" required />
+        </IconField>
         <p class="mt-2 flex items-center gap-1 text-xs text-ink-2">
           <AppIcon name="info" :size="14" />
           Nếu email tồn tại, chúng tôi sẽ gửi mã xác nhận đến hộp thư này.
@@ -105,32 +98,22 @@ async function resetPassword(): Promise<void> {
       <p v-if="error" class="rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ error }}</p>
       <button type="submit" class="btn btn-primary min-h-12 w-full" :disabled="busy">
         {{ busy ? 'Đang gửi...' : 'Gửi mã xác thực' }}
+        <AppIcon v-if="!busy" name="arrow_forward" :size="18" />
       </button>
     </form>
 
     <form v-else-if="step === 2" class="mt-6 space-y-4" @submit.prevent="step = 3">
-      <div>
-        <label class="field-label" for="reset-token">Mã xác nhận từ email</label>
+      <IconField id="reset-token" label="Mã xác nhận từ email" icon="pin">
         <input id="reset-token" v-model.trim="token" class="field-input" autocomplete="one-time-code" required />
-      </div>
+      </IconField>
       <p v-if="error" class="rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ error }}</p>
-      <button type="submit" class="btn btn-primary min-h-12 w-full">Tiếp tục</button>
+      <button type="submit" class="btn btn-primary min-h-12 w-full">Tiếp tục <AppIcon name="arrow_forward" :size="18" /></button>
       <button type="button" class="btn btn-ghost w-full" :disabled="busy" @click="requestCode">Gửi lại mã</button>
     </form>
 
     <form v-else class="mt-6 space-y-4" @submit.prevent="resetPassword">
       <PasswordField id="reset-password" v-model="password" label="Mật khẩu mới" autocomplete="new-password" />
-      <ul class="grid gap-1 text-xs sm:grid-cols-2">
-        <li
-          v-for="rule in rules"
-          :key="rule.label"
-          class="flex items-center gap-1"
-          :class="rule.passed ? 'text-success' : 'text-ink-2'"
-        >
-          <AppIcon :name="rule.passed ? 'check_circle' : 'radio_button_unchecked'" :size="14" />
-          {{ rule.label }}
-        </li>
-      </ul>
+      <PasswordRuleList :password="password" />
       <PasswordField
         id="reset-confirm"
         v-model="confirmPassword"

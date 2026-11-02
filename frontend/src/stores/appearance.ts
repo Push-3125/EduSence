@@ -12,6 +12,7 @@ export interface AppearanceSettings {
   reducedMotion: boolean
   warmTint: boolean
   highContrast: boolean
+  zenFocus: boolean
 }
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
@@ -23,6 +24,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   reducedMotion: false,
   warmTint: false,
   highContrast: false,
+  zenFocus: false,
 }
 
 function readStored(): AppearanceSettings {

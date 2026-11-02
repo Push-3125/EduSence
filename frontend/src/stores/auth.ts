@@ -12,16 +12,16 @@ export const useAuthStore = defineStore('auth', () => {
   // UI convenience only: the backend enforces every permission.
   const isAdmin = computed(() => user.value?.role === 'admin')
 
-  function acceptTokens(data: Schemas['TokenResponseData']): void {
-    setTokens({ accessToken: data.access_token, refreshToken: data.refresh_token })
+  function acceptTokens(data: Schemas['TokenResponseData'], remember = true): void {
+    setTokens({ accessToken: data.access_token, refreshToken: data.refresh_token }, remember)
     user.value = data.user
   }
 
-  async function login(email: string, password: string): Promise<void> {
+  async function login(email: string, password: string, remember = true): Promise<void> {
     const { data } = await apiRequest('/api/v1/auth/login', 'post', {
       body: { email, password },
     })
-    acceptTokens(data)
+    acceptTokens(data, remember)
   }
 
   async function restoreSession(): Promise<void> {

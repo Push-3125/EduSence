@@ -32,6 +32,16 @@
   --color-swatch-sunset: #ea580c;
   --color-swatch-rose: #e11d48;
 
+  --color-preview-dark: #2a2b30;
+  --color-preview-dark-line: #5b5c63;
+  --color-preview-light: #f3f3f7;
+  --color-preview-light-line: #d7d7de;
+
+  --color-google-blue: #4285f4;
+  --color-google-green: #34a853;
+  --color-google-yellow: #fbbc05;
+  --color-google-red: #ea4335;
+
   --font-sans: var(--app-font, 'Be Vietnam Pro'), system-ui, sans-serif;
   --font-mono: 'Roboto Mono', ui-monospace, monospace;
 
@@ -213,6 +223,9 @@ h3 {
   }
   textarea.field-input {
     @apply py-3;
+  }
+  .field-input-auth {
+    @apply bg-card shadow-card;
   }
   .field-error {
     @apply mt-1.5 text-xs text-danger;

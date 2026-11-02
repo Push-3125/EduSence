@@ -4,6 +4,8 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError, apiRequest } from '@/api/client'
 import AppIcon from '@/components/common/AppIcon.vue'
+import GoogleLogo from '@/components/common/GoogleLogo.vue'
+import IconField from '@/components/common/IconField.vue'
 import PasswordField from '@/components/common/PasswordField.vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage } from '@/utils/format'
@@ -16,6 +18,7 @@ const auth = useAuthStore()
 
 const email = ref('')
 const password = ref('')
+const remember = ref(false)
 const submitting = ref(false)
 const googleBusy = ref(false)
 const error = ref('')
@@ -24,7 +27,7 @@ async function submit(): Promise<void> {
   submitting.value = true
   error.value = ''
   try {
-    await auth.login(email.value, password.value)
+    await auth.login(email.value, password.value, remember.value)
     await router.replace(safeRedirect(route.query.redirect))
   } catch (caught) {
     if (caught instanceof ApiError && caught.status === 401) {
@@ -62,29 +65,30 @@ async function loginWithGoogle(): Promise<void> {
     <span class="mx-auto flex size-12 items-center justify-center rounded-full bg-primary-tint text-primary-strong">
       <AppIcon name="lock" fill />
     </span>
-    <h1 class="mt-4 text-2xl font-bold">Đăng nhập vào EduSense</h1>
+    <h1 class="mt-4 text-3xl font-bold">Đăng nhập vào EduSense</h1>
     <p class="mt-1 text-sm text-ink-2">Chào mừng bạn quay lại với không gian học tập AI thông minh của bạn.</p>
   </div>
 
   <form class="mt-7 space-y-4" @submit.prevent="submit">
-    <div>
-      <label class="field-label" for="login-email">Email trường hoặc cá nhân</label>
+    <IconField id="login-email" label="Email trường hoặc cá nhân" icon="mail">
       <input
         id="login-email"
         v-model="email"
-        class="field-input"
+        class="field-input field-input-auth"
         type="email"
         placeholder="sinhvien@duytan.edu.vn"
         autocomplete="email"
         required
       />
-    </div>
-    <PasswordField id="login-password" v-model="password" label="Mật khẩu" autocomplete="current-password" />
+    </IconField>
+    <PasswordField id="login-password" v-model="password" label="Mật khẩu" autocomplete="current-password" auth />
 
-    <div class="text-right">
-      <RouterLink to="/forgot-password" class="text-sm font-medium text-primary-strong hover:underline">
-        Quên mật khẩu?
-      </RouterLink>
+    <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <label class="flex cursor-pointer items-center gap-2 text-ink-2">
+        <input v-model="remember" type="checkbox" class="size-4 accent-primary" />
+        Ghi nhớ đăng nhập
+      </label>
+      <RouterLink to="/forgot-password" class="font-medium text-primary-strong hover:underline">Quên mật khẩu?</RouterLink>
     </div>
 
     <p v-if="error" class="rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ error }}</p>
@@ -95,19 +99,19 @@ async function loginWithGoogle(): Promise<void> {
     </button>
   </form>
 
-  <div class="my-5 flex items-center gap-3 text-xs text-ink-2 uppercase">
+  <div class="my-4 flex items-center gap-3 text-xs text-ink-2 uppercase">
     <span class="h-px flex-1 bg-line" />
     Hoặc tiếp tục với
     <span class="h-px flex-1 bg-line" />
   </div>
 
-  <button type="button" class="btn btn-muted min-h-12 w-full" :disabled="googleBusy" @click="loginWithGoogle">
-    <AppIcon name="account_circle" />
+  <button type="button" class="btn min-h-12 w-full bg-card text-ink shadow-card hover:bg-muted" :disabled="googleBusy" @click="loginWithGoogle">
+    <GoogleLogo />
     {{ googleBusy ? 'Đang chuyển hướng...' : 'Tiếp tục với Google' }}
   </button>
 
   <p class="mt-6 text-center text-sm text-ink-2">
     Chưa có tài khoản?
-    <RouterLink to="/register" class="font-semibold text-primary-strong hover:underline">Tạo tài khoản</RouterLink>
+    <RouterLink to="/register" class="ml-1 font-semibold text-primary-strong hover:underline">Tạo tài khoản</RouterLink>
   </p>
 </template>

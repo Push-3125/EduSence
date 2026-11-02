@@ -7,12 +7,13 @@ import AppIcon from '@/components/common/AppIcon.vue'
 import AsyncState from '@/components/common/AsyncState.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ModalDialog from '@/components/common/ModalDialog.vue'
-import PageHeader from '@/components/common/PageHeader.vue'
+import RowMenu from '@/components/common/RowMenu.vue'
 import { useAsync } from '@/composables/useAsync'
+import { useConfirmAction } from '@/composables/useConfirmAction'
 import { useCourses } from '@/composables/useCourses'
 import { useToast } from '@/composables/useToast'
 import { groupAssignments } from '@/utils/assignments'
-import { dayLabel, daysUntil, formatDateTime, toDateTimeInput } from '@/utils/format'
+import { addDays, dayLabel, daysUntil, formatDate, formatDateTime, formatTime, toDateTimeInput, toIsoDate } from '@/utils/format'
 import { ASSIGNMENT_STATUS_LABELS, PRIORITY_LABELS } from '@/utils/labels'
 
 type Assignment = Schemas['AssignmentData']
@@ -29,6 +30,7 @@ const { data, loading, error, run } = useAsync(async () => {
 const search = ref('')
 const courseFilter = ref('')
 const priorityFilter = ref('')
+const dueBefore = ref('')
 const showCompleted = ref(false)
 
 const filtered = computed(() =>
@@ -36,16 +38,23 @@ const filtered = computed(() =>
     (item) =>
       item.title.toLowerCase().includes(search.value.trim().toLowerCase()) &&
       (!courseFilter.value || item.course_id === courseFilter.value) &&
-      (!priorityFilter.value || item.priority === priorityFilter.value),
+      (!priorityFilter.value || item.priority === priorityFilter.value) &&
+      (!dueBefore.value || (item.due_at && toIsoDate(new Date(item.due_at)) <= dueBefore.value)),
   ),
 )
 const groups = computed(() => groupAssignments(filtered.value))
+const allGroups = computed(() => groupAssignments(data.value ?? []))
+const weekNote = computed(() => {
+  const now = new Date()
+  return `Hạn nộp từ ${formatDate(now).slice(0, 5)} đến ${formatDate(addDays(now, 7)).slice(0, 5)}`
+})
 const sections = computed(() => [
-  { key: 'overdue', title: 'Quá hạn', items: groups.value.overdue, danger: true },
-  { key: 'week', title: 'Tuần này', items: groups.value.thisWeek, danger: false },
-  { key: 'upcoming', title: 'Sắp tới', items: groups.value.upcoming, danger: false },
+  { key: 'overdue', title: 'Quá hạn', items: groups.value.overdue, danger: true, note: 'Cần xử lý ngay' },
+  { key: 'week', title: 'Tuần này', items: groups.value.thisWeek, danger: false, note: weekNote.value },
+  { key: 'upcoming', title: 'Sắp tới', items: groups.value.upcoming, danger: false, note: 'Sau 7 ngày tới' },
 ])
 const openCount = computed(() => (data.value ?? []).filter((item) => item.status !== 'completed').length)
+const hasOpenResults = computed(() => sections.value.some((section) => section.items.length))
 
 const formOpen = ref(false)
 const saving = ref(false)
@@ -110,31 +119,22 @@ async function setStatus(item: Assignment, status: string): Promise<void> {
   }
 }
 
-const deleting = ref<Assignment | null>(null)
-const deleteBusy = ref(false)
-
-async function confirmDelete(): Promise<void> {
-  if (!deleting.value) return
-  deleteBusy.value = true
-  try {
-    await apiRequest('/api/v1/assignments/{assignment_id}', 'delete', {
-      path: { assignment_id: deleting.value.id },
-    })
-    toast.success('Đã xóa bài tập.')
-    deleting.value = null
-    await run()
-  } catch (caught) {
-    toast.error(caught)
-  } finally {
-    deleteBusy.value = false
-  }
-}
+const { target: deleting, busy: deleteBusy, confirm: confirmDelete } = useConfirmAction<Assignment>({
+  action: (item) => apiRequest('/api/v1/assignments/{assignment_id}', 'delete', { path: { assignment_id: item.id } }),
+  after: run,
+  successMessage: 'Đã xóa bài tập.',
+})
 
 function dueText(item: Assignment): string {
   if (!item.due_at) return 'Không có hạn nộp'
   const days = daysUntil(item.due_at)
-  const base = `${dayLabel(item.due_at)}, ${formatDateTime(item.due_at)}`
-  return days < 0 ? `${base} (trễ ${-days} ngày)` : `Hạn nộp: ${base}`
+  if (days < 0) return `${dayLabel(item.due_at)}, ${formatDateTime(item.due_at)} (Trễ ${-days} ngày)`
+  if (days <= 7) return `Hạn nộp: ${dayLabel(item.due_at)}, ${formatTime(item.due_at)}`
+  return `Hạn nộp: ${formatDate(item.due_at)} (còn ${days} ngày)`
+}
+
+function aiLink(item: Assignment) {
+  return { path: '/chat', query: { course: item.course_id, ask: `Gợi ý dàn ý và cách làm bài tập: ${item.title}` } }
 }
 
 onMounted(() => {
@@ -144,27 +144,50 @@ onMounted(() => {
 </script>
 
 <template>
-  <PageHeader title="Bài tập" description="Theo dõi tiến độ, bài tập lớn và hạn nộp của các môn học đại học">
-    <template #actions>
-      <span class="chip chip-muted py-1.5"><span class="size-2 rounded-full bg-primary" />Đang mở: {{ openCount }} bài tập</span>
-      <span class="chip chip-muted py-1.5"><span class="size-2 rounded-full bg-danger" />Quá hạn: {{ groups.overdue.length }} bài</span>
-    </template>
-  </PageHeader>
+  <header class="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div class="min-w-0">
+      <h1 class="text-3xl font-bold">Bài tập</h1>
+      <p class="mt-1 text-ink-2">Theo dõi tiến độ, bài tập lớn và hạn nộp của các môn học đại học</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <span class="flex items-center gap-2 rounded-full bg-muted px-4 py-2 text-sm"><span class="size-2 rounded-full bg-primary" />Đang mở: <strong class="font-medium text-primary">{{ openCount }} bài tập</strong></span>
+      <span class="flex items-center gap-2 rounded-full bg-muted px-4 py-2 text-sm"><span class="size-2 rounded-full bg-danger" />Cần nộp gấp: <strong class="font-medium text-danger">{{ allGroups.overdue.length }} bài</strong></span>
+    </div>
+  </header>
 
   <section class="card mb-6 !p-3" aria-label="Bộ lọc bài tập">
-    <div class="grid gap-3 md:grid-cols-[1fr_1fr_1fr_auto]">
-      <input v-model="search" class="field-input" type="search" placeholder="Tên bài tập" aria-label="Tìm theo tên bài tập" />
-      <select v-model="courseFilter" class="field-input" aria-label="Lọc theo môn học">
-        <option value="">Tất cả môn học</option>
-        <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
-      </select>
-      <select v-model="priorityFilter" class="field-input" aria-label="Lọc theo mức ưu tiên">
-        <option value="">Tất cả mức ưu tiên</option>
-        <option v-for="(label, value) in PRIORITY_LABELS" :key="value" :value="value">{{ label }}</option>
-      </select>
-      <button type="button" class="btn btn-primary min-h-12" :disabled="!courses.length" @click="openForm()">
+    <div class="grid gap-3 md:grid-cols-[1.2fr_1.1fr_1fr_auto]">
+      <div class="relative">
+        <AppIcon name="search" class="absolute top-3.5 left-4 text-ink-2" />
+        <input v-model="search" class="field-input pl-12" type="search" placeholder="Tên bài tập" aria-label="Tìm theo tên bài tập" />
+      </div>
+      <div class="relative">
+        <AppIcon name="menu_book" class="pointer-events-none absolute top-3.5 left-4 text-ink-2" />
+        <select v-model="courseFilter" class="field-input pl-12" aria-label="Lọc theo môn học">
+          <option value="">Chọn môn học</option>
+          <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
+        </select>
+      </div>
+      <div class="relative">
+        <AppIcon name="calendar_month" class="pointer-events-none absolute top-3.5 left-4 text-ink-2" />
+        <input v-model="dueBefore" class="field-input pl-12" type="date" aria-label="Hạn nộp đến ngày" title="Hạn nộp đến ngày" />
+      </div>
+      <button type="button" class="btn btn-primary min-h-12 !rounded-field" :disabled="!courses.length" @click="openForm()">
         <AppIcon name="add" :size="20" />
         Thêm bài tập
+      </button>
+    </div>
+    <div class="mt-2 flex flex-wrap items-center gap-1 px-1 text-xs text-ink-2" role="group" aria-label="Lọc theo mức ưu tiên">
+      <button
+        v-for="(label, value) in PRIORITY_LABELS"
+        :key="value"
+        type="button"
+        class="flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-0.5 hover:bg-muted"
+        :class="priorityFilter === value ? 'bg-primary-soft font-medium text-primary-strong' : ''"
+        :aria-pressed="priorityFilter === value"
+        @click="priorityFilter = priorityFilter === value ? '' : value"
+      >
+        <span class="size-2 rounded-full" :class="PRIORITY_DOT[value]" />{{ label }}
       </button>
     </div>
     <p v-if="!courses.length" class="mt-2 px-1 text-xs text-ink-2">
@@ -182,77 +205,80 @@ onMounted(() => {
     :rows="5"
     @retry="run"
   >
-    <section class="card">
+    <section class="card divide-y divide-line">
       <template v-for="section in sections" :key="section.key">
-        <div v-if="section.items.length" class="mb-6 last:mb-0">
-          <h2 class="mb-2 flex items-center gap-3 text-xl font-semibold" :class="section.danger ? 'text-danger' : ''">
-            {{ section.title }}
-            <span class="chip" :class="section.danger ? 'chip-danger' : ''">{{ section.items.length }} bài tập</span>
-          </h2>
+        <div v-if="section.items.length" class="py-6 first:pt-0 last:pb-0">
+          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 class="flex items-center gap-3 text-xl font-semibold" :class="section.danger ? 'text-danger' : ''">
+              {{ section.title }}
+              <span class="chip" :class="section.danger ? 'chip-danger' : section.key === 'upcoming' ? 'chip-muted' : ''">{{ section.items.length }} bài tập</span>
+            </h2>
+            <p class="text-xs" :class="section.danger ? 'text-danger' : 'text-ink-2'">{{ section.note }}</p>
+          </div>
           <ul>
-            <li
-              v-for="item in section.items"
-              :key="item.id"
-              class="flex flex-wrap items-center gap-3 border-b border-line py-4 last:border-0"
-            >
-              <input
-                type="checkbox"
-                class="size-5 accent-primary"
+            <li v-for="item in section.items" :key="item.id" class="flex flex-wrap items-center gap-3 border-b border-line py-4 last:border-0 last:pb-0">
+              <button
+                type="button"
+                class="size-5 shrink-0 cursor-pointer rounded-full bg-muted-strong hover:ring-2 hover:ring-primary"
                 :aria-label="`Đánh dấu hoàn thành: ${item.title}`"
-                @change="setStatus(item, 'completed')"
+                @click="setStatus(item, 'completed')"
               />
-              <span class="size-2.5 rounded-full" :class="PRIORITY_DOT[item.priority]" :title="`Ưu tiên: ${PRIORITY_LABELS[item.priority]}`" />
+              <span class="size-2 shrink-0 rounded-full" :class="PRIORITY_DOT[item.priority]" :title="`Ưu tiên: ${PRIORITY_LABELS[item.priority]}`" />
               <div class="min-w-0 flex-1 basis-64">
                 <p class="flex flex-wrap items-center gap-2 font-medium">
                   {{ item.title }}
                   <span v-if="courseName(item.course_id)" class="chip">{{ courseName(item.course_id) }}</span>
                 </p>
-                <p class="mt-0.5 text-xs" :class="section.danger ? 'text-danger' : 'text-ink-2'">
-                  {{ dueText(item) }} · {{ ASSIGNMENT_STATUS_LABELS[item.status] }}
+                <p class="mt-1 flex flex-wrap items-center gap-x-3 text-xs" :class="section.danger ? 'text-danger' : 'text-ink-2'">
+                  <span class="flex items-center gap-1"><AppIcon :name="section.danger ? 'warning' : 'schedule'" :size="14" />{{ dueText(item) }}</span>
+                  <span class="text-ink-3">•</span>
+                  <span :class="item.status === 'in_progress' ? 'text-primary' : 'text-ink-2'">{{ ASSIGNMENT_STATUS_LABELS[item.status] }}</span>
                 </p>
               </div>
-              <RouterLink to="/chat" class="btn btn-soft"><AppIcon name="auto_awesome" :size="18" />Gợi ý AI</RouterLink>
-              <button v-if="item.status === 'pending'" type="button" class="btn btn-primary" @click="setStatus(item, 'in_progress')">
+              <RouterLink :to="aiLink(item)" class="btn btn-soft !min-h-9"><AppIcon name="auto_awesome" :size="18" />Gợi ý AI</RouterLink>
+              <button v-if="item.status === 'in_progress'" type="button" class="btn !min-h-9" :class="section.danger ? 'btn-danger' : 'btn-primary'" @click="setStatus(item, 'completed')">
+                <AppIcon name="check_circle" :size="18" />Hoàn thành
+              </button>
+              <button v-else-if="section.danger" type="button" class="btn btn-danger !min-h-9" @click="setStatus(item, 'in_progress')">Xử lý ngay<AppIcon name="arrow_forward" :size="18" /></button>
+              <button v-else-if="section.key === 'week'" type="button" class="btn btn-primary !min-h-9" @click="setStatus(item, 'in_progress')">
                 <AppIcon name="play_arrow" :size="18" />Bắt đầu
               </button>
-              <button type="button" class="btn-icon" :aria-label="`Sửa ${item.title}`" @click="openForm(item)">
-                <AppIcon name="edit" :size="18" />
-              </button>
-              <button type="button" class="btn-icon" :aria-label="`Xóa ${item.title}`" @click="deleting = item">
-                <AppIcon name="delete" :size="18" />
-              </button>
+              <button v-else type="button" class="btn btn-muted !min-h-9" @click="openForm(item)">Chi tiết</button>
+              <RowMenu :label="`Thao tác với ${item.title}`">
+                <button type="button" @click="openForm(item)"><AppIcon name="edit" :size="18" />Sửa bài tập</button>
+                <button v-if="item.status === 'pending'" type="button" @click="setStatus(item, 'in_progress')"><AppIcon name="play_arrow" :size="18" />Bắt đầu làm</button>
+                <button type="button" class="text-danger" @click="deleting = item"><AppIcon name="delete" :size="18" />Xóa bài tập</button>
+              </RowMenu>
             </li>
           </ul>
         </div>
       </template>
-      <p v-if="!groups.overdue.length && !groups.thisWeek.length && !groups.upcoming.length" class="py-6 text-center text-sm text-ink-2">
-        Không có bài tập đang mở phù hợp bộ lọc.
-      </p>
+      <p v-if="!hasOpenResults" class="py-6 text-center text-sm text-ink-2">Không có bài tập đang mở phù hợp bộ lọc.</p>
     </section>
 
     <section class="card mt-6">
-      <button type="button" class="flex w-full cursor-pointer items-center gap-3 text-left" :aria-expanded="showCompleted" @click="showCompleted = !showCompleted">
+      <button type="button" class="flex w-full cursor-pointer flex-wrap items-center gap-3 text-left" :aria-expanded="showCompleted" @click="showCompleted = !showCompleted">
         <AppIcon :name="showCompleted ? 'expand_more' : 'chevron_right'" />
         <span class="text-xl font-semibold text-ink-2">Đã hoàn thành</span>
         <span class="chip chip-muted">{{ groups.completed.length }} bài tập</span>
+        <span class="ml-auto flex items-center gap-1 text-xs font-medium text-primary">{{ showCompleted ? 'Thu gọn' : 'Xem lịch sử bài tập' }}<AppIcon name="arrow_forward" :size="16" /></span>
       </button>
       <ul v-if="showCompleted" class="mt-3">
         <li v-for="item in groups.completed" :key="item.id" class="flex flex-wrap items-center gap-3 border-b border-line py-3 last:border-0">
           <AppIcon name="check_circle" class="text-success" />
           <span class="min-w-0 flex-1 text-sm">{{ item.title }}</span>
-          <button type="button" class="btn btn-muted" @click="setStatus(item, 'in_progress')">Mở lại</button>
-          <button type="button" class="btn-icon" :aria-label="`Xóa ${item.title}`" @click="deleting = item">
-            <AppIcon name="delete" :size="18" />
-          </button>
+          <button type="button" class="btn btn-muted !min-h-9" @click="setStatus(item, 'in_progress')">Mở lại</button>
+          <button type="button" class="btn-icon" :aria-label="`Xóa ${item.title}`" @click="deleting = item"><AppIcon name="delete" :size="18" /></button>
         </li>
+        <li v-if="!groups.completed.length" class="py-3 text-center text-sm text-ink-2">Chưa có bài tập hoàn thành.</li>
       </ul>
     </section>
 
-    <section class="mt-6 flex flex-wrap items-center gap-4 rounded-card bg-primary-tint p-6">
+    <section class="mt-6 flex flex-wrap items-center gap-4 rounded-card bg-primary-tint p-5 shadow-card">
       <AppIcon name="psychology" class="text-primary" />
-      <div class="min-w-0 flex-1">
+      <div class="min-w-0 flex-1 basis-60">
         <h2 class="font-semibold">Trợ lý học tập AI EduSense</h2>
-        <p class="text-sm text-ink-2">Cần gợi ý khung dàn ý, soát lỗi hoặc tóm tắt tài liệu trước khi nộp?</p>
+        <p class="text-sm text-ink-2">Cần gợi ý khung dàn ý, soát lỗi cú pháp hoặc tóm tắt tài liệu trước khi nộp?</p>
       </div>
       <RouterLink to="/chat" class="btn bg-card text-primary-strong">Mở hộp thoại AI <AppIcon name="arrow_forward" :size="18" /></RouterLink>
     </section>

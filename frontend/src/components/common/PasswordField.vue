@@ -3,13 +3,17 @@ import { ref } from 'vue'
 
 import AppIcon from './AppIcon.vue'
 
-defineProps<{
-  id: string
-  label: string
-  placeholder?: string
-  autocomplete?: string
-  error?: string
-}>()
+withDefaults(
+  defineProps<{
+    id: string
+    label: string
+    placeholder?: string
+    autocomplete?: string
+    error?: string
+    auth?: boolean
+  }>(),
+  { placeholder: '', autocomplete: 'off', error: '', auth: false },
+)
 
 const model = defineModel<string>({ required: true })
 const visible = ref(false)
@@ -19,10 +23,12 @@ const visible = ref(false)
   <div>
     <label class="field-label" :for="id">{{ label }}</label>
     <div class="relative">
+      <AppIcon v-if="auth" name="lock" class="pointer-events-none absolute top-3.5 left-4 text-ink-2" />
       <input
         :id="id"
         v-model="model"
         class="field-input pr-12"
+        :class="auth ? 'field-input-auth pl-12' : ''"
         :type="visible ? 'text' : 'password'"
         :placeholder="placeholder"
         :autocomplete="autocomplete"

@@ -6,7 +6,6 @@ import type { Schemas } from '@/api/schema'
 import AppIcon from '@/components/common/AppIcon.vue'
 import AsyncState from '@/components/common/AsyncState.vue'
 import ModalDialog from '@/components/common/ModalDialog.vue'
-import PageHeader from '@/components/common/PageHeader.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import { useAsync } from '@/composables/useAsync'
 import { useToast } from '@/composables/useToast'
@@ -15,6 +14,8 @@ import { downloadCsv } from '@/utils/csv'
 import { formatDate, formatDateTime, formatNumber, initials } from '@/utils/format'
 
 type Student = Schemas['StudentListItemData']
+
+const PAGE_SIZE = 20
 
 const toast = useToast()
 const auth = useAuthStore()
@@ -25,22 +26,32 @@ const planFilter = ref('')
 const page = ref(1)
 
 const { data, loading, error, run } = useAsync(async () => {
-  const [users, overview] = await Promise.all([
+  const [users, overview, quotas] = await Promise.all([
     apiRequest('/api/v1/admin/users', 'get', {
       query: {
         page: page.value,
-        page_size: 20,
+        page_size: PAGE_SIZE,
         search: search.value.trim() || null,
         is_active: activeFilter.value === '' ? null : activeFilter.value === 'true',
         plan_code: planFilter.value || null,
       },
     }),
     apiRequest('/api/v1/admin/system/overview', 'get'),
+    apiRequest('/api/v1/admin/ai/quotas', 'get'),
   ])
-  return { users: users.data, meta: users.meta, overview: overview.data }
+  return { users: users.data, meta: users.meta, overview: overview.data, quotas: quotas.data }
 })
 
 const hasFilters = computed(() => Boolean(search.value.trim() || activeFilter.value || planFilter.value))
+const quotaSummary = computed(() =>
+  (data.value?.quotas ?? []).map((quota) => `${quota.plan_name}: ${formatNumber(quota.request_limit_per_day)} lượt/ngày`).join(' • '),
+)
+const rangeText = computed(() => {
+  const meta = data.value?.meta
+  if (!meta || !data.value?.users.length) return ''
+  const start = (meta.page - 1) * PAGE_SIZE + 1
+  return `Hiển thị ${start} - ${start + data.value.users.length - 1} trên tổng số ${formatNumber(meta.total_count)} người dùng`
+})
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 watch(search, () => {
@@ -146,30 +157,36 @@ onMounted(run)
 </script>
 
 <template>
-  <PageHeader eyebrow="Quản trị hệ thống" title="Quản lý người dùng" description="Tra cứu tài khoản sinh viên, trạng thái hoạt động và gói sử dụng.">
-    <template #actions>
-      <div v-if="data" class="flex flex-col gap-2 text-sm">
-        <span class="chip bg-card py-1.5 shadow-card">Tổng tài khoản: <strong class="font-semibold">{{ formatNumber(data.overview.total_users) }}</strong></span>
-        <span class="chip bg-card py-1.5 shadow-card">Đang hoạt động: <strong class="font-semibold">{{ formatNumber(data.overview.active_users) }}</strong></span>
-      </div>
-    </template>
-  </PageHeader>
+  <header class="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div class="min-w-0 max-w-2xl">
+      <p class="mb-1 text-xs font-semibold tracking-wide text-primary-strong uppercase">Quản trị hệ thống</p>
+      <h1 class="text-3xl font-bold">Quản lý người dùng</h1>
+      <p class="mt-1 text-ink-2">Tra cứu tài khoản sinh viên, trạng thái hoạt động và gói sử dụng.</p>
+    </div>
+    <div v-if="data" class="flex flex-col items-start gap-2 text-sm">
+      <span class="flex items-center gap-2 rounded-full bg-card px-4 py-1.5 shadow-card"><span class="size-2 rounded-full bg-primary-strong" />Tổng tài khoản: <strong class="font-semibold">{{ formatNumber(data.overview.total_users) }}</strong></span>
+      <span class="flex items-center gap-2 rounded-full bg-card px-4 py-1.5 shadow-card"><AppIcon name="bolt" :size="16" class="text-primary" />Tổng lượt hỏi AI: <strong class="font-semibold text-primary-strong">{{ formatNumber(data.overview.total_ai_requests) }}</strong></span>
+    </div>
+  </header>
 
-  <section class="card mb-6" aria-label="Bộ lọc người dùng">
-    <input v-model="search" class="field-input !rounded-full" type="search" placeholder="Tìm kiếm theo tên hoặc email..." aria-label="Tìm người dùng" />
-    <div class="mt-3 flex flex-wrap items-center gap-3">
-      <select v-model="activeFilter" class="field-input max-w-48 !min-h-10 !rounded-full" aria-label="Lọc theo trạng thái">
-        <option value="">Tất cả trạng thái</option>
-        <option value="true">Đang hoạt động</option>
-        <option value="false">Đã khóa</option>
-      </select>
+  <section class="card mb-8" aria-label="Bộ lọc người dùng">
+    <div class="relative">
+      <AppIcon name="search" class="absolute top-3.5 left-5 text-ink-2" />
+      <input v-model="search" class="field-input !rounded-full pl-14" type="search" placeholder="Tìm kiếm theo tên sinh viên, email hoặc chuyên ngành..." aria-label="Tìm người dùng" />
+    </div>
+    <div class="mt-4 flex flex-wrap items-center gap-3">
       <select v-model="planFilter" class="field-input max-w-48 !min-h-10 !rounded-full" aria-label="Lọc theo gói">
         <option value="">Tất cả gói</option>
         <option value="free">Free</option>
         <option value="pro">Pro</option>
       </select>
-      <button type="button" class="btn btn-ghost !min-h-9" :disabled="!hasFilters" @click="resetFilters"><AppIcon name="restart_alt" :size="18" />Đặt lại</button>
-      <button type="button" class="btn btn-soft ml-auto" :disabled="!data?.users.length" @click="exportCsv"><AppIcon name="download" :size="18" />Xuất trang này (CSV)</button>
+      <select v-model="activeFilter" class="field-input max-w-48 !min-h-10 !rounded-full" aria-label="Lọc theo trạng thái">
+        <option value="">Tất cả trạng thái</option>
+        <option value="true">Đang hoạt động</option>
+        <option value="false">Đã khóa</option>
+      </select>
+      <button type="button" class="inline-flex cursor-pointer items-center gap-1 text-sm text-ink-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50" :disabled="!hasFilters" @click="resetFilters"><AppIcon name="restart_alt" :size="18" />Đặt lại</button>
+      <button type="button" class="btn btn-soft ml-auto" :disabled="!data?.users.length" @click="exportCsv"><AppIcon name="download" :size="18" />Xuất danh sách CSV</button>
     </div>
   </section>
 
@@ -183,37 +200,45 @@ onMounted(run)
     @retry="run"
   >
     <section v-if="data" class="overflow-hidden rounded-card bg-card shadow-card">
+      <p v-if="quotaSummary" class="flex flex-wrap items-center gap-2 bg-muted px-6 py-2 text-xs text-ink-2">
+        <AppIcon name="verified_user" :size="16" class="text-primary" />
+        Hạn mức chuẩn: {{ quotaSummary }}
+      </p>
       <div class="overflow-x-auto">
-        <table class="data-table min-w-[820px]">
+        <table class="data-table min-w-[860px]">
           <thead>
             <tr>
-              <th scope="col">Người dùng</th>
-              <th scope="col">Gói</th>
+              <th scope="col" class="!pl-6">Người dùng</th>
+              <th scope="col">Chuyên ngành</th>
               <th scope="col">Trạng thái</th>
               <th scope="col">Ngày tạo</th>
-              <th scope="col" class="text-right">Thao tác</th>
+              <th scope="col" class="!pr-6 text-right">Thao tác</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="user in data.users" :key="user.id">
-              <td>
+              <td class="!pl-6">
                 <div class="flex items-center gap-3">
-                  <span class="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary-tint text-sm font-semibold text-primary-strong">{{ initials(user.full_name) }}</span>
+                  <span class="flex size-10 shrink-0 items-center justify-center rounded-full text-sm font-semibold" :class="user.is_active ? 'bg-primary-tint text-primary-strong' : 'bg-muted-strong text-ink-2'">{{ initials(user.full_name) }}</span>
                   <div class="min-w-0">
-                    <button type="button" class="cursor-pointer font-semibold hover:underline" @click="openDetail(user)">{{ user.full_name }}</button>
+                    <button type="button" class="flex cursor-pointer items-center gap-1 font-semibold hover:underline" @click="openDetail(user)">
+                      {{ user.full_name }}
+                      <AppIcon v-if="!user.is_active" name="lock" :size="16" class="text-danger" />
+                      <span class="chip chip-muted uppercase">{{ user.current_plan_code }}</span>
+                    </button>
                     <p class="truncate text-xs text-ink-2">{{ user.email }}</p>
                   </div>
                 </div>
               </td>
-              <td><span class="chip chip-muted uppercase">{{ user.current_plan_code }}</span></td>
+              <td>{{ user.major || 'Chưa cập nhật' }}</td>
               <td>
-                <span class="chip" :class="user.is_active ? '' : 'chip-danger'">
+                <span class="chip py-1" :class="user.is_active ? '' : 'chip-danger'">
                   <span class="size-1.5 rounded-full" :class="user.is_active ? 'bg-primary' : 'bg-danger'" />
                   {{ user.is_active ? 'Đang hoạt động' : 'Đã khóa' }}
                 </span>
               </td>
               <td>{{ formatDate(user.created_at) }}</td>
-              <td class="text-right">
+              <td class="!pr-6 text-right">
                 <button
                   type="button"
                   class="btn !min-h-9"
@@ -230,12 +255,7 @@ onMounted(run)
           </tbody>
         </table>
       </div>
-      <PaginationBar
-        :page="data.meta.page"
-        :total-pages="data.meta.total_pages"
-        :summary="`Tổng số ${formatNumber(data.meta.total_count)} người dùng`"
-        @change="changePage"
-      />
+      <PaginationBar :page="data.meta.page" :total-pages="data.meta.total_pages" :summary="rangeText" @change="changePage" />
     </section>
   </AsyncState>
 

@@ -33,8 +33,8 @@ const offset = computed(() => circumference * (1 - percent.value / 100))
         :stroke-dashoffset="offset"
       />
     </svg>
-    <span class="absolute inset-0 flex items-center justify-center text-sm font-semibold text-ink">
-      {{ percent }}%
+    <span class="absolute inset-0 flex flex-col items-center justify-center text-sm font-semibold text-ink">
+      <slot>{{ percent }}%</slot>
     </span>
   </div>
 </template>

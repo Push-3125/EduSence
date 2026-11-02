@@ -7,7 +7,7 @@ import { resolveAccess } from './guards'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
-  scrollBehavior: () => ({ top: 0 }),
+  scrollBehavior: (to) => (to.hash ? { el: to.hash, top: 84 } : { top: 0 }),
   routes: [
     { path: '/', name: 'landing', component: () => import('@/views/LandingView.vue') },
     {

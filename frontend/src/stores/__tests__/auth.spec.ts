@@ -45,6 +45,18 @@ describe('auth store', () => {
     expect(auth.isAdmin).toBe(false)
   })
 
+  it('keeps the refresh token only for this tab when remember is off', async () => {
+    request.mockResolvedValueOnce({
+      data: { access_token: 'access', refresh_token: 'refresh', user: student },
+    })
+
+    await useAuthStore().login('student@example.com', 'secret', false)
+
+    expect(localStorage.getItem('edusense.refresh_token')).toBeNull()
+    expect(sessionStorage.getItem('edusense.refresh_token')).toBe('refresh')
+    expect(getRefreshToken()).toBe('refresh')
+  })
+
   it('stays signed out and surfaces the error when login fails', async () => {
     request.mockRejectedValueOnce(new ApiError(401, 'HTTP_401', 'Invalid credentials'))
 

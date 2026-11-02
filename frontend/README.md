@@ -69,7 +69,7 @@ npm run dev
 | | Câu hỏi ôn tập | Tạo bộ câu hỏi bằng AI hoặc thủ công, thống kê, làm bài và xem kết quả |
 | Tài khoản | Thông báo | Lọc theo loại, đánh dấu đã đọc, xóa |
 | | Hồ sơ | Xem và sửa thông tin cá nhân |
-| | Gói & thanh toán | Xem gói, mã QR nâng cấp Pro, lịch sử gói, hủy gói |
+| | Hạn mức sử dụng AI | Xem gói, mã QR nâng cấp Pro, lịch sử gói, hủy gói, thống kê sử dụng |
 | | Bảo mật | Đổi mật khẩu qua mã email, đăng xuất |
 | | Cài đặt thông báo | Email nhận nhắc nhở và lịch sử thông báo |
 | | Cài đặt giao diện | Chế độ sáng/tối, màu chủ đạo, cỡ chữ, phông chữ; lưu trên trình duyệt |
@@ -78,26 +78,32 @@ npm run dev
 
 ## Khác biệt so với Figma
 
-Backend chưa có API cho các phần sau, nên chúng chưa được làm thay vì hiển thị dữ liệu giả:
+Bố cục các màn hình bám theo Figma. Backend chưa có API cho các phần sau, nên giao diện giữ chỗ và ghi "Chưa khả dụng", hoặc dùng dữ liệu thật gần nhất, thay vì hiển thị số giả:
 
-| Màn hình | Phần chưa làm |
-|---|---|
-| Bảo mật | Đổi mật khẩu trực tiếp, 2FA, danh sách thiết bị, lịch sử an toàn |
-| Cài đặt thông báo | Nút bật/tắt từng loại và khung giờ không làm phiền |
-| Gói & thanh toán | Số lượt AI đã dùng của sinh viên |
-| Trợ lý AI | Khung trích dẫn nguồn và số lượt trong ngày |
-| Trang chủ, Môn học, Lịch | Thống kê tuần, GPA, tín chỉ, gợi ý đổi lịch bằng AI |
-| Tài liệu | Dung lượng cá nhân |
-| Thống kê quản trị | Biểu đồ theo ngày (đang hiển thị theo tính năng) |
-| Đăng nhập, Hồ sơ | Ghi nhớ đăng nhập, mã số sinh viên, tải ảnh đại diện |
+| Màn hình | Figma | Giao diện hiện tại |
+|---|---|---|
+| Bảo mật | Đổi mật khẩu bằng mật khẩu cũ | Đổi bằng mã gửi qua email |
+| Bảo mật | Thiết bị khác, 2FA, lịch sử an toàn, xóa tài khoản | Hiển thị, bị khóa, ghi "Chưa khả dụng" |
+| Cài đặt thông báo | Bật/tắt từng loại, Web Push, SMS, không làm phiền | Công tắc bị khóa; Email và trong ứng dụng đang bật |
+| Hạn mức AI, Trang chủ | Số lượt đã dùng (42/50) | Ghi "Chưa khả dụng"; thống kê lấy từ số cuộc trò chuyện, bộ câu hỏi, tài liệu, kế hoạch |
+| Trợ lý AI | Đoạn trích và số trang, thích/không thích, đính kèm, micro | Khung trích dẫn liệt kê tài liệu trong phạm vi và ghi rõ chưa có trích dẫn |
+| Trang chủ | Giờ học trong tuần | Số sự kiện mỗi ngày trong tuần |
+| Môn học | Tín chỉ, GPA, lọc lý thuyết/thực hành | Số môn, tiến độ trung bình, lọc đang học/lưu trữ |
+| Lịch | Giải pháp đổi ca bằng AI, lịch học bù | Nút hỏi trợ lý AI, bộ lọc kế hoạch |
+| Lịch | Tải trọng theo tín chỉ | Tổng giờ đã xếp lịch so với mốc 40 giờ/tuần do giao diện tự đặt |
+| Tài liệu | Hạn mức 5 GB, mã hóa AES-256, "khái niệm AI" | Dung lượng đã dùng, số đoạn AI |
+| Tóm tắt | Loại "Cấp tốc", xuất PDF, tỷ lệ cô đọng | Ba loại của backend (Ngắn gọn, Tổng quát, Chi tiết), tải `.txt`, tỷ lệ đoạn đã lập chỉ mục |
+| Kế hoạch | Ảnh minh họa, gợi ý giờ học của AI | Số ngày liên tiếp, tỷ lệ hoàn thành |
+| Hồ sơ | Mã học viên, tải ảnh đại diện | "Chưa khả dụng", nhập đường dẫn ảnh |
+| Thống kê quản trị | Biểu đồ theo ngày, khoa/lớp, định mức tổng, hành vi khi vượt hạn mức | Biểu đồ theo tính năng, token và tài liệu, hạn mức theo từng gói |
+| Người dùng (quản trị) | Mã sinh viên, lọc theo khoa và vai trò | Chuyên ngành, lọc theo gói và trạng thái |
 
 Các khác biệt khác:
 
 - Giới hạn upload là 20MB theo backend, không phải 50MB như Figma.
-- Cài đặt giao diện chưa có chế độ Zen Focus.
-- Trang giới thiệu đã bỏ con số "86%" và tên đối thủ vì chưa có nguồn kiểm chứng.
-- Thanh bên có thêm mục "Câu hỏi ôn tập" và "Tóm tắt tài liệu" để người dùng vào được hai màn này.
-- Đợt này lấy Figma làm thiết kế đã duyệt thay cho bước duyệt trên Google Stitch trong `docs/ui-agent-team.md`, theo quyết định của chủ dự án.
+- Ca thi 3 và 4 do giao diện tự đặt vì Figma chỉ có Ca 1 và Ca 2; backend chỉ lưu giờ bắt đầu và thời lượng.
+- **Trang giới thiệu cần kiểm chứng trước khi công bố:** con số "86%" (Digital Education Council 2024), bảng so sánh với ChatGPT, NotebookLM, Notion AI, và các câu về trích dẫn nguồn. Các câu này lấy từ Figma, chưa có nguồn đối chiếu; backend hiện cũng chưa trả trích dẫn.
+- Lấy Figma làm thiết kế đã duyệt thay cho bước duyệt trên Google Stitch trong `docs/ui-agent-team.md`, theo quyết định của chủ dự án.
 
 ## Lỗi backend cần sửa
 
@@ -109,23 +115,23 @@ Các khác biệt khác:
 
 ## Kiểm tra
 
-Kết quả chạy ngày 02/11/2026:
+Kết quả chạy ngày 02/11/2026, sau khi đổi bố cục theo Figma:
 
-- **Tự động:** 69/69 unit test qua; `npm run lint` và `npm run build` đều sạch.
-- **Chrome với backend thật:** đăng ký, đăng nhập, đặt lại mật khẩu, đăng xuất; chặn trang khi chưa đăng nhập và chặn student vào trang admin; tạo môn học, bài tập, lịch thi, lịch học, kế hoạch; làm bài và chấm điểm; upload; tạo mã QR; khóa và mở tài khoản; dark mode.
-- **Màn hình hẹp:** không tràn ngang ở độ rộng 390px trên Trang chủ và Bài tập.
+- **Tự động:** 82/82 unit test qua; `npm run lint` và `npm run build` đều sạch.
+- **Chrome với API giả:** mở 22 trang, không có lỗi console, không tràn ngang ở độ rộng 390px. Bước này chỉ kiểm tra bố cục, dữ liệu là dữ liệu mẫu.
+- **Chrome với backend thật:** đăng ký; tạo và xóa môn học, bài tập, lịch thi theo ca, lịch học; hoàn thành, mở lại nhiệm vụ và xóa kế hoạch; đổi mật khẩu trong trang Bảo mật.
 
-Script chạy trên Chrome không nằm trong repo, nên hiện chưa có test end-to-end chạy lại được.
+Script chạy trên Chrome và API giả không nằm trong repo, nên hiện chưa có test end-to-end chạy lại được.
 
 **Chưa kiểm tra:**
 
-- Luồng AI thật: tóm tắt, tạo câu hỏi, kế hoạch AI, chấm tự luận.
+- Trên bố cục mới với backend thật: trang quản trị, thanh toán QR, gửi chat, sửa bài tập, sửa lịch thi.
+- Luồng AI thật: tóm tắt, tạo câu hỏi, chấm tự luận, kế hoạch AI. Ở môi trường hiện tại, kế hoạch AI trả về dữ liệu giả (`mock_rationale`), chưa phải nội dung thật từ Gemini.
 - Google login đầy đủ, kích hoạt gói Pro sau thanh toán, email thật.
-- Một số nút sửa và xóa ít dùng; bố cục ở màn hẹp của các trang còn lại.
 
 ## Rủi ro đã biết
 
-- Refresh token lưu trong `localStorage`, nên có thể bị đánh cắp nếu trang dính lỗi XSS. Cách an toàn hơn là cookie HttpOnly, nhưng phải sửa backend.
+- Khi chọn "Ghi nhớ đăng nhập", refresh token lưu trong `localStorage`, nếu không thì lưu trong `sessionStorage`. Cả hai đều có thể bị đánh cắp nếu trang dính lỗi XSS. Cách an toàn hơn là cookie HttpOnly, nhưng phải sửa backend.
 - `GET /api/v1/question-banks/{id}` trả cả `correct_answer` khi đang làm bài. Giao diện không hiển thị, nhưng xem network vẫn thấy.
 - Với `DEBUG=true`, `/auth/password-reset/request` trả mã đặt lại mật khẩu ngay trong response. Không được deploy với cấu hình này.
 - Font và icon tải từ Google Fonts, nên khi mất mạng icon sẽ hiện thành chữ.
