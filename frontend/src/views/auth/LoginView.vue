@@ -1,0 +1,113 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+
+import { ApiError, apiRequest } from '@/api/client'
+import AppIcon from '@/components/common/AppIcon.vue'
+import PasswordField from '@/components/common/PasswordField.vue'
+import { useAuthStore } from '@/stores/auth'
+import { errorMessage } from '@/utils/format'
+import { safeRedirect } from '@/utils/navigation'
+import { newOAuthState } from '@/utils/oauth'
+
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+
+const email = ref('')
+const password = ref('')
+const submitting = ref(false)
+const googleBusy = ref(false)
+const error = ref('')
+
+async function submit(): Promise<void> {
+  submitting.value = true
+  error.value = ''
+  try {
+    await auth.login(email.value, password.value)
+    await router.replace(safeRedirect(route.query.redirect))
+  } catch (caught) {
+    if (caught instanceof ApiError && caught.status === 401) {
+      error.value = 'Email hoặc mật khẩu không đúng.'
+    } else if (caught instanceof ApiError && caught.status === 403) {
+      error.value = 'Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.'
+    } else {
+      error.value = errorMessage(caught)
+    }
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function loginWithGoogle(): Promise<void> {
+  googleBusy.value = true
+  error.value = ''
+  try {
+    const { data } = await apiRequest('/api/v1/auth/google/url', 'get', {
+      query: { state: newOAuthState() },
+    })
+    window.location.assign(data.url)
+  } catch (caught) {
+    error.value =
+      caught instanceof ApiError && caught.status === 400
+        ? 'Đăng nhập Google chưa được cấu hình trên máy chủ.'
+        : errorMessage(caught)
+    googleBusy.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="text-center">
+    <span class="mx-auto flex size-12 items-center justify-center rounded-full bg-primary-tint text-primary-strong">
+      <AppIcon name="lock" fill />
+    </span>
+    <h1 class="mt-4 text-2xl font-bold">Đăng nhập vào EduSense</h1>
+    <p class="mt-1 text-sm text-ink-2">Chào mừng bạn quay lại với không gian học tập AI thông minh của bạn.</p>
+  </div>
+
+  <form class="mt-7 space-y-4" @submit.prevent="submit">
+    <div>
+      <label class="field-label" for="login-email">Email trường hoặc cá nhân</label>
+      <input
+        id="login-email"
+        v-model="email"
+        class="field-input"
+        type="email"
+        placeholder="sinhvien@duytan.edu.vn"
+        autocomplete="email"
+        required
+      />
+    </div>
+    <PasswordField id="login-password" v-model="password" label="Mật khẩu" autocomplete="current-password" />
+
+    <div class="text-right">
+      <RouterLink to="/forgot-password" class="text-sm font-medium text-primary-strong hover:underline">
+        Quên mật khẩu?
+      </RouterLink>
+    </div>
+
+    <p v-if="error" class="rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ error }}</p>
+
+    <button type="submit" class="btn btn-primary min-h-12 w-full" :disabled="submitting">
+      {{ submitting ? 'Đang đăng nhập...' : 'Đăng nhập' }}
+      <AppIcon v-if="!submitting" name="arrow_forward" :size="18" />
+    </button>
+  </form>
+
+  <div class="my-5 flex items-center gap-3 text-xs text-ink-2 uppercase">
+    <span class="h-px flex-1 bg-line" />
+    Hoặc tiếp tục với
+    <span class="h-px flex-1 bg-line" />
+  </div>
+
+  <button type="button" class="btn btn-muted min-h-12 w-full" :disabled="googleBusy" @click="loginWithGoogle">
+    <AppIcon name="account_circle" />
+    {{ googleBusy ? 'Đang chuyển hướng...' : 'Tiếp tục với Google' }}
+  </button>
+
+  <p class="mt-6 text-center text-sm text-ink-2">
+    Chưa có tài khoản?
+    <RouterLink to="/register" class="font-semibold text-primary-strong hover:underline">Tạo tài khoản</RouterLink>
+  </p>
+</template>
