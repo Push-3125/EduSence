@@ -1,112 +1,145 @@
 @import 'tailwindcss';
 
-/* Design tokens: Modern Academic SaaS (docs/handoff/05_DESIGN_SPEC.md). */
+/* ============================================================================
+ * EduSense New Visual Identity: "Học tập thân thiện" (Friendly Learning)
+ * Inspired by Duolingo / Notion Education + Reference Dashboard Layout
+ * Overrides docs/handoff/05_DESIGN_SPEC.md & ADR-06 per user mandate.
+ * ============================================================================ */
 @theme {
+  /* Primary brand: Warm Electric Indigo / Friendly Violet */
   --color-primary: #5b34e6;
   --color-primary-strong: #4300cf;
   --color-primary-hover: #4e28d4;
   --color-primary-soft: #ede8fd;
-  --color-primary-tint: #e5e0f5;
+  --color-primary-tint: #e2dafc;
   --color-on-primary: #ffffff;
 
-  --color-surface: #f9f9fd;
+  /* Warm Cream / Paper Canvas & Surfaces (No cold white/blue-gray canvas) */
+  --color-surface: #fdf9f3;
   --color-card: #ffffff;
-  --color-muted: #f3f3f7;
-  --color-muted-strong: #ededf1;
-  --color-line: #e5e7eb;
+  --color-muted: #f6efe4;
+  --color-muted-strong: #ebe2d3;
+  --color-line: #e4d9c8;
 
-  --color-ink: #1a1c1f;
-  --color-ink-2: #484555;
-  --color-ink-3: #6b6878;
-  --color-inverse: #1a1c1f;
+  /* Typography Ink (WCAG AA+ contrast on warm cream and white) */
+  --color-ink: #1e1b29;
+  --color-ink-2: #4e475e;
+  --color-ink-3: #766e88;
+  --color-inverse: #1e1b29;
   --color-on-inverse: #ffffff;
 
-  --color-danger: #ba1a1a;
-  --color-danger-soft: #ffdad6;
-  --color-success: #047857;
-  --color-success-soft: #d1fae5;
-  --color-warning: #b45309;
-  --color-warning-soft: #fef3c7;
-  --color-info: #1d4ed8;
-  --color-info-soft: #dbeafe;
+  /* Friendly Subject & Status Accents */
+  --color-danger: #c81e3a;
+  --color-danger-soft: #ffe4e8;
+  --color-success: #0d8258;
+  --color-success-soft: #d6f7e9;
+  --color-warning: #c96408;
+  --color-warning-soft: #ffedd5;
+  --color-info: #1b64d8;
+  --color-info-soft: #e0edff;
 
+  /* Swatches for Appearance Settings */
   --color-swatch-violet: #5b34e6;
-  --color-swatch-sapphire: #2563eb;
-  --color-swatch-emerald: #059669;
-  --color-swatch-sunset: #ea580c;
-  --color-swatch-rose: #e11d48;
+  --color-swatch-sapphire: #1b64d8;
+  --color-swatch-emerald: #0d8258;
+  --color-swatch-sunset: #d95b16;
+  --color-swatch-rose: #d62865;
 
-  --color-preview-dark: #2a2b30;
-  --color-preview-dark-line: #5b5c63;
-  --color-preview-light: #f3f3f7;
-  --color-preview-light-line: #d7d7de;
+  --color-preview-dark: #252233;
+  --color-preview-dark-line: #524c69;
+  --color-preview-light: #fdf9f3;
+  --color-preview-light-line: #e4d9c8;
 
   --color-google-blue: #4285f4;
   --color-google-green: #34a853;
   --color-google-yellow: #fbbc05;
   --color-google-red: #ea4335;
 
-  --font-sans: var(--app-font, 'Be Vietnam Pro'), 'Inter', system-ui, sans-serif;
-  --font-mono: 'Roboto Mono', ui-monospace, monospace;
+  /* Rounded, friendly system font stack (no external CDN fonts added) */
+  --font-sans: var(
+      --app-font,
+      'Segoe UI Variable Display',
+      'Segoe UI Rounded',
+      'Nunito',
+      'Quicksand'
+    ),
+    'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
 
-  --radius-card: 1rem;
-  --radius-field: 0.625rem;
+  /* Generous Playful Geometry (24px cards, 15px inputs, full pill buttons) */
+  --radius-card: 1.5rem;
+  --radius-field: 0.9375rem;
 
-  --shadow-card: 0 1px 2px 0 rgb(17 24 39 / 0.04), 0 4px 12px -2px rgb(17 24 39 / 0.04);
-  --shadow-cta: 0 2px 8px -2px rgb(91 52 230 / 0.3);
+  /* Tactile 3D Press / Hard-Edge Elevation (No generic SaaS blurry shadows) */
+  --shadow-card: 0 3px 0 0 #e4d9c8;
+  --shadow-cta: 0 4px 0 0 #3a12a8;
 }
 
 :root {
-  --app-line-height: 1.6;
+  --app-line-height: 1.62;
   --app-font-scale: 1;
 }
 
 :root[data-theme='dark'] {
-  --color-primary: #a08cf8;
-  --color-primary-hover: #b3a2fa;
-  --color-on-primary: #14102e;
-  --color-surface: #131318;
-  --color-card: #1d1d24;
-  --color-muted: #27272f;
-  --color-muted-strong: #30303a;
-  --color-line: #3a3a45;
-  --color-ink: #f0f0f4;
-  --color-ink-2: #c9c4d8;
-  --color-ink-3: #a5a1b4;
-  --color-inverse: #f0f0f4;
-  --color-on-inverse: #1a1c1f;
-  --color-primary-soft: #2e2752;
-  --color-primary-tint: #2e2752;
-  --color-primary-strong: #c9beff;
-  --color-danger: #ffb4ab;
-  --color-danger-soft: #4d1a1a;
-  --color-success: #6ee7b7;
-  --color-success-soft: #123a2d;
+  --color-primary: #a58df8;
+  --color-primary-hover: #b8a4fa;
+  --color-on-primary: #1a1233;
+  --color-surface: #181622;
+  --color-card: #221f30;
+  --color-muted: #2c283d;
+  --color-muted-strong: #37324c;
+  --color-line: #433d5c;
+  --color-ink: #f7f4eb;
+  --color-ink-2: #cfc8de;
+  --color-ink-3: #9e96b2;
+  --color-inverse: #f7f4eb;
+  --color-on-inverse: #181622;
+  --color-primary-soft: #312859;
+  --color-primary-tint: #3b316b;
+  --color-primary-strong: #d4c6ff;
+  --color-danger: #ff9eaa;
+  --color-danger-soft: #4c1924;
+  --color-success: #6ce9b8;
+  --color-success-soft: #123b2c;
   --color-warning: #fbbf24;
-  --color-warning-soft: #3b2506;
+  --color-warning-soft: #422708;
   --color-info: #93c5fd;
-  --color-info-soft: #172554;
+  --color-info-soft: #172b54;
+  --shadow-card: 0 3px 0 0 #110f1a;
+  --shadow-cta: 0 4px 0 0 #6f52d9;
 }
 
 :root[data-accent='sapphire'] {
-  --color-primary: #2563eb;
-  --color-primary-hover: #1d4ed8;
-  --color-primary-strong: #1e40af;
+  --color-primary: #1b64d8;
+  --color-primary-hover: #1550b0;
+  --color-primary-strong: #103e8c;
+  --color-primary-soft: #e0edff;
+  --color-primary-tint: #c7dfff;
+  --shadow-cta: 0 4px 0 0 #103e8c;
 }
 :root[data-accent='emerald'] {
-  --color-primary: #047857;
-  --color-primary-hover: #065f46;
-  --color-primary-strong: #064e3b;
+  --color-primary: #0d8258;
+  --color-primary-hover: #096946;
+  --color-primary-strong: #065236;
+  --color-primary-soft: #d6f7e9;
+  --color-primary-tint: #b6eed7;
+  --shadow-cta: 0 4px 0 0 #065236;
 }
 :root[data-accent='sunset'] {
-  --color-primary: #c2410c;
-  --color-primary-hover: #9a3412;
-  --color-primary-strong: #7c2d12;
+  --color-primary: #d95b16;
+  --color-primary-hover: #b8490e;
+  --color-primary-strong: #943808;
+  --color-primary-soft: #ffedd5;
+  --color-primary-tint: #fed7aa;
+  --shadow-cta: 0 4px 0 0 #943808;
 }
 :root[data-accent='rose'] {
-  --color-primary: #e11d48;
-  --color-primary-hover: #be123c;
-  --color-primary-strong: #9f1239;
+  --color-primary: #d62865;
+  --color-primary-hover: #b51d52;
+  --color-primary-strong: #911440;
+  --color-primary-soft: #ffe4ee;
+  --color-primary-tint: #ffc9de;
+  --shadow-cta: 0 4px 0 0 #911440;
 }
 
 :root[data-theme='dark'][data-accent='sapphire'] {
@@ -131,14 +164,14 @@
 }
 
 :root[data-contrast='high'] {
-  --color-line: #797587;
-  --color-ink-2: #1a1c1f;
-  --color-ink-3: #484555;
+  --color-line: #6b617d;
+  --color-ink-2: #1e1b29;
+  --color-ink-3: #3c364d;
 }
 :root[data-contrast='high'][data-theme='dark'] {
   --color-line: #a5a1b4;
-  --color-ink-2: #f0f0f4;
-  --color-ink-3: #c9c4d8;
+  --color-ink-2: #f7f4eb;
+  --color-ink-3: #cfc8de;
 }
 
 :root[data-warm='true'] body {
@@ -175,7 +208,8 @@ body {
 h1,
 h2,
 h3 {
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
+  font-weight: 800;
 }
 
 .material-symbols-outlined {
@@ -190,41 +224,43 @@ h3 {
 }
 
 @layer components {
+  /* Tactile friendly containers with 24px radius & 2px warm border */
   .card {
-    @apply rounded-card border border-line/80 bg-card p-5 shadow-card;
+    @apply rounded-card border-2 border-line bg-card p-6 shadow-card transition-transform duration-150;
   }
   .card-flat {
-    @apply rounded-field border border-line/60 bg-muted/60 p-3.5;
+    @apply rounded-field border-2 border-line/80 bg-muted/75 p-4;
   }
 
+  /* Pill-shaped tactile buttons with press-down physical feedback */
   .btn {
-    @apply inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-field px-4 text-sm font-medium whitespace-nowrap transition-colors;
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full border-2 border-transparent px-5 text-sm font-bold whitespace-nowrap transition-all duration-150;
     @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary;
-    @apply disabled:cursor-not-allowed disabled:opacity-50;
+    @apply active:translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-sm {
-    @apply min-h-8 px-3 py-1 text-xs gap-1.5;
+    @apply min-h-9 px-3.5 py-1.5 text-xs gap-1.5;
   }
   .btn-lg {
-    @apply min-h-11 px-5 text-sm gap-2;
+    @apply min-h-12 px-6 text-base gap-2.5;
   }
   .btn-primary {
-    @apply bg-primary text-on-primary shadow-cta hover:bg-primary-hover;
+    @apply border-primary-strong bg-primary text-on-primary shadow-cta hover:bg-primary-hover active:shadow-none;
   }
   .btn-soft {
-    @apply bg-primary-soft text-primary-strong hover:bg-primary-tint;
+    @apply border-primary/20 bg-primary-soft text-primary-strong hover:bg-primary-tint;
   }
   .btn-muted {
-    @apply bg-muted-strong text-ink hover:bg-line;
+    @apply border-line bg-muted text-ink hover:bg-muted-strong;
   }
   .btn-danger {
-    @apply bg-danger text-card hover:opacity-90;
+    @apply border-danger bg-danger text-card hover:opacity-95;
   }
   .btn-ghost {
     @apply text-primary-strong hover:bg-primary-soft;
   }
   .btn-icon {
-    @apply inline-flex size-9 cursor-pointer items-center justify-center rounded-field text-ink-2 transition-colors hover:bg-muted-strong;
+    @apply inline-flex size-10 cursor-pointer items-center justify-center rounded-full border-2 border-line bg-card text-ink-2 transition-all hover:border-primary/40 hover:bg-primary-soft hover:text-primary-strong active:translate-y-0.5;
     @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary;
     @apply disabled:cursor-not-allowed disabled:opacity-50;
   }
@@ -232,27 +268,29 @@ h3 {
     @apply size-8;
   }
 
+  /* Friendly large form controls (15px radius, 2px borders) */
   .field-label {
-    @apply mb-1.5 block text-sm font-medium text-ink;
+    @apply mb-2 block text-sm font-bold text-ink;
   }
   .field-input {
-    @apply min-h-10 w-full rounded-field border border-line bg-card px-3.5 text-sm text-ink placeholder:text-ink-3;
-    @apply outline-none transition-shadow;
-    @apply focus:border-primary focus:ring-3 focus:ring-primary/15;
+    @apply min-h-12 w-full rounded-field border-2 border-line bg-card px-4 text-sm font-medium text-ink placeholder:text-ink-3;
+    @apply outline-none transition-all;
+    @apply focus:border-primary focus:ring-4 focus:ring-primary/15;
     @apply disabled:cursor-not-allowed disabled:opacity-60;
   }
   textarea.field-input {
-    @apply py-2.5;
+    @apply py-3;
   }
   .field-input-auth {
-    @apply min-h-11 bg-card;
+    @apply min-h-13 bg-card text-base;
   }
   .field-error {
-    @apply mt-1.5 text-xs text-danger;
+    @apply mt-1.5 text-xs font-semibold text-danger;
   }
 
+  /* Pill badges for courses, status, and milestones */
   .chip {
-    @apply inline-flex items-center gap-1 rounded-md bg-primary-soft px-2 py-0.5 text-xs font-medium whitespace-nowrap text-primary-strong;
+    @apply inline-flex items-center gap-1.5 rounded-full bg-primary-soft px-3 py-1 text-xs font-bold whitespace-nowrap text-primary-strong;
   }
   .chip-muted {
     @apply bg-muted-strong text-ink-2;
@@ -270,24 +308,25 @@ h3 {
     @apply bg-info-soft text-info;
   }
 
+  /* Pill segmented tab switcher */
   .segmented {
-    @apply inline-flex flex-wrap gap-1 rounded-field border border-line/70 bg-muted p-1;
+    @apply inline-flex flex-wrap gap-1.5 rounded-full border-2 border-line bg-muted p-1.5;
   }
   .segmented > button {
-    @apply cursor-pointer rounded-md px-3.5 py-1.5 text-xs font-medium text-ink-2 transition-colors;
+    @apply cursor-pointer rounded-full px-4 py-1.5 text-xs font-bold text-ink-2 transition-all;
     @apply focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary;
   }
   .segmented > button[aria-pressed='true'] {
-    @apply bg-card font-semibold text-primary-strong shadow-xs;
+    @apply bg-primary font-bold text-on-primary shadow-xs;
   }
 
   .data-table {
     @apply w-full border-collapse text-left text-sm;
   }
   .data-table th {
-    @apply border-b border-line bg-muted/70 px-4 py-3 text-xs font-semibold tracking-wider text-ink-2 uppercase;
+    @apply border-b-2 border-line bg-muted px-4 py-3.5 text-xs font-extrabold tracking-wider text-ink-2 uppercase;
   }
   .data-table td {
-    @apply border-t border-line px-4 py-3.5 align-middle;
+    @apply border-t border-line px-4 py-4 align-middle;
   }
 }

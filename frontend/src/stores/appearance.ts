@@ -16,7 +16,7 @@ export interface AppearanceSettings {
 }
 
 export const DEFAULT_APPEARANCE: AppearanceSettings = {
-  theme: 'system',
+  theme: 'light',
   accent: 'violet',
   fontScale: 1,
   font: 'Be Vietnam Pro',

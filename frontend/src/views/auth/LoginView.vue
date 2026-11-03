@@ -34,7 +34,7 @@ async function submit(): Promise<void> {
   } catch (caught) {
     fieldErrors.value = extractFieldErrors(caught)
     if (caught instanceof ApiError && caught.status === 401) {
-      error.value = 'Email hoặc mật khẩu không đúng.'
+      error.value = 'Email hoặc mật khẩu không đúng. Bạn kiểm tra lại nhé!'
     } else if (caught instanceof ApiError && caught.status === 403) {
       error.value = 'Tài khoản đã bị khóa. Vui lòng liên hệ quản trị viên.'
     } else {
@@ -64,12 +64,19 @@ async function loginWithGoogle(): Promise<void> {
 </script>
 
 <template>
-  <div class="text-center">
-    <span class="mx-auto flex size-11 items-center justify-center rounded-field bg-primary-tint text-primary-strong">
-      <AppIcon name="lock" fill />
-    </span>
-    <h1 class="mt-3 text-2xl font-bold">Đăng nhập vào EduSense</h1>
-    <p class="mt-1 text-sm text-ink-2">Chào mừng bạn quay lại với không gian học tập AI thông minh của bạn.</p>
+  <div>
+    <div class="flex items-center gap-3">
+      <span class="flex size-13 items-center justify-center rounded-2xl border-2 border-primary/25 bg-primary-soft text-2xl">
+        👋
+      </span>
+      <div>
+        <span class="chip">Chào mừng trở lại</span>
+        <h1 class="mt-1 text-2xl font-extrabold text-ink sm:text-3xl">Đăng nhập EduSense</h1>
+      </div>
+    </div>
+    <p class="mt-2.5 text-sm font-medium text-ink-2">
+      Sẵn sàng tiếp tục mục tiêu học tập hôm nay cùng trợ lý AI của bạn chưa?
+    </p>
   </div>
 
   <form class="mt-6 space-y-4" @submit.prevent="submit">
@@ -93,31 +100,33 @@ async function loginWithGoogle(): Promise<void> {
       auth
     />
 
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
       <label class="flex cursor-pointer items-center gap-2 text-ink-2">
-        <input v-model="remember" type="checkbox" class="size-4 accent-primary" />
+        <input v-model="remember" type="checkbox" class="size-4 rounded accent-primary" />
         Ghi nhớ đăng nhập
       </label>
-      <RouterLink to="/forgot-password" class="font-medium text-primary-strong hover:underline">Quên mật khẩu?</RouterLink>
+      <RouterLink to="/forgot-password" class="font-bold text-primary hover:underline">Quên mật khẩu?</RouterLink>
     </div>
 
-    <p v-if="error" class="rounded-field bg-danger-soft p-3 text-xs text-danger" role="alert">{{ error }}</p>
+    <p v-if="error" class="rounded-field border-2 border-danger/30 bg-danger-soft p-3.5 text-xs font-bold text-danger" role="alert">
+      {{ error }}
+    </p>
 
     <button type="submit" class="btn btn-primary btn-lg w-full" :disabled="submitting">
-      {{ submitting ? 'Đang đăng nhập...' : 'Đăng nhập' }}
+      {{ submitting ? 'Đang mở góc học tập...' : 'Bắt đầu học ngay' }}
       <AppIcon v-if="!submitting" name="arrow_forward" :size="18" />
     </button>
   </form>
 
-  <div class="my-4 flex items-center gap-3 text-xs text-ink-2 uppercase">
-    <span class="h-px flex-1 bg-line" />
-    Hoặc tiếp tục với
-    <span class="h-px flex-1 bg-line" />
+  <div class="my-5 flex items-center gap-3 text-xs font-bold text-ink-3 uppercase">
+    <span class="h-0.5 flex-1 bg-line" />
+    Hoặc đăng nhập nhanh
+    <span class="h-0.5 flex-1 bg-line" />
   </div>
 
   <button
     type="button"
-    class="btn btn-lg w-full border border-line bg-card text-ink hover:bg-muted"
+    class="btn btn-lg w-full border-2 border-line bg-card text-ink hover:bg-muted"
     :disabled="googleBusy"
     @click="loginWithGoogle"
   >
@@ -125,8 +134,8 @@ async function loginWithGoogle(): Promise<void> {
     {{ googleBusy ? 'Đang chuyển hướng...' : 'Tiếp tục với Google' }}
   </button>
 
-  <p class="mt-6 text-center text-sm text-ink-2">
-    Chưa có tài khoản?
-    <RouterLink to="/register" class="ml-1 font-semibold text-primary-strong hover:underline">Tạo tài khoản</RouterLink>
+  <p class="mt-6 rounded-2xl bg-muted p-3.5 text-center text-sm font-medium text-ink-2">
+    Bạn mới biết đến EduSense?
+    <RouterLink to="/register" class="ml-1 font-extrabold text-primary hover:underline">Tạo tài khoản miễn phí →</RouterLink>
   </p>
 </template>
