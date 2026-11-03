@@ -260,7 +260,7 @@ onMounted(() => {
             <template v-for="message in messages" :key="message.id">
               <div
                 v-if="message.role === 'user'"
-                class="ml-auto w-fit max-w-[85%] rounded-[24px] rounded-tr-xs bg-primary px-5 py-3.5 text-sm font-semibold text-on-primary shadow-[0_3px_0_0_#3A12A8]"
+                class="ml-auto w-fit max-w-[85%] rounded-[24px] rounded-tr-xs bg-primary px-5 py-3.5 text-sm font-semibold text-on-primary shadow-xs"
               >
                 <p class="whitespace-pre-wrap">{{ message.content }}</p>
                 <p class="mt-1 text-right text-[11px] font-bold opacity-80 tabular-nums">{{ formatTime(message.created_at) }}</p>
@@ -335,7 +335,7 @@ onMounted(() => {
           </button>
         </div>
         <form @submit.prevent="send()">
-          <div class="flex items-center gap-2 rounded-full border-2 border-line bg-muted/60 px-3 py-1.5 focus-within:border-primary">
+          <div class="flex items-center gap-2 rounded-full border border-line bg-muted/60 px-3 py-1.5 focus-within:border-primary shadow-2xs">
             <label class="sr-only" for="chat-input">Câu hỏi của bạn</label>
             <textarea
               id="chat-input"
@@ -347,7 +347,7 @@ onMounted(() => {
             />
             <button
               type="submit"
-              class="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-on-primary shadow-[0_3px_0_0_#3A12A8] transition-transform enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+              class="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-on-primary shadow-xs transition-transform enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
               aria-label="Gửi câu hỏi"
               :disabled="sending || !draft.trim()"
             >

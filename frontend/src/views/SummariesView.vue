@@ -239,8 +239,8 @@ onMounted(() => {
               <label
                 v-for="option in TYPES"
                 :key="option.value"
-                class="flex cursor-pointer items-start gap-2.5 rounded-2xl border-2 p-3.5 text-sm transition-colors"
-                :class="summaryType === option.value ? 'border-primary bg-primary-soft/60' : 'border-line bg-card hover:bg-muted/60'"
+                class="flex cursor-pointer items-start gap-2.5 rounded-2xl border p-3.5 text-sm transition-colors shadow-2xs"
+                :class="summaryType === option.value ? 'border-primary bg-primary-soft text-primary-strong ring-1 ring-primary' : 'border-line bg-card hover:bg-muted/60'"
               >
                 <input v-model="summaryType" type="radio" name="summary-type" :value="option.value" class="mt-0.5 size-4 shrink-0 accent-primary" />
                 <span>

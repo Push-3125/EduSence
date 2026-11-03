@@ -131,14 +131,14 @@ onMounted(run)
               <span v-else class="chip chip-warning">Đang chấm</span>
             </div>
 
-            <div class="mt-3 space-y-1.5 rounded-2xl border-2 border-line bg-muted/40 p-3.5 text-sm">
+            <div class="mt-3 space-y-1.5 rounded-2xl border border-line bg-muted/40 p-3.5 text-sm">
               <p><span class="font-bold text-ink-2">Bạn trả lời:</span> <strong class="font-bold text-ink">{{ result.answer_text || '(Bỏ trống)' }}</strong></p>
               <p v-if="result.reference_answer">
                 <span class="font-bold text-ink-2">Đáp án tham khảo:</span> <span class="font-semibold text-success">{{ result.reference_answer }}</span>
               </p>
             </div>
 
-            <div v-if="result.feedback" class="mt-3 rounded-2xl border-2 border-primary/30 bg-primary-soft/60 p-3.5 text-sm">
+            <div v-if="result.feedback" class="mt-3 rounded-2xl border border-primary/30 bg-primary-soft/60 p-3.5 text-sm">
               <p class="mb-1 flex items-center gap-1.5 text-xs font-extrabold text-primary-strong">
                 <AppIcon name="auto_awesome" :size="15" />Nhận xét tổng quát
               </p>
@@ -163,8 +163,8 @@ onMounted(run)
                 <label
                   v-for="option in questionOptions(question)"
                   :key="option"
-                  class="flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3.5 text-sm font-bold transition-colors"
-                  :class="answers[question.id] === option ? 'border-primary bg-primary-soft/70 text-primary-strong shadow-[0_3px_0_0_#5B34E6]' : 'border-line bg-muted/40 text-ink hover:bg-muted'"
+                  class="flex cursor-pointer items-center gap-3 rounded-2xl border p-3.5 text-sm font-bold transition-colors shadow-2xs"
+                  :class="answers[question.id] === option ? 'border-primary bg-primary-soft text-primary-strong ring-1 ring-primary' : 'border-line bg-muted/40 text-ink hover:border-primary/40'"
                 >
                   <input v-model="answers[question.id]" type="radio" :name="question.id" :value="option" class="size-4 accent-primary" />
                   {{ option }}
