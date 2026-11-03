@@ -10,6 +10,7 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import PageHeader from '@/components/common/PageHeader.vue'
 import ProgressRing from '@/components/common/ProgressRing.vue'
 import { useAsync } from '@/composables/useAsync'
+import RubricBreakdownList from '@/features/assessment/components/RubricBreakdownList.vue'
 import { errorMessage } from '@/utils/format'
 
 type Answer = Schemas['AnswerResultDTO']
@@ -17,12 +18,14 @@ type Answer = Schemas['AnswerResultDTO']
 const route = useRoute()
 const attemptId = String(route.params.attemptId)
 
-const { data, loading, error, run } = useAsync(async () => {
+const { data, loading, error, run } = useAsync(async (signal) => {
   const { data: attempt } = await apiRequest('/api/v1/practice/attempts/{attempt_id}', 'get', {
     path: { attempt_id: attemptId },
+    signal,
   })
   const { data: bank } = await apiRequest('/api/v1/question-banks/{bank_id}', 'get', {
     path: { bank_id: attempt.bank_id },
+    signal,
   })
   return { attempt, questions: bank.questions ?? [] }
 })
@@ -34,8 +37,12 @@ const confirmOpen = ref(false)
 const submitted = ref<Schemas['AttemptResultDTO'] | null>(null)
 
 const results = computed<Answer[]>(() => submitted.value?.results ?? data.value?.attempt.results ?? [])
-const isFinished = computed(() => Boolean(submitted.value) || (data.value ? data.value.attempt.status !== 'in_progress' : false))
-const unanswered = computed(() => (data.value?.questions ?? []).filter((question) => !answers[question.id]?.trim()).length)
+const isFinished = computed(
+  () => Boolean(submitted.value) || (data.value ? data.value.attempt.status !== 'in_progress' : false),
+)
+const unanswered = computed(
+  () => (data.value?.questions ?? []).filter((question) => !answers[question.id]?.trim()).length,
+)
 const score = computed(() => {
   const total = submitted.value?.total_score ?? data.value?.attempt.total_score ?? 0
   const max = submitted.value?.max_score ?? data.value?.attempt.max_score ?? 0
@@ -73,71 +80,116 @@ onMounted(run)
 </script>
 
 <template>
-  <RouterLink to="/questions" class="mb-3 inline-flex items-center gap-1 text-sm text-ink-2 hover:text-ink">
-    <AppIcon name="arrow_back" :size="18" />
-    Câu hỏi ôn tập
-  </RouterLink>
-  <PageHeader :title="data?.attempt.bank_name ?? 'Luyện tập'" :description="isFinished ? 'Kết quả bài luyện tập của bạn.' : 'Trả lời các câu hỏi rồi nộp bài để nhận kết quả.'" />
+  <div class="mx-auto max-w-3xl">
+    <RouterLink to="/questions" class="mb-3 inline-flex items-center gap-1 text-sm text-ink-2 hover:text-ink">
+      <AppIcon name="arrow_back" :size="18" />
+      Câu hỏi ôn tập
+    </RouterLink>
+    <PageHeader
+      :title="data?.attempt.bank_name ?? 'Luyện tập'"
+      :description="isFinished ? 'Kết quả bài luyện tập và nhận xét chi tiết từ AI.' : 'Trả lời các câu hỏi rồi nộp bài để nhận kết quả.'"
+    />
 
-  <AsyncState :loading="loading" :error="error" :empty="!data?.questions.length" empty-icon="quiz" empty-title="Bộ đề chưa có câu hỏi" :rows="5" @retry="run">
-    <template v-if="isFinished">
-      <section class="card mb-6 flex flex-wrap items-center gap-5">
-        <ProgressRing :value="score.percent" :size="88" label="Điểm" />
-        <div>
-          <h2 class="text-xl font-semibold">Điểm của bạn: {{ score.total }}/{{ score.max }}</h2>
-          <p class="text-sm text-ink-2">Câu tự luận được AI chấm theo tiêu chí; hãy đọc nhận xét để cải thiện.</p>
-        </div>
-      </section>
-      <ol class="space-y-4">
-        <li v-for="(result, index) in results" :key="result.id" class="card">
-          <div class="flex flex-wrap items-start justify-between gap-3">
-            <p class="min-w-0 flex-1 font-semibold">Câu {{ index + 1 }}. {{ result.question_content }}</p>
-            <span v-if="result.score != null" class="chip" :class="result.score === result.max_score ? 'chip-success' : 'chip-muted'">{{ result.score }}/{{ result.max_score }}</span>
-            <span v-else class="chip chip-muted">Đang chấm</span>
+    <AsyncState
+      :loading="loading"
+      :error="error"
+      :empty="!data?.questions.length"
+      empty-icon="quiz"
+      empty-title="Bộ đề chưa có câu hỏi"
+      :rows="5"
+      @retry="run"
+    >
+      <template v-if="isFinished">
+        <section class="card mb-6 flex flex-wrap items-center gap-5">
+          <ProgressRing :value="score.percent" :size="80" label="Điểm" />
+          <div>
+            <h2 class="text-lg font-semibold tabular-nums">Điểm của bạn: {{ score.total }}/{{ score.max }}</h2>
+            <p class="text-xs text-ink-2">
+              Câu tự luận được AI chấm theo từng tiêu chí (Rubric); hãy xem chi tiết bên dưới để cải thiện.
+            </p>
           </div>
-          <p class="mt-3 text-sm"><span class="text-ink-2">Bạn trả lời:</span> {{ result.answer_text || '(Bỏ trống)' }}</p>
-          <p v-if="result.reference_answer" class="mt-1 text-sm"><span class="text-ink-2">Đáp án tham khảo:</span> {{ result.reference_answer }}</p>
-          <div v-if="result.feedback" class="mt-3 rounded-field bg-primary-soft p-3 text-sm">
-            <p class="mb-1 flex items-center gap-1 font-semibold text-primary-strong"><AppIcon name="auto_awesome" :size="16" />Nhận xét</p>
-            <p class="whitespace-pre-wrap text-ink-2">{{ result.feedback }}</p>
-          </div>
-          <p v-if="result.rationale" class="mt-2 text-sm whitespace-pre-wrap text-ink-2">{{ result.rationale }}</p>
-        </li>
-      </ol>
-      <RouterLink to="/questions" class="btn btn-primary mt-6">Về ngân hàng câu hỏi</RouterLink>
-    </template>
+        </section>
 
-    <form v-else-if="data" @submit.prevent="confirmOpen = true">
-      <ol class="space-y-4">
-        <li v-for="(question, index) in data.questions" :key="question.id" class="card">
-          <fieldset>
-            <legend class="font-semibold">Câu {{ index + 1 }}. {{ question.content }}</legend>
-            <div v-if="questionOptions(question).length" class="mt-3 space-y-2">
-              <label v-for="option in questionOptions(question)" :key="option" class="flex cursor-pointer items-center gap-3 rounded-field bg-muted p-3 text-sm">
-                <input v-model="answers[question.id]" type="radio" :name="question.id" :value="option" class="size-4 accent-primary" />
-                {{ option }}
-              </label>
+        <ol class="space-y-4">
+          <li v-for="(result, index) in results" :key="result.id" class="card">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <p class="min-w-0 flex-1 text-sm font-semibold">Câu {{ index + 1 }}. {{ result.question_content }}</p>
+              <span
+                v-if="result.score != null"
+                class="chip tabular-nums"
+                :class="result.score === result.max_score ? 'chip-success' : 'chip-muted'"
+              >
+                {{ result.score }}/{{ result.max_score }}
+              </span>
+              <span v-else class="chip chip-warning">Đang chấm</span>
             </div>
-            <textarea v-else v-model="answers[question.id]" class="field-input mt-3" rows="5" placeholder="Nhập câu trả lời của bạn" :aria-label="`Câu trả lời cho câu ${index + 1}`" />
-          </fieldset>
-        </li>
-      </ol>
-      <p v-if="submitError" class="mt-4 rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ submitError }}</p>
-      <div class="mt-6 flex flex-wrap items-center justify-between gap-3">
-        <p class="text-sm text-ink-2">Còn {{ unanswered }} câu chưa trả lời</p>
-        <button type="submit" class="btn btn-primary min-h-12" :disabled="submitting">
-          {{ submitting ? 'Đang chấm bài...' : 'Nộp bài' }}
-        </button>
-      </div>
-    </form>
-  </AsyncState>
 
-  <ConfirmDialog
-    :open="confirmOpen"
-    title="Nộp bài"
-    :message="unanswered ? `Bạn còn ${unanswered} câu chưa trả lời. Vẫn nộp bài?` : 'Nộp bài và xem kết quả?'"
-    confirm-label="Nộp bài"
-    @close="confirmOpen = false"
-    @confirm="submit"
-  />
+            <p class="mt-3 text-sm"><span class="text-ink-2">Bạn trả lời:</span> {{ result.answer_text || '(Bỏ trống)' }}</p>
+            <p v-if="result.reference_answer" class="mt-1 text-sm">
+              <span class="text-ink-2">Đáp án tham khảo:</span> {{ result.reference_answer }}
+            </p>
+
+            <div v-if="result.feedback" class="mt-3 rounded-field bg-primary-soft/60 p-3 text-sm">
+              <p class="mb-1 flex items-center gap-1 text-xs font-semibold text-primary-strong">
+                <AppIcon name="auto_awesome" :size="15" />Nhận xét tổng quát
+              </p>
+              <p class="whitespace-pre-wrap text-ink-2">{{ result.feedback }}</p>
+            </div>
+
+            <RubricBreakdownList :breakdown="result.rubric_breakdown" />
+
+            <p v-if="result.rationale" class="mt-2 text-xs whitespace-pre-wrap text-ink-2">{{ result.rationale }}</p>
+          </li>
+        </ol>
+
+        <RouterLink to="/questions" class="btn btn-primary mt-6">Về ngân hàng câu hỏi</RouterLink>
+      </template>
+
+      <form v-else-if="data" @submit.prevent="confirmOpen = true">
+        <ol class="space-y-4">
+          <li v-for="(question, index) in data.questions" :key="question.id" class="card">
+            <fieldset>
+              <legend class="text-sm font-semibold">Câu {{ index + 1 }}. {{ question.content }}</legend>
+              <div v-if="questionOptions(question).length" class="mt-3 space-y-2">
+                <label
+                  v-for="option in questionOptions(question)"
+                  :key="option"
+                  class="flex cursor-pointer items-center gap-3 rounded-field border border-line bg-muted/50 p-3 text-sm transition-colors hover:bg-muted"
+                >
+                  <input v-model="answers[question.id]" type="radio" :name="question.id" :value="option" class="size-4 accent-primary" />
+                  {{ option }}
+                </label>
+              </div>
+              <textarea
+                v-else
+                v-model="answers[question.id]"
+                class="field-input mt-3"
+                rows="5"
+                placeholder="Nhập câu trả lời tự luận của bạn..."
+                :aria-label="`Câu trả lời cho câu ${index + 1}`"
+              />
+            </fieldset>
+          </li>
+        </ol>
+
+        <p v-if="submitError" class="mt-4 rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ submitError }}</p>
+
+        <div class="card sticky bottom-3 mt-6 flex flex-wrap items-center justify-between gap-3">
+          <p class="text-sm text-ink-2 tabular-nums">Còn {{ unanswered }} câu chưa trả lời</p>
+          <button type="submit" class="btn btn-primary btn-lg" :disabled="submitting">
+            {{ submitting ? 'AI đang chấm bài...' : 'Nộp bài' }}
+          </button>
+        </div>
+      </form>
+    </AsyncState>
+
+    <ConfirmDialog
+      :open="confirmOpen"
+      title="Nộp bài"
+      :message="unanswered ? `Bạn còn ${unanswered} câu chưa trả lời. Vẫn nộp bài?` : 'Nộp bài và xem kết quả?'"
+      confirm-label="Nộp bài"
+      @close="confirmOpen = false"
+      @confirm="submit"
+    />
+  </div>
 </template>
