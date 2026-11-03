@@ -10,7 +10,12 @@ defineProps<{
   weekBars: { day: Date; count: number; isToday: boolean; height: number }[]
   weekTotal: number
   today: Date
-  subscription: Schemas['UserSubscriptionResponse']
+  subscription: {
+    plan_code: string
+    plan_name: string
+    is_active: boolean
+    ends_at?: string | null
+  }
   isPro: boolean
   documents: Schemas['DocumentData'][]
 }>()

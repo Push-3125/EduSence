@@ -85,6 +85,8 @@ describe('Academic & Plans views (WP-4)', () => {
 
     expect(wrapper.text()).toContain('Đang hiển thị 100 môn học gần nhất trong tổng số 125 môn học.')
 
+    const menuTrigger = wrapper.find('button[aria-label="Thao tác với Cơ sở dữ liệu"]')
+    await menuTrigger.trigger('click')
     const archiveButton = wrapper.findAll('button').find((btn) => btn.text().includes('Lưu trữ') && !btn.attributes('aria-pressed'))
     await archiveButton?.trigger('click')
     await flushPromises()
