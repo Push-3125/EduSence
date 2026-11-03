@@ -6,16 +6,14 @@ Tài liệu này tổng hợp các lỗi, giới hạn hoặc điểm lệch hà
 
 ## 1. Các lỗi nghiệm trọng chặn luồng tính năng (Critical Blockers)
 
-### BE-01 — `ingest_document_task` không bao giờ được gọi sau khi tải tài liệu lên (`BLOCKED` cho luồng RAG thật)
+### BE-01 — `ingest_document_task` không bao giờ được gọi sau khi tải tài liệu lên (**ĐÃ KHẮC PHỤC / RESOLVED**)
 - **Bằng chứng Backend:**
-  - `backend/app/services/document_service.py` (`upload_document`): Lưu tệp lên MinIO và tạo bản ghi `Document` với `status="pending"`, nhưng **không** gọi `ingest_document_task.delay(...)`.
-  - `backend/app/worker/tasks/document_tasks.py:37` (`ingest_document_task`): Hàm Celery task đã được định nghĩa nhưng không có caller nào trong toàn bộ `backend/app/`.
-- **Hệ quả:** Mọi tài liệu tải lên từ giao diện đều giữ trạng thái `pending` vô thời hạn (`status` không bao giờ chuyển sang `embedded`), dẫn đến:
-  - Không thể chọn tài liệu để tạo tóm tắt (`SummariesView.vue`).
-  - Không thể chọn tài liệu để tạo câu hỏi bằng AI (`QuestionsView.vue`).
-  - Không có ngữ cảnh tài liệu đã nhúng trong Trợ lý AI (`ChatView.vue`).
-- **Workaround phía Frontend (`DocumentsView.vue`):**
-  - Tự động phát hiện khi người dùng có tài liệu ở trạng thái `pending` quá 30 giây và hiển thị cảnh báo rõ ràng (`chip-warning` / banner trạng thái) giải thích rằng hàng đợi xử lý tài liệu (`ingest_document_task`) trên máy chủ chưa kích hoạt, giúp người dùng không phải chờ đợi vô ích.
+  - `backend/app/services/document_service.py` (`upload_document`): Lưu tệp lên MinIO và tạo bản ghi `Document` với `status="pending"`, trước đây **không** gọi `ingest_document_task.delay(...)`.
+  - `backend/app/worker/tasks/document_tasks.py` (`ingest_document_task`): Hàm Celery task đã được định nghĩa nhưng trước đây không có caller nào trong toàn bộ `backend/app/`.
+- **Khắc phục phía Backend:**
+  - Đã commit session DB (nếu có) và gọi `ingest_document_task.delay(str(document.id), str(user_id))` ngay trong `DocumentService.upload_document()`, đồng thời hỗ trợ tham số `user_id` tùy chọn trong `ingest_document_task` để mở khóa toàn bộ luồng RAG, Tóm tắt và Sinh câu hỏi từ tài liệu.
+- **Bảo vệ phía Frontend (`DocumentsView.vue`):**
+  - Vẫn duy trì tự động phát hiện khi tài liệu ở trạng thái `pending` quá 30 giây (ví dụ khi Celery worker container dừng hoạt động) và hiển thị cảnh báo rõ ràng.
 
 ---
 
@@ -40,9 +38,11 @@ Tài liệu này tổng hợp các lỗi, giới hạn hoặc điểm lệch hà
 
 ## 3. Các vấn đề Bảo mật & Hợp đồng Dữ liệu (Security & Contract Gaps)
 
-### BE-06 — Lộ `correct_answer` trong payload khi sinh viên đang làm bài luyện tập
-- **Bằng chứng Backend:** `GET /api/v1/question-banks/{bank_id}` trả về danh sách `QuestionDTO` bao gồm cả trường `correct_answer` và `explanation` trước khi sinh viên nộp bài (`POST /api/v1/practice-sessions/{session_id}/submit`).
-- **Workaround phía Frontend (`PracticeView.vue`):** Tuyệt đối không render `correct_answer` hay `explanation` trong lúc làm bài; chỉ hiển thị kết quả từ `PracticeSessionResultDTO` sau khi nộp bài thành công.
+### BE-06 — Lộ `correct_answer` trong payload khi sinh viên đang làm bài luyện tập (**ĐÃ KHẮC PHỤC / RESOLVED**)
+- **Bằng chứng Backend:** Trước đây `GET /api/v1/question-banks/{bank_id}` trả về danh sách `QuestionDTO` bao gồm cả trường `correct_answer` và `explanation` trước khi sinh viên nộp bài.
+- **Khắc phục phía Backend:**
+  - Đã tách `PracticeQuestionDTO` và `PracticeQuestionBankDTO` (loại bỏ hoàn toàn `correct_answer` và `explanation`) cho các API trả về đề ôn tập (`GET /api/v1/question-banks`, `GET /api/v1/question-banks/{bank_id}`, `GET /api/v1/practice/attempts/{attempt_id}` với trường `questions: list[PracticeQuestionDTO]`). Đáp án tham khảo (`reference_answer`) chỉ được trả về trong `AttemptResultDTO` sau khi nộp bài và chấm điểm.
+- **Bảo vệ phía Frontend (`PracticeView.vue`):** Sử dụng trực tiếp `attempt.questions` (`PracticeQuestionDTO`) và chỉ hiển thị kết quả từ `AttemptResultDTO` sau khi nộp bài thành công.
 
 ### BE-07 — `POST /api/v1/auth/password-reset/request` trả `reset_token` trong response khi `DEBUG=true`
 - **Bằng chứng Backend:** `backend/app/routers/auth.py:86-93` trả kèm mã khôi phục trong JSON khi bật chế độ debug.

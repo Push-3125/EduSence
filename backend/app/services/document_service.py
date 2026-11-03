@@ -440,6 +440,21 @@ class DocumentService:
             except Exception as chunk_exc:
                 logger.warning("Failed to seed initial chunks for document '%s': %s", doc_id, chunk_exc)
 
+        # 9. Commit transaction (if backed by SQL session) before dispatching async worker
+        db_session = getattr(self.document_repo, "session", None)
+        if db_session is not None and hasattr(db_session, "commit"):
+            commit_res = db_session.commit()
+            if inspect.isawaitable(commit_res):
+                await commit_res
+
+        # 10. Dispatch Celery worker task for asynchronous text extraction, chunking, and embedding
+        try:
+            from app.worker.tasks.document_tasks import ingest_document_task
+
+            ingest_document_task.delay(str(document.id), str(user_id))
+        except Exception as exc:
+            logger.warning("Celery dispatch exception (e.g. running in eager/test mode): %s", exc)
+
         return _to_dto(document)
 
     async def get_document(

@@ -34,18 +34,20 @@ logger = logging.getLogger("edusense.worker.documents")
     default_retry_delay=60,
 )
 @idempotent_task(task_name="document_ingestion", key_param="document_id")
-def ingest_document_task(self: Any, document_id: str, user_id: str) -> dict[str, str]:
+def ingest_document_task(
+    self: Any, document_id: str, user_id: str | None = None
+) -> dict[str, str]:
     """Execute asynchronous document ingestion pipeline wrapped in Idempotency Guard.
 
     Args:
         document_id: UUID string of the document to ingest.
-        user_id: UUID string of the student owner (strict tenant isolation).
+        user_id: Optional UUID string of the student owner (resolved from DB if omitted).
 
     Returns:
         Dict with status and document_id.
     """
     doc_uuid = uuid.UUID(document_id)
-    user_uuid = uuid.UUID(user_id)
+    user_uuid = uuid.UUID(user_id) if user_id else None
 
     async def _execute_ingestion() -> str:
         async with async_session_factory() as session:
@@ -56,6 +58,15 @@ def ingest_document_task(self: Any, document_id: str, user_id: str) -> dict[str,
             embedding_adapter = get_embedding_adapter()
             extraction_svc = get_extraction_service()
             chunking_svc = get_chunking_service()
+
+            resolved_user_uuid = user_uuid
+            if resolved_user_uuid is None:
+                from app.repositories.document_repo import Document
+
+                doc_obj = await session.get(Document, doc_uuid)
+                if doc_obj is None:
+                    raise ValueError(f"Document '{doc_uuid}' not found.")
+                resolved_user_uuid = doc_obj.user_id
 
             service = DocumentService(
                 document_repo=doc_repo,
@@ -69,7 +80,7 @@ def ingest_document_task(self: Any, document_id: str, user_id: str) -> dict[str,
 
             processed_doc = await service.process_document_ingestion(
                 document_id=doc_uuid,
-                user_id=user_uuid,
+                user_id=resolved_user_uuid,
                 raise_on_error=True,
             )
             await session.commit()

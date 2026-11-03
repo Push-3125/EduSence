@@ -47,6 +47,8 @@ __all__ = [
     "GeneratedQuestionItem",
     "GeneratedQuestionSet",
     "InvalidQuestionConfigError",
+    "PracticeQuestionBankDTO",
+    "PracticeQuestionDTO",
     "QuestionBankDTO",
     "QuestionBankNotFoundError",
     "QuestionDTO",
@@ -181,6 +183,49 @@ class QuestionDTO(BaseModel):
         )
 
 
+class PracticeQuestionDTO(BaseModel):
+    """Sanitized Question DTO for student practice & retrieval (excludes correct_answer)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    question_bank_id: uuid.UUID
+    question_type: str
+    content: str
+    options: list[Any] | None = None
+    difficulty: str = "medium"
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_orm(cls, q: Question) -> PracticeQuestionDTO:
+        """Create PracticeQuestionDTO from SQLAlchemy Question model without correct_answer."""
+        return cls(
+            id=q.id,
+            question_bank_id=q.question_bank_id,
+            question_type=q.question_type,
+            content=q.content,
+            options=q.options,
+            difficulty=q.difficulty,
+            created_at=q.created_at,
+            updated_at=q.updated_at,
+        )
+
+    @classmethod
+    def from_question_dto(cls, q: QuestionDTO) -> PracticeQuestionDTO:
+        """Create PracticeQuestionDTO from QuestionDTO by stripping answer key fields."""
+        return cls(
+            id=q.id,
+            question_bank_id=q.question_bank_id,
+            question_type=q.question_type,
+            content=q.content,
+            options=q.options,
+            difficulty=q.difficulty,
+            created_at=q.created_at,
+            updated_at=q.updated_at,
+        )
+
+
 class QuestionBankDTO(BaseModel):
     """Data Transfer Object representing a QuestionBank entity with its questions."""
 
@@ -207,6 +252,37 @@ class QuestionBankDTO(BaseModel):
             name=bank.name,
             description=bank.description,
             questions=[QuestionDTO.from_orm(q) for q in (bank.questions or [])],
+            created_at=bank.created_at,
+            updated_at=bank.updated_at,
+        )
+
+
+class PracticeQuestionBankDTO(BaseModel):
+    """Sanitized QuestionBank DTO for practice/retrieval without leaking correct_answer."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    document_id: uuid.UUID | None = None
+    name: str
+    description: str | None = None
+    questions: list[PracticeQuestionDTO] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_bank_dto(cls, bank: QuestionBankDTO) -> PracticeQuestionBankDTO:
+        """Convert QuestionBankDTO into PracticeQuestionBankDTO omitting correct_answer."""
+        return cls(
+            id=bank.id,
+            user_id=bank.user_id,
+            course_id=bank.course_id,
+            document_id=bank.document_id,
+            name=bank.name,
+            description=bank.description,
+            questions=[PracticeQuestionDTO.from_question_dto(q) for q in bank.questions],
             created_at=bank.created_at,
             updated_at=bank.updated_at,
         )

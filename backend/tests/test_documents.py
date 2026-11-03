@@ -1000,3 +1000,22 @@ async def test_api_inactive_user_403(client: AsyncClient, inactive_student: User
     headers = make_auth_headers(inactive_student.id)
     resp = await client.get("/api/v1/documents", headers=headers)
     assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_upload_document_dispatches_ingest_document_task(
+    document_service: DocumentService,
+    student_a: User,
+) -> None:
+    """BE-01 regression test: upload_document must dispatch ingest_document_task.delay."""
+    from unittest.mock import patch
+
+    file_payload = ("rag_notes.pdf", b"%PDF-1.4 sample content", "application/pdf")
+    with patch("app.worker.tasks.document_tasks.ingest_document_task.delay") as mock_delay:
+        dto = await document_service.upload_document(
+            user_id=student_a.id,
+            file=file_payload,
+            title="RAG Study Notes",
+        )
+        mock_delay.assert_called_once_with(str(dto.id), str(student_a.id))
+

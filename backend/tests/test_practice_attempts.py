@@ -684,9 +684,15 @@ async def test_practice_attempt_lifecycle_end_to_end(
     assert get_data["data"]["id"] == str(attempt_id)
     assert get_data["data"]["status"] == "in_progress"
     assert get_data["data"]["total_score"] is None
-    # Questions are loaded in results for student to solve
+    # Sanitized practice questions are included without correct_answer (BE-06)
+    assert len(get_data["data"]["questions"]) == 2
+    for pq in get_data["data"]["questions"]:
+        assert "correct_answer" not in pq
+        assert "explanation" not in pq
+    # Questions are loaded in results for student to solve without reference_answer
     assert len(get_data["data"]["results"]) == 2
     assert get_data["data"]["results"][0]["score"] is None
+    assert get_data["data"]["results"][0]["reference_answer"] is None
 
     # 5. Submit attempt (POST /attempts/{attempt_id}/submit) -> 200 OK
     submit_payload = {

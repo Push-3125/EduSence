@@ -23,6 +23,9 @@ const { data, loading, error, run } = useAsync(async (signal) => {
     path: { attempt_id: attemptId },
     signal,
   })
+  if (attempt.questions?.length) {
+    return { attempt, questions: attempt.questions }
+  }
   const { data: bank } = await apiRequest('/api/v1/question-banks/{bank_id}', 'get', {
     path: { bank_id: attempt.bank_id },
     signal,
@@ -49,7 +52,7 @@ const score = computed(() => {
   return { total, max, percent: max ? (total / max) * 100 : 0 }
 })
 
-function questionOptions(question: Schemas['QuestionDTO']): string[] {
+function questionOptions(question: Schemas['PracticeQuestionDTO']): string[] {
   return (question.options ?? []).map(String)
 }
 

@@ -39,6 +39,7 @@ from app.services.grading_service import (
     QuotaServiceUnavailableError,
     get_grading_service,
 )
+from app.services.question_generation_service import PracticeQuestionDTO
 
 logger = logging.getLogger("edusense.services.practice")
 
@@ -51,6 +52,7 @@ __all__ = [
     "AttemptResultDTO",
     "BankStatisticsDTO",
     "InvalidSubmissionError",
+    "PracticeQuestionDTO",
     "PracticeService",
     "QuestionBankNotFoundError",
     "QuotaExceededError",
@@ -94,6 +96,7 @@ class AttemptDetailDTO(BaseModel):
     started_at: datetime
     submitted_at: datetime | None = None
     graded_at: datetime | None = None
+    questions: list[PracticeQuestionDTO] = Field(default_factory=list)
     results: list[AnswerResultDTO] = Field(default_factory=list)
 
     @classmethod
@@ -104,12 +107,19 @@ class AttemptDetailDTO(BaseModel):
         resolved_bank_name = bank_name or (
             obj.bank.name if getattr(obj, "bank", None) else ""
         )
+        bank_questions: list[Question] = (
+            list(obj.bank.questions)
+            if getattr(obj, "bank", None) and getattr(obj.bank, "questions", None)
+            else []
+        )
+        practice_questions = [
+            PracticeQuestionDTO.from_orm(q) for q in bank_questions
+        ]
         raw_results = getattr(obj, "results", None) or []
         if raw_results:
             results = [AnswerResultDTO.from_orm_model(r) for r in raw_results]
-        elif getattr(obj, "bank", None) and getattr(obj.bank, "questions", None):
-            questions = list(obj.bank.questions)
-            q_cnt = len(questions)
+        elif bank_questions:
+            q_cnt = len(bank_questions)
             max_per_q = (
                 round(float(obj.max_score or 100.0) / q_cnt, 2)
                 if q_cnt > 0
@@ -132,7 +142,7 @@ class AttemptDetailDTO(BaseModel):
                     grader_model=None,
                     graded_at=None,
                 )
-                for q in questions
+                for q in bank_questions
             ]
         else:
             results = []
@@ -148,6 +158,7 @@ class AttemptDetailDTO(BaseModel):
             started_at=obj.started_at,
             submitted_at=obj.submitted_at,
             graded_at=obj.graded_at,
+            questions=practice_questions,
             results=results,
         )
 
@@ -244,14 +255,13 @@ class PracticeService:
             raise AttemptNotFoundError(f"Practice attempt {attempt_id} not found.")
 
         bank_name = attempt.bank.name if getattr(attempt, "bank", None) else ""
-        if not bank_name:
+        if not bank_name or not getattr(attempt.bank, "questions", None):
             bank = await self.question_repo.get_bank(
                 user_id=user_id, bank_id=attempt.question_bank_id
             )
             if bank:
                 bank_name = bank.name
-                if not getattr(attempt, "bank", None):
-                    attempt.bank = bank
+                attempt.bank = bank
 
         return AttemptDetailDTO.from_orm_model(attempt, bank_name=bank_name)
 

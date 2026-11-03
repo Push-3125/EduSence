@@ -14,7 +14,7 @@ export interface Schemas {
   "AssignmentListResponse": { success?: boolean; data: Schemas["AssignmentListData"]; message?: string }
   "AssignmentResponse": { success?: boolean; data: Schemas["AssignmentData"]; message?: string }
   "AssignmentUpdateRequest": { course_id?: string | null; title?: string | null; description?: string | null; due_at?: string | null; priority?: string | null; status?: string | null }
-  "AttemptDetailDTO": { id: string; user_id: string; bank_id: string; bank_name: string; status: string; total_score?: number | null; max_score: number; started_at: string; submitted_at?: string | null; graded_at?: string | null; results?: (Schemas["AnswerResultDTO"])[] }
+  "AttemptDetailDTO": { id: string; user_id: string; bank_id: string; bank_name: string; status: string; total_score?: number | null; max_score: number; started_at: string; submitted_at?: string | null; graded_at?: string | null; questions?: (Schemas["PracticeQuestionDTO"])[]; results?: (Schemas["AnswerResultDTO"])[] }
   "AttemptDetailResponse": { success?: boolean; data: Schemas["AttemptDetailDTO"]; message?: string }
   "AttemptListResponse": { success?: boolean; data: (Schemas["AttemptDetailDTO"])[]; message?: string; meta?: Record<string, unknown> | null }
   "AttemptResultDTO": { id: string; user_id: string; question_bank_id: string; status: string; total_score?: number | null; max_score?: number | null; percentage?: number | null; started_at: string; submitted_at?: string | null; graded_at?: string | null; results?: (Schemas["AnswerResultDTO"])[] }
@@ -102,11 +102,13 @@ export interface Schemas {
   "PaymentStatusResponse": { success?: boolean; data: Schemas["PaymentStatusData"]; message?: string }
   "ProfileData": { id: string; user_id: string; email: string; full_name: string; display_name?: string | null; avatar_url?: string | null; phone_number?: string | null; university?: string | null; major?: string | null; academic_year?: number | null; created_at: string; updated_at: string }
   "ProfileResponse": { success?: boolean; data: Schemas["ProfileData"]; message?: string }
-  "QuestionBankDTO": { id: string; user_id: string; course_id?: string | null; document_id?: string | null; name: string; description?: string | null; questions?: (Schemas["QuestionDTO"])[]; created_at: string; updated_at: string }
-  "QuestionBankListResponse": { success?: boolean; data: (Schemas["QuestionBankDTO"])[]; message?: string; meta?: Record<string, unknown> | null }
-  "QuestionBankResponse": { success?: boolean; data: Schemas["QuestionBankDTO"]; message?: string }
-  "QuestionDTO": { id: string; question_bank_id: string; question_type: string; content: string; options?: (unknown)[] | null; correct_answer?: string | null; explanation?: string | null; difficulty?: string; created_at: string; updated_at: string }
-  "QuestionResponse": { success?: boolean; data: Schemas["QuestionDTO"]; message?: string }
+  "PracticeQuestionBankDTO": { id: string; user_id: string; course_id?: string | null; document_id?: string | null; name: string; description?: string | null; questions?: (Schemas["PracticeQuestionDTO"])[]; created_at: string; updated_at: string }
+  "PracticeQuestionDTO": { id: string; question_bank_id: string; question_type: string; content: string; options?: (unknown)[] | null; difficulty?: string; created_at: string; updated_at: string }
+  "QuestionBankDTO": { id: string; user_id: string; course_id?: string | null; document_id?: string | null; name: string; description?: string | null; questions?: (Schemas["PracticeQuestionDTO"])[]; created_at: string; updated_at: string }
+  "QuestionBankListResponse": { success?: boolean; data: (Schemas["PracticeQuestionBankDTO"])[]; message?: string; meta?: Record<string, unknown> | null }
+  "QuestionBankResponse": { success?: boolean; data: Schemas["PracticeQuestionBankDTO"]; message?: string }
+  "QuestionDTO": { id: string; question_bank_id: string; question_type: string; content: string; options?: (unknown)[] | null; difficulty?: string; created_at: string; updated_at: string }
+  "QuestionResponse": { success?: boolean; data: Schemas["PracticeQuestionDTO"]; message?: string }
   "QuotaPolicyData": { id: string; plan_id: string; plan_code: string; plan_name: string; request_limit_per_day: number; token_limit_per_day?: number | null; warning_threshold_percent: number; updated_by?: string | null; updater_email?: string | null; created_at: string; updated_at: string }
   "QuotaPolicyListResponse": { success?: boolean; data: (Schemas["QuotaPolicyData"])[]; message?: string }
   "QuotaPolicySingleResponse": { success?: boolean; data: Schemas["QuotaPolicyData"]; message?: string }

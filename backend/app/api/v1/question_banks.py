@@ -27,9 +27,9 @@ from app.services.question_generation_service import (
     DocumentNotFoundError,
     EmptyDocumentError,
     InvalidQuestionConfigError,
-    QuestionBankDTO,
+    PracticeQuestionBankDTO,
+    PracticeQuestionDTO,
     QuestionBankNotFoundError,
-    QuestionDTO,
     QuestionGenerationService,
     QuestionNotFoundError,
     QuotaExceededError,
@@ -89,27 +89,27 @@ class CreateQuestionRequest(BaseModel):
 
 
 class QuestionBankResponse(BaseModel):
-    """Standardized single question bank response envelope."""
+    """Standardized single question bank response envelope (excludes correct_answer)."""
 
     success: bool = True
-    data: QuestionBankDTO
+    data: PracticeQuestionBankDTO
     message: str = "Question bank retrieved successfully."
 
 
 class QuestionBankListResponse(BaseModel):
-    """Standardized question bank list response envelope."""
+    """Standardized question bank list response envelope (excludes correct_answer)."""
 
     success: bool = True
-    data: list[QuestionBankDTO]
+    data: list[PracticeQuestionBankDTO]
     message: str = "Question banks retrieved successfully."
     meta: dict[str, Any] | None = None
 
 
 class QuestionResponse(BaseModel):
-    """Standardized single question response envelope."""
+    """Standardized single question response envelope (excludes correct_answer)."""
 
     success: bool = True
-    data: QuestionDTO
+    data: PracticeQuestionDTO
     message: str = "Question retrieved successfully."
 
 
@@ -149,7 +149,7 @@ async def generate_question_bank(
         )
         return QuestionBankResponse(
             success=True,
-            data=bank,
+            data=PracticeQuestionBankDTO.from_bank_dto(bank),
             message="Question bank generated successfully.",
         )
     except (DocumentNotFoundError, CourseNotFoundError) as exc:
@@ -209,7 +209,7 @@ async def create_question_bank(
         )
         return QuestionBankResponse(
             success=True,
-            data=bank,
+            data=PracticeQuestionBankDTO.from_bank_dto(bank),
             message="Question bank created successfully.",
         )
     except (DocumentNotFoundError, CourseNotFoundError) as exc:
@@ -241,7 +241,7 @@ async def list_question_banks(
     )
     return QuestionBankListResponse(
         success=True,
-        data=banks,
+        data=[PracticeQuestionBankDTO.from_bank_dto(b) for b in banks],
         message="Question banks retrieved successfully.",
         meta={"total": total, "skip": skip, "limit": limit},
     )
@@ -265,7 +265,7 @@ async def get_question_bank(
         )
         return QuestionBankResponse(
             success=True,
-            data=bank,
+            data=PracticeQuestionBankDTO.from_bank_dto(bank),
             message="Question bank retrieved successfully.",
         )
     except QuestionBankNotFoundError as exc:
@@ -323,7 +323,7 @@ async def add_question_to_bank(
         )
         return QuestionResponse(
             success=True,
-            data=question,
+            data=PracticeQuestionDTO.from_question_dto(question),
             message="Question added successfully.",
         )
     except QuestionBankNotFoundError as exc:
