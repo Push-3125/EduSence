@@ -1,20 +1,24 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { apiRequest } from '@/api/client'
+import { ApiError, apiRequest } from '@/api/client'
 import type { Schemas } from '@/api/schema'
 import { clearTokens, getRefreshToken, setTokens } from '@/api/tokens'
+import { invalidateCourses } from '@/composables/useCourses'
+import { errorMessage } from '@/utils/format'
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<Schemas['UserData'] | null>(null)
+  const sessionRestoreError = ref<string | null>(null)
 
   const isAuthenticated = computed(() => user.value !== null)
-  // UI convenience only: the backend enforces every permission.
-  const isAdmin = computed(() => user.value?.role === 'admin')
+  // UI convenience only: the backend enforces every permission (case-insensitive role match).
+  const isAdmin = computed(() => user.value?.role?.toLowerCase() === 'admin')
 
   function acceptTokens(data: Schemas['TokenResponseData'], remember = true): void {
     setTokens({ accessToken: data.access_token, refreshToken: data.refresh_token }, remember)
     user.value = data.user
+    sessionRestoreError.value = null
   }
 
   async function login(email: string, password: string, remember = true): Promise<void> {
@@ -29,14 +33,24 @@ export const useAuthStore = defineStore('auth', () => {
     try {
       const { data } = await apiRequest('/api/v1/auth/me', 'get')
       user.value = data
-    } catch {
+      sessionRestoreError.value = null
+    } catch (caught) {
       user.value = null
+      // Only a rejected token ends the session; transient outages keep the refresh token intact.
+      if (caught instanceof ApiError && (caught.status === 401 || caught.status === 403)) {
+        clearTokens()
+        sessionRestoreError.value = null
+      } else {
+        sessionRestoreError.value = errorMessage(caught)
+      }
     }
   }
 
   function clearSession(): void {
     clearTokens()
+    invalidateCourses()
     user.value = null
+    sessionRestoreError.value = null
   }
 
   async function logout(): Promise<void> {
@@ -54,5 +68,15 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  return { user, isAuthenticated, isAdmin, acceptTokens, login, restoreSession, clearSession, logout }
+  return {
+    user,
+    sessionRestoreError,
+    isAuthenticated,
+    isAdmin,
+    acceptTokens,
+    login,
+    restoreSession,
+    clearSession,
+    logout,
+  }
 })

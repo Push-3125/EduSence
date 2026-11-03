@@ -67,12 +67,12 @@ describe('auth store', () => {
     expect(getAccessToken()).toBeNull()
   })
 
-  it('recognizes the admin role returned by the backend', async () => {
+  it('recognizes the admin role returned by the backend (case-insensitive)', async () => {
     request.mockResolvedValueOnce({
       data: {
         access_token: 'access',
         refresh_token: 'refresh',
-        user: { ...student, role: 'admin' },
+        user: { ...student, role: 'Admin' },
       },
     })
 
@@ -80,6 +80,30 @@ describe('auth store', () => {
     await auth.login('admin@example.com', 'secret')
 
     expect(auth.isAdmin).toBe(true)
+  })
+
+  it('clears the refresh token when restoreSession receives 401', async () => {
+    setTokens({ accessToken: null, refreshToken: 'refresh' })
+    request.mockRejectedValueOnce(new ApiError(401, 'HTTP_401', 'Expired'))
+
+    const auth = useAuthStore()
+    await auth.restoreSession()
+
+    expect(auth.isAuthenticated).toBe(false)
+    expect(getRefreshToken()).toBeNull()
+    expect(auth.sessionRestoreError).toBeNull()
+  })
+
+  it('preserves the refresh token and sets sessionRestoreError on 500 during restoreSession', async () => {
+    setTokens({ accessToken: null, refreshToken: 'refresh' })
+    request.mockRejectedValueOnce(new ApiError(500, 'INTERNAL_SERVER_ERROR', 'boom'))
+
+    const auth = useAuthStore()
+    await auth.restoreSession()
+
+    expect(auth.isAuthenticated).toBe(false)
+    expect(getRefreshToken()).toBe('refresh')
+    expect(auth.sessionRestoreError).toBeTruthy()
   })
 
   it('restores the user when a stored refresh token exists', async () => {

@@ -113,6 +113,37 @@ describe('apiRequest', () => {
 
     expect(error).toMatchObject({ status: 0, code: 'NETWORK_ERROR' })
   })
+
+  it('aborts with ABORTED when caller AbortSignal is triggered', async () => {
+    const controller = new AbortController()
+    controller.abort()
+
+    const error = await apiRequest('/api/v1/courses', 'get', {
+      signal: controller.signal,
+    }).catch((caught) => caught)
+
+    expect(error).toMatchObject({ status: 0, code: 'ABORTED' })
+  })
+
+  it('aborts with TIMEOUT_ERROR when request exceeds timeoutMs', async () => {
+    vi.useFakeTimers()
+    try {
+      fetchMock.mockImplementationOnce(
+        (_input, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+          }),
+      )
+
+      const promise = apiRequest('/api/v1/courses', 'get', { timeoutMs: 50 }).catch((caught) => caught)
+      await vi.advanceTimersByTimeAsync(60)
+      const error = await promise
+
+      expect(error).toMatchObject({ status: 0, code: 'TIMEOUT_ERROR' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('token refresh', () => {

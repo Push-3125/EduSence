@@ -6,6 +6,7 @@ import { groupAssignments } from '../assignments'
 import {
   daysUntil,
   errorMessage,
+  extractFieldErrors,
   formatBytes,
   formatRelative,
   initials,
@@ -134,5 +135,16 @@ describe('errorMessage', () => {
 
   it('uses a safe message for unknown errors', () => {
     expect(errorMessage(new Error('secret'))).not.toContain('secret')
+  })
+
+  it('extracts field errors from FastAPI 422 validation details', () => {
+    const err = new ApiError(422, 'VALIDATION_ERROR', 'Request input validation failed.', [
+      { loc: ['body', 'email'], msg: 'value is not a valid email address', type: 'value_error' },
+      { loc: ['body', 'password'], msg: 'String should have at least 8 characters', type: 'string_too_short' },
+    ])
+    const fields = extractFieldErrors(err)
+    expect(fields.email).toContain('Email')
+    expect(fields.password).toContain('8')
+    expect(errorMessage(err)).toContain('Email')
   })
 })
