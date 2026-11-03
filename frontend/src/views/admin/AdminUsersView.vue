@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { apiRequest } from '@/api/client'
 import type { Schemas } from '@/api/schema'
 import AppIcon from '@/components/common/AppIcon.vue'
 import AsyncState from '@/components/common/AsyncState.vue'
-import ModalDialog from '@/components/common/ModalDialog.vue'
+import PageHeader from '@/components/common/PageHeader.vue'
 import PaginationBar from '@/components/common/PaginationBar.vue'
 import { useAsync } from '@/composables/useAsync'
 import { useToast } from '@/composables/useToast'
+import AdminUserModals from '@/features/admin/components/AdminUserModals.vue'
 import { useAuthStore } from '@/stores/auth'
 import { downloadCsv } from '@/utils/csv'
-import { formatDate, formatDateTime, formatNumber, initials } from '@/utils/format'
+import { formatDate, formatNumber, initials } from '@/utils/format'
 
 type Student = Schemas['StudentListItemData']
 
@@ -91,21 +92,15 @@ function exportCsv(): void {
 }
 
 const statusTarget = ref<Student | null>(null)
-const statusReason = ref('')
 const statusBusy = ref(false)
 
-function askStatus(user: Student): void {
-  statusTarget.value = user
-  statusReason.value = ''
-}
-
-async function saveStatus(): Promise<void> {
+async function saveStatus(reason: string): Promise<void> {
   if (!statusTarget.value) return
   statusBusy.value = true
   try {
     await apiRequest('/api/v1/admin/users/{user_id}/status', 'patch', {
       path: { user_id: statusTarget.value.id },
-      body: { is_active: !statusTarget.value.is_active, reason: statusReason.value },
+      body: { is_active: !statusTarget.value.is_active, reason },
     })
     toast.success('Đã cập nhật trạng thái tài khoản.')
     statusTarget.value = null
@@ -118,30 +113,24 @@ async function saveStatus(): Promise<void> {
 }
 
 const detail = ref<Schemas['StudentDetailData'] | null>(null)
-const planForm = reactive({ plan_code: 'free', duration_days: '', reason: '' })
 const planBusy = ref(false)
 
 async function openDetail(user: Student): Promise<void> {
   try {
     const response = await apiRequest('/api/v1/admin/users/{user_id}', 'get', { path: { user_id: user.id } })
     detail.value = response.data
-    Object.assign(planForm, { plan_code: response.data.current_plan_code, duration_days: '', reason: '' })
   } catch (caught) {
     toast.error(caught)
   }
 }
 
-async function savePlan(): Promise<void> {
+async function savePlan(body: { plan_code: string; duration_days: number | null; reason: string }): Promise<void> {
   if (!detail.value) return
   planBusy.value = true
   try {
     const response = await apiRequest('/api/v1/admin/users/{user_id}/plan', 'patch', {
       path: { user_id: detail.value.id },
-      body: {
-        plan_code: planForm.plan_code,
-        duration_days: planForm.duration_days ? Number(planForm.duration_days) : null,
-        reason: planForm.reason,
-      },
+      body,
     })
     detail.value = response.data
     toast.success('Đã đổi gói người dùng.')
@@ -157,36 +146,58 @@ onMounted(run)
 </script>
 
 <template>
-  <header class="mb-6 flex flex-wrap items-end justify-between gap-4">
-    <div class="min-w-0 max-w-2xl">
-      <p class="mb-1 text-xs font-semibold tracking-wide text-primary-strong uppercase">Quản trị hệ thống</p>
-      <h1 class="text-3xl font-bold">Quản lý người dùng</h1>
-      <p class="mt-1 text-ink-2">Tra cứu tài khoản sinh viên, trạng thái hoạt động và gói sử dụng.</p>
-    </div>
-    <div v-if="data" class="flex flex-col items-start gap-2 text-sm">
-      <span class="flex items-center gap-2 rounded-full bg-card px-4 py-1.5 shadow-card"><span class="size-2 rounded-full bg-primary-strong" />Tổng tài khoản: <strong class="font-semibold">{{ formatNumber(data.overview.total_users) }}</strong></span>
-      <span class="flex items-center gap-2 rounded-full bg-card px-4 py-1.5 shadow-card"><AppIcon name="bolt" :size="16" class="text-primary" />Tổng lượt hỏi AI: <strong class="font-semibold text-primary-strong">{{ formatNumber(data.overview.total_ai_requests) }}</strong></span>
-    </div>
-  </header>
+  <PageHeader
+    eyebrow="Quản trị hệ thống"
+    title="Quản lý người dùng"
+    description="Tra cứu tài khoản sinh viên, trạng thái hoạt động và gói sử dụng."
+  >
+    <template #actions>
+      <template v-if="data">
+        <span class="chip py-1.5 tabular-nums">
+          <span class="size-2 rounded-full bg-primary-strong" />
+          Tổng tài khoản: <strong class="font-semibold">{{ formatNumber(data.overview.total_users) }}</strong>
+        </span>
+        <span class="chip py-1.5 tabular-nums">
+          <AppIcon name="bolt" :size="15" class="text-primary" />
+          Tổng lượt hỏi AI: <strong class="font-semibold">{{ formatNumber(data.overview.total_ai_requests) }}</strong>
+        </span>
+      </template>
+    </template>
+  </PageHeader>
 
-  <section class="card mb-8" aria-label="Bộ lọc người dùng">
+  <section class="card mb-6" aria-label="Bộ lọc người dùng">
     <div class="relative">
-      <AppIcon name="search" class="absolute top-3.5 left-5 text-ink-2" />
-      <input v-model="search" class="field-input !rounded-full pl-14" type="search" placeholder="Tìm kiếm theo tên sinh viên, email hoặc chuyên ngành..." aria-label="Tìm người dùng" />
+      <AppIcon name="search" class="pointer-events-none absolute top-2.5 left-3.5 text-ink-3" />
+      <input
+        v-model="search"
+        class="field-input pl-10"
+        type="search"
+        placeholder="Tìm kiếm theo tên sinh viên, email hoặc chuyên ngành..."
+        aria-label="Tìm người dùng"
+      />
     </div>
-    <div class="mt-4 flex flex-wrap items-center gap-3">
-      <select v-model="planFilter" class="field-input max-w-48 !min-h-10 !rounded-full" aria-label="Lọc theo gói">
+    <div class="mt-3 flex flex-wrap items-center gap-2.5">
+      <select v-model="planFilter" class="field-input max-w-44" aria-label="Lọc theo gói">
         <option value="">Tất cả gói</option>
         <option value="free">Free</option>
         <option value="pro">Pro</option>
       </select>
-      <select v-model="activeFilter" class="field-input max-w-48 !min-h-10 !rounded-full" aria-label="Lọc theo trạng thái">
+      <select v-model="activeFilter" class="field-input max-w-44" aria-label="Lọc theo trạng thái">
         <option value="">Tất cả trạng thái</option>
         <option value="true">Đang hoạt động</option>
         <option value="false">Đã khóa</option>
       </select>
-      <button type="button" class="inline-flex cursor-pointer items-center gap-1 text-sm text-ink-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50" :disabled="!hasFilters" @click="resetFilters"><AppIcon name="restart_alt" :size="18" />Đặt lại</button>
-      <button type="button" class="btn btn-soft ml-auto" :disabled="!data?.users.length" @click="exportCsv"><AppIcon name="download" :size="18" />Xuất danh sách CSV</button>
+      <button
+        type="button"
+        class="inline-flex cursor-pointer items-center gap-1 text-xs text-ink-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+        :disabled="!hasFilters"
+        @click="resetFilters"
+      >
+        <AppIcon name="restart_alt" :size="16" />Đặt lại
+      </button>
+      <button type="button" class="btn btn-soft btn-sm ml-auto" :disabled="!data?.users.length" @click="exportCsv">
+        <AppIcon name="download" :size="16" />Xuất danh sách CSV
+      </button>
     </div>
   </section>
 
@@ -199,31 +210,36 @@ onMounted(run)
     :rows="6"
     @retry="run"
   >
-    <section v-if="data" class="overflow-hidden rounded-card bg-card shadow-card">
-      <p v-if="quotaSummary" class="flex flex-wrap items-center gap-2 bg-muted px-6 py-2 text-xs text-ink-2">
-        <AppIcon name="verified_user" :size="16" class="text-primary" />
+    <section v-if="data" class="card overflow-hidden p-0">
+      <p v-if="quotaSummary" class="flex flex-wrap items-center gap-2 border-b border-line bg-muted/50 px-5 py-2 text-xs text-ink-2">
+        <AppIcon name="verified_user" :size="15" class="text-primary" />
         Hạn mức chuẩn: {{ quotaSummary }}
       </p>
       <div class="overflow-x-auto">
-        <table class="data-table min-w-[860px]">
+        <table class="data-table min-w-[820px]">
           <thead>
             <tr>
-              <th scope="col" class="!pl-6">Người dùng</th>
+              <th scope="col" class="pl-5">Người dùng</th>
               <th scope="col">Chuyên ngành</th>
               <th scope="col">Trạng thái</th>
               <th scope="col">Ngày tạo</th>
-              <th scope="col" class="!pr-6 text-right">Thao tác</th>
+              <th scope="col" class="pr-5 text-right">Thao tác</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="user in data.users" :key="user.id">
-              <td class="!pl-6">
+              <td class="pl-5">
                 <div class="flex items-center gap-3">
-                  <span class="flex size-10 shrink-0 items-center justify-center rounded-full text-sm font-semibold" :class="user.is_active ? 'bg-primary-tint text-primary-strong' : 'bg-muted-strong text-ink-2'">{{ initials(user.full_name) }}</span>
+                  <span
+                    class="flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
+                    :class="user.is_active ? 'bg-primary-tint text-primary-strong' : 'bg-muted-strong text-ink-2'"
+                  >
+                    {{ initials(user.full_name) }}
+                  </span>
                   <div class="min-w-0">
-                    <button type="button" class="flex cursor-pointer items-center gap-1 font-semibold hover:underline" @click="openDetail(user)">
+                    <button type="button" class="flex cursor-pointer items-center gap-1.5 font-semibold hover:underline" @click="openDetail(user)">
                       {{ user.full_name }}
-                      <AppIcon v-if="!user.is_active" name="lock" :size="16" class="text-danger" />
+                      <AppIcon v-if="!user.is_active" name="lock" :size="15" class="text-danger" />
                       <span class="chip chip-muted uppercase">{{ user.current_plan_code }}</span>
                     </button>
                     <p class="truncate text-xs text-ink-2">{{ user.email }}</p>
@@ -237,17 +253,17 @@ onMounted(run)
                   {{ user.is_active ? 'Đang hoạt động' : 'Đã khóa' }}
                 </span>
               </td>
-              <td>{{ formatDate(user.created_at) }}</td>
-              <td class="!pr-6 text-right">
+              <td class="tabular-nums">{{ formatDate(user.created_at) }}</td>
+              <td class="pr-5 text-right">
                 <button
                   type="button"
-                  class="btn !min-h-9"
+                  class="btn btn-sm"
                   :class="user.is_active ? 'btn-muted' : 'btn-danger'"
                   :disabled="user.id === auth.user?.id"
                   :title="user.id === auth.user?.id ? 'Không thể khóa tài khoản của chính bạn' : undefined"
-                  @click="askStatus(user)"
+                  @click="statusTarget = user"
                 >
-                  <AppIcon :name="user.is_active ? 'lock' : 'lock_open'" :size="16" />
+                  <AppIcon :name="user.is_active ? 'lock' : 'lock_open'" :size="15" />
                   {{ user.is_active ? 'Khóa tài khoản' : 'Mở tài khoản' }}
                 </button>
               </td>
@@ -259,50 +275,14 @@ onMounted(run)
     </section>
   </AsyncState>
 
-  <ModalDialog :open="Boolean(statusTarget)" :title="statusTarget?.is_active ? 'Khóa tài khoản' : 'Mở khóa tài khoản'" @close="statusTarget = null">
-    <form class="space-y-4" @submit.prevent="saveStatus">
-      <p class="text-sm text-ink-2">{{ statusTarget?.full_name }} ({{ statusTarget?.email }})</p>
-      <div>
-        <label class="field-label" for="status-reason">Lý do (được lưu vào nhật ký kiểm toán)</label>
-        <textarea id="status-reason" v-model="statusReason" class="field-input" rows="3" required minlength="3" />
-      </div>
-      <div class="flex justify-end gap-3">
-        <button type="button" class="btn btn-muted" @click="statusTarget = null">Hủy bỏ</button>
-        <button type="submit" class="btn" :class="statusTarget?.is_active ? 'btn-danger' : 'btn-primary'" :disabled="statusBusy">Xác nhận</button>
-      </div>
-    </form>
-  </ModalDialog>
-
-  <ModalDialog :open="Boolean(detail)" :title="detail?.full_name ?? ''" @close="detail = null">
-    <template v-if="detail">
-      <dl class="grid gap-2 text-sm sm:grid-cols-2">
-        <div><dt class="text-ink-2">Email</dt><dd class="font-medium break-all">{{ detail.email }}</dd></div>
-        <div><dt class="text-ink-2">Vai trò</dt><dd class="font-medium">{{ detail.roles.join(', ') }}</dd></div>
-        <div><dt class="text-ink-2">Đăng nhập gần nhất</dt><dd class="font-medium">{{ detail.last_login_at ? formatDateTime(detail.last_login_at) : 'Chưa có' }}</dd></div>
-        <div><dt class="text-ink-2">Trường / Ngành</dt><dd class="font-medium">{{ detail.profile?.university || '-' }} / {{ detail.profile?.major || '-' }}</dd></div>
-        <div v-if="detail.subscription"><dt class="text-ink-2">Gói hiện tại</dt><dd class="font-medium">{{ detail.subscription.plan_name }} ({{ detail.subscription.status }})</dd></div>
-      </dl>
-      <form class="mt-5 grid gap-3 border-t border-line pt-4 sm:grid-cols-2" @submit.prevent="savePlan">
-        <h3 class="font-semibold sm:col-span-2">Đổi gói người dùng</h3>
-        <div>
-          <label class="field-label" for="plan-code">Gói</label>
-          <select id="plan-code" v-model="planForm.plan_code" class="field-input">
-            <option value="free">Free</option>
-            <option value="pro">Pro</option>
-          </select>
-        </div>
-        <div>
-          <label class="field-label" for="plan-days">Số ngày hiệu lực</label>
-          <input id="plan-days" v-model="planForm.duration_days" class="field-input" type="number" min="1" max="3650" />
-        </div>
-        <div class="sm:col-span-2">
-          <label class="field-label" for="plan-reason">Lý do</label>
-          <input id="plan-reason" v-model="planForm.reason" class="field-input" required />
-        </div>
-        <div class="flex justify-end sm:col-span-2">
-          <button type="submit" class="btn btn-primary" :disabled="planBusy">Lưu gói</button>
-        </div>
-      </form>
-    </template>
-  </ModalDialog>
+  <AdminUserModals
+    :status-target="statusTarget"
+    :status-busy="statusBusy"
+    :detail="detail"
+    :plan-busy="planBusy"
+    @close-status="statusTarget = null"
+    @save-status="saveStatus"
+    @close-detail="detail = null"
+    @save-plan="savePlan"
+  />
 </template>

@@ -94,8 +94,12 @@ const startPath = () => (auth.isAuthenticated ? '/dashboard' : '/register')
             Tập hợp tài liệu bài giảng, quản lý môn học, lịch thi và giải đáp thắc mắc học tập ngay trên giáo trình của bạn.
           </p>
           <div class="mt-8 flex flex-wrap justify-center gap-3">
-            <RouterLink :to="startPath()" class="btn btn-primary min-h-12">Bắt đầu miễn phí <AppIcon name="arrow_forward" :size="18" /></RouterLink>
-            <a href="#how" class="btn min-h-12 bg-card text-ink shadow-card hover:bg-muted"><AppIcon name="play_circle" :size="18" class="text-primary" />Xem cách hoạt động</a>
+            <RouterLink :to="startPath()" class="btn btn-primary btn-lg">
+              Bắt đầu miễn phí <AppIcon name="arrow_forward" :size="18" />
+            </RouterLink>
+            <a href="#how" class="btn btn-lg border border-line bg-card text-ink hover:bg-muted">
+              <AppIcon name="play_circle" :size="18" class="text-primary" />Xem cách hoạt động
+            </a>
           </div>
 
           <div class="card mx-auto mt-12 max-w-3xl text-left">
@@ -167,7 +171,7 @@ const startPath = () => (auth.isAuthenticated ? '/dashboard' : '/register')
           <p class="mx-auto mt-2 max-w-2xl text-ink-2">Được thiết kế tỉ mỉ xoay quanh chu trình học tập, chuẩn bị bài và thi cử của sinh viên đại học.</p>
           <div class="mt-10 grid gap-6 text-left md:grid-cols-3">
             <article v-for="feature in FEATURES" :key="feature.title" class="card relative flex flex-col" :class="feature.highlight ? 'ring-2 ring-primary-tint' : ''">
-              <span v-if="feature.highlight" class="chip absolute -top-3 right-5 !bg-primary !text-on-primary">Trọng tâm</span>
+              <span v-if="feature.highlight" class="chip absolute -top-3 right-5 bg-primary text-on-primary">Trọng tâm</span>
               <span class="flex size-11 items-center justify-center rounded-full" :class="feature.highlight ? 'bg-primary text-on-primary' : 'bg-primary-soft text-primary'">
                 <AppIcon :name="feature.icon" />
               </span>
@@ -202,14 +206,14 @@ const startPath = () => (auth.isAuthenticated ? '/dashboard' : '/register')
               <thead>
                 <tr>
                   <th scope="col">Tiêu chí đánh giá</th>
-                  <th scope="col" class="!text-primary">EduSense</th>
+                  <th scope="col" class="text-primary">EduSense</th>
                   <th scope="col">ChatGPT Free / Plus</th>
                   <th scope="col">NotebookLM / Notion AI</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="row in COMPARISON" :key="row[0]">
-                  <th scope="row" class="!bg-transparent !font-normal !tracking-normal !normal-case text-ink">{{ row[0] }}</th>
+                  <th scope="row" class="bg-transparent font-medium tracking-normal normal-case text-ink">{{ row[0] }}</th>
                   <td class="bg-primary-soft/40 font-medium text-primary-strong">{{ row[1] }}</td>
                   <td class="text-ink-2">{{ row[2] }}</td>
                   <td class="text-ink-2">{{ row[3] }}</td>
@@ -246,7 +250,7 @@ const startPath = () => (auth.isAuthenticated ? '/dashboard' : '/register')
         <div class="rounded-card bg-primary px-6 py-14 text-center text-on-primary shadow-cta">
           <h2 class="mx-auto max-w-xl text-3xl font-bold sm:text-4xl">Nâng cao kết quả học tập cùng EduSense ngay hôm nay</h2>
           <p class="mx-auto mt-3 max-w-xl opacity-90">Tạm biệt nỗi lo ôn thi quá tải và tài liệu phân mảnh. Bắt đầu miễn phí chỉ trong vài bước.</p>
-          <RouterLink :to="startPath()" class="btn mt-6 min-h-12 bg-card text-primary-strong hover:bg-primary-soft">Bắt đầu miễn phí</RouterLink>
+          <RouterLink :to="startPath()" class="btn btn-lg mt-6 bg-card text-primary-strong hover:bg-primary-soft">Bắt đầu miễn phí</RouterLink>
         </div>
       </section>
     </main>
