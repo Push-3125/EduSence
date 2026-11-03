@@ -1,0 +1,11 @@
+node_modules
+dist
+.vscode
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+coverage
+src/**/__tests__
