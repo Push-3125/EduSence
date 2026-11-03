@@ -4,9 +4,9 @@ Giao diện web của EduSense, trợ lý học tập AI cho sinh viên. Viết 
 
 ## Trạng thái
 
-- **Giao diện:** 22 màn hình theo Figma, cùng màn Làm bài và trang nhận kết quả đăng nhập Google.
+- **Giao diện:** 22 màn hình theo định hướng Modern SaaS (dựa trên Figma), cùng màn Làm bài và trang nhận kết quả đăng nhập Google.
 - **API:** dùng 97/113 thao tác của backend. Xem [phần chưa dùng](#api-chưa-dùng).
-- **Nhánh:** `frontend-v2`, chưa merge vào `main`.
+- **Nhánh:** `refactor/frontend-modern-saas` (tách từ `frontend-v2`), chưa merge vào `main`.
 - **Hạn chế lớn nhất:** các tính năng AI trên tài liệu chưa dùng được vì backend chưa xử lý tài liệu sau khi tải lên. Xem [Lỗi backend cần sửa](#lỗi-backend-cần-sửa).
 
 ## Cách chạy
@@ -42,8 +42,11 @@ Chạy trong thư mục `frontend/`.
 | Lệnh | Tác dụng |
 |---|---|
 | `npm run dev` | Chạy giao diện ở chế độ phát triển |
-| `npm run test:unit -- --run` | Chạy unit test |
+| `npm run test:unit -- --run` | Chạy unit và component test |
 | `npm run lint` | Kiểm tra và tự sửa lỗi code |
+| `npm run lint:check` | Kiểm tra oxlint ở chế độ read-only |
+| `npm run lint:eslint-check` | Kiểm tra eslint ở chế độ read-only |
+| `npm run type-check` | Kiểm tra kiểu TypeScript (`vue-tsc --build`) |
 | `npm run build` | Kiểm tra kiểu và build bản production |
 | `node scripts/generate-api-types.mjs` | Sinh lại `src/api/schema.ts` khi API đổi (backend phải đang chạy) |
 
@@ -51,16 +54,17 @@ Chạy trong thư mục `frontend/`.
 
 ```text
 src/
-├── api/          API client, token và type sinh tự động từ OpenAPI
-├── assets/       main.css: token màu, font và các class dùng chung
-├── components/   Component dùng chung
-├── composables/  Logic dùng lại: useAsync, useConfirmAction, useCourses, useJobPolling, useToast
+├── api/          API client (timeout, AbortSignal), token và type sinh tự động từ OpenAPI
+├── assets/       main.css: token màu semantic, font và các class UI nền tảng
+├── components/   Component dùng chung (ModalDialog, PageHeader, CardHeader, AsyncState...)
+├── composables/  Logic dùng lại: useAsync, useConfirmAction, useCourses (có cache), useJobPolling, useToast
+├── features/     Sub-components tách theo miền nghiệp vụ (academic, admin, assessment, chat, dashboard, documents, plans, settings, summaries)
 ├── layouts/      AppLayout (sau đăng nhập), AuthLayout (đăng nhập, đăng ký)
-├── router/       Khai báo route và route guard
-├── stores/       Pinia: auth, appearance, notifications
+├── router/       Khai báo route và route guard (RBAC case-insensitive)
+├── stores/       Pinia: auth (cross-tab sync, resilient restore), appearance, notifications
 ├── test/         Cấu hình test
-├── utils/        Hàm thuần: định dạng, nhãn, lịch, kế hoạch, ca thi, tải file
-└── views/        Màn hình, chia theo auth, settings, admin, plans
+├── utils/        Hàm thuần: định dạng, ánh xạ lỗi 422, nhãn, lịch, kế hoạch, ca thi, tải file
+└── views/        Màn hình theo route, kết nối với các sub-components trong features/
 ```
 
 ## Quy ước khi viết code

@@ -28,6 +28,7 @@ describe('AdminUsersView (WP-6)', () => {
       email: 'admin@duytan.edu.vn',
       full_name: 'Quản trị viên',
       role: 'admin',
+      current_plan_code: 'pro',
       is_active: true,
       is_email_verified: true,
       created_at: '2026-01-01T00:00:00Z',
