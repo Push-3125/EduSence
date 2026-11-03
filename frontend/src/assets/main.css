@@ -73,6 +73,36 @@
   --shadow-cta: 0 4px 14px 0 rgba(91, 52, 230, 0.28);
 }
 
+/* Local font declaration for Be Vietnam Pro (auto-activates when files exist in public/fonts/) */
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: local('Be Vietnam Pro'), url('/fonts/BeVietnamPro-Regular.woff2') format('woff2'), url('/fonts/BeVietnamPro-Regular.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: local('Be Vietnam Pro Medium'), url('/fonts/BeVietnamPro-Medium.woff2') format('woff2'), url('/fonts/BeVietnamPro-Medium.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: local('Be Vietnam Pro SemiBold'), url('/fonts/BeVietnamPro-SemiBold.woff2') format('woff2'), url('/fonts/BeVietnamPro-SemiBold.ttf') format('truetype');
+}
+@font-face {
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: local('Be Vietnam Pro Bold'), url('/fonts/BeVietnamPro-Bold.woff2') format('woff2'), url('/fonts/BeVietnamPro-Bold.ttf') format('truetype');
+}
+
 :root {
   --app-line-height: 1.62;
   --app-font-scale: 1;

@@ -32,22 +32,22 @@ onMounted(async () => {
 <template>
   <div class="py-4 text-center" aria-live="polite">
     <span
-      class="mx-auto flex size-14 items-center justify-center rounded-2xl bg-primary-soft text-primary-strong"
+      class="mx-auto flex size-12 items-center justify-center rounded-2xl bg-primary-soft text-primary"
     >
-      <AppIcon name="verified_user" :size="28" />
+      <AppIcon name="verified_user" :size="24" />
     </span>
-    <h1 class="mt-3 text-xl font-extrabold text-ink">Đăng nhập với Google</h1>
-    <p v-if="!error" class="mt-2 text-sm font-medium text-ink-2">
-      Đang kết nối vào góc học tập của bạn...
+    <h1 class="mt-3 text-xl font-bold tracking-tight text-ink">Đăng nhập với Google</h1>
+    <p v-if="!error" class="mt-2 text-xs font-normal text-ink-3">
+      Đang kết nối vào góc tự học của bạn...
     </p>
     <template v-else>
       <p
-        class="mt-3 rounded-2xl border-2 border-danger/30 bg-danger-soft p-3.5 text-sm font-bold text-danger"
+        class="mt-3 rounded-field border border-danger/30 bg-danger-soft p-3 text-xs font-medium text-danger"
         role="alert"
       >
         {{ error }}
       </p>
-      <RouterLink to="/login" class="btn btn-primary mt-5">Quay lại đăng nhập</RouterLink>
+      <RouterLink to="/login" class="btn btn-primary mt-4 justify-center">Quay lại đăng nhập</RouterLink>
     </template>
   </div>
 </template>

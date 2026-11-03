@@ -14,9 +14,7 @@ import {
   dayLabel,
   daysUntil,
   formatDate,
-  formatDateTime,
   formatRelative,
-  shortDayLabel,
   startOfWeek,
   toIsoDate,
 } from '@/utils/format'
@@ -216,21 +214,13 @@ onMounted(run)
                   {{ heroText }}
                 </p>
 
-                <div class="mt-5 flex flex-wrap items-center gap-3">
+                <div class="mt-5">
                   <RouterLink
                     to="/chat"
                     class="inline-flex items-center gap-2.5 rounded-full bg-white px-5 py-2.5 text-xs font-bold text-primary shadow-xs transition-transform duration-150 hover:-translate-y-0.5 active:scale-[0.98]"
                   >
                     <span>Hỏi trợ lý giáo trình</span>
                     <AppIcon name="arrow_forward" :size="15" />
-                  </RouterLink>
-
-                  <RouterLink
-                    to="/calendar"
-                    class="inline-flex items-center gap-2 rounded-full border border-white/40 bg-white/10 px-4 py-2.5 text-xs font-medium text-white hover:bg-white/20 transition-colors"
-                  >
-                    <AppIcon name="calendar_today" :size="15" />
-                    <span>Xem toàn bộ lịch trình</span>
                   </RouterLink>
                 </div>
               </div>
@@ -441,19 +431,72 @@ onMounted(run)
                 </div>
               </div>
             </section>
+
+            <!-- Tablet & Mobile Quick Access Card (Đảm bảo thông tin tiến độ môn học, thông báo, hạn mức AI truy cập dễ dàng) -->
+            <section class="xl:hidden card p-5 space-y-4" aria-label="Tiến độ môn học và lối tắt nhanh">
+              <div class="flex items-center justify-between border-b border-line/60 pb-3">
+                <div class="flex items-center gap-2.5">
+                  <span class="flex size-8 items-center justify-center rounded-full bg-primary-soft text-primary font-bold text-xs">
+                    {{ overallPercent }}%
+                  </span>
+                  <div>
+                    <h3 class="text-xs font-bold text-ink uppercase tracking-wider">Tiến độ môn học</h3>
+                    <p class="text-[11px] font-normal text-ink-3">Kỳ học hiện tại</p>
+                  </div>
+                </div>
+                <RouterLink to="/courses" class="text-xs font-semibold text-primary hover:underline">
+                  Tất cả môn ({{ data.progress.total_courses }}) →
+                </RouterLink>
+              </div>
+
+              <ul class="space-y-2.5">
+                <li
+                  v-for="course in data.progress.courses.slice(0, 3)"
+                  :key="course.course_id"
+                  class="rounded-xl border border-line/60 bg-surface/50 p-3"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="truncate text-xs font-bold text-ink">{{ course.course_name }}</span>
+                    <span class="text-[11px] font-semibold text-primary tabular-nums">{{ Math.round(course.progress_percent) }}%</span>
+                  </div>
+                  <div class="mt-2">
+                    <ProgressBar
+                      :value="Math.round(course.progress_percent)"
+                      tone="primary"
+                      :label="`Tiến độ môn ${course.course_name}`"
+                    />
+                  </div>
+                </li>
+              </ul>
+
+              <div class="flex items-center justify-around border-t border-line/60 pt-3 text-xs font-medium">
+                <RouterLink to="/notifications" class="flex items-center gap-1.5 text-ink-2 hover:text-primary">
+                  <AppIcon name="notifications" :size="16" />
+                  <span>Thông báo</span>
+                </RouterLink>
+                <RouterLink to="/plans" class="flex items-center gap-1.5 text-ink-2 hover:text-primary">
+                  <AppIcon name="checklist" :size="16" />
+                  <span>Kế hoạch</span>
+                </RouterLink>
+                <RouterLink to="/settings/quota" class="flex items-center gap-1.5 text-ink-2 hover:text-primary">
+                  <AppIcon name="smart_toy" :size="16" />
+                  <span>Hạn mức AI</span>
+                </RouterLink>
+              </div>
+            </section>
           </div>
 
           <!-- ================================================================
                COLLAPSIBLE RIGHT COMPANION PANEL (Hồ sơ, Lời chào, Thống kê)
                CHỈ hiện từ 1280px (xl) trở lên và có thể thu gọn per user spec.
-               Dưới 1280px ẩn hoàn toàn để nội dung chính thông thoáng hơn.
+               Tối đa 3 khối: 1) Hồ sơ & Vòng tiến độ, 2) 3 Nút tắt nhanh, 3) Tiến độ môn học.
                ================================================================ -->
           <aside
             v-if="showRightPanel"
             class="hidden xl:block card space-y-6 xl:col-span-4"
             aria-label="Hồ sơ học tập cá nhân"
           >
-            <!-- 1. Profile Greeting & SVG Progress Ring -->
+            <!-- KHỐI 1: Profile Greeting & SVG Progress Ring -->
             <div class="text-center pb-2">
               <div class="flex items-center justify-between">
                 <span class="text-xs font-semibold text-ink-3 uppercase tracking-wider">HỒ SƠ CỦA BẠN</span>
@@ -506,9 +549,12 @@ onMounted(run)
               <p class="mx-auto mt-0.5 max-w-[240px] text-xs font-normal text-ink-3">
                 Kiên trì mỗi ngày để đạt kết quả xuất sắc trong kỳ học này!
               </p>
+            </div>
 
-              <!-- Quick Circular Shortcut Actions -->
-              <div class="mt-4 flex items-center justify-center gap-3">
+            <!-- KHỐI 2: Quick Circular Shortcut Actions -->
+            <div class="border-t border-line/60 pt-4 text-center">
+              <p class="text-[11px] font-semibold text-ink-3 uppercase tracking-wider mb-3">LỐI TẮT NHANH</p>
+              <div class="flex items-center justify-center gap-3">
                 <RouterLink
                   to="/notifications"
                   class="btn-icon"
@@ -536,43 +582,7 @@ onMounted(run)
               </div>
             </div>
 
-            <!-- 2. Real Weekly 7-Day Activity Chart (Real events count) -->
-            <div class="rounded-2xl border border-line/60 bg-surface p-4">
-              <div class="flex items-center justify-between text-xs font-semibold">
-                <span class="text-ink-2">Hoạt động trong tuần</span>
-                <span class="text-primary">{{ weekTotal }} sự kiện</span>
-              </div>
-
-              <div
-                class="mt-3 grid h-20 grid-cols-7 items-end gap-2"
-                role="img"
-                :aria-label="`Biểu đồ ${weekTotal} sự kiện lịch học trong 7 ngày`"
-              >
-                <div
-                  v-for="bar in weekBars"
-                  :key="bar.day.toISOString()"
-                  class="flex h-full flex-col justify-end"
-                >
-                  <div
-                    class="w-full rounded-t-md transition-all duration-300"
-                    :class="bar.isToday ? 'bg-primary' : bar.count > 0 ? 'bg-primary/50' : 'bg-muted-strong/60'"
-                    :style="{ height: `${bar.height}%` }"
-                  />
-                </div>
-              </div>
-
-              <div class="mt-2 grid grid-cols-7 gap-1 text-center text-[10px] font-medium text-ink-3">
-                <span
-                  v-for="bar in weekBars"
-                  :key="bar.day.toISOString()"
-                  :class="bar.isToday ? 'font-bold text-primary' : ''"
-                >
-                  {{ shortDayLabel(bar.day) }}
-                </span>
-              </div>
-            </div>
-
-            <!-- 3. Course Progress List (Real Courses from DB) -->
+            <!-- KHỐI 3: Course Progress List (Real Courses from DB) -->
             <div class="border-t border-line/60 pt-4">
               <div class="flex items-center justify-between gap-2">
                 <h4 class="text-xs font-semibold text-ink-3 uppercase tracking-wider">

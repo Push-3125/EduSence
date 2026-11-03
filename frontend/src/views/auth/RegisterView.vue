@@ -60,101 +60,117 @@ async function submit(): Promise<void> {
 
 <template>
   <div>
-    <div class="flex items-center gap-3">
-      <span
-        class="flex size-13 items-center justify-center rounded-2xl border-2 border-primary/25 bg-primary-soft text-2xl"
-      >
-        🚀
+    <!-- Header: Welcoming & Centered -->
+    <div class="text-center">
+      <span class="inline-flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+        <AppIcon name="person_add" :size="22" />
       </span>
-      <div>
-        <span class="chip">Tài khoản sinh viên</span>
-        <h1 class="mt-1 text-2xl font-extrabold text-ink sm:text-3xl">Tạo góc học tập mới</h1>
-      </div>
+      <h1 class="mt-3 text-2xl font-bold tracking-tight text-ink">
+        Tạo tài khoản
+      </h1>
+      <p class="mt-1 text-xs font-normal text-ink-3">
+        Không gian tự học đại học thông minh bám sát giáo trình
+      </p>
     </div>
-    <p class="mt-2.5 text-sm font-medium text-ink-2">
-      Khởi tạo không gian tự học AI miễn phí, quản lý môn học và luyện đề thông minh.
-    </p>
-  </div>
 
-  <form class="mt-6 space-y-4" @submit.prevent="submit">
-    <IconField id="register-name" label="Họ và tên" icon="person" :error="fieldErrors.full_name">
-      <input
+    <!-- Register Form -->
+    <form class="mt-6 space-y-4" @submit.prevent="submit">
+      <IconField
         id="register-name"
-        v-model="fullName"
-        class="field-input field-input-auth"
-        placeholder="Nguyễn Văn An"
-        autocomplete="name"
-        maxlength="150"
-        required
-      />
-    </IconField>
-    <IconField
-      id="register-email"
-      label="Email trường hoặc cá nhân"
-      icon="mail"
-      hint="Khuyến khích email .edu.vn"
-      :error="fieldErrors.email"
-    >
-      <input
+        label="Họ và tên"
+        icon="person"
+        :error="fieldErrors.full_name"
+      >
+        <input
+          id="register-name"
+          v-model="fullName"
+          class="field-input"
+          placeholder="Nguyễn Văn An"
+          autocomplete="name"
+          maxlength="150"
+          required
+        />
+      </IconField>
+
+      <IconField
         id="register-email"
-        v-model="email"
-        class="field-input field-input-auth"
-        type="email"
-        placeholder="sinhvien@duytan.edu.vn"
-        autocomplete="email"
-        required
+        label="Email sinh viên hoặc cá nhân"
+        icon="mail"
+        hint="Khuyến khích email .edu.vn"
+        :error="fieldErrors.email"
+      >
+        <input
+          id="register-email"
+          v-model="email"
+          class="field-input"
+          type="email"
+          placeholder="sinhvien@duytan.edu.vn"
+          autocomplete="email"
+          required
+        />
+      </IconField>
+
+      <PasswordField
+        id="register-password"
+        v-model="password"
+        label="Mật khẩu"
+        placeholder="Tối thiểu 8 ký tự"
+        autocomplete="new-password"
+        :error="fieldErrors.password"
+        auth
       />
-    </IconField>
-    <PasswordField
-      id="register-password"
-      v-model="password"
-      label="Mật khẩu"
-      placeholder="Tối thiểu 8 ký tự"
-      autocomplete="new-password"
-      :error="fieldErrors.password"
-      auth
-    />
-    <PasswordRuleList v-if="password" :password="password" />
-    <PasswordField
-      id="register-confirm"
-      v-model="confirmPassword"
-      label="Xác nhận mật khẩu"
-      placeholder="Nhập lại mật khẩu"
-      autocomplete="new-password"
-      :error="mismatch"
-      auth
-    />
 
-    <label class="flex cursor-pointer items-start gap-2.5 text-xs font-semibold text-ink-2">
-      <input v-model="accepted" type="checkbox" class="mt-0.5 size-4 shrink-0 rounded accent-primary" />
-      <span>
-        Tôi đồng ý với <strong class="font-bold text-primary-strong">Điều khoản Dịch vụ</strong> và
-        <strong class="font-bold text-primary-strong">Chính sách Bảo mật</strong> của EduSense
-      </span>
-    </label>
+      <PasswordRuleList v-if="password" :password="password" />
 
-    <p
-      v-if="error"
-      class="rounded-field border-2 border-danger/30 bg-danger-soft p-3.5 text-xs font-bold text-danger"
-      role="alert"
-    >
-      {{ error }}
-    </p>
+      <PasswordField
+        id="register-confirm"
+        v-model="confirmPassword"
+        label="Xác nhận mật khẩu"
+        placeholder="Nhập lại mật khẩu"
+        autocomplete="new-password"
+        :error="mismatch"
+        auth
+      />
 
-    <button
-      type="submit"
-      class="btn btn-primary btn-lg w-full"
-      :disabled="submitting || !canSubmit"
-    >
-      {{ submitting ? 'Đang tạo tài khoản...' : 'Tạo tài khoản ngay' }}
-      <AppIcon v-if="!submitting" name="arrow_forward" :size="18" />
-    </button>
-  </form>
+      <label class="flex cursor-pointer items-start gap-2.5 text-xs font-normal text-ink-2 pt-1">
+        <input
+          v-model="accepted"
+          type="checkbox"
+          class="mt-0.5 size-4 shrink-0 rounded border-line accent-primary"
+        />
+        <span>
+          Tôi đồng ý với <strong class="font-semibold text-primary">Điều khoản Dịch vụ</strong> và
+          <strong class="font-semibold text-primary">Chính sách Bảo mật</strong> của EduSense
+        </span>
+      </label>
 
-  <p class="mt-6 rounded-2xl bg-muted p-3.5 text-center text-sm font-medium text-ink-2">
-    Đã có tài khoản?
-    <RouterLink to="/login" class="ml-1 font-extrabold text-primary hover:underline">
-      Đăng nhập →
-    </RouterLink>
-  </p>
+      <div
+        v-if="error"
+        class="rounded-field border border-danger/30 bg-danger-soft p-3 text-xs font-medium text-danger"
+        role="alert"
+      >
+        {{ error }}
+      </div>
+
+      <button
+        type="submit"
+        class="btn btn-primary w-full justify-center mt-2"
+        :disabled="submitting || !canSubmit"
+      >
+        <span>{{ submitting ? 'Đang tạo tài khoản...' : 'Tạo tài khoản miễn phí' }}</span>
+        <AppIcon v-if="!submitting" name="arrow_forward" :size="16" />
+      </button>
+    </form>
+
+    <!-- Footer Switch -->
+    <div class="mt-6 border-t border-line pt-4 text-center text-xs font-normal text-ink-2">
+      <span>Đã có tài khoản?</span>
+      <RouterLink
+        to="/login"
+        class="ml-1.5 font-semibold text-primary hover:underline transition-colors"
+      >
+        Đăng nhập ngay →
+      </RouterLink>
+    </div>
+  </div>
 </template>
