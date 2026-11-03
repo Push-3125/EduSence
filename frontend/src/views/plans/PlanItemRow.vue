@@ -8,12 +8,12 @@ defineEmits<{ complete: []; reopen: []; accept: []; dismiss: [] }>()
 
 <template>
   <li
-    class="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-line bg-card p-3.5 transition-colors hover:border-primary/40"
+    class="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-card p-3.5 transition-colors hover:border-primary/40"
     :class="item.status === 'dismissed' ? 'opacity-60' : ''"
   >
     <button
       type="button"
-      class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 border-primary/40 transition-colors hover:border-primary disabled:cursor-not-allowed"
+      class="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-primary/40 transition-colors hover:border-primary disabled:cursor-not-allowed"
       :class="item.status === 'completed' ? 'border-primary bg-primary text-on-primary' : 'bg-muted'"
       :aria-label="item.status === 'completed' ? `Mở lại: ${item.title}` : `Hoàn thành: ${item.title}`"
       :disabled="item.status === 'dismissed'"

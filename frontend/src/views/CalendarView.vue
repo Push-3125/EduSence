@@ -189,7 +189,7 @@ onMounted(() => {
   </PageHeader>
 
   <section class="card mb-6 flex flex-wrap items-center gap-3" aria-label="Điều hướng lịch">
-    <div class="flex items-center gap-1 rounded-full border-2 border-line bg-muted p-0.5">
+    <div class="flex items-center gap-1 rounded-full border border-line bg-muted p-0.5">
       <button type="button" class="btn-icon btn-icon-sm border-0 bg-transparent" :aria-label="view === 'week' ? 'Tuần trước' : 'Tháng trước'" @click="move(-1)">
         <AppIcon name="chevron_left" />
       </button>

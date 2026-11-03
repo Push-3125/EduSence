@@ -10,10 +10,10 @@ type CalendarEvent = Schemas['CalendarEventResponse']
 const WEEKDAYS = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ nhật']
 const WEEK_HEADERS = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật']
 const EVENT_STYLES: Record<string, { card: string; chip: string; icon: string }> = {
-  class_session: { card: 'border-2 border-line bg-card', chip: 'chip', icon: 'circle' },
-  exam: { card: 'border-2 border-primary/40 bg-primary-soft', chip: 'chip bg-primary text-on-primary', icon: 'alarm' },
-  assignment: { card: 'border-2 border-warning/40 bg-warning-soft/70', chip: 'chip chip-warning', icon: 'schedule' },
-  study_plan_item: { card: 'border-2 border-success/40 bg-success-soft/70', chip: 'chip chip-success', icon: 'auto_awesome' },
+  class_session: { card: 'border border-line bg-card', chip: 'chip', icon: 'circle' },
+  exam: { card: 'border border-primary/40 bg-primary-soft', chip: 'chip bg-primary text-on-primary', icon: 'alarm' },
+  assignment: { card: 'border border-warning/40 bg-warning-soft/70', chip: 'chip chip-warning', icon: 'schedule' },
+  study_plan_item: { card: 'border border-success/40 bg-success-soft/70', chip: 'chip chip-success', icon: 'auto_awesome' },
 }
 
 const props = defineProps<{

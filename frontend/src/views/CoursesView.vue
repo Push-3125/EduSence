@@ -195,12 +195,12 @@ onMounted(run)
 <template>
   <PageHeader eyebrow="Học phần đại học" title="Môn học" description="Quản lý học phần, giảng viên và tiến độ học tập theo từng kỳ">
     <template #actions>
-      <div v-if="data" class="flex flex-wrap items-center gap-3 rounded-full border-2 border-line bg-card px-4 py-2 text-xs shadow-sm">
+      <div v-if="data" class="flex flex-wrap items-center gap-3 rounded-full border border-line bg-card px-4 py-2 text-xs shadow-2xs">
         <AppIcon name="verified" :size="16" class="text-primary" />
         <span>Đang học: <strong class="font-extrabold text-primary-strong tabular-nums">{{ allActiveCount }}</strong> môn</span>
         <span class="h-3.5 w-0.5 bg-line" />
         <span class="flex items-center gap-1.5 font-bold text-ink-2 tabular-nums">
-          <span class="size-2.5 rounded-full bg-success" />Tiến độ TB: {{ averageProgress }}%
+          <span class="size-2 rounded-full bg-success" />Tiến độ TB: {{ averageProgress }}%
         </span>
       </div>
       <button type="button" class="btn btn-primary" @click="openForm()">
@@ -211,7 +211,7 @@ onMounted(run)
 
   <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
     <div class="flex flex-wrap items-center gap-3">
-      <label class="flex items-center gap-2 rounded-full border-2 border-line bg-card px-4 py-1.5 shadow-sm">
+      <label class="flex items-center gap-2 rounded-full border border-line bg-card px-4 py-1.5 shadow-2xs">
         <AppIcon name="calendar_month" :size="18" class="text-primary" />
         <span class="sr-only">Lọc theo học kỳ</span>
         <select v-model="semester" class="min-h-8 cursor-pointer bg-transparent pr-2 text-xs font-extrabold outline-none">

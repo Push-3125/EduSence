@@ -145,7 +145,7 @@ onMounted(() => {
     </template>
   </PageHeader>
 
-  <section class="card mb-6" aria-label="Bộ lọc bài tập">
+  <section class="mb-6 space-y-3" aria-label="Bộ lọc bài tập">
     <div class="grid gap-3 md:grid-cols-3">
       <div class="relative">
         <AppIcon name="search" class="pointer-events-none absolute top-3 left-4 text-ink-3" />
@@ -163,26 +163,26 @@ onMounted(() => {
         <input v-model="dueBefore" class="field-input rounded-full pl-11" type="date" aria-label="Hạn nộp đến ngày" title="Hạn nộp đến ngày" />
       </div>
     </div>
-    <div class="mt-3.5 flex flex-wrap items-center gap-2 text-xs text-ink-2" role="group" aria-label="Lọc theo mức ưu tiên">
+    <div class="flex flex-wrap items-center gap-2 text-xs text-ink-2" role="group" aria-label="Lọc theo mức ưu tiên">
       <span class="font-extrabold text-ink">Mức ưu tiên:</span>
       <button
         v-for="(label, value) in PRIORITY_LABELS"
         :key="value"
         type="button"
-        class="flex cursor-pointer items-center gap-1.5 rounded-full border-2 px-3 py-1 font-bold transition-colors"
-        :class="priorityFilter === value ? 'border-primary bg-primary-soft text-primary-strong' : 'border-line bg-muted hover:border-primary/40'"
+        class="flex cursor-pointer items-center gap-1.5 rounded-full border border-line bg-card px-3.5 py-1 font-bold transition-colors shadow-2xs hover:border-primary/40"
+        :class="priorityFilter === value ? 'border-primary bg-primary-soft text-primary-strong ring-1 ring-primary' : 'text-ink-2'"
         :aria-pressed="priorityFilter === value"
         @click="priorityFilter = priorityFilter === value ? '' : value"
       >
-        <span class="size-2.5 rounded-full" :class="PRIORITY_DOT[value]" />{{ label }}
+        <span class="size-2 rounded-full" :class="PRIORITY_DOT[value]" />{{ label }}
       </button>
     </div>
-    <p v-if="!courses.length" class="mt-3 text-xs font-semibold text-ink-2">
+    <p v-if="!courses.length" class="text-xs font-semibold text-ink-2">
       Bạn cần <RouterLink to="/courses" class="font-extrabold text-primary-strong hover:underline">thêm môn học</RouterLink> trước khi tạo bài tập.
     </p>
   </section>
 
-  <p v-if="(data?.total ?? 0) > 100" class="mb-4 rounded-field border-2 border-line bg-muted px-4 py-2 text-xs font-bold text-ink-2">
+  <p v-if="(data?.total ?? 0) > 100" class="mb-4 rounded-field border border-line bg-muted px-4 py-2 text-xs font-bold text-ink-2">
     Đang hiển thị 100 bài tập gần nhất trong tổng số {{ data?.total }} bài tập.
   </p>
 
@@ -196,12 +196,12 @@ onMounted(() => {
     :rows="5"
     @retry="run"
   >
-    <div class="space-y-5">
+    <div class="space-y-6">
       <template v-for="section in sections" :key="section.key">
-        <section v-if="section.items.length" class="card" :class="section.danger ? 'border-danger/40 bg-danger-soft/20' : ''">
-          <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
-            <h2 class="flex items-center gap-2.5 text-lg font-extrabold" :class="section.danger ? 'text-danger' : 'text-ink'">
-              <span class="size-3 rounded-full" :class="section.danger ? 'bg-danger' : 'bg-primary'" aria-hidden="true" />
+        <section v-if="section.items.length" class="space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2 px-1">
+            <h2 class="flex items-center gap-2.5 text-base font-extrabold" :class="section.danger ? 'text-danger' : 'text-ink'">
+              <span class="size-2.5 rounded-full" :class="section.danger ? 'bg-danger' : 'bg-primary'" aria-hidden="true" />
               {{ section.title }}
               <span class="chip tabular-nums" :class="section.danger ? 'chip-danger' : section.key === 'upcoming' ? 'chip-muted' : ''">
                 {{ section.items.length }} bài tập
@@ -209,21 +209,22 @@ onMounted(() => {
             </h2>
             <p class="text-xs font-bold" :class="section.danger ? 'text-danger' : 'text-ink-2'">{{ section.note }}</p>
           </div>
-          <ul class="space-y-2.5">
+          <ul class="space-y-3">
             <li
               v-for="item in section.items"
               :key="item.id"
-              class="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-line bg-card p-3.5 transition-colors hover:border-primary/40"
+              class="card group flex flex-wrap items-center gap-3 p-4 transition-all duration-200 hover:-translate-y-0.5"
+              :class="section.danger ? 'border-danger/40 bg-danger-soft/10 hover:border-danger' : 'hover:border-primary/40'"
             >
               <button
                 type="button"
-                class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 border-line bg-muted text-transparent transition-colors hover:border-success hover:bg-success-soft hover:text-success"
+                class="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-line bg-muted text-transparent transition-colors hover:border-success hover:bg-success-soft hover:text-success"
                 :aria-label="`Đánh dấu hoàn thành: ${item.title}`"
                 @click="setStatus(item, 'completed')"
               >
-                <AppIcon name="check" :size="15" />
+                <AppIcon name="check" :size="16" />
               </button>
-              <span class="size-2.5 shrink-0 rounded-full" :class="PRIORITY_DOT[item.priority]" :title="`Ưu tiên: ${PRIORITY_LABELS[item.priority]}`" />
+              <span class="size-2 shrink-0 rounded-full" :class="PRIORITY_DOT[item.priority]" :title="`Ưu tiên: ${PRIORITY_LABELS[item.priority]}`" />
               <div class="min-w-0 flex-1 basis-64">
                 <p class="flex flex-wrap items-center gap-2 text-sm font-extrabold text-ink">
                   {{ item.title }}
