@@ -199,7 +199,7 @@ onMounted(run)
   </AsyncState>
 
   <div class="mt-6 grid gap-5 lg:grid-cols-[2fr_1fr]">
-    <section class="flex flex-wrap items-center gap-4 rounded-[28px] bg-gradient-to-r from-[#6B43F6] via-[#5B34E6] to-[#4A20CA] p-6 text-white shadow-[0_6px_0_0_#3A12A8]" aria-labelledby="plan-link-title">
+    <section class="flex flex-wrap items-center gap-4 rounded-[28px] bg-gradient-to-r from-[#6B43F6] via-[#5B34E6] to-[#4A20CA] p-6 text-white shadow-sm" aria-labelledby="plan-link-title">
       <span class="flex size-11 items-center justify-center rounded-2xl bg-white/20 text-white backdrop-blur-xs">
         <AppIcon name="query_stats" :size="22" />
       </span>

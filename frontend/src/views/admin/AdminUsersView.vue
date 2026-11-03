@@ -165,7 +165,7 @@ onMounted(run)
     </template>
   </PageHeader>
 
-  <section class="card mb-6" aria-label="Bộ lọc người dùng">
+  <section class="mb-6 space-y-3" aria-label="Bộ lọc người dùng">
     <div class="relative">
       <AppIcon name="search" class="pointer-events-none absolute top-3 left-4 text-ink-3" />
       <input
