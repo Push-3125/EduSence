@@ -65,77 +65,110 @@ async function loginWithGoogle(): Promise<void> {
 
 <template>
   <div>
-    <div class="flex items-center gap-3">
-      <span class="flex size-13 items-center justify-center rounded-2xl border-2 border-primary/25 bg-primary-soft text-2xl">
-        👋
+    <!-- Header: Welcoming & Clear focus -->
+    <div class="text-center">
+      <span class="inline-flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+        <AppIcon name="lock" :size="22" />
       </span>
-      <div>
-        <span class="chip">Chào mừng trở lại</span>
-        <h1 class="mt-1 text-2xl font-extrabold text-ink sm:text-3xl">Đăng nhập EduSense</h1>
-      </div>
+      <h1 class="mt-3 text-2xl font-bold tracking-tight text-ink">
+        Đăng nhập
+      </h1>
+      <p class="mt-1.5 text-xs font-normal text-ink-3">
+        Chào mừng bạn trở lại góc tự học thông minh EduSense
+      </p>
     </div>
-    <p class="mt-2.5 text-sm font-medium text-ink-2">
-      Sẵn sàng tiếp tục mục tiêu học tập hôm nay cùng trợ lý AI của bạn chưa?
-    </p>
-  </div>
 
-  <form class="mt-6 space-y-4" @submit.prevent="submit">
-    <IconField id="login-email" label="Email trường hoặc cá nhân" icon="mail" :error="fieldErrors.email">
-      <input
+    <!-- Social Sign In (Top, matching zip template structure) -->
+    <div class="mt-6">
+      <button
+        type="button"
+        class="btn btn-muted w-full justify-center gap-2.5 text-sm"
+        :disabled="googleBusy"
+        @click="loginWithGoogle"
+      >
+        <GoogleLogo />
+        <span>{{ googleBusy ? 'Đang chuyển hướng...' : 'Tiếp tục với Google' }}</span>
+      </button>
+    </div>
+
+    <!-- Clean OR Divider -->
+    <div class="relative my-6 flex items-center justify-center">
+      <span class="absolute inset-0 flex items-center" aria-hidden="true">
+        <span class="w-full border-t border-line" />
+      </span>
+      <span class="relative bg-card px-3 text-xs font-medium text-ink-3 uppercase">
+        hoặc qua email
+      </span>
+    </div>
+
+    <!-- Form -->
+    <form class="space-y-4" @submit.prevent="submit">
+      <IconField
         id="login-email"
-        v-model="email"
-        class="field-input field-input-auth"
-        type="email"
-        placeholder="sinhvien@duytan.edu.vn"
-        autocomplete="email"
-        required
+        label="Email sinh viên hoặc giảng viên"
+        icon="mail"
+        :error="fieldErrors.email"
+      >
+        <input
+          id="login-email"
+          v-model="email"
+          class="field-input"
+          type="email"
+          placeholder="name@duytan.edu.vn"
+          autocomplete="email"
+          required
+        />
+      </IconField>
+
+      <PasswordField
+        id="login-password"
+        v-model="password"
+        label="Mật khẩu"
+        autocomplete="current-password"
+        :error="fieldErrors.password"
+        auth
       />
-    </IconField>
-    <PasswordField
-      id="login-password"
-      v-model="password"
-      label="Mật khẩu"
-      autocomplete="current-password"
-      :error="fieldErrors.password"
-      auth
-    />
 
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
-      <label class="flex cursor-pointer items-center gap-2 text-ink-2">
-        <input v-model="remember" type="checkbox" class="size-4 rounded accent-primary" />
-        Ghi nhớ đăng nhập
-      </label>
-      <RouterLink to="/forgot-password" class="font-bold text-primary hover:underline">Quên mật khẩu?</RouterLink>
+      <div class="flex items-center justify-between pt-0.5 text-xs">
+        <label class="flex cursor-pointer items-center gap-2 font-normal text-ink-2">
+          <input
+            v-model="remember"
+            type="checkbox"
+            class="size-4 rounded border-line accent-primary"
+          />
+          <span>Ghi nhớ đăng nhập</span>
+        </label>
+        <RouterLink
+          to="/forgot-password"
+          class="font-medium text-primary hover:underline transition-colors"
+        >
+          Quên mật khẩu?
+        </RouterLink>
+      </div>
+
+      <div v-if="error" class="rounded-field border border-danger/30 bg-danger-soft p-3 text-xs font-medium text-danger" role="alert">
+        {{ error }}
+      </div>
+
+      <button
+        type="submit"
+        class="btn btn-primary w-full justify-center mt-2"
+        :disabled="submitting"
+      >
+        <span>{{ submitting ? 'Đang xác thực...' : 'Đăng nhập vào hệ thống' }}</span>
+        <AppIcon v-if="!submitting" name="arrow_forward" :size="16" />
+      </button>
+    </form>
+
+    <!-- Footer Switch -->
+    <div class="mt-6 border-t border-line pt-4 text-center text-xs font-normal text-ink-2">
+      <span>Chưa có tài khoản EduSense?</span>
+      <RouterLink
+        to="/register"
+        class="ml-1.5 font-semibold text-primary hover:underline transition-colors"
+      >
+        Đăng ký miễn phí →
+      </RouterLink>
     </div>
-
-    <p v-if="error" class="rounded-field border-2 border-danger/30 bg-danger-soft p-3.5 text-xs font-bold text-danger" role="alert">
-      {{ error }}
-    </p>
-
-    <button type="submit" class="btn btn-primary btn-lg w-full" :disabled="submitting">
-      {{ submitting ? 'Đang mở góc học tập...' : 'Bắt đầu học ngay' }}
-      <AppIcon v-if="!submitting" name="arrow_forward" :size="18" />
-    </button>
-  </form>
-
-  <div class="my-5 flex items-center gap-3 text-xs font-bold text-ink-3 uppercase">
-    <span class="h-0.5 flex-1 bg-line" />
-    Hoặc đăng nhập nhanh
-    <span class="h-0.5 flex-1 bg-line" />
   </div>
-
-  <button
-    type="button"
-    class="btn btn-lg w-full border-2 border-line bg-card text-ink hover:bg-muted"
-    :disabled="googleBusy"
-    @click="loginWithGoogle"
-  >
-    <GoogleLogo />
-    {{ googleBusy ? 'Đang chuyển hướng...' : 'Tiếp tục với Google' }}
-  </button>
-
-  <p class="mt-6 rounded-2xl bg-muted p-3.5 text-center text-sm font-medium text-ink-2">
-    Bạn mới biết đến EduSense?
-    <RouterLink to="/register" class="ml-1 font-extrabold text-primary hover:underline">Tạo tài khoản miễn phí →</RouterLink>
-  </p>
 </template>

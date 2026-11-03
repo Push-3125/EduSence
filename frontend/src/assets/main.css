@@ -1,12 +1,13 @@
 @import 'tailwindcss';
 
 /* ============================================================================
- * EduSense New Visual Identity: "Học tập thân thiện" (Friendly Learning)
- * Inspired by Duolingo / Notion Education + Reference Dashboard Layout
- * Overrides docs/handoff/05_DESIGN_SPEC.md & ADR-06 per user mandate.
+ * EduSense Design Tokens & Component Styles
+ * Source of Truth: docs/DESIGN.md (Soft Minimalist Modernism)
+ * Primary Accent: #5B34E6 (hover: #4E28D4, soft: #EDE8FD, tertiary: #8B5CF6)
+ * Canvas: #F9F9FD, Card: #FFFFFF, Ink: #111827 / #374151 / #6B7280, Line: #E5E7EB
  * ============================================================================ */
 @theme {
-  /* Primary brand: Warm Electric Indigo / Friendly Violet */
+  /* Primary brand per DESIGN.md */
   --color-primary: #5b34e6;
   --color-primary-strong: #4300cf;
   --color-primary-hover: #4e28d4;
@@ -14,23 +15,27 @@
   --color-primary-tint: #e2dafc;
   --color-on-primary: #ffffff;
 
-  /* Warm Cream / Paper Canvas & Surfaces (No cold white/blue-gray canvas) */
-  --color-surface: #fdf9f3;
-  --color-card: #ffffff;
-  --color-muted: #f6efe4;
-  --color-muted-strong: #ebe2d3;
-  --color-line: #e4d9c8;
+  /* Tertiary Accent per DESIGN.md */
+  --color-tertiary: #8b5cf6;
+  --color-tertiary-soft: #f3effe;
 
-  /* Typography Ink (WCAG AA+ contrast on warm cream and white) */
-  --color-ink: #1e1b29;
-  --color-ink-2: #4e475e;
-  --color-ink-3: #766e88;
-  --color-inverse: #1e1b29;
+  /* Canvas and surfaces per DESIGN.md */
+  --color-surface: #f9f9fd;
+  --color-card: #ffffff;
+  --color-muted: #f3f3f7;
+  --color-muted-strong: #e5e7eb;
+  --color-line: #e5e7eb;
+
+  /* Typography Ink per DESIGN.md */
+  --color-ink: #111827;
+  --color-ink-2: #374151;
+  --color-ink-3: #6b7280;
+  --color-inverse: #111827;
   --color-on-inverse: #ffffff;
 
-  /* Friendly Subject & Status Accents */
-  --color-danger: #c81e3a;
-  --color-danger-soft: #ffe4e8;
+  /* Status accents */
+  --color-danger: #ba1a1a;
+  --color-danger-soft: #ffdad6;
   --color-success: #0d8258;
   --color-success-soft: #d6f7e9;
   --color-warning: #c96408;
@@ -45,34 +50,27 @@
   --color-swatch-sunset: #d95b16;
   --color-swatch-rose: #d62865;
 
-  --color-preview-dark: #252233;
-  --color-preview-dark-line: #524c69;
-  --color-preview-light: #fdf9f3;
-  --color-preview-light-line: #e4d9c8;
+  --color-preview-dark: #1e1b29;
+  --color-preview-dark-line: #37324c;
+  --color-preview-light: #f9f9fd;
+  --color-preview-light-line: #e5e7eb;
 
   --color-google-blue: #4285f4;
   --color-google-green: #34a853;
   --color-google-yellow: #fbbc05;
   --color-google-red: #ea4335;
 
-  /* Rounded, friendly system font stack (no external CDN fonts added) */
-  --font-sans: var(
-      --app-font,
-      'Segoe UI Variable Display',
-      'Segoe UI Rounded',
-      'Nunito',
-      'Quicksand'
-    ),
-    'Segoe UI', system-ui, -apple-system, sans-serif;
+  /* Font Be Vietnam Pro with system fallback per DESIGN.md */
+  --font-sans: 'Be Vietnam Pro', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --font-mono: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
 
-  /* Generous Playful Geometry (24px cards, 15px inputs, full pill buttons) */
-  --radius-card: 1.5rem;
-  --radius-field: 0.9375rem;
+  /* Generous clean geometry per DESIGN.md */
+  --radius-card: 1.5rem; /* 24px */
+  --radius-field: 1rem; /* 16px */
 
-  /* Tactile 3D Press / Hard-Edge Elevation (No generic SaaS blurry shadows) */
-  --shadow-card: 0 3px 0 0 #e4d9c8;
-  --shadow-cta: 0 4px 0 0 #3a12a8;
+  /* Soft ambient shadows per DESIGN.md */
+  --shadow-card: 0 4px 6px -1px rgba(91, 52, 230, 0.03), 0 20px 25px -5px rgba(17, 24, 39, 0.05);
+  --shadow-cta: 0 4px 14px 0 rgba(91, 52, 230, 0.28);
 }
 
 :root {
@@ -224,22 +222,22 @@ h3 {
 }
 
 @layer components {
-  /* Tactile friendly containers with 24px radius & 2px warm border */
+  /* Clean surfaces with 24px radius, 1px low-contrast line & soft diffused shadow per DESIGN.md */
   .card {
-    @apply rounded-card border-2 border-line bg-card p-6 shadow-card transition-shadow duration-150 ease-out;
+    @apply rounded-card border border-line bg-card p-6 shadow-card transition-shadow duration-150 ease-out;
   }
   .card-flat {
-    @apply rounded-field border-2 border-line/80 bg-muted/75 p-4;
+    @apply rounded-field border border-line/80 bg-muted/60 p-4;
   }
 
-  /* Pill-shaped tactile buttons with exact 0.96 press scale (better-ui) */
+  /* Pill-shaped buttons per DESIGN.md (9999px radius, active press scale 0.98) */
   .btn {
-    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full border-2 border-transparent px-5 text-sm font-bold whitespace-nowrap;
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full border border-transparent px-5 text-sm font-semibold whitespace-nowrap;
     transition-property: background-color, border-color, color, box-shadow, scale, translate;
     transition-duration: 150ms;
     transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
     @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary;
-    @apply enabled:active:translate-y-0.5 enabled:active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50;
+    @apply enabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-sm {
     @apply min-h-9 px-3.5 py-1.5 text-xs gap-1.5;
@@ -248,22 +246,22 @@ h3 {
     @apply min-h-12 px-6 text-base gap-2.5;
   }
   .btn-primary {
-    @apply border-primary-strong bg-primary text-on-primary shadow-cta hover:bg-primary-hover active:shadow-none;
+    @apply bg-primary text-on-primary shadow-cta hover:bg-primary-hover active:scale-[0.98];
   }
   .btn-soft {
-    @apply border-primary/20 bg-primary-soft text-primary-strong hover:bg-primary-tint;
+    @apply bg-primary-soft text-primary hover:bg-primary-tint active:scale-[0.98];
   }
   .btn-muted {
-    @apply border-line bg-muted text-ink hover:bg-muted-strong;
+    @apply border border-line bg-card text-ink hover:bg-muted active:scale-[0.98];
   }
   .btn-danger {
     @apply border-danger bg-danger text-card hover:opacity-95;
   }
   .btn-ghost {
-    @apply text-primary-strong hover:bg-primary-soft;
+    @apply text-primary hover:bg-primary-soft;
   }
   .btn-icon {
-    @apply inline-flex size-10 cursor-pointer items-center justify-center rounded-full border-2 border-line bg-card text-ink-2 hover:border-primary/40 hover:bg-primary-soft hover:text-primary-strong enabled:active:translate-y-0.5 enabled:active:scale-[0.96];
+    @apply inline-flex size-10 cursor-pointer items-center justify-center rounded-full border border-line bg-card text-ink-2 hover:border-primary/40 hover:bg-primary-soft hover:text-primary enabled:active:scale-[0.98];
     transition-property: background-color, border-color, color, scale, translate;
     transition-duration: 150ms;
     transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
@@ -274,12 +272,12 @@ h3 {
     @apply size-8;
   }
 
-  /* Friendly large form controls (15px radius, 2px borders) */
+  /* Form controls per DESIGN.md (14-16px radius, 1px border, 48-52px height) */
   .field-label {
-    @apply mb-2 block text-sm font-bold text-ink;
+    @apply mb-1.5 block text-xs font-semibold text-ink-2;
   }
   .field-input {
-    @apply min-h-12 w-full rounded-field border-2 border-line bg-card px-4 text-sm font-medium text-ink placeholder:text-ink-3;
+    @apply min-h-12 w-full rounded-field border border-line bg-card px-4 text-sm font-normal text-ink placeholder:text-ink-3;
     @apply outline-none;
     transition-property: border-color, box-shadow;
     transition-duration: 150ms;
@@ -291,18 +289,18 @@ h3 {
     @apply py-3;
   }
   .field-input-auth {
-    @apply min-h-13 bg-card text-base;
+    @apply min-h-12 bg-card text-sm;
   }
   .field-error {
-    @apply mt-1.5 text-xs font-semibold text-danger;
+    @apply mt-1 text-xs font-semibold text-danger;
   }
 
-  /* Pill badges for courses, status, and milestones */
+  /* Pill badges per DESIGN.md */
   .chip {
-    @apply inline-flex items-center gap-1.5 rounded-full bg-primary-soft px-3 py-1 text-xs font-bold whitespace-nowrap text-primary-strong;
+    @apply inline-flex items-center gap-1.5 rounded-full bg-primary-soft px-3 py-1 text-xs font-semibold whitespace-nowrap text-primary;
   }
   .chip-muted {
-    @apply bg-muted-strong text-ink-2;
+    @apply bg-muted text-ink-2 border border-line;
   }
   .chip-danger {
     @apply bg-danger-soft text-danger;
@@ -319,10 +317,10 @@ h3 {
 
   /* Pill segmented tab switcher */
   .segmented {
-    @apply inline-flex flex-wrap gap-1.5 rounded-full border-2 border-line bg-muted p-1.5;
+    @apply inline-flex flex-wrap gap-1.5 rounded-full border border-line bg-muted p-1;
   }
   .segmented > button {
-    @apply cursor-pointer rounded-full px-4 py-1.5 text-xs font-bold text-ink-2 transition-all;
+    @apply cursor-pointer rounded-full px-4 py-1.5 text-xs font-semibold text-ink-2 transition-all;
     @apply focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary;
   }
   .segmented > button[aria-pressed='true'] {
@@ -333,7 +331,7 @@ h3 {
     @apply w-full border-collapse text-left text-sm;
   }
   .data-table th {
-    @apply border-b-2 border-line bg-muted px-4 py-3.5 text-xs font-extrabold tracking-wider text-ink-2 uppercase;
+    @apply border-b border-line bg-muted/60 px-4 py-3.5 text-xs font-semibold tracking-wider text-ink-3 uppercase;
   }
   .data-table td {
     @apply border-t border-line px-4 py-4 align-middle;

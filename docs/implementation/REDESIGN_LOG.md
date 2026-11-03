@@ -81,3 +81,46 @@ Tuân thủ nghiêm ngặt quy tắc **"Chỉ dùng dữ liệu thật từ API,
 1. **Chuỗi ngày học liên tiếp (Study Streak - số ngày 🔥 trên Dashboard):** API `/api/v1/progress/dashboard` hiện chỉ trả về `total_courses`, `overall_progress_percent` và tiến độ từng môn (`courses`), không có trường `streak_days`. Do đó Dashboard **không hiển thị con số streak giả**, thay bằng **Vòng tiến độ tổng thể (`overall_progress_percent`%)** và **Biểu đồ cột xếp chồng 3 sắc độ tím (`weekEvents`)** từ dữ liệu thật. (Trên trang `PlansView.vue`, hàm `completionStreak(items)` tính trực tiếp từ danh sách `StudyPlanItemDTO` thực tế nên vẫn được hiển thị chính xác).
 2. **Danh sách bạn bè / giảng viên cố vấn ("Friends" / "Your Mentor" trong ảnh mẫu):** EduSense là hệ thống hỗ trợ tự học cá nhân (Personal AI Self-Study), không có API kết bạn hay follow mentor. Khu vực *FRIENDS* ở thanh bên trái được chuyển hóa thành **Góc tự học AI** (3 lối tắt thực tế tới Trợ lý RAG, Tóm tắt AI, Luyện đề AI); khu vực *Your Mentor* được chuyển hóa thành **Môn học của bạn** và **Bài tập & hạn nộp sắp tới** lấy từ API thật.
 3. **Số lượt hỏi AI đã dùng trong ngày:** API `/api/v1/subscriptions/current` chỉ trả về thông tin gói (`plan_name`, `is_active`, `ends_at`), không trả về bộ đếm lượt hỏi còn lại trong ngày, nên trang Hạn mức ghi rõ trạng thái thực tế.
+
+
+---
+
+## 6. Tái Cấu Trúc Giao Diện Theo Mẫu (Giai Đoạn 1: AppLayout, AuthLayout, Đăng Nhập, Dashboard)
+
+### 6.1. Quyết định màu sắc & Hệ thống Design Token
+- Nguồn sự thật: `docs/DESIGN.md` (phần mô tả):
+  - Primary Accent: `#5B34E6` (hover `#4E28D4`, soft `#EDE8FD`, tertiary `#8B5CF6`)
+  - Canvas / Surface: `#F9F9FD`
+  - Card: `#FFFFFF`
+  - Ink Typography: `#111827` (tiêu đề), `#374151` (thân bài), `#6B7280` (metadata/labels)
+  - Line / Border: `#E5E7EB` (hairline 1px)
+  - Card Radius: `24px` (`rounded-card: 1.5rem`), Field Radius: `16px` (`rounded-field: 1rem`), Button Radius: `9999px` (full pill)
+  - Elevation: Soft ambient shadow (`0 4px 6px -1px rgba(91, 52, 230, 0.03), 0 20px 25px -5px rgba(17, 24, 39, 0.05)`)
+- Font `Be Vietnam Pro`: Thư mục `public/fonts/` chưa có file font cục bộ; tuân thủ nghiêm ngặt quy tắc không tải CDN/package, hệ thống sử dụng font stack hệ thống sạch (`'Be Vietnam Pro', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif`).
+
+### 6.2. Bảng ánh xạ: Khối trong mẫu → Tính năng EduSense
+| Khối trong Mẫu (`screen.png` / zip) | Thành phần EduSense tương ứng | Nguồn dữ liệu API thực tế |
+| :--- | :--- | :--- |
+| **Top Search & Filter** | Ô tìm kiếm dạng viên thuốc + nút lọc | Điều hướng tìm kiếm thật tới `/documents?q=...` |
+| **Left Sidebar Overview** | Nhóm "TỔNG QUAN HỌC TẬP" | Trang chủ, Lịch học, Môn học, Bài tập, Lịch thi, Kế hoạch (`02_FEATURE_INVENTORY.md`) |
+| **Left Sidebar Friends / Sub-modes** | Nhóm "TRỢ LÝ AI & TỰ HỌC" | Hỏi đáp AI RAG (`/chat`), Tài liệu (`/documents`), Luyện đề (`/questions`) |
+| **Left Sidebar Settings & Logout** | Nhóm "TÀI KHOẢN" (ghim đáy) | Cài đặt (`/settings/profile`), Quản trị (nếu admin), Đăng xuất |
+| **Center Hero Banner** | Banner mục tiêu học tập hôm nay | Tính toán từ lịch học thật (`data.weekEvents`), nút CTA `/chat` & `/calendar` |
+| **3 Milestone Pills (2/8 Watched)** | 3 Thẻ số liệu nhỏ | Môn học kỳ này (`total_courses`), Tiến độ bài tập (`completed/total`), Sự kiện tuần |
+| **Continue Watching (3 thẻ)** | Tiếp tục ôn tập giáo trình (3 thẻ) | Danh sách tài liệu thực tế từ `/api/v1/documents`, nút "Ôn bài" (`/summaries`) |
+| **Your Mentor Table** | Bảng bài tập & hạn nộp sắp tới | Danh sách bài tập thật từ `/api/v1/assignments`, nút check hoàn thành nhanh |
+| **Your Profile Card** | Panel hồ sơ & tiến độ bên phải | Avatar sinh viên, SVG Progress Ring (`overallPercent%`), lời chào theo giờ, 3 nút tắt |
+| **Weekly Bar Chart** | Biểu đồ hoạt động 7 ngày | Đếm số sự kiện lịch học thật trong tuần từ `/api/v1/calendar` |
+| **Mentor List in Profile** | Tiến độ môn học của bạn | Danh sách môn học thật và % tiến độ từ `/api/v1/progress/dashboard` |
+| **Auth SignIn (`zip`)** | Thẻ đăng nhập giữa màn hình | Card rộng tối đa 440px, Google OAuth, phân cách OR, Form đăng nhập, link đăng ký |
+
+### 6.3. Các khối bị lược bỏ do thiếu dữ liệu hoặc không phù hợp tính chất tự học cá nhân
+1. **Inbox / Tin nhắn chat cá nhân**: EduSense là hệ thống tự học cá nhân, không có mạng lưới nhắn tin người-người. Hệ thống sử dụng `/notifications` cho toàn bộ thông báo hệ thống.
+2. **Friends / Nút Follow**: Không có tính năng mạng xã hội theo dõi bạn bè trong User Stories.
+3. **Ảnh thumbnail video / Avatar mentor giả**: Không dùng hình ảnh giả hoặc placeholder từ bên ngoài; thay bằng màu sắc theo định dạng tệp và chữ cái viết tắt của người dùng thực.
+
+### 6.4. Các điểm lệch khỏi mẫu để giữ sự THÔNG THOÁNG và THUẬN TIỆN
+1. **Panel phải có thể thu gọn (Collapsible Right Panel)**: Trên màn hình lớn (>=1280px), người dùng có thể nhấp "Thu gọn hồ sơ" để mở rộng luồng học tập chính thành 100% bề ngang, tối đa hóa không gian đọc và làm việc.
+2. **Ẩn hoàn toàn Panel phải dưới 1280px**: Trên Tablet (820px) và Mobile (390px), Panel phải được ẩn (`hidden xl:block`) để màn hình không bị kéo dài lê thê và chật chội.
+3. **Mỗi trang có Page Header rõ ràng**: Có tiêu đề, dòng phụ đề ngắn và duy nhất 1 hành động chính nổi bật (`Hỏi đáp AI ngay`).
+4. **Auth Layout đơn kênh (Single-column centered card)**: Đưa về card giữa màn hình tối đa 440px theo mẫu zip và `DESIGN.md`, tạo sự tĩnh lặng và tập trung tuyệt đối khi đăng nhập.
