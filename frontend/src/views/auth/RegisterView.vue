@@ -8,7 +8,7 @@ import IconField from '@/components/common/IconField.vue'
 import PasswordField from '@/components/common/PasswordField.vue'
 import PasswordRuleList from '@/components/common/PasswordRuleList.vue'
 import { useAuthStore } from '@/stores/auth'
-import { errorMessage } from '@/utils/format'
+import { errorMessage, extractFieldErrors } from '@/utils/format'
 import { isStrongPassword } from '@/utils/password'
 
 const router = useRouter()
@@ -21,6 +21,7 @@ const confirmPassword = ref('')
 const accepted = ref(false)
 const submitting = ref(false)
 const error = ref('')
+const fieldErrors = ref<Record<string, string>>({})
 
 const mismatch = computed(() =>
   confirmPassword.value && confirmPassword.value !== password.value ? 'Mật khẩu xác nhận không khớp.' : '',
@@ -33,6 +34,7 @@ async function submit(): Promise<void> {
   if (!canSubmit.value) return
   submitting.value = true
   error.value = ''
+  fieldErrors.value = {}
   try {
     await apiRequest('/api/v1/auth/register', 'post', {
       body: { email: email.value, password: password.value, full_name: fullName.value },
@@ -40,6 +42,7 @@ async function submit(): Promise<void> {
     await auth.login(email.value, password.value)
     await router.replace({ name: 'home' })
   } catch (caught) {
+    fieldErrors.value = extractFieldErrors(caught)
     error.value =
       caught instanceof ApiError && caught.status === 409
         ? 'Email này đã được đăng ký. Vui lòng đăng nhập.'
@@ -52,15 +55,15 @@ async function submit(): Promise<void> {
 
 <template>
   <div class="text-center">
-    <span class="mx-auto flex size-12 items-center justify-center rounded-full bg-primary-tint text-primary-strong">
+    <span class="mx-auto flex size-11 items-center justify-center rounded-field bg-primary-tint text-primary-strong">
       <AppIcon name="person_add" fill />
     </span>
-    <h1 class="mt-4 text-3xl font-bold">Đăng ký tài khoản EduSense</h1>
+    <h1 class="mt-3 text-2xl font-bold">Đăng ký tài khoản EduSense</h1>
     <p class="mt-1 text-sm text-ink-2">Bắt đầu hành trình nâng cao hiệu suất học tập với trợ lý AI</p>
   </div>
 
-  <form class="mt-7 space-y-4" @submit.prevent="submit">
-    <IconField id="register-name" label="Họ và tên" icon="person">
+  <form class="mt-6 space-y-4" @submit.prevent="submit">
+    <IconField id="register-name" label="Họ và tên" icon="person" :error="fieldErrors.full_name">
       <input
         id="register-name"
         v-model="fullName"
@@ -71,7 +74,13 @@ async function submit(): Promise<void> {
         required
       />
     </IconField>
-    <IconField id="register-email" label="Email trường hoặc cá nhân" icon="mail" hint="Duy Tan ID khuyến khích">
+    <IconField
+      id="register-email"
+      label="Email trường hoặc cá nhân"
+      icon="mail"
+      hint="Duy Tan ID khuyến khích"
+      :error="fieldErrors.email"
+    >
       <input
         id="register-email"
         v-model="email"
@@ -82,7 +91,15 @@ async function submit(): Promise<void> {
         required
       />
     </IconField>
-    <PasswordField id="register-password" v-model="password" label="Mật khẩu" placeholder="Tối thiểu 8 ký tự" autocomplete="new-password" auth />
+    <PasswordField
+      id="register-password"
+      v-model="password"
+      label="Mật khẩu"
+      placeholder="Tối thiểu 8 ký tự"
+      autocomplete="new-password"
+      :error="fieldErrors.password"
+      auth
+    />
     <PasswordRuleList v-if="password" :password="password" />
     <PasswordField
       id="register-confirm"
@@ -94,17 +111,17 @@ async function submit(): Promise<void> {
       auth
     />
 
-    <label class="flex cursor-pointer items-start gap-2 text-sm text-ink-2">
-      <input v-model="accepted" type="checkbox" class="mt-1 size-4 shrink-0 accent-primary" />
+    <label class="flex cursor-pointer items-start gap-2 text-xs text-ink-2">
+      <input v-model="accepted" type="checkbox" class="mt-0.5 size-4 shrink-0 accent-primary" />
       <span>
         Tôi đồng ý với <strong class="font-medium text-primary-strong">Điều khoản Dịch vụ</strong> và
         <strong class="font-medium text-primary-strong">Chính sách Bảo mật</strong> của EduSense
       </span>
     </label>
 
-    <p v-if="error" class="rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ error }}</p>
+    <p v-if="error" class="rounded-field bg-danger-soft p-3 text-xs text-danger" role="alert">{{ error }}</p>
 
-    <button type="submit" class="btn btn-primary min-h-12 w-full" :disabled="submitting || !canSubmit">
+    <button type="submit" class="btn btn-primary btn-lg w-full" :disabled="submitting || !canSubmit">
       {{ submitting ? 'Đang tạo tài khoản...' : 'Tạo tài khoản' }}
       <AppIcon v-if="!submitting" name="arrow_forward" :size="18" />
     </button>

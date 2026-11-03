@@ -6,6 +6,7 @@ import { apiRequest } from '@/api/client'
 import type { Schemas } from '@/api/schema'
 import AppIcon from '@/components/common/AppIcon.vue'
 import AsyncState from '@/components/common/AsyncState.vue'
+import PageHeader from '@/components/common/PageHeader.vue'
 import { useAsync } from '@/composables/useAsync'
 import { useToast } from '@/composables/useToast'
 import { useNotificationStore } from '@/stores/notifications'
@@ -97,47 +98,98 @@ onMounted(run)
 </script>
 
 <template>
-  <header class="mb-6 flex flex-wrap items-end justify-between gap-4">
-    <div class="min-w-0 flex-1 basis-80">
-      <h1 class="flex flex-wrap items-center gap-3 text-3xl font-bold">Thông báo <span class="chip py-1">{{ store.unreadCount }} chưa đọc</span></h1>
-      <p class="mt-1 text-ink-2">Cập nhật bài tập, nhắc nhở lịch thi, tiến độ học tập và gợi ý cá nhân hóa từ trợ lý AI EduSense.</p>
-    </div>
-    <button type="button" class="btn btn-soft min-h-11" :disabled="!store.unreadCount" @click="markAll">
-      <AppIcon name="done_all" :size="18" />
-      Đánh dấu tất cả đã đọc
-    </button>
-  </header>
+  <PageHeader
+    title="Thông báo"
+    description="Cập nhật bài tập, nhắc nhở lịch thi, tiến độ học tập và gợi ý cá nhân hóa từ trợ lý AI EduSense."
+  >
+    <template #actions>
+      <span class="chip py-1 tabular-nums">{{ store.unreadCount }} chưa đọc</span>
+      <button type="button" class="btn btn-soft btn-sm" :disabled="!store.unreadCount" @click="markAll">
+        <AppIcon name="done_all" :size="16" />Đánh dấu tất cả đã đọc
+      </button>
+    </template>
+  </PageHeader>
 
-  <div class="mb-6 flex flex-wrap gap-2" role="group" aria-label="Lọc theo loại thông báo">
-    <button type="button" class="btn" :class="!category ? 'btn-primary !shadow-none' : 'btn-muted'" :aria-pressed="!category" @click="category = ''">
+  <div class="mb-5 flex flex-wrap gap-1.5" role="group" aria-label="Lọc theo loại thông báo">
+    <button
+      type="button"
+      class="btn btn-sm"
+      :class="!category ? 'btn-primary' : 'btn-muted'"
+      :aria-pressed="!category"
+      @click="category = ''"
+    >
       Tất cả
-      <span class="rounded-full px-2 text-xs" :class="!category ? 'bg-card/25' : 'bg-line'">{{ store.unreadCount }}</span>
+      <span class="rounded-full px-1.5 text-xs tabular-nums" :class="!category ? 'bg-card/25' : 'bg-line'">
+        {{ store.unreadCount }}
+      </span>
     </button>
-    <button v-for="tab in tabs" :key="tab.value" type="button" class="btn" :class="category === tab.value ? 'btn-primary !shadow-none' : 'btn-muted'" :aria-pressed="category === tab.value" @click="category = tab.value">
+    <button
+      v-for="tab in tabs"
+      :key="tab.value"
+      type="button"
+      class="btn btn-sm"
+      :class="category === tab.value ? 'btn-primary' : 'btn-muted'"
+      :aria-pressed="category === tab.value"
+      @click="category = tab.value"
+    >
       {{ tab.label }}
-      <span class="rounded-full px-2 text-xs" :class="category === tab.value ? 'bg-card/25' : 'bg-line'">{{ tab.unread }}</span>
+      <span class="rounded-full px-1.5 text-xs tabular-nums" :class="category === tab.value ? 'bg-card/25' : 'bg-line'">
+        {{ tab.unread }}
+      </span>
     </button>
   </div>
 
-  <AsyncState :loading="loading" :error="error" :empty="!items.length" empty-icon="notifications" empty-title="Chưa có thông báo" empty-hint="Nhắc nhở bài tập và lịch thi sẽ xuất hiện tại đây." :rows="5" @retry="run">
-    <section class="overflow-hidden rounded-card bg-card shadow-card">
+  <p v-if="(data?.total ?? 0) > 100" class="mb-4 text-xs text-ink-2">
+    Đang hiển thị 100 thông báo gần nhất trong tổng số {{ data?.total }} thông báo.
+  </p>
+
+  <AsyncState
+    :loading="loading"
+    :error="error"
+    :empty="!items.length"
+    empty-icon="notifications"
+    empty-title="Chưa có thông báo"
+    empty-hint="Nhắc nhở bài tập và lịch thi sẽ xuất hiện tại đây."
+    :rows="5"
+    @retry="run"
+  >
+    <section class="card overflow-hidden p-0">
       <template v-for="(group, groupIndex) in groups" :key="group.title">
-        <h2 class="flex items-center justify-between px-6 py-3 text-xs font-semibold tracking-wide text-ink-2 uppercase">
-          <span class="flex items-center gap-2"><span class="size-1.5 rounded-full" :class="groupIndex === 0 ? 'bg-primary' : 'bg-ink-3'" />{{ group.title }}</span>
-          <span class="font-normal normal-case">{{ group.items.length }} thông báo</span>
+        <h2 class="flex items-center justify-between border-b border-line bg-muted/40 px-5 py-2.5 text-xs font-semibold tracking-wide text-ink-2 uppercase">
+          <span class="flex items-center gap-2">
+            <span class="size-1.5 rounded-full" :class="groupIndex === 0 ? 'bg-primary' : 'bg-ink-3'" />{{ group.title }}
+          </span>
+          <span class="font-normal normal-case tabular-nums">{{ group.items.length }} thông báo</span>
         </h2>
-        <ul>
-          <li v-for="item in group.items" :key="item.id" class="group flex items-start gap-4 border-t border-line px-6 py-4" :class="item.is_read ? '' : 'bg-primary-soft/40'">
-            <span class="mt-5 size-2 shrink-0 rounded-full" :class="item.is_read ? 'bg-transparent' : 'bg-primary'" aria-hidden="true" />
-            <span class="flex size-11 shrink-0 items-center justify-center rounded-full" :class="item.is_read ? 'bg-muted-strong text-ink-2' : 'bg-card text-primary shadow-card'"><AppIcon :name="CATEGORY_ICONS[item.category] ?? 'notifications'" /></span>
+        <ul class="divide-y divide-line">
+          <li
+            v-for="item in group.items"
+            :key="item.id"
+            class="group flex items-start gap-3.5 px-5 py-3.5"
+            :class="item.is_read ? '' : 'bg-primary-soft/30'"
+          >
+            <span class="mt-4 size-2 shrink-0 rounded-full" :class="item.is_read ? 'bg-transparent' : 'bg-primary'" aria-hidden="true" />
+            <span
+              class="flex size-9 shrink-0 items-center justify-center rounded-field"
+              :class="item.is_read ? 'bg-muted text-ink-2' : 'bg-primary-tint text-primary'"
+            >
+              <AppIcon :name="CATEGORY_ICONS[item.category] ?? 'notifications'" :size="18" />
+            </span>
             <button type="button" class="min-w-0 flex-1 cursor-pointer text-left" @click="openItem(item)">
-              <span class="chip uppercase" :class="item.is_read ? 'chip-muted' : ''">{{ NOTIFICATION_CATEGORY_LABELS[item.category] ?? item.category }}</span>
-              <span class="mt-1 block font-medium">{{ item.title }}</span>
-              <span class="block text-sm text-ink-2">{{ item.content }}</span>
-              <span class="mt-1 flex items-center gap-1 text-xs text-ink-2"><AppIcon name="schedule" :size="14" />{{ formatRelative(item.created_at) }}<template v-if="!item.is_read"><span class="sr-only">, chưa đọc</span></template></span>
+              <span class="chip uppercase" :class="item.is_read ? 'chip-muted' : ''">
+                {{ NOTIFICATION_CATEGORY_LABELS[item.category] ?? item.category }}
+              </span>
+              <span class="mt-1 block text-sm font-semibold">{{ item.title }}</span>
+              <span class="block text-xs text-ink-2">{{ item.content }}</span>
+              <span class="mt-1 flex items-center gap-1 text-xs text-ink-2">
+                <AppIcon name="schedule" :size="13" />{{ formatRelative(item.created_at) }}
+                <template v-if="!item.is_read"><span class="sr-only">, chưa đọc</span></template>
+              </span>
             </button>
             <div class="flex items-center">
-              <button type="button" class="btn-icon" :aria-label="`Xóa thông báo ${item.title}`" @click="remove(item)"><AppIcon name="delete" :size="18" /></button>
+              <button type="button" class="btn-icon btn-icon-sm" :aria-label="`Xóa thông báo ${item.title}`" @click="remove(item)">
+                <AppIcon name="delete" :size="16" />
+              </button>
               <AppIcon v-if="item.target_url" name="chevron_right" class="text-ink-3" />
             </div>
           </li>
@@ -146,23 +198,27 @@ onMounted(run)
     </section>
   </AsyncState>
 
-  <div class="mt-10 grid gap-8 lg:grid-cols-[2fr_1fr]">
-    <section class="flex flex-wrap items-center gap-5 rounded-card bg-primary-soft p-6" aria-labelledby="plan-link-title">
-      <span class="flex size-12 items-center justify-center rounded-field bg-primary text-on-primary"><AppIcon name="query_stats" /></span>
+  <div class="mt-6 grid gap-5 lg:grid-cols-[2fr_1fr]">
+    <section class="card flex flex-wrap items-center gap-4 border-primary/20 bg-primary-soft/40" aria-labelledby="plan-link-title">
+      <span class="flex size-10 items-center justify-center rounded-field bg-primary text-on-primary">
+        <AppIcon name="query_stats" />
+      </span>
       <div class="min-w-0 flex-1 basis-56">
-        <h2 id="plan-link-title" class="font-semibold">Theo dõi tiến độ học tập</h2>
-        <p class="text-sm text-ink-2">Xem hạn nộp, tiến độ từng môn và lịch hôm nay để không bỏ lỡ các nhắc nhở quan trọng.</p>
+        <h2 id="plan-link-title" class="text-sm font-semibold">Theo dõi tiến độ học tập</h2>
+        <p class="text-xs text-ink-2">Xem hạn nộp, tiến độ từng môn và lịch hôm nay để không bỏ lỡ các nhắc nhở quan trọng.</p>
       </div>
-      <RouterLink to="/dashboard" class="btn bg-card text-primary-strong">Xem thống kê</RouterLink>
+      <RouterLink to="/dashboard" class="btn btn-primary btn-sm">Xem thống kê</RouterLink>
     </section>
     <section class="card" aria-labelledby="channel-title">
       <div class="flex items-start justify-between">
-        <span class="flex size-11 items-center justify-center rounded-full bg-muted-strong"><AppIcon name="tune" /></span>
-        <AppIcon name="forward_to_inbox" class="text-ink-2" />
+        <span class="flex size-9 items-center justify-center rounded-field bg-muted"><AppIcon name="tune" :size="18" /></span>
+        <AppIcon name="forward_to_inbox" class="text-ink-2" :size="18" />
       </div>
-      <h2 id="channel-title" class="mt-4 font-semibold">Kênh nhận thông báo</h2>
-      <p class="mt-1 text-sm text-ink-2">Đang gửi trong ứng dụng và qua email tài khoản.</p>
-      <RouterLink to="/settings/notifications" class="mt-3 inline-flex items-center gap-1 text-sm font-medium text-primary-strong hover:underline">Tùy chỉnh thông báo <AppIcon name="arrow_forward" :size="18" /></RouterLink>
+      <h2 id="channel-title" class="mt-3 text-sm font-semibold">Kênh nhận thông báo</h2>
+      <p class="mt-0.5 text-xs text-ink-2">Đang gửi trong ứng dụng và qua email tài khoản.</p>
+      <RouterLink to="/settings/notifications" class="mt-2.5 inline-flex items-center gap-1 text-xs font-semibold text-primary-strong hover:underline">
+        Tùy chỉnh thông báo <AppIcon name="arrow_forward" :size="15" />
+      </RouterLink>
     </section>
   </div>
 </template>

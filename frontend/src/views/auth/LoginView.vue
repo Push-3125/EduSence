@@ -8,7 +8,7 @@ import GoogleLogo from '@/components/common/GoogleLogo.vue'
 import IconField from '@/components/common/IconField.vue'
 import PasswordField from '@/components/common/PasswordField.vue'
 import { useAuthStore } from '@/stores/auth'
-import { errorMessage } from '@/utils/format'
+import { errorMessage, extractFieldErrors } from '@/utils/format'
 import { safeRedirect } from '@/utils/navigation'
 import { newOAuthState } from '@/utils/oauth'
 
@@ -22,14 +22,17 @@ const remember = ref(false)
 const submitting = ref(false)
 const googleBusy = ref(false)
 const error = ref('')
+const fieldErrors = ref<Record<string, string>>({})
 
 async function submit(): Promise<void> {
   submitting.value = true
   error.value = ''
+  fieldErrors.value = {}
   try {
     await auth.login(email.value, password.value, remember.value)
     await router.replace(safeRedirect(route.query.redirect))
   } catch (caught) {
+    fieldErrors.value = extractFieldErrors(caught)
     if (caught instanceof ApiError && caught.status === 401) {
       error.value = 'Email hoặc mật khẩu không đúng.'
     } else if (caught instanceof ApiError && caught.status === 403) {
@@ -62,15 +65,15 @@ async function loginWithGoogle(): Promise<void> {
 
 <template>
   <div class="text-center">
-    <span class="mx-auto flex size-12 items-center justify-center rounded-full bg-primary-tint text-primary-strong">
+    <span class="mx-auto flex size-11 items-center justify-center rounded-field bg-primary-tint text-primary-strong">
       <AppIcon name="lock" fill />
     </span>
-    <h1 class="mt-4 text-3xl font-bold">Đăng nhập vào EduSense</h1>
+    <h1 class="mt-3 text-2xl font-bold">Đăng nhập vào EduSense</h1>
     <p class="mt-1 text-sm text-ink-2">Chào mừng bạn quay lại với không gian học tập AI thông minh của bạn.</p>
   </div>
 
-  <form class="mt-7 space-y-4" @submit.prevent="submit">
-    <IconField id="login-email" label="Email trường hoặc cá nhân" icon="mail">
+  <form class="mt-6 space-y-4" @submit.prevent="submit">
+    <IconField id="login-email" label="Email trường hoặc cá nhân" icon="mail" :error="fieldErrors.email">
       <input
         id="login-email"
         v-model="email"
@@ -81,9 +84,16 @@ async function loginWithGoogle(): Promise<void> {
         required
       />
     </IconField>
-    <PasswordField id="login-password" v-model="password" label="Mật khẩu" autocomplete="current-password" auth />
+    <PasswordField
+      id="login-password"
+      v-model="password"
+      label="Mật khẩu"
+      autocomplete="current-password"
+      :error="fieldErrors.password"
+      auth
+    />
 
-    <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
       <label class="flex cursor-pointer items-center gap-2 text-ink-2">
         <input v-model="remember" type="checkbox" class="size-4 accent-primary" />
         Ghi nhớ đăng nhập
@@ -91,9 +101,9 @@ async function loginWithGoogle(): Promise<void> {
       <RouterLink to="/forgot-password" class="font-medium text-primary-strong hover:underline">Quên mật khẩu?</RouterLink>
     </div>
 
-    <p v-if="error" class="rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ error }}</p>
+    <p v-if="error" class="rounded-field bg-danger-soft p-3 text-xs text-danger" role="alert">{{ error }}</p>
 
-    <button type="submit" class="btn btn-primary min-h-12 w-full" :disabled="submitting">
+    <button type="submit" class="btn btn-primary btn-lg w-full" :disabled="submitting">
       {{ submitting ? 'Đang đăng nhập...' : 'Đăng nhập' }}
       <AppIcon v-if="!submitting" name="arrow_forward" :size="18" />
     </button>
@@ -105,7 +115,12 @@ async function loginWithGoogle(): Promise<void> {
     <span class="h-px flex-1 bg-line" />
   </div>
 
-  <button type="button" class="btn min-h-12 w-full bg-card text-ink shadow-card hover:bg-muted" :disabled="googleBusy" @click="loginWithGoogle">
+  <button
+    type="button"
+    class="btn btn-lg w-full border border-line bg-card text-ink hover:bg-muted"
+    :disabled="googleBusy"
+    @click="loginWithGoogle"
+  >
     <GoogleLogo />
     {{ googleBusy ? 'Đang chuyển hướng...' : 'Tiếp tục với Google' }}
   </button>

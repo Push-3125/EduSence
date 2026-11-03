@@ -6,14 +6,14 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import CoursesView from '@/views/CoursesView.vue'
 import PlansView from '@/views/PlansView.vue'
 
-const apiRequestMock = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+const apiRequestMock = vi.fn<(path: string, method: string, options?: unknown) => Promise<unknown>>()
 const invalidateCoursesMock = vi.fn<() => void>()
 
 vi.mock('@/api/client', async () => {
   const actual = await vi.importActual<typeof import('@/api/client')>('@/api/client')
   return {
     ...actual,
-    apiRequest: (...args: unknown[]) => apiRequestMock(...args),
+    apiRequest: (path: string, method: string, options?: unknown) => apiRequestMock(path, method, options),
   }
 })
 
