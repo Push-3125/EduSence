@@ -131,13 +131,13 @@ onMounted(() => {
 </script>
 
 <template>
-  <PageHeader title="Bài tập" description="Theo dõi tiến độ, bài tập lớn và hạn nộp của các môn học đại học">
+  <PageHeader eyebrow="Theo dõi hạn nộp" title="Bài tập" description="Theo dõi tiến độ, bài tập lớn và hạn nộp của các môn học đại học">
     <template #actions>
       <span class="chip py-1.5 tabular-nums">
-        <span class="size-2 rounded-full bg-primary" />Đang mở: <strong class="font-semibold">{{ openCount }} bài tập</strong>
+        <span class="size-2.5 rounded-full bg-primary" />Đang mở: <strong class="font-extrabold">{{ openCount }} bài tập</strong>
       </span>
       <span class="chip chip-danger py-1.5 tabular-nums">
-        <span class="size-2 rounded-full bg-danger" />Cần nộp gấp: <strong class="font-semibold">{{ allGroups.overdue.length }} bài</strong>
+        <span class="size-2.5 rounded-full bg-danger" />Cần nộp gấp: <strong class="font-extrabold">{{ allGroups.overdue.length }} bài</strong>
       </span>
       <button type="button" class="btn btn-primary" :disabled="!courses.length" @click="openForm()">
         <AppIcon name="add" :size="18" />Thêm bài tập
@@ -145,44 +145,44 @@ onMounted(() => {
     </template>
   </PageHeader>
 
-  <section class="card mb-5" aria-label="Bộ lọc bài tập">
+  <section class="card mb-6" aria-label="Bộ lọc bài tập">
     <div class="grid gap-3 md:grid-cols-3">
       <div class="relative">
-        <AppIcon name="search" class="pointer-events-none absolute top-2.5 left-3.5 text-ink-3" />
-        <input v-model="search" class="field-input pl-10" type="search" placeholder="Tên bài tập" aria-label="Tìm theo tên bài tập" />
+        <AppIcon name="search" class="pointer-events-none absolute top-3 left-4 text-ink-3" />
+        <input v-model="search" class="field-input rounded-full pl-11" type="search" placeholder="Tên bài tập..." aria-label="Tìm theo tên bài tập" />
       </div>
       <div class="relative">
-        <AppIcon name="menu_book" class="pointer-events-none absolute top-2.5 left-3.5 text-ink-3" />
-        <select v-model="courseFilter" class="field-input pl-10" aria-label="Lọc theo môn học">
+        <AppIcon name="menu_book" class="pointer-events-none absolute top-3 left-4 text-ink-3" />
+        <select v-model="courseFilter" class="field-input rounded-full pl-11" aria-label="Lọc theo môn học">
           <option value="">Tất cả môn học</option>
           <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
         </select>
       </div>
       <div class="relative">
-        <AppIcon name="calendar_month" class="pointer-events-none absolute top-2.5 left-3.5 text-ink-3" />
-        <input v-model="dueBefore" class="field-input pl-10" type="date" aria-label="Hạn nộp đến ngày" title="Hạn nộp đến ngày" />
+        <AppIcon name="calendar_month" class="pointer-events-none absolute top-3 left-4 text-ink-3" />
+        <input v-model="dueBefore" class="field-input rounded-full pl-11" type="date" aria-label="Hạn nộp đến ngày" title="Hạn nộp đến ngày" />
       </div>
     </div>
-    <div class="mt-3 flex flex-wrap items-center gap-1.5 text-xs text-ink-2" role="group" aria-label="Lọc theo mức ưu tiên">
-      <span class="font-medium">Mức ưu tiên:</span>
+    <div class="mt-3.5 flex flex-wrap items-center gap-2 text-xs text-ink-2" role="group" aria-label="Lọc theo mức ưu tiên">
+      <span class="font-extrabold text-ink">Mức ưu tiên:</span>
       <button
         v-for="(label, value) in PRIORITY_LABELS"
         :key="value"
         type="button"
-        class="flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 hover:bg-muted"
-        :class="priorityFilter === value ? 'bg-primary-soft font-semibold text-primary-strong' : ''"
+        class="flex cursor-pointer items-center gap-1.5 rounded-full border-2 px-3 py-1 font-bold transition-colors"
+        :class="priorityFilter === value ? 'border-primary bg-primary-soft text-primary-strong' : 'border-line bg-muted hover:border-primary/40'"
         :aria-pressed="priorityFilter === value"
         @click="priorityFilter = priorityFilter === value ? '' : value"
       >
-        <span class="size-2 rounded-full" :class="PRIORITY_DOT[value]" />{{ label }}
+        <span class="size-2.5 rounded-full" :class="PRIORITY_DOT[value]" />{{ label }}
       </button>
     </div>
-    <p v-if="!courses.length" class="mt-2 text-xs text-ink-2">
-      Bạn cần <RouterLink to="/courses" class="font-medium text-primary-strong hover:underline">thêm môn học</RouterLink> trước khi tạo bài tập.
+    <p v-if="!courses.length" class="mt-3 text-xs font-semibold text-ink-2">
+      Bạn cần <RouterLink to="/courses" class="font-extrabold text-primary-strong hover:underline">thêm môn học</RouterLink> trước khi tạo bài tập.
     </p>
   </section>
 
-  <p v-if="(data?.total ?? 0) > 100" class="mb-4 text-xs text-ink-2">
+  <p v-if="(data?.total ?? 0) > 100" class="mb-4 rounded-field border-2 border-line bg-muted px-4 py-2 text-xs font-bold text-ink-2">
     Đang hiển thị 100 bài tập gần nhất trong tổng số {{ data?.total }} bài tập.
   </p>
 
@@ -196,40 +196,45 @@ onMounted(() => {
     :rows="5"
     @retry="run"
   >
-    <section class="card divide-y divide-line">
+    <div class="space-y-5">
       <template v-for="section in sections" :key="section.key">
-        <div v-if="section.items.length" class="py-5 first:pt-0 last:pb-0">
-          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 class="flex items-center gap-2.5 text-lg font-semibold" :class="section.danger ? 'text-danger' : ''">
+        <section v-if="section.items.length" class="card" :class="section.danger ? 'border-danger/40 bg-danger-soft/20' : ''">
+          <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-3">
+            <h2 class="flex items-center gap-2.5 text-lg font-extrabold" :class="section.danger ? 'text-danger' : 'text-ink'">
+              <span class="size-3 rounded-full" :class="section.danger ? 'bg-danger' : 'bg-primary'" aria-hidden="true" />
               {{ section.title }}
               <span class="chip tabular-nums" :class="section.danger ? 'chip-danger' : section.key === 'upcoming' ? 'chip-muted' : ''">
                 {{ section.items.length }} bài tập
               </span>
             </h2>
-            <p class="text-xs" :class="section.danger ? 'text-danger' : 'text-ink-2'">{{ section.note }}</p>
+            <p class="text-xs font-bold" :class="section.danger ? 'text-danger' : 'text-ink-2'">{{ section.note }}</p>
           </div>
-          <ul>
+          <ul class="space-y-2.5">
             <li
               v-for="item in section.items"
               :key="item.id"
-              class="flex flex-wrap items-center gap-3 border-b border-line py-3.5 last:border-0 last:pb-0"
+              class="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-line bg-card p-3.5 transition-colors hover:border-primary/40"
             >
               <button
                 type="button"
-                class="size-5 shrink-0 cursor-pointer rounded-full bg-muted-strong hover:ring-2 hover:ring-primary"
+                class="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 border-line bg-muted text-transparent transition-colors hover:border-success hover:bg-success-soft hover:text-success"
                 :aria-label="`Đánh dấu hoàn thành: ${item.title}`"
                 @click="setStatus(item, 'completed')"
-              />
-              <span class="size-2 shrink-0 rounded-full" :class="PRIORITY_DOT[item.priority]" :title="`Ưu tiên: ${PRIORITY_LABELS[item.priority]}`" />
+              >
+                <AppIcon name="check" :size="15" />
+              </button>
+              <span class="size-2.5 shrink-0 rounded-full" :class="PRIORITY_DOT[item.priority]" :title="`Ưu tiên: ${PRIORITY_LABELS[item.priority]}`" />
               <div class="min-w-0 flex-1 basis-64">
-                <p class="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                <p class="flex flex-wrap items-center gap-2 text-sm font-extrabold text-ink">
                   {{ item.title }}
-                  <span v-if="courseName(item.course_id)" class="chip">{{ courseName(item.course_id) }}</span>
+                  <span v-if="courseName(item.course_id)" class="rounded-md bg-primary-soft px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-primary-strong uppercase">
+                    {{ courseName(item.course_id) }}
+                  </span>
                 </p>
-                <p class="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs" :class="section.danger ? 'text-danger' : 'text-ink-2'">
+                <p class="mt-1 flex flex-wrap items-center gap-x-2 text-xs font-semibold" :class="section.danger ? 'text-danger' : 'text-ink-2'">
                   <span class="flex items-center gap-1"><AppIcon :name="section.danger ? 'warning' : 'schedule'" :size="14" />{{ dueText(item) }}</span>
                   <span class="text-ink-3">•</span>
-                  <span :class="item.status === 'in_progress' ? 'text-primary' : 'text-ink-2'">{{ ASSIGNMENT_STATUS_LABELS[item.status] }}</span>
+                  <span class="font-bold" :class="item.status === 'in_progress' ? 'text-primary' : 'text-ink-2'">{{ ASSIGNMENT_STATUS_LABELS[item.status] }}</span>
                 </p>
               </div>
               <RouterLink :to="aiLink(item)" class="btn btn-soft btn-sm"><AppIcon name="auto_awesome" :size="15" />Gợi ý AI</RouterLink>
@@ -250,10 +255,10 @@ onMounted(() => {
               </RowMenu>
             </li>
           </ul>
-        </div>
+        </section>
       </template>
-      <p v-if="!hasOpenResults" class="py-6 text-center text-sm text-ink-2">Không có bài tập đang mở phù hợp bộ lọc.</p>
-    </section>
+      <p v-if="!hasOpenResults" class="card py-8 text-center text-sm font-semibold text-ink-2">Không có bài tập đang mở phù hợp bộ lọc.</p>
+    </div>
 
     <section class="card mt-5">
       <button
@@ -262,23 +267,25 @@ onMounted(() => {
         :aria-expanded="showCompleted"
         @click="showCompleted = !showCompleted"
       >
-        <AppIcon :name="showCompleted ? 'expand_more' : 'chevron_right'" />
-        <span class="text-base font-semibold text-ink-2">Đã hoàn thành</span>
-        <span class="chip chip-muted tabular-nums">{{ groups.completed.length }} bài tập</span>
-        <span class="ml-auto flex items-center gap-1 text-xs font-medium text-primary">
+        <span class="flex size-8 items-center justify-center rounded-full bg-success-soft text-success">
+          <AppIcon :name="showCompleted ? 'expand_more' : 'done_all'" :size="18" />
+        </span>
+        <span class="text-base font-extrabold text-ink">Đã hoàn thành</span>
+        <span class="chip chip-success tabular-nums">{{ groups.completed.length }} bài tập</span>
+        <span class="ml-auto flex items-center gap-1 text-xs font-extrabold text-primary">
           {{ showCompleted ? 'Thu gọn' : 'Xem lịch sử bài tập' }}<AppIcon name="arrow_forward" :size="15" />
         </span>
       </button>
       <ul v-if="showCompleted" class="mt-3 border-t border-line pt-2">
         <li v-for="item in groups.completed" :key="item.id" class="flex flex-wrap items-center gap-3 border-b border-line py-2.5 last:border-0">
           <AppIcon name="check_circle" class="text-success" />
-          <span class="min-w-0 flex-1 text-sm">{{ item.title }}</span>
+          <span class="min-w-0 flex-1 text-sm font-semibold text-ink-2 line-through">{{ item.title }}</span>
           <button type="button" class="btn btn-muted btn-sm" @click="setStatus(item, 'in_progress')">Mở lại</button>
           <button type="button" class="btn-icon btn-icon-sm" :aria-label="`Xóa ${item.title}`" @click="deleting = item">
             <AppIcon name="delete" :size="16" />
           </button>
         </li>
-        <li v-if="!groups.completed.length" class="py-3 text-center text-sm text-ink-2">Chưa có bài tập hoàn thành.</li>
+        <li v-if="!groups.completed.length" class="py-3 text-center text-sm font-semibold text-ink-2">Chưa có bài tập hoàn thành.</li>
       </ul>
     </section>
   </AsyncState>

@@ -141,32 +141,36 @@ onBeforeUnmount(stopPolling)
       <div class="grid gap-5 md:grid-cols-3">
         <section class="card flex flex-col" aria-labelledby="stat-today">
           <div class="flex items-start gap-2.5">
-            <AppIcon name="today" class="text-primary" />
+            <span class="flex size-10 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+              <AppIcon name="today" :size="20" />
+            </span>
             <div class="min-w-0 flex-1">
-              <h2 id="stat-today" class="text-base font-semibold">Hôm nay</h2>
-              <p class="text-xs text-ink-2">Hỏi đáp & Trợ lý học tập</p>
+              <h2 id="stat-today" class="text-base font-extrabold text-ink">Hôm nay</h2>
+              <p class="text-xs font-medium text-ink-2">Hỏi đáp & Trợ lý học tập</p>
             </div>
           </div>
-          <p class="mt-4 text-lg font-bold text-ink-2">Chưa khả dụng</p>
+          <p class="mt-4 text-lg font-extrabold text-ink-2">Chưa khả dụng</p>
           <div class="mt-2"><ProgressBar :value="0" label="Lượt dùng hôm nay chưa khả dụng" /></div>
-          <p class="mt-2 flex items-center gap-1 text-xs text-ink-2">
+          <p class="mt-2 flex items-center gap-1 text-xs font-medium text-ink-2">
             <AppIcon name="schedule" :size="14" />Máy chủ chưa trả số lượt đã dùng trong ngày
           </p>
         </section>
 
         <section class="card flex flex-col" aria-labelledby="stat-plan">
           <div class="flex items-start gap-2.5">
-            <AppIcon name="calendar_month" class="text-primary" />
+            <span class="flex size-10 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+              <AppIcon name="calendar_month" :size="20" />
+            </span>
             <div class="min-w-0 flex-1">
-              <h2 id="stat-plan" class="text-base font-semibold">Gói hiện tại</h2>
-              <p class="text-xs text-ink-2">Thời hạn sử dụng</p>
+              <h2 id="stat-plan" class="text-base font-extrabold text-ink">Gói hiện tại</h2>
+              <p class="text-xs font-medium text-ink-2">Thời hạn sử dụng</p>
             </div>
             <span class="chip" :class="data.current.is_active ? 'chip-success' : 'chip-muted'">
               {{ data.current.is_active ? 'Hoạt động' : data.current.status }}
             </span>
           </div>
-          <p class="mt-4 text-2xl font-bold">{{ data.current.plan_name }}</p>
-          <p class="mt-auto flex items-center gap-1 pt-2 text-xs text-ink-2 tabular-nums">
+          <p class="mt-4 text-2xl font-extrabold text-primary">{{ data.current.plan_name }}</p>
+          <p class="mt-auto flex items-center gap-1 pt-2 text-xs font-semibold text-ink-2 tabular-nums">
             <AppIcon name="event_repeat" :size="14" />
             <template v-if="data.current.ends_at">
               Đến {{ formatDate(data.current.ends_at) }} (còn {{ data.current.days_remaining ?? 0 }} ngày)
@@ -177,14 +181,16 @@ onBeforeUnmount(stopPolling)
 
         <section class="card flex flex-col" aria-labelledby="stat-storage">
           <div class="flex items-start gap-2.5">
-            <AppIcon name="cloud_upload" class="text-primary" />
+            <span class="flex size-10 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+              <AppIcon name="cloud_upload" :size="20" />
+            </span>
             <div class="min-w-0 flex-1">
-              <h2 id="stat-storage" class="text-base font-semibold">Tải tài liệu</h2>
-              <p class="text-xs text-ink-2">Dung lượng đã dùng</p>
+              <h2 id="stat-storage" class="text-base font-extrabold text-ink">Tải tài liệu</h2>
+              <p class="text-xs font-medium text-ink-2">Dung lượng đã dùng</p>
             </div>
           </div>
-          <p class="mt-4 text-2xl font-bold tabular-nums">{{ formatBytes(usedBytes) }}</p>
-          <p class="mt-auto flex items-center gap-1 pt-2 text-xs text-ink-2 tabular-nums">
+          <p class="mt-4 text-2xl font-extrabold text-ink tabular-nums">{{ formatBytes(usedBytes) }}</p>
+          <p class="mt-auto flex items-center gap-1 pt-2 text-xs font-semibold text-ink-2 tabular-nums">
             <AppIcon name="verified" :size="14" />
             {{ data.documents.total }} tệp • Hỗ trợ PDF, DOCX, ảnh
             <template v-if="data.documents.total > 100">(tính trên 100 tệp gần nhất)</template>

@@ -60,20 +60,20 @@ defineExpose({ triggerFileSelect })
       "
     >
       <div class="flex flex-wrap items-center gap-4">
-        <span class="flex size-12 shrink-0 items-center justify-center rounded-field bg-primary-soft text-primary">
-          <AppIcon name="cloud_upload" :size="24" />
+        <span class="flex size-13 shrink-0 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+          <AppIcon name="cloud_upload" :size="26" />
         </span>
         <div class="min-w-0 flex-1">
-          <p class="text-sm font-semibold text-ink">
+          <p class="text-sm font-extrabold text-ink">
             <template v-if="uploading">Đang tải lên tài liệu...</template>
             <template v-else>
               Kéo & thả tài liệu vào đây hoặc
-              <button type="button" class="cursor-pointer text-primary-strong underline" @click="triggerFileSelect">
+              <button type="button" class="cursor-pointer font-extrabold text-primary-strong underline" @click="triggerFileSelect">
                 chọn tệp từ máy tính
               </button>
             </template>
           </p>
-          <p class="mt-0.5 text-xs text-ink-2">
+          <p class="mt-0.5 text-xs font-medium text-ink-2">
             Hỗ trợ PDF, DOCX, PNG, JPG, WEBP (tối đa 20MB/tệp). AI sẽ tự động trích xuất và lập chỉ mục văn bản.
           </p>
           <p v-if="uploadError" class="field-error" role="alert">{{ uploadError }}</p>
@@ -82,8 +82,8 @@ defineExpose({ triggerFileSelect })
 
       <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
         <div class="flex items-center gap-2">
-          <label class="text-xs font-medium text-ink-2" for="upload-course">Học phần:</label>
-          <select id="upload-course" v-model="uploadCourse" class="field-input w-56">
+          <label class="text-xs font-bold text-ink-2" for="upload-course">Học phần:</label>
+          <select id="upload-course" v-model="uploadCourse" class="field-input w-56 rounded-full">
             <option value="">Không gắn môn học</option>
             <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
           </select>
@@ -106,25 +106,25 @@ defineExpose({ triggerFileSelect })
 
     <section class="card flex flex-col justify-between" aria-labelledby="index-title">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="index-title" class="text-xs font-semibold tracking-wider text-ink-2 uppercase">Tình trạng chỉ mục AI</h2>
+        <h2 id="index-title" class="text-xs font-extrabold tracking-wider text-ink-2 uppercase">Tình trạng chỉ mục AI</h2>
         <span class="chip chip-success tabular-nums"><AppIcon name="verified" :size="14" />{{ readyPercent }}% sẵn sàng</span>
       </div>
       <div class="mt-3 grid grid-cols-3 gap-2">
-        <div class="card-flat">
-          <p class="text-lg font-bold tabular-nums">{{ totalDocuments }}</p>
-          <p class="text-xs text-ink-2">Tài liệu</p>
+        <div class="card-flat text-center">
+          <p class="text-lg font-extrabold text-ink tabular-nums">{{ totalDocuments }}</p>
+          <p class="text-[11px] font-bold text-ink-2">Tài liệu</p>
         </div>
-        <div class="card-flat">
-          <p class="text-lg font-bold text-primary tabular-nums">{{ formatNumber(totalChunks) }}</p>
-          <p class="text-xs text-ink-2">Đoạn AI</p>
+        <div class="card-flat text-center">
+          <p class="text-lg font-extrabold text-primary tabular-nums">{{ formatNumber(totalChunks) }}</p>
+          <p class="text-[11px] font-bold text-ink-2">Đoạn AI</p>
         </div>
-        <div class="card-flat">
-          <p class="text-lg font-bold tabular-nums">{{ formatBytes(usedBytes) }}</p>
-          <p class="text-xs text-ink-2">Đã dùng</p>
+        <div class="card-flat text-center">
+          <p class="text-lg font-extrabold text-ink tabular-nums">{{ formatBytes(usedBytes) }}</p>
+          <p class="text-[11px] font-bold text-ink-2">Đã dùng</p>
         </div>
       </div>
-      <p class="mt-3 text-xs text-ink-2">
-        <span class="font-medium text-ink tabular-nums">{{ readyCount }}/{{ sampledCount }}</span> tài liệu sẵn sàng cho hỏi đáp & tóm tắt
+      <p class="mt-3 text-xs font-medium text-ink-2">
+        <span class="font-extrabold text-ink tabular-nums">{{ readyCount }}/{{ sampledCount }}</span> tài liệu sẵn sàng cho hỏi đáp & tóm tắt
         <span v-if="totalDocuments > sampledCount">(tính trên {{ sampledCount }} mục gần nhất)</span>.
       </p>
     </section>

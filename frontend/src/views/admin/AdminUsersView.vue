@@ -167,29 +167,29 @@ onMounted(run)
 
   <section class="card mb-6" aria-label="Bộ lọc người dùng">
     <div class="relative">
-      <AppIcon name="search" class="pointer-events-none absolute top-2.5 left-3.5 text-ink-3" />
+      <AppIcon name="search" class="pointer-events-none absolute top-3 left-4 text-ink-3" />
       <input
         v-model="search"
-        class="field-input pl-10"
+        class="field-input rounded-full pl-11"
         type="search"
         placeholder="Tìm kiếm theo tên sinh viên, email hoặc chuyên ngành..."
         aria-label="Tìm người dùng"
       />
     </div>
-    <div class="mt-3 flex flex-wrap items-center gap-2.5">
-      <select v-model="planFilter" class="field-input max-w-44" aria-label="Lọc theo gói">
+    <div class="mt-3.5 flex flex-wrap items-center gap-2.5">
+      <select v-model="planFilter" class="field-input max-w-44 rounded-full" aria-label="Lọc theo gói">
         <option value="">Tất cả gói</option>
         <option value="free">Free</option>
         <option value="pro">Pro</option>
       </select>
-      <select v-model="activeFilter" class="field-input max-w-44" aria-label="Lọc theo trạng thái">
+      <select v-model="activeFilter" class="field-input max-w-44 rounded-full" aria-label="Lọc theo trạng thái">
         <option value="">Tất cả trạng thái</option>
         <option value="true">Đang hoạt động</option>
         <option value="false">Đã khóa</option>
       </select>
       <button
         type="button"
-        class="inline-flex cursor-pointer items-center gap-1 text-xs text-ink-2 hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+        class="btn btn-muted btn-sm"
         :disabled="!hasFilters"
         @click="resetFilters"
       >
@@ -211,7 +211,7 @@ onMounted(run)
     @retry="run"
   >
     <section v-if="data" class="card overflow-hidden p-0">
-      <p v-if="quotaSummary" class="flex flex-wrap items-center gap-2 border-b border-line bg-muted/50 px-5 py-2 text-xs text-ink-2">
+      <p v-if="quotaSummary" class="flex flex-wrap items-center gap-2 border-b border-line bg-muted/60 px-5 py-2.5 text-xs font-semibold text-ink-2">
         <AppIcon name="verified_user" :size="15" class="text-primary" />
         Hạn mức chuẩn: {{ quotaSummary }}
       </p>
@@ -231,29 +231,29 @@ onMounted(run)
               <td class="pl-5">
                 <div class="flex items-center gap-3">
                   <span
-                    class="flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
-                    :class="user.is_active ? 'bg-primary-tint text-primary-strong' : 'bg-muted-strong text-ink-2'"
+                    class="flex size-10 shrink-0 items-center justify-center rounded-full text-xs font-extrabold"
+                    :class="user.is_active ? 'bg-primary-soft text-primary-strong' : 'bg-muted-strong text-ink-2'"
                   >
                     {{ initials(user.full_name) }}
                   </span>
                   <div class="min-w-0">
-                    <button type="button" class="flex cursor-pointer items-center gap-1.5 font-semibold hover:underline" @click="openDetail(user)">
+                    <button type="button" class="flex cursor-pointer items-center gap-1.5 font-extrabold text-ink hover:text-primary hover:underline" @click="openDetail(user)">
                       {{ user.full_name }}
                       <AppIcon v-if="!user.is_active" name="lock" :size="15" class="text-danger" />
                       <span class="chip chip-muted uppercase">{{ user.current_plan_code }}</span>
                     </button>
-                    <p class="truncate text-xs text-ink-2">{{ user.email }}</p>
+                    <p class="truncate text-xs font-medium text-ink-2">{{ user.email }}</p>
                   </div>
                 </div>
               </td>
-              <td>{{ user.major || 'Chưa cập nhật' }}</td>
+              <td class="font-semibold">{{ user.major || 'Chưa cập nhật' }}</td>
               <td>
-                <span class="chip py-1" :class="user.is_active ? '' : 'chip-danger'">
-                  <span class="size-1.5 rounded-full" :class="user.is_active ? 'bg-primary' : 'bg-danger'" />
+                <span class="chip py-1" :class="user.is_active ? 'chip-success' : 'chip-danger'">
+                  <span class="size-1.5 rounded-full" :class="user.is_active ? 'bg-success' : 'bg-danger'" />
                   {{ user.is_active ? 'Đang hoạt động' : 'Đã khóa' }}
                 </span>
               </td>
-              <td class="tabular-nums">{{ formatDate(user.created_at) }}</td>
+              <td class="font-semibold tabular-nums">{{ formatDate(user.created_at) }}</td>
               <td class="pr-5 text-right">
                 <button
                   type="button"

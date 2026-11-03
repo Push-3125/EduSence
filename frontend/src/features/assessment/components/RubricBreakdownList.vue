@@ -33,20 +33,20 @@ const criteria = computed<NormalizedCriterion[]>(() => {
 </script>
 
 <template>
-  <div v-if="criteria.length" class="mt-3 rounded-field border border-line bg-muted/50 p-3">
-    <p class="mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wider text-ink-2 uppercase">
+  <div v-if="criteria.length" class="mt-3 rounded-2xl border-2 border-line bg-muted/40 p-3.5">
+    <p class="mb-2 flex items-center gap-1.5 text-xs font-extrabold tracking-wider text-ink-2 uppercase">
       <AppIcon name="fact_check" :size="15" class="text-primary" />
       Chi tiết chấm theo tiêu chí (Rubric)
     </p>
     <ul class="divide-y divide-line text-xs">
-      <li v-for="(item, index) in criteria" :key="index" class="py-2 first:pt-0 last:pb-0">
-        <div class="flex items-center justify-between gap-2 font-semibold text-ink">
+      <li v-for="(item, index) in criteria" :key="index" class="py-2.5 first:pt-0 last:pb-0">
+        <div class="flex items-center justify-between gap-2 font-extrabold text-ink">
           <span>{{ item.criterion_name }}</span>
           <span class="chip tabular-nums" :class="item.awarded_points === item.max_points ? 'chip-success' : 'chip-muted'">
             {{ item.awarded_points }}/{{ item.max_points }} điểm
           </span>
         </div>
-        <p v-if="item.comment" class="mt-1 text-ink-2">{{ item.comment }}</p>
+        <p v-if="item.comment" class="mt-1 font-medium text-ink-2">{{ item.comment }}</p>
       </li>
     </ul>
   </div>

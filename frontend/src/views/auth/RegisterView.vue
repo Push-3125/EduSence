@@ -24,10 +24,15 @@ const error = ref('')
 const fieldErrors = ref<Record<string, string>>({})
 
 const mismatch = computed(() =>
-  confirmPassword.value && confirmPassword.value !== password.value ? 'Mật khẩu xác nhận không khớp.' : '',
+  confirmPassword.value && confirmPassword.value !== password.value
+    ? 'Mật khẩu xác nhận chưa khớp. Bạn kiểm tra lại nhé!'
+    : '',
 )
 const canSubmit = computed(
-  () => accepted.value && isStrongPassword(password.value) && password.value === confirmPassword.value,
+  () =>
+    accepted.value &&
+    isStrongPassword(password.value) &&
+    password.value === confirmPassword.value,
 )
 
 async function submit(): Promise<void> {
@@ -54,12 +59,21 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <div class="text-center">
-    <span class="mx-auto flex size-11 items-center justify-center rounded-field bg-primary-tint text-primary-strong">
-      <AppIcon name="person_add" fill />
-    </span>
-    <h1 class="mt-3 text-2xl font-bold">Đăng ký tài khoản EduSense</h1>
-    <p class="mt-1 text-sm text-ink-2">Bắt đầu hành trình nâng cao hiệu suất học tập với trợ lý AI</p>
+  <div>
+    <div class="flex items-center gap-3">
+      <span
+        class="flex size-13 items-center justify-center rounded-2xl border-2 border-primary/25 bg-primary-soft text-2xl"
+      >
+        🚀
+      </span>
+      <div>
+        <span class="chip">Tài khoản sinh viên</span>
+        <h1 class="mt-1 text-2xl font-extrabold text-ink sm:text-3xl">Tạo góc học tập mới</h1>
+      </div>
+    </div>
+    <p class="mt-2.5 text-sm font-medium text-ink-2">
+      Khởi tạo không gian tự học AI miễn phí, quản lý môn học và luyện đề thông minh.
+    </p>
   </div>
 
   <form class="mt-6 space-y-4" @submit.prevent="submit">
@@ -78,7 +92,7 @@ async function submit(): Promise<void> {
       id="register-email"
       label="Email trường hoặc cá nhân"
       icon="mail"
-      hint="Duy Tan ID khuyến khích"
+      hint="Khuyến khích email .edu.vn"
       :error="fieldErrors.email"
     >
       <input
@@ -111,24 +125,36 @@ async function submit(): Promise<void> {
       auth
     />
 
-    <label class="flex cursor-pointer items-start gap-2 text-xs text-ink-2">
-      <input v-model="accepted" type="checkbox" class="mt-0.5 size-4 shrink-0 accent-primary" />
+    <label class="flex cursor-pointer items-start gap-2.5 text-xs font-semibold text-ink-2">
+      <input v-model="accepted" type="checkbox" class="mt-0.5 size-4 shrink-0 rounded accent-primary" />
       <span>
-        Tôi đồng ý với <strong class="font-medium text-primary-strong">Điều khoản Dịch vụ</strong> và
-        <strong class="font-medium text-primary-strong">Chính sách Bảo mật</strong> của EduSense
+        Tôi đồng ý với <strong class="font-bold text-primary-strong">Điều khoản Dịch vụ</strong> và
+        <strong class="font-bold text-primary-strong">Chính sách Bảo mật</strong> của EduSense
       </span>
     </label>
 
-    <p v-if="error" class="rounded-field bg-danger-soft p-3 text-xs text-danger" role="alert">{{ error }}</p>
+    <p
+      v-if="error"
+      class="rounded-field border-2 border-danger/30 bg-danger-soft p-3.5 text-xs font-bold text-danger"
+      role="alert"
+    >
+      {{ error }}
+    </p>
 
-    <button type="submit" class="btn btn-primary btn-lg w-full" :disabled="submitting || !canSubmit">
-      {{ submitting ? 'Đang tạo tài khoản...' : 'Tạo tài khoản' }}
+    <button
+      type="submit"
+      class="btn btn-primary btn-lg w-full"
+      :disabled="submitting || !canSubmit"
+    >
+      {{ submitting ? 'Đang tạo tài khoản...' : 'Tạo tài khoản ngay' }}
       <AppIcon v-if="!submitting" name="arrow_forward" :size="18" />
     </button>
   </form>
 
-  <p class="mt-6 text-center text-sm text-ink-2">
+  <p class="mt-6 rounded-2xl bg-muted p-3.5 text-center text-sm font-medium text-ink-2">
     Đã có tài khoản?
-    <RouterLink to="/login" class="ml-1 font-semibold text-primary-strong hover:underline">Đăng nhập</RouterLink>
+    <RouterLink to="/login" class="ml-1 font-extrabold text-primary hover:underline">
+      Đăng nhập →
+    </RouterLink>
   </p>
 </template>

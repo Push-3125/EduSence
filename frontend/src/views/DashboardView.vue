@@ -110,7 +110,7 @@ const weekBars = computed(() => {
   const max = Math.max(1, ...counts.map((item) => item.count))
   return counts.map((item) => ({
     ...item,
-    height: item.count ? Math.max(24, (item.count / max) * 100) : 14,
+    height: item.count ? Math.max(32, (item.count / max) * 100) : 20,
   }))
 })
 
@@ -197,13 +197,13 @@ onMounted(run)
               <span
                 class="inline-flex items-center gap-2 rounded-full bg-on-primary/20 px-3.5 py-1 text-xs font-extrabold tracking-wider uppercase"
               >
-                <span>🌟</span> {{ dayLabel(today) }}, {{ formatDate(today) }}
+                HỌC TẬP THÔNG MINH • {{ dayLabel(today) }}, {{ formatDate(today) }}
               </span>
               <h1 class="mt-3 text-2xl leading-tight font-extrabold sm:text-3xl">
                 {{
                   todayEvents.length
                     ? `Hôm nay bạn có ${todayEvents.length} hoạt động học tập!`
-                    : 'Nâng cao kỹ năng tự học mỗi ngày cùng AI'
+                    : 'Nâng cao kỹ năng tự học mỗi ngày cùng trợ lý AI'
                 }}
               </h1>
               <p class="mt-2 text-sm font-medium text-on-primary/90 sm:text-base">
@@ -211,15 +211,23 @@ onMounted(run)
               </p>
 
               <div class="mt-6 flex flex-wrap items-center gap-3">
+                <!-- Optical alignment: ps-5 pe-3.5 and shifted play triangle per better-ui -->
                 <RouterLink
                   to="/chat"
-                  class="inline-flex min-h-11 items-center gap-2.5 rounded-full bg-inverse px-5 py-2.5 text-sm font-extrabold text-on-inverse shadow-xs transition-transform hover:-translate-y-0.5 active:translate-y-0"
+                  class="inline-flex min-h-11 items-center gap-3 rounded-full bg-inverse ps-5 pe-3.5 py-2 text-sm font-extrabold text-on-inverse shadow-xs transition-transform duration-150 ease-out enabled:active:scale-[0.96]"
                 >
                   <span>Hỏi trợ lý AI ngay</span>
                   <span
-                    class="flex size-6 items-center justify-center rounded-full bg-on-inverse text-inverse"
+                    class="flex size-7 items-center justify-center rounded-full bg-on-inverse text-inverse"
                   >
-                    <AppIcon name="play_arrow" :size="15" fill />
+                    <svg
+                      class="size-3.5 translate-x-px"
+                      viewBox="0 0 16 16"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <path d="M4 2.5v11l9-5.5-9-5.5z" />
+                    </svg>
                   </span>
                 </RouterLink>
                 <RouterLink
@@ -233,7 +241,7 @@ onMounted(run)
             </div>
           </section>
 
-          <!-- 2. Three Compact Milestone Pills (2/8 Watched style from Reference Image) -->
+          <!-- 2. Three Compact Milestone Pills (Exact "2/8 Watched" + 3-dot link style from Reference) -->
           <section
             class="grid gap-4 sm:grid-cols-3"
             aria-label="Chỉ số học tập thực tế từ hệ thống"
@@ -242,62 +250,90 @@ onMounted(run)
               <span
                 class="flex size-12 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary-strong"
               >
-                <AppIcon name="menu_book" :size="22" />
+                <AppIcon name="notifications_active" :size="21" />
               </span>
               <div class="min-w-0 flex-1">
-                <p class="text-xs font-bold text-ink-2">
+                <p class="text-xs font-semibold text-ink-3">
                   {{ data.progress.total_courses }} môn đang học
                 </p>
                 <p class="truncate text-sm font-extrabold text-ink">Học kỳ hiện tại</p>
               </div>
+              <RouterLink
+                to="/courses"
+                class="text-ink-3 hover:text-primary"
+                aria-label="Mở danh sách môn học"
+              >
+                <AppIcon name="more_vert" :size="18" />
+              </RouterLink>
             </div>
 
             <div class="card flex items-center gap-3.5 p-4">
               <span
-                class="flex size-12 shrink-0 items-center justify-center rounded-full bg-success-soft text-success"
+                class="flex size-12 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary-strong"
               >
-                <AppIcon name="task_alt" :size="22" />
+                <AppIcon name="task_alt" :size="21" />
               </span>
               <div class="min-w-0 flex-1">
-                <p class="text-xs font-bold text-ink-2">
+                <p class="text-xs font-semibold text-ink-3">
                   {{ totalAssignmentsStats.completed }}/{{ totalAssignmentsStats.total }} hoàn thành
                 </p>
                 <p class="truncate text-sm font-extrabold text-ink">Bài tập các môn</p>
               </div>
+              <RouterLink
+                to="/assignments"
+                class="text-ink-3 hover:text-primary"
+                aria-label="Mở danh sách bài tập"
+              >
+                <AppIcon name="more_vert" :size="18" />
+              </RouterLink>
             </div>
 
             <div class="card flex items-center gap-3.5 p-4">
               <span
-                class="flex size-12 shrink-0 items-center justify-center rounded-full bg-warning-soft text-warning"
+                class="flex size-12 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary-strong"
               >
-                <AppIcon name="event_note" :size="22" />
+                <AppIcon name="event_note" :size="21" />
               </span>
               <div class="min-w-0 flex-1">
-                <p class="text-xs font-bold text-ink-2">{{ weekTotal }} sự kiện tuần này</p>
+                <p class="text-xs font-semibold text-ink-3">{{ weekTotal }} sự kiện tuần này</p>
                 <p class="truncate text-sm font-extrabold text-ink">
                   {{ todayEvents.length }} việc hôm nay
                 </p>
               </div>
+              <RouterLink
+                to="/calendar"
+                class="text-ink-3 hover:text-primary"
+                aria-label="Mở lịch học"
+              >
+                <AppIcon name="more_vert" :size="18" />
+              </RouterLink>
             </div>
           </section>
 
-          <!-- 3. Continue Learning Cards ("Continue Watching" 3-card row from Reference Image) -->
+          <!-- 3. Continue Learning Cards ("Continue Watching" 3-card row with circular nav buttons) -->
           <section aria-labelledby="continue-heading">
             <div class="mb-4 flex items-center justify-between gap-3">
-              <div>
-                <h2 id="continue-heading" class="text-xl font-extrabold text-ink">
-                  Tiếp tục ôn tập tài liệu
-                </h2>
-                <p class="text-xs font-semibold text-ink-2">
-                  Giáo trình và bài giảng bạn vừa tải lên gần đây
-                </p>
+              <h2 id="continue-heading" class="text-lg font-extrabold text-ink">
+                Tiếp tục ôn tập tài liệu
+              </h2>
+              <div class="flex items-center gap-2">
+                <RouterLink
+                  to="/summaries"
+                  class="btn-icon btn-icon-sm"
+                  aria-label="Xem bản tóm tắt"
+                  title="Tóm tắt tài liệu"
+                >
+                  <AppIcon name="chevron_left" :size="18" />
+                </RouterLink>
+                <RouterLink
+                  to="/documents"
+                  class="btn-icon btn-icon-sm bg-primary text-on-primary border-primary"
+                  aria-label="Xem tất cả tài liệu"
+                  title="Tất cả tài liệu"
+                >
+                  <AppIcon name="chevron_right" :size="18" />
+                </RouterLink>
               </div>
-              <RouterLink
-                to="/documents"
-                class="inline-flex items-center gap-1 rounded-full bg-primary-soft px-3.5 py-1.5 text-xs font-extrabold text-primary-strong hover:bg-primary-tint"
-              >
-                Tất cả tài liệu <AppIcon name="arrow_forward" :size="15" />
-              </RouterLink>
             </div>
 
             <div
@@ -318,39 +354,56 @@ onMounted(run)
             </div>
 
             <div v-else class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <!-- Concentric radius: outer card 24px (p-3.5 = 14px) -> inner banner rounded-xl (12px) -->
               <article
                 v-for="(doc, idx) in data.documents"
                 :key="doc.id"
-                class="card flex flex-col justify-between p-4 hover:-translate-y-0.5"
+                class="card flex flex-col justify-between p-3.5"
               >
                 <div>
-                  <!-- Illustrated Thumbnail Banner -->
+                  <!-- Illustrated Course Thumbnail Banner with top-right bookmark icon -->
                   <div
-                    class="relative flex h-28 items-center justify-between overflow-hidden rounded-2xl p-4"
+                    class="relative flex h-32 flex-col justify-between overflow-hidden rounded-xl p-3.5"
                     :class="subjectTone(idx).bg"
                   >
-                    <span
-                      class="rounded-full px-2.5 py-1 text-[11px] font-extrabold uppercase"
-                      :class="subjectTone(idx).badge"
-                    >
-                      {{ fileKind(doc.file_type).label }}
-                    </span>
-                    <svg
-                      class="size-16 opacity-25"
-                      :class="subjectTone(idx).text"
-                      viewBox="0 0 64 64"
-                      fill="currentColor"
-                      aria-hidden="true"
-                    >
-                      <path
-                        d="M16 8h22l14 14v34a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4V12a4 4 0 0 1 4-4zm20 4v12h12L36 12z"
-                      />
-                    </svg>
+                    <div class="flex items-center justify-between">
+                      <span
+                        class="rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase"
+                        :class="subjectTone(idx).badge"
+                      >
+                        {{ fileKind(doc.file_type).label }}
+                      </span>
+                      <span
+                        class="flex size-7 items-center justify-center rounded-full bg-card/80 text-ink-2"
+                        aria-hidden="true"
+                      >
+                        <AppIcon name="bookmark" :size="15" />
+                      </span>
+                    </div>
+
+                    <div class="flex items-end justify-between">
+                      <span class="text-xs font-extrabold" :class="subjectTone(idx).text">
+                        {{ doc.page_count ? `${doc.page_count} trang` : 'Tài liệu học tập' }}
+                      </span>
+                      <svg
+                        class="size-12 opacity-30"
+                        :class="subjectTone(idx).text"
+                        viewBox="0 0 64 64"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M16 8h22l14 14v34a4 4 0 0 1-4 4H16a4 4 0 0 1-4-4V12a4 4 0 0 1 4-4zm20 4v12h12L36 12z"
+                        />
+                      </svg>
+                    </div>
                   </div>
 
-                  <div class="mt-3.5">
-                    <span class="chip text-[11px]">
-                      {{ doc.status === 'embedded' ? '✨ Sẵn sàng hỏi AI' : 'Đang xử lý' }}
+                  <div class="mt-3">
+                    <span
+                      class="inline-block rounded-full bg-primary-soft px-2.5 py-0.5 text-[10px] font-extrabold tracking-wider text-primary-strong uppercase"
+                    >
+                      {{ doc.status === 'embedded' ? 'AI READY' : 'PROCESSING' }}
                     </span>
                     <h3 class="mt-2 line-clamp-2 text-sm font-extrabold text-ink">
                       {{ doc.title }}
@@ -358,22 +411,34 @@ onMounted(run)
                   </div>
                 </div>
 
-                <div class="mt-4 pt-2">
+                <div class="mt-3 pt-2">
                   <ProgressBar
                     :value="doc.status === 'embedded' ? 100 : 45"
                     :tone="doc.status === 'embedded' ? 'primary' : 'success'"
                     :label="`Trạng thái ${doc.title}`"
                   />
-                  <div class="mt-3 flex items-center justify-between text-xs font-bold text-ink-2">
-                    <span>
-                      {{ formatRelative(doc.updated_at) }}
-                      <template v-if="doc.page_count">• {{ doc.page_count }} trang</template>
-                    </span>
+                  <!-- Bottom author/meta row matching Reference Image card footer -->
+                  <div class="mt-3 flex items-center justify-between gap-2">
+                    <div class="flex min-w-0 items-center gap-2">
+                      <span
+                        class="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-xs font-extrabold text-primary-strong"
+                      >
+                        {{ firstName.slice(0, 1).toUpperCase() }}
+                      </span>
+                      <div class="min-w-0">
+                        <p class="truncate text-xs font-bold text-ink">
+                          {{ auth.user?.full_name || 'Sinh viên' }}
+                        </p>
+                        <p class="truncate text-[11px] font-medium text-ink-3">
+                          {{ formatRelative(doc.updated_at) }}
+                        </p>
+                      </div>
+                    </div>
                     <RouterLink
                       :to="{ path: '/summaries', query: { document: doc.id } }"
-                      class="font-extrabold text-primary hover:underline"
+                      class="rounded-full bg-primary-soft px-3 py-1 text-[11px] font-extrabold text-primary-strong hover:bg-primary-tint"
                     >
-                      Ôn bài →
+                      Ôn bài
                     </RouterLink>
                   </div>
                 </div>
@@ -381,83 +446,110 @@ onMounted(run)
             </div>
           </section>
 
-          <!-- 4. Upcoming Assignments ("Your Mentor" clean action list style from Reference Image) -->
-          <section class="card" aria-labelledby="deadline-title">
-            <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 id="deadline-title" class="text-xl font-extrabold text-ink">
-                  Bài tập & hạn nộp sắp tới
-                </h2>
-                <p class="text-xs font-semibold text-ink-2">
-                  Đánh dấu hoàn thành ngay khi bạn làm xong để tăng tiến độ môn học
-                </p>
-              </div>
+          <!-- 4. Bottom Table Section ("Your Mentor" 4-column table in Reference Image) -->
+          <section aria-labelledby="deadline-title">
+            <div class="mb-3 flex items-center justify-between gap-3">
+              <h2 id="deadline-title" class="text-lg font-extrabold text-ink">
+                Bài tập & hạn nộp sắp tới
+              </h2>
               <RouterLink
                 to="/assignments"
-                class="text-xs font-extrabold text-primary hover:underline"
+                class="text-xs font-extrabold text-primary underline-offset-4 hover:underline"
               >
                 Xem tất cả
               </RouterLink>
             </div>
 
-            <div
-              v-if="!nextDeadlines.length"
-              class="rounded-2xl bg-muted/70 p-6 text-center text-sm font-bold text-ink-2"
-            >
-              🎉 Tuyệt vời! Bạn không còn bài tập nào bị tồn đọng.
-            </div>
-
-            <ul v-else class="divide-y-2 divide-line">
-              <li
-                v-for="item in nextDeadlines"
-                :key="item.id"
-                class="flex flex-wrap items-center justify-between gap-3 py-3.5 first:pt-1 last:pb-1"
+            <div class="card overflow-hidden p-0">
+              <div
+                v-if="!nextDeadlines.length"
+                class="p-6 text-center text-sm font-bold text-ink-2"
               >
-                <div class="flex min-w-0 flex-1 basis-56 items-center gap-3.5">
-                  <button
-                    type="button"
-                    class="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 border-primary/40 bg-primary-soft text-primary-strong transition-colors hover:bg-primary hover:text-on-primary"
-                    :aria-label="`Đánh dấu hoàn thành: ${item.title}`"
-                    @click="complete(item.id)"
-                  >
-                    <AppIcon name="check" :size="18" />
-                  </button>
-                  <div class="min-w-0">
-                    <p class="truncate text-sm font-extrabold text-ink">{{ item.title }}</p>
-                    <p class="text-xs font-semibold text-ink-2">
-                      {{
-                        item.due_at
-                          ? `Hạn nộp: ${formatDateTime(item.due_at)}`
-                          : 'Không giới hạn ngày nộp'
-                      }}
-                    </p>
-                  </div>
-                </div>
+                🎉 Tuyệt vời! Bạn không còn bài tập nào sắp đến hạn.
+                <RouterLink
+                  to="/assignments"
+                  class="ml-2 font-extrabold text-primary hover:underline"
+                >
+                  Quản lý bài tập →
+                </RouterLink>
+              </div>
 
-                <span v-if="courseLabel(item.course_id)" class="chip uppercase">
-                  {{ courseLabel(item.course_id) }}
-                </span>
-
-                <span class="chip" :class="deadlineChip(item.due_at).toneClass">
-                  <AppIcon :name="deadlineChip(item.due_at).icon" :size="14" />
-                  {{ deadlineChip(item.due_at).label }}
-                </span>
-
-                <RouterLink to="/assignments" class="btn btn-soft btn-sm">Chi tiết</RouterLink>
-              </li>
-            </ul>
+              <div v-else class="overflow-x-auto">
+                <table class="w-full border-collapse text-left text-sm">
+                  <thead>
+                    <tr
+                      class="border-b border-line text-[11px] font-extrabold tracking-wider text-ink-3 uppercase"
+                    >
+                      <th class="px-5 py-3.5">HẠN NỘP & TRẠNG THÁI</th>
+                      <th class="px-4 py-3.5">MÔN HỌC</th>
+                      <th class="px-4 py-3.5">TIÊU ĐỀ BÀI TẬP</th>
+                      <th class="px-5 py-3.5 text-right">THAO TÁC</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-line">
+                    <tr v-for="item in nextDeadlines" :key="item.id" class="hover:bg-muted/40">
+                      <td class="px-5 py-3.5">
+                        <div class="flex items-center gap-3">
+                          <button
+                            type="button"
+                            class="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary-soft text-primary-strong transition-colors hover:bg-primary hover:text-on-primary"
+                            :aria-label="`Đánh dấu hoàn thành: ${item.title}`"
+                            @click="complete(item.id)"
+                          >
+                            <AppIcon name="check" :size="16" />
+                          </button>
+                          <div>
+                            <p class="text-xs font-extrabold text-ink">
+                              {{ deadlineChip(item.due_at).label }}
+                            </p>
+                            <p class="text-[11px] font-medium text-ink-3">
+                              {{ item.due_at ? formatDateTime(item.due_at) : 'Không giới hạn' }}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td class="px-4 py-3.5">
+                        <span class="chip text-[11px] uppercase">
+                          {{ courseLabel(item.course_id) }}
+                        </span>
+                      </td>
+                      <td class="px-4 py-3.5 font-bold text-ink">
+                        {{ item.title }}
+                      </td>
+                      <td class="px-5 py-3.5 text-right">
+                        <RouterLink
+                          to="/assignments"
+                          class="inline-flex rounded-full bg-primary-soft px-3 py-1 text-[11px] font-extrabold text-primary-strong uppercase hover:bg-primary-tint"
+                        >
+                          CHI TIẾT
+                        </RouterLink>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </section>
         </div>
 
         <!-- ================================================================
-             RIGHT COMPANION PANEL ("Your Profile" column from Reference Image)
+             RIGHT UNIFIED COMPANION PANEL ("Your Profile" column from Reference)
              ================================================================ -->
-        <aside class="space-y-6 xl:col-span-4" aria-label="Hồ sơ học tập và tiến độ các môn">
-          <!-- Profile & Circular Progress Card -->
-          <section class="card text-center">
+        <aside
+          class="card space-y-6 xl:col-span-4"
+          aria-label="Hồ sơ học tập và tiến độ các môn"
+        >
+          <!-- 1. Top Profile Header + SVG Progress Ring -->
+          <div class="text-center">
             <div class="flex items-center justify-between">
-              <h2 class="text-base font-extrabold text-ink">Hồ sơ học tập</h2>
-              <span class="chip">{{ data.subscription.plan_name }}</span>
+              <h2 class="text-base font-extrabold text-ink">Hồ sơ của bạn</h2>
+              <RouterLink
+                to="/settings/profile"
+                class="text-ink-3 hover:text-primary"
+                aria-label="Cài đặt hồ sơ"
+              >
+                <AppIcon name="more_vert" :size="18" />
+              </RouterLink>
             </div>
 
             <!-- SVG Progress Ring wrapping User Avatar -->
@@ -469,7 +561,7 @@ onMounted(run)
                   r="42"
                   fill="none"
                   stroke="currentColor"
-                  stroke-width="8"
+                  stroke-width="7"
                   class="text-muted-strong"
                 />
                 <circle
@@ -478,7 +570,7 @@ onMounted(run)
                   r="42"
                   fill="none"
                   stroke="currentColor"
-                  stroke-width="8"
+                  stroke-width="7"
                   stroke-linecap="round"
                   class="text-primary transition-all duration-500"
                   :stroke-dasharray="RING_CIRCUMFERENCE"
@@ -497,15 +589,15 @@ onMounted(run)
               </span>
             </div>
 
-            <h3 class="mt-4 text-lg font-extrabold text-ink">
-              {{ greetingByHour }}, {{ firstName }}! 👋
+            <h3 class="mt-4 text-base font-extrabold text-ink">
+              {{ greetingByHour }}, {{ firstName }} 👋
             </h3>
-            <p class="mt-1 text-xs font-semibold text-ink-2">
-              Tiếp tục hành trình chinh phục mục tiêu học kỳ của bạn nhé!
+            <p class="mx-auto mt-1 max-w-[230px] text-xs font-medium text-ink-3">
+              Tiếp tục hành trình tự học và hoàn thành mục tiêu học kỳ của bạn!
             </p>
 
             <!-- 3 Quick Circular Action Buttons matching reference image -->
-            <div class="mt-5 flex items-center justify-center gap-3">
+            <div class="mt-4 flex items-center justify-center gap-3.5">
               <RouterLink
                 to="/notifications"
                 class="btn-icon"
@@ -532,14 +624,14 @@ onMounted(run)
               </RouterLink>
             </div>
 
-            <!-- Weekly Activity Bar Chart (matching purple stacked bars in reference right panel) -->
-            <div class="mt-6 rounded-2xl bg-muted/75 p-4 text-left">
+            <!-- Multi-tone Stacked Purple Bar Chart (Exact visual from Reference Image) -->
+            <div class="mt-6 rounded-2xl bg-surface p-4 text-left">
               <div class="flex items-center justify-between text-xs font-extrabold">
-                <span class="text-ink">Nhịp độ tuần này</span>
-                <span class="text-primary tabular-nums">{{ weekTotal }} hoạt động</span>
+                <span class="text-ink-2">Hoạt động 7 ngày</span>
+                <span class="text-primary tabular-nums">{{ weekTotal }} sự kiện</span>
               </div>
               <div
-                class="mt-4 grid h-24 grid-cols-7 items-end gap-2"
+                class="mt-4 grid h-24 grid-cols-7 items-end gap-2.5"
                 role="img"
                 :aria-label="`Biểu đồ ${weekTotal} sự kiện trong tuần`"
               >
@@ -549,64 +641,55 @@ onMounted(run)
                   class="flex h-full flex-col justify-end"
                 >
                   <div
-                    class="w-full rounded-t-xl transition-all"
-                    :class="
-                      bar.isToday
-                        ? 'bg-primary'
-                        : bar.count
-                          ? 'bg-primary-tint'
-                          : 'bg-muted-strong'
-                    "
+                    class="flex w-full flex-col overflow-hidden rounded-t-lg transition-all"
                     :style="{ height: `${bar.height}%` }"
-                  />
+                  >
+                    <span class="h-1/3 w-full bg-primary-soft" />
+                    <span class="h-1/3 w-full bg-primary-tint" />
+                    <span
+                      class="h-1/3 w-full"
+                      :class="bar.isToday || bar.count > 0 ? 'bg-primary' : 'bg-muted-strong'"
+                    />
+                  </div>
                 </div>
               </div>
-              <div class="mt-2 grid grid-cols-7 gap-1 text-center text-[11px] font-bold text-ink-2">
+              <div class="mt-2 grid grid-cols-7 gap-1 text-center text-[10px] font-bold text-ink-3">
                 <span
                   v-for="bar in weekBars"
                   :key="bar.day.toISOString()"
-                  :class="bar.isToday ? 'font-extrabold text-primary-strong' : ''"
+                  :class="bar.isToday ? 'font-extrabold text-primary' : ''"
                 >
                   {{ shortDayLabel(bar.day) }}
                 </span>
               </div>
             </div>
-          </section>
+          </div>
 
-          <!-- Course Progress List ("Your Mentor" right-panel list in Reference Image) -->
-          <section class="card" aria-labelledby="progress-title">
+          <!-- 2. Course Progress List ("Your Mentor" rows with solid purple pill button & See All pill) -->
+          <div class="border-t border-line pt-5">
             <div class="flex items-center justify-between gap-2">
-              <div>
-                <h2 id="progress-title" class="text-base font-extrabold text-ink">
-                  Tiến độ các môn
-                </h2>
-                <p class="text-xs font-semibold text-ink-2">
-                  Trung bình {{ overallPercent }}% hoàn thành
-                </p>
-              </div>
+              <h2 id="progress-title" class="text-base font-extrabold text-ink">
+                Môn học của bạn
+              </h2>
               <RouterLink
                 to="/courses"
-                class="btn-icon btn-icon-sm"
+                class="flex size-7 items-center justify-center rounded-full border border-line text-ink-2 hover:border-primary hover:text-primary"
                 aria-label="Thêm hoặc quản lý môn học"
               >
-                <AppIcon name="add" :size="16" />
+                <AppIcon name="add" :size="15" />
               </RouterLink>
             </div>
 
             <div
               v-if="atRiskCourses[0]"
-              class="mt-4 flex items-start gap-2.5 rounded-2xl border-2 border-danger/25 bg-danger-soft p-3 text-xs font-bold text-danger"
+              class="mt-3 flex items-start gap-2 rounded-2xl bg-danger-soft p-3 text-xs font-bold text-danger"
             >
-              <AppIcon name="warning" :size="18" class="shrink-0" />
-              <div>
+              <AppIcon name="warning" :size="16" class="shrink-0" />
+              <span>
                 Môn <strong>{{ atRiskCourses[0].course_name }}</strong> cần ưu tiên ({{
                   Math.round(atRiskCourses[0].progress_percent)
                 }}%)
-                <template v-if="atRiskCourses.length > 1">
-                  cùng {{ atRiskCourses.length - 1 }} môn khác
-                </template>
-                .
-              </div>
+              </span>
             </div>
 
             <p
@@ -614,88 +697,79 @@ onMounted(run)
               class="py-6 text-center text-xs font-bold text-ink-2"
             >
               Chưa có môn học nào.
-              <RouterLink to="/courses" class="text-primary hover:underline">
-                Thêm môn ngay
-              </RouterLink>
             </p>
 
-            <ul v-else class="mt-4 space-y-3.5">
+            <ul v-else class="mt-3 divide-y divide-line">
               <li
                 v-for="(course, idx) in data.progress.courses.slice(0, 5)"
                 :key="course.course_id"
-                class="rounded-2xl bg-muted/65 p-3"
+                class="flex items-center justify-between gap-2.5 py-3 first:pt-1 last:pb-1"
               >
-                <div class="mb-1.5 flex items-center justify-between gap-2 text-xs font-extrabold">
-                  <span class="flex min-w-0 items-center gap-2 truncate text-ink">
-                    <span
-                      class="size-2.5 shrink-0 rounded-full"
-                      :class="subjectTone(idx).badge"
-                    />
-                    <span class="truncate">{{ course.course_name }}</span>
-                  </span>
+                <div class="flex min-w-0 items-center gap-2.5">
                   <span
-                    class="tabular-nums"
-                    :class="course.risk_status === 'on_track' ? 'text-primary' : 'text-danger'"
+                    class="flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-extrabold"
+                    :class="subjectTone(idx).bg + ' ' + subjectTone(idx).text"
                   >
-                    {{ Math.round(course.progress_percent) }}%
+                    {{ course.course_name.slice(0, 1).toUpperCase() }}
                   </span>
+                  <div class="min-w-0">
+                    <p class="truncate text-xs font-extrabold text-ink">
+                      {{ course.course_name }}
+                    </p>
+                    <p class="text-[11px] font-medium text-ink-3">
+                      {{ course.assignments_completed }}/{{ course.assignments_total }} bài tập •
+                      {{ Math.round(course.progress_percent) }}%
+                    </p>
+                  </div>
                 </div>
-                <ProgressBar
-                  :value="course.progress_percent"
-                  :tone="course.risk_status === 'on_track' ? 'primary' : 'danger'"
-                  :label="`Tiến độ ${course.course_name}`"
-                />
-                <p class="mt-1 text-[11px] font-semibold text-ink-2">
-                  {{ course.assignments_completed }}/{{ course.assignments_total }} bài tập đã xong
-                </p>
+                <RouterLink
+                  to="/courses"
+                  class="shrink-0 rounded-full bg-primary px-3 py-1 text-[11px] font-bold text-on-primary hover:bg-primary-hover"
+                >
+                  Học ngay
+                </RouterLink>
               </li>
             </ul>
 
+            <!-- Soft lavender full-width pill button ("See All" in Reference Image) -->
             <RouterLink
               to="/courses"
-              class="btn btn-soft mt-4 w-full text-xs"
+              class="mt-4 flex min-h-10 w-full items-center justify-center rounded-full bg-primary-soft text-xs font-extrabold text-primary-strong transition-colors hover:bg-primary-tint"
             >
-              Xem toàn bộ {{ data.progress.total_courses }} môn học
+              Xem tất cả ({{ data.progress.total_courses }})
             </RouterLink>
-          </section>
+          </div>
 
-          <!-- Today's Schedule & AI Plan Status -->
-          <section class="card" aria-labelledby="today-title">
-            <div class="flex items-center justify-between">
-              <h2 id="today-title" class="text-base font-extrabold text-ink">Lịch hôm nay</h2>
-              <RouterLink to="/calendar" class="text-xs font-extrabold text-primary hover:underline">
-                Mở lịch →
-              </RouterLink>
+          <!-- 3. Compact Today Schedule & Plan Badge -->
+          <div class="border-t border-line pt-4">
+            <div class="flex items-center justify-between text-xs font-extrabold">
+              <span class="text-ink">Lịch hôm nay</span>
+              <span class="chip py-0.5 text-[11px]">Gói {{ data.subscription.plan_name }}</span>
             </div>
-            <p v-if="!todayEvents.length" class="mt-3 text-xs font-semibold text-ink-2">
-              Hôm nay bạn chưa có buổi học hay lịch hẹn nào.
+            <p v-if="!todayEvents.length" class="mt-2 text-xs font-medium text-ink-3">
+              Chưa có lịch hẹn nào trong hôm nay.
             </p>
-            <ul v-else class="mt-3 space-y-2">
+            <ul v-else class="mt-2.5 space-y-1.5">
               <li
                 v-for="event in todayEvents"
                 :key="`${event.event_type}-${event.id}`"
-                class="flex items-center justify-between gap-2 rounded-2xl bg-muted p-3 text-xs font-bold"
+                class="flex items-center justify-between gap-2 rounded-xl bg-surface px-3 py-2 text-xs font-bold"
               >
                 <span class="truncate text-ink">{{ event.title }}</span>
-                <span class="chip bg-card py-0.5 tabular-nums">
-                  {{ formatTime(event.start_time) }}
-                </span>
+                <span class="text-primary tabular-nums">{{ formatTime(event.start_time) }}</span>
               </li>
             </ul>
-
-            <div class="mt-4 border-t-2 border-line pt-3 flex items-center justify-between text-xs font-bold">
-              <span class="text-ink-2">
-                {{
-                  data.subscription.ends_at
-                    ? `Gói hết hạn ${formatDate(data.subscription.ends_at)}`
-                    : 'Gói AI đang hoạt động'
-                }}
-              </span>
+            <div class="mt-3 flex items-center justify-between text-[11px] font-bold text-ink-3">
+              <span>{{
+                data.subscription.ends_at
+                  ? `Hết hạn ${formatDate(data.subscription.ends_at)}`
+                  : 'Không giới hạn ngày'
+              }}</span>
               <RouterLink to="/settings/quota" class="text-primary hover:underline">
-                {{ isPro ? 'Chi tiết Pro' : 'Nâng cấp Pro' }}
+                {{ isPro ? 'Chi tiết Pro' : 'Nâng cấp Pro →' }}
               </RouterLink>
             </div>
-          </section>
+          </div>
         </aside>
       </div>
     </template>

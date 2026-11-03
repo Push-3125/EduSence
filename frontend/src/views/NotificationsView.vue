@@ -155,33 +155,33 @@ onMounted(run)
   >
     <section class="card overflow-hidden p-0">
       <template v-for="(group, groupIndex) in groups" :key="group.title">
-        <h2 class="flex items-center justify-between border-b border-line bg-muted/40 px-5 py-2.5 text-xs font-semibold tracking-wide text-ink-2 uppercase">
+        <h2 class="flex items-center justify-between border-b border-line bg-muted/60 px-5 py-3 text-xs font-extrabold tracking-wide text-ink-2 uppercase">
           <span class="flex items-center gap-2">
-            <span class="size-1.5 rounded-full" :class="groupIndex === 0 ? 'bg-primary' : 'bg-ink-3'" />{{ group.title }}
+            <span class="size-2 rounded-full" :class="groupIndex === 0 ? 'bg-primary' : 'bg-ink-3'" />{{ group.title }}
           </span>
-          <span class="font-normal normal-case tabular-nums">{{ group.items.length }} thông báo</span>
+          <span class="font-bold normal-case tabular-nums">{{ group.items.length }} thông báo</span>
         </h2>
         <ul class="divide-y divide-line">
           <li
             v-for="item in group.items"
             :key="item.id"
-            class="group flex items-start gap-3.5 px-5 py-3.5"
-            :class="item.is_read ? '' : 'bg-primary-soft/30'"
+            class="group flex items-start gap-3.5 px-5 py-4 transition-colors hover:bg-muted/30"
+            :class="item.is_read ? '' : 'bg-primary-soft/35'"
           >
-            <span class="mt-4 size-2 shrink-0 rounded-full" :class="item.is_read ? 'bg-transparent' : 'bg-primary'" aria-hidden="true" />
+            <span class="mt-4 size-2.5 shrink-0 rounded-full" :class="item.is_read ? 'bg-transparent' : 'bg-primary'" aria-hidden="true" />
             <span
-              class="flex size-9 shrink-0 items-center justify-center rounded-field"
-              :class="item.is_read ? 'bg-muted text-ink-2' : 'bg-primary-tint text-primary'"
+              class="flex size-10 shrink-0 items-center justify-center rounded-2xl"
+              :class="item.is_read ? 'bg-muted text-ink-2' : 'bg-primary-soft text-primary'"
             >
-              <AppIcon :name="CATEGORY_ICONS[item.category] ?? 'notifications'" :size="18" />
+              <AppIcon :name="CATEGORY_ICONS[item.category] ?? 'notifications'" :size="19" />
             </span>
             <button type="button" class="min-w-0 flex-1 cursor-pointer text-left" @click="openItem(item)">
               <span class="chip uppercase" :class="item.is_read ? 'chip-muted' : ''">
                 {{ NOTIFICATION_CATEGORY_LABELS[item.category] ?? item.category }}
               </span>
-              <span class="mt-1 block text-sm font-semibold">{{ item.title }}</span>
-              <span class="block text-xs text-ink-2">{{ item.content }}</span>
-              <span class="mt-1 flex items-center gap-1 text-xs text-ink-2">
+              <span class="mt-1 block text-sm font-extrabold text-ink">{{ item.title }}</span>
+              <span class="block text-xs font-medium text-ink-2">{{ item.content }}</span>
+              <span class="mt-1 flex items-center gap-1 text-xs font-semibold text-ink-2">
                 <AppIcon name="schedule" :size="13" />{{ formatRelative(item.created_at) }}
                 <template v-if="!item.is_read"><span class="sr-only">, chưa đọc</span></template>
               </span>
@@ -199,24 +199,24 @@ onMounted(run)
   </AsyncState>
 
   <div class="mt-6 grid gap-5 lg:grid-cols-[2fr_1fr]">
-    <section class="card flex flex-wrap items-center gap-4 border-primary/20 bg-primary-soft/40" aria-labelledby="plan-link-title">
-      <span class="flex size-10 items-center justify-center rounded-field bg-primary text-on-primary">
-        <AppIcon name="query_stats" />
+    <section class="flex flex-wrap items-center gap-4 rounded-[28px] bg-gradient-to-r from-[#6B43F6] via-[#5B34E6] to-[#4A20CA] p-6 text-white shadow-[0_6px_0_0_#3A12A8]" aria-labelledby="plan-link-title">
+      <span class="flex size-11 items-center justify-center rounded-2xl bg-white/20 text-white backdrop-blur-xs">
+        <AppIcon name="query_stats" :size="22" />
       </span>
       <div class="min-w-0 flex-1 basis-56">
-        <h2 id="plan-link-title" class="text-sm font-semibold">Theo dõi tiến độ học tập</h2>
-        <p class="text-xs text-ink-2">Xem hạn nộp, tiến độ từng môn và lịch hôm nay để không bỏ lỡ các nhắc nhở quan trọng.</p>
+        <h2 id="plan-link-title" class="text-sm font-extrabold text-white">Theo dõi tiến độ học tập</h2>
+        <p class="text-xs font-medium text-white/85">Xem hạn nộp, tiến độ từng môn và lịch hôm nay để không bỏ lỡ các nhắc nhở quan trọng.</p>
       </div>
-      <RouterLink to="/dashboard" class="btn btn-primary btn-sm">Xem thống kê</RouterLink>
+      <RouterLink to="/dashboard" class="btn btn-sm border-white bg-white font-extrabold text-primary-strong hover:bg-primary-soft">Xem thống kê</RouterLink>
     </section>
     <section class="card" aria-labelledby="channel-title">
       <div class="flex items-start justify-between">
-        <span class="flex size-9 items-center justify-center rounded-field bg-muted"><AppIcon name="tune" :size="18" /></span>
+        <span class="flex size-10 items-center justify-center rounded-2xl bg-primary-soft text-primary"><AppIcon name="tune" :size="19" /></span>
         <AppIcon name="forward_to_inbox" class="text-ink-2" :size="18" />
       </div>
-      <h2 id="channel-title" class="mt-3 text-sm font-semibold">Kênh nhận thông báo</h2>
-      <p class="mt-0.5 text-xs text-ink-2">Đang gửi trong ứng dụng và qua email tài khoản.</p>
-      <RouterLink to="/settings/notifications" class="mt-2.5 inline-flex items-center gap-1 text-xs font-semibold text-primary-strong hover:underline">
+      <h2 id="channel-title" class="mt-3 text-sm font-extrabold text-ink">Kênh nhận thông báo</h2>
+      <p class="mt-0.5 text-xs font-medium text-ink-2">Đang gửi trong ứng dụng và qua email tài khoản.</p>
+      <RouterLink to="/settings/notifications" class="mt-2.5 inline-flex items-center gap-1 text-xs font-extrabold text-primary-strong hover:underline">
         Tùy chỉnh thông báo <AppIcon name="arrow_forward" :size="15" />
       </RouterLink>
     </section>

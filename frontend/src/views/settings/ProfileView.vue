@@ -90,8 +90,8 @@ onMounted(run)
 
   <AsyncState :loading="loading" :error="error" :rows="4" @retry="run">
     <section v-if="data" class="card grid gap-6 md:grid-cols-[260px_1fr]">
-      <div class="text-center">
-        <div class="relative mx-auto w-fit rounded-full p-1 ring-2 ring-primary">
+      <div class="rounded-2xl border-2 border-line bg-muted/40 p-5 text-center">
+        <div class="relative mx-auto w-fit rounded-full p-1.5 ring-4 ring-primary/30">
           <img
             v-if="form.avatar_url"
             :src="form.avatar_url"
@@ -102,7 +102,7 @@ onMounted(run)
           />
           <span
             v-else
-            class="flex size-28 items-center justify-center rounded-full bg-primary-tint text-3xl font-semibold text-primary-strong"
+            class="flex size-28 items-center justify-center rounded-full bg-primary text-3xl font-extrabold text-on-primary shadow-[0_4px_0_0_#3A12A8]"
           >
             {{ initials(form.full_name) }}
           </span>
@@ -115,22 +115,22 @@ onMounted(run)
             <AppIcon name="photo_camera" :size="16" />
           </button>
         </div>
-        <p class="mt-3 text-base font-semibold">{{ form.full_name }}</p>
-        <p class="text-xs text-ink-2">Mã học viên: Chưa khả dụng</p>
-        <div class="mt-3 flex flex-wrap justify-center gap-3 text-xs font-medium">
+        <p class="mt-3 text-base font-extrabold text-ink">{{ form.full_name }}</p>
+        <p class="text-xs font-medium text-ink-2">Mã học viên: Chưa khả dụng</p>
+        <div class="mt-3 flex flex-wrap justify-center gap-3 text-xs font-bold">
           <span class="text-primary">{{ form.university || 'Chưa có trường' }}</span>
           <span class="flex items-center gap-1 text-success">
-            <span class="size-1.5 rounded-full bg-success" />
+            <span class="size-2 rounded-full bg-success" />
             {{ auth.user?.is_active === false ? 'Đã khóa' : 'Đang hoạt động' }}
           </span>
         </div>
         <div class="mt-5 text-left">
-          <div class="mb-1.5 flex justify-between text-xs tabular-nums">
+          <div class="mb-1.5 flex justify-between text-xs font-bold tabular-nums">
             <span class="text-ink-2">Độ hoàn thiện hồ sơ</span>
-            <span class="font-semibold text-primary">{{ Math.round(completion) }}%</span>
+            <span class="font-extrabold text-primary">{{ Math.round(completion) }}%</span>
           </div>
           <ProgressBar :value="completion" label="Độ hoàn thiện hồ sơ" />
-          <p class="mt-1.5 text-xs text-ink-2">Bổ sung đủ thông tin để hồ sơ của bạn hoàn thiện hơn</p>
+          <p class="mt-1.5 text-xs font-medium text-ink-2">Bổ sung đủ thông tin để hồ sơ của bạn hoàn thiện hơn</p>
         </div>
       </div>
 

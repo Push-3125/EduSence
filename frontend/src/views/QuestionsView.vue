@@ -178,18 +178,18 @@ onMounted(async () => {
 
   <section class="card" aria-labelledby="generate-title">
     <div class="mb-4 flex items-center gap-3 border-b border-line pb-3">
-      <span class="flex size-9 items-center justify-center rounded-field bg-primary-soft text-primary">
-        <AppIcon name="psychology" :size="20" />
+      <span class="flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+        <AppIcon name="psychology" :size="22" />
       </span>
       <div>
-        <h2 id="generate-title" class="text-base font-semibold">Khởi tạo đề ôn tập bằng AI</h2>
-        <p class="text-xs text-ink-2">AI trích xuất trọng tâm lý thuyết từ tài liệu đã lập chỉ mục</p>
+        <h2 id="generate-title" class="text-base font-extrabold text-ink">Khởi tạo đề ôn tập bằng AI</h2>
+        <p class="text-xs font-medium text-ink-2">AI trích xuất trọng tâm lý thuyết từ tài liệu đã lập chỉ mục</p>
       </div>
     </div>
 
-    <p v-if="!documents.length && !documentsState.loading.value" class="text-sm text-ink-2">
+    <p v-if="!documents.length && !documentsState.loading.value" class="text-sm font-semibold text-ink-2">
       Chưa có tài liệu sẵn sàng.
-      <RouterLink to="/documents" class="font-semibold text-primary-strong hover:underline">Tải tài liệu lên</RouterLink>
+      <RouterLink to="/documents" class="font-extrabold text-primary-strong hover:underline">Tải tài liệu lên</RouterLink>
       để tạo câu hỏi bằng AI, hoặc bấm <strong>Tạo bộ thủ công</strong> ở góc phải.
     </p>
 
@@ -262,10 +262,10 @@ onMounted(async () => {
         </div>
       </div>
 
-      <p v-if="generateError" class="rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ generateError }}</p>
+      <p v-if="generateError" class="rounded-2xl border-2 border-danger/30 bg-danger-soft p-3 text-sm font-semibold text-danger" role="alert">{{ generateError }}</p>
 
       <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
-        <p class="flex items-center gap-1.5 text-xs text-ink-2">
+        <p class="flex items-center gap-1.5 text-xs font-medium text-ink-2">
           <AppIcon name="info" :size="16" class="text-primary" />Tính vào hạn mức sử dụng AI trong ngày.
         </p>
         <button type="submit" class="btn btn-primary" :disabled="generating">
@@ -278,13 +278,13 @@ onMounted(async () => {
 
   <section class="mt-8" aria-labelledby="banks-title">
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-      <h2 id="banks-title" class="flex items-center gap-2 text-base font-semibold">
+      <h2 id="banks-title" class="flex items-center gap-2 text-lg font-extrabold text-ink">
         Ngân hàng bộ câu hỏi
         <span class="chip tabular-nums">{{ visibleBanks.length }}</span>
       </h2>
       <label class="flex items-center gap-2">
         <span class="sr-only">Lọc theo môn học</span>
-        <select v-model="courseFilter" class="field-input w-48">
+        <select v-model="courseFilter" class="field-input w-52 rounded-full">
           <option value="">Tất cả môn học</option>
           <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
         </select>
@@ -300,20 +300,24 @@ onMounted(async () => {
       empty-hint="Tạo bộ đề đầu tiên từ tài liệu hoặc tạo thủ công."
       @retry="run"
     >
-      <ul class="card divide-y divide-line !py-1">
-        <li v-for="bank in visibleBanks" :key="bank.id" class="flex flex-wrap items-center gap-4 py-4">
-          <span class="flex size-10 items-center justify-center rounded-field bg-primary-soft text-primary">
-            <AppIcon name="quiz" :size="20" />
+      <ul class="space-y-3">
+        <li
+          v-for="bank in visibleBanks"
+          :key="bank.id"
+          class="card flex flex-wrap items-center gap-4 p-4 transition-colors hover:border-primary/40"
+        >
+          <span class="flex size-12 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+            <AppIcon name="quiz" :size="22" />
           </span>
           <div class="min-w-0 flex-1 basis-64">
-            <div class="flex flex-wrap items-center gap-2 text-xs text-ink-2">
-              <span v-if="courseName(bank.course_id)" class="chip">{{ courseName(bank.course_id) }}</span>
+            <div class="flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-2">
+              <span v-if="courseName(bank.course_id)" class="rounded-md bg-primary-soft px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-primary-strong uppercase">{{ courseName(bank.course_id) }}</span>
               <span class="tabular-nums">{{ formatDate(bank.created_at) }} • {{ bank.questions?.length ?? 0 }} câu</span>
             </div>
-            <p class="mt-1 text-base font-semibold">{{ bank.name }}</p>
-            <p class="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-ink-2 tabular-nums">
+            <p class="mt-1 text-base font-extrabold text-ink">{{ bank.name }}</p>
+            <p class="mt-0.5 flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-2 tabular-nums">
               <template v-if="bestScore(bank.id)">
-                Điểm cao nhất: <strong class="font-semibold text-primary">{{ bestScore(bank.id) }}</strong> • Đã luyện {{ attemptsOf(bank.id).length }} lần
+                Điểm cao nhất: <strong class="font-extrabold text-primary">{{ bestScore(bank.id) }}</strong> • Đã luyện {{ attemptsOf(bank.id).length }} lần
               </template>
               <template v-else>
                 <span class="chip chip-muted">Chưa làm</span>
@@ -322,7 +326,7 @@ onMounted(async () => {
           </div>
           <button
             type="button"
-            class="btn btn-soft btn-sm"
+            class="btn btn-primary btn-sm"
             :disabled="startingId === bank.id || !bank.questions?.length"
             @click="practice(bank)"
           >
@@ -341,10 +345,10 @@ onMounted(async () => {
   <section v-if="readiness" class="card mt-5 flex flex-wrap items-center gap-4" aria-labelledby="readiness-title">
     <ProgressRing :value="readiness.percent" :size="76" label="Mức độ sẵn sàng thi" />
     <div class="min-w-0 flex-1 basis-64">
-      <h2 id="readiness-title" class="text-base font-semibold">
+      <h2 id="readiness-title" class="text-base font-extrabold text-ink">
         Mức độ sẵn sàng thi{{ courseFilter ? ` môn ${courseName(courseFilter)}` : '' }}
       </h2>
-      <p class="text-xs text-ink-2 tabular-nums">
+      <p class="text-xs font-semibold text-ink-2 tabular-nums">
         Bạn đã đạt {{ readiness.score }}/{{ readiness.max }} điểm trong {{ readiness.attempts }} lượt làm đã chấm.
       </p>
     </div>

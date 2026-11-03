@@ -19,11 +19,21 @@ import { RISK_LABELS } from '@/utils/labels'
 type Course = Schemas['CourseData']
 
 const WEEKDAYS = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ nhật']
+const COURSE_THEMES = [
+  { banner: 'from-[#6B43F6] via-[#5B34E6] to-[#3A12A8]', pill: 'bg-primary-soft text-primary-strong', icon: 'code' },
+  { banner: 'from-[#10B981] via-[#059669] to-[#047857]', pill: 'bg-success-soft text-success', icon: 'terminal' },
+  { banner: 'from-[#F59E0B] via-[#D97706] to-[#B45309]', pill: 'bg-warning-soft text-warning', icon: 'analytics' },
+  { banner: 'from-[#F43F5E] via-[#E11D48] to-[#BE123C]', pill: 'bg-danger-soft text-danger', icon: 'psychology' },
+] as const
 const STATUS_TABS = [
   { value: 'all', label: 'Tất cả' },
   { value: 'active', label: 'Đang học' },
   { value: 'archived', label: 'Lưu trữ' },
 ] as const
+
+function themeOf(index: number) {
+  return COURSE_THEMES[index % COURSE_THEMES.length] ?? COURSE_THEMES[0]
+}
 
 const toast = useToast()
 const { data, loading, error, run } = useAsync(async () => {
@@ -183,14 +193,14 @@ onMounted(run)
 </script>
 
 <template>
-  <PageHeader title="Môn học" description="Quản lý học phần, giảng viên và tiến độ học tập theo từng kỳ">
+  <PageHeader eyebrow="Học phần đại học" title="Môn học" description="Quản lý học phần, giảng viên và tiến độ học tập theo từng kỳ">
     <template #actions>
-      <div v-if="data" class="flex flex-wrap items-center gap-3 rounded-full border border-line bg-card px-4 py-1.5 text-xs">
+      <div v-if="data" class="flex flex-wrap items-center gap-3 rounded-full border-2 border-line bg-card px-4 py-2 text-xs shadow-sm">
         <AppIcon name="verified" :size="16" class="text-primary" />
-        <span>Đang học: <strong class="font-semibold text-primary-strong tabular-nums">{{ allActiveCount }}</strong> môn</span>
-        <span class="h-3.5 w-px bg-line" />
-        <span class="flex items-center gap-1 font-medium text-ink-2 tabular-nums">
-          <span class="size-2 rounded-full bg-success" />Tiến độ TB: {{ averageProgress }}%
+        <span>Đang học: <strong class="font-extrabold text-primary-strong tabular-nums">{{ allActiveCount }}</strong> môn</span>
+        <span class="h-3.5 w-0.5 bg-line" />
+        <span class="flex items-center gap-1.5 font-bold text-ink-2 tabular-nums">
+          <span class="size-2.5 rounded-full bg-success" />Tiến độ TB: {{ averageProgress }}%
         </span>
       </div>
       <button type="button" class="btn btn-primary" @click="openForm()">
@@ -199,12 +209,12 @@ onMounted(run)
     </template>
   </PageHeader>
 
-  <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
-    <div class="flex flex-wrap items-center gap-2.5">
-      <label class="flex items-center gap-2 rounded-field border border-line bg-card px-3 py-1">
+  <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+    <div class="flex flex-wrap items-center gap-3">
+      <label class="flex items-center gap-2 rounded-full border-2 border-line bg-card px-4 py-1.5 shadow-sm">
         <AppIcon name="calendar_month" :size="18" class="text-primary" />
         <span class="sr-only">Lọc theo học kỳ</span>
-        <select v-model="semester" class="min-h-8 cursor-pointer bg-transparent pr-2 text-xs font-medium outline-none">
+        <select v-model="semester" class="min-h-8 cursor-pointer bg-transparent pr-2 text-xs font-extrabold outline-none">
           <option value="">Tất cả học kỳ</option>
           <option v-for="item in semesters" :key="item" :value="item">{{ item }}</option>
         </select>
@@ -222,19 +232,19 @@ onMounted(run)
         </button>
       </div>
     </div>
-    <div class="relative w-full sm:w-64">
-      <AppIcon name="search" class="pointer-events-none absolute top-2.5 left-3.5 text-ink-3" />
+    <div class="relative w-full sm:w-72">
+      <AppIcon name="search" class="pointer-events-none absolute top-3 left-4 text-ink-3" />
       <input
         v-model="search"
-        class="field-input pl-10"
+        class="field-input rounded-full pl-11"
         type="search"
-        placeholder="Tìm môn học, giảng viên"
+        placeholder="Tìm môn học, giảng viên..."
         aria-label="Tìm môn học hoặc giảng viên"
       />
     </div>
   </div>
 
-  <p v-if="(data?.totalCourses ?? 0) > 100" class="mb-4 text-xs text-ink-2">
+  <p v-if="(data?.totalCourses ?? 0) > 100" class="mb-4 rounded-field border-2 border-line bg-muted px-4 py-2 text-xs font-bold text-ink-2">
     Đang hiển thị 100 môn học gần nhất trong tổng số {{ data?.totalCourses }} môn học.
   </p>
 
@@ -249,58 +259,79 @@ onMounted(run)
     @retry="run"
   >
     <section v-if="status !== 'archived'" aria-labelledby="active-title">
-      <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 id="active-title" class="flex items-center gap-2 text-lg font-semibold">
-          <span class="size-2 rounded-full bg-primary" aria-hidden="true" />
+      <div class="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h2 id="active-title" class="flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-ink">
+          <span class="size-2.5 rounded-full bg-primary" aria-hidden="true" />
           {{ semester ? `Học kỳ: ${semester}` : 'Môn học đang theo dõi' }}
         </h2>
         <button
           type="button"
-          class="inline-flex cursor-pointer items-center gap-1 text-xs text-ink-2 hover:text-ink disabled:opacity-50"
+          class="btn btn-muted btn-sm"
           :disabled="recalculating"
           @click="recalculate"
         >
           <AppIcon name="refresh" :size="15" />{{ recalculating ? 'Đang tính...' : 'Cập nhật tiến độ' }}
         </button>
       </div>
-      <p v-if="!active.length" class="card text-center text-sm text-ink-2">Không có môn học phù hợp.</p>
-      <ul v-else class="card divide-y divide-line">
+      <p v-if="!active.length" class="card text-center text-sm font-semibold text-ink-2">Không có môn học phù hợp.</p>
+      <ul v-else class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <li
-          v-for="course in active"
+          v-for="(course, index) in active"
           :key="course.id"
-          class="grid items-center gap-4 py-4 first:pt-0 last:pb-0 lg:grid-cols-[minmax(0,5fr)_minmax(0,4fr)_minmax(0,4fr)_auto]"
+          class="card group flex flex-col justify-between p-4 transition-transform duration-200 hover:-translate-y-0.5"
         >
-          <div class="flex min-w-0 gap-3.5">
-            <span class="flex size-10 shrink-0 items-center justify-center rounded-field bg-primary-tint text-primary">
-              <AppIcon name="menu_book" />
-            </span>
-            <div class="min-w-0">
-              <p class="flex flex-wrap items-center gap-2 text-base font-semibold">
-                {{ course.name }}
-                <span v-if="course.course_code" class="chip">{{ course.course_code }}</span>
-                <span v-if="atRisk(course.id)" class="chip chip-danger">
-                  <AppIcon name="warning" :size="13" />{{ RISK_LABELS[progressOf(course.id)?.risk_status ?? ''] }}
+          <div>
+            <!-- Concentric Banner Header (outer 24px - p-4 16px => inner rounded-xl) -->
+            <div
+              class="relative mb-3.5 flex h-28 flex-col justify-between overflow-hidden rounded-xl bg-gradient-to-br p-3.5 text-white"
+              :class="themeOf(index).banner"
+            >
+              <svg
+                class="pointer-events-none absolute -top-3 -right-3 size-24 text-white/15"
+                viewBox="0 0 100 100"
+                fill="currentColor"
+                aria-hidden="true"
+              >
+                <path d="M50 0 C54 36 64 46 100 50 C64 54 54 64 50 100 C46 64 36 54 0 50 C36 46 46 36 50 0 Z" />
+              </svg>
+              <div class="relative z-10 flex items-center justify-between gap-2">
+                <span class="rounded-full bg-black/25 px-2.5 py-0.5 text-[10px] font-extrabold tracking-wider text-white uppercase backdrop-blur-xs">
+                  {{ course.course_code || 'HỌC PHẦN' }}
                 </span>
-              </p>
-              <p class="mt-0.5 text-xs text-ink-2">
-                {{ semesterKey(course) || 'Chưa gắn học kỳ' }}<template v-if="locationOf(course.id)"> • {{ locationOf(course.id) }}</template>
+                <span v-if="atRisk(course.id)" class="chip chip-danger py-0.5 text-[10px]">
+                  <AppIcon name="warning" :size="12" />{{ RISK_LABELS[progressOf(course.id)?.risk_status ?? ''] }}
+                </span>
+              </div>
+              <div class="relative z-10 flex items-end justify-between gap-2">
+                <span class="flex size-9 items-center justify-center rounded-xl bg-white/20 text-white backdrop-blur-xs">
+                  <AppIcon :name="themeOf(index).icon" :size="20" />
+                </span>
+                <span class="text-[11px] font-bold text-white/90">
+                  {{ semesterKey(course) || 'Chưa gắn học kỳ' }}
+                </span>
+              </div>
+            </div>
+
+            <span class="inline-block rounded-md px-2 py-0.5 text-[10px] font-extrabold tracking-wider uppercase" :class="themeOf(index).pill">
+              {{ locationOf(course.id) || 'Lớp tiêu chuẩn' }}
+            </span>
+
+            <h3 class="mt-1.5 line-clamp-2 text-base font-extrabold text-ink">
+              {{ course.name }}
+            </h3>
+
+            <div class="mt-2.5 space-y-1 text-xs font-medium text-ink-2">
+              <p class="flex items-center gap-1.5">
+                <AppIcon name="schedule" :size="15" class="text-primary" />
+                <span class="truncate">{{ scheduleText(course.id) }}</span>
               </p>
             </div>
           </div>
-          <div class="min-w-0 space-y-1 text-xs">
-            <p class="flex items-center gap-1.5">
-              <AppIcon name="account_circle" :size="16" class="text-ink-2" />
-              <span class="truncate font-medium">{{ course.instructor || 'Chưa có giảng viên' }}</span>
-            </p>
-            <p class="flex items-center gap-1.5 text-ink-2">
-              <AppIcon name="schedule" :size="16" />
-              <span class="truncate">{{ scheduleText(course.id) }}</span>
-            </p>
-          </div>
-          <div>
-            <div class="mb-1.5 flex justify-between gap-2 text-xs text-ink-2 tabular-nums">
+
+          <div class="mt-4 pt-3 border-t border-line">
+            <div class="mb-1.5 flex justify-between gap-2 text-xs font-bold text-ink-2 tabular-nums">
               <span>{{ progressOf(course.id)?.assignments_completed ?? 0 }}/{{ progressOf(course.id)?.assignments_total ?? 0 }} bài tập</span>
-              <span class="font-semibold" :class="atRisk(course.id) ? 'text-danger' : 'text-primary'">
+              <span :class="atRisk(course.id) ? 'text-danger' : 'text-primary'">
                 {{ Math.round(progressOf(course.id)?.progress_percent ?? 0) }}%
               </span>
             </div>
@@ -309,28 +340,41 @@ onMounted(run)
               :tone="atRisk(course.id) ? 'danger' : 'primary'"
               :label="`Tiến độ ${course.name}`"
             />
-          </div>
-          <div class="flex items-center gap-1">
-            <RouterLink :to="{ path: '/documents', query: { course: course.id } }" class="btn-icon btn-icon-sm" :aria-label="`Tài liệu của ${course.name}`">
-              <AppIcon name="folder_open" :size="18" />
-            </RouterLink>
-            <RouterLink :to="{ path: '/chat', query: { course: course.id } }" class="btn-icon btn-icon-sm" :aria-label="`Hỏi AI về ${course.name}`">
-              <AppIcon name="smart_toy" :size="18" />
-            </RouterLink>
-            <RowMenu :label="`Thao tác với ${course.name}`">
-              <button type="button" @click="openForm(course)"><AppIcon name="edit" :size="18" />Sửa môn học</button>
-              <button type="button" @click="archive(course)"><AppIcon name="archive" :size="18" />Lưu trữ</button>
-              <button type="button" class="text-danger" @click="deleting = course"><AppIcon name="delete" :size="18" />Xóa môn học</button>
-            </RowMenu>
+
+            <!-- Coursue bottom instructor + action row -->
+            <div class="mt-3.5 flex items-center justify-between gap-2">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary-soft text-[11px] font-extrabold text-primary-strong">
+                  {{ (course.instructor || course.name).slice(0, 1).toUpperCase() }}
+                </span>
+                <div class="min-w-0 leading-tight">
+                  <p class="truncate text-xs font-extrabold text-ink">{{ course.instructor || 'Chưa có giảng viên' }}</p>
+                  <p class="truncate text-[10px] font-semibold text-ink-3">Giảng viên phụ trách</p>
+                </div>
+              </div>
+              <div class="flex shrink-0 items-center gap-1">
+                <RouterLink :to="{ path: '/documents', query: { course: course.id } }" class="btn-icon btn-icon-sm" :aria-label="`Tài liệu của ${course.name}`">
+                  <AppIcon name="folder_open" :size="17" />
+                </RouterLink>
+                <RouterLink :to="{ path: '/chat', query: { course: course.id } }" class="btn-icon btn-icon-sm" :aria-label="`Hỏi AI về ${course.name}`">
+                  <AppIcon name="smart_toy" :size="17" />
+                </RouterLink>
+                <RowMenu :label="`Thao tác với ${course.name}`">
+                  <button type="button" @click="openForm(course)"><AppIcon name="edit" :size="18" />Sửa môn học</button>
+                  <button type="button" @click="archive(course)"><AppIcon name="archive" :size="18" />Lưu trữ</button>
+                  <button type="button" class="text-danger" @click="deleting = course"><AppIcon name="delete" :size="18" />Xóa môn học</button>
+                </RowMenu>
+              </div>
+            </div>
           </div>
         </li>
       </ul>
     </section>
 
     <section v-if="status !== 'active'" :class="status === 'all' ? 'mt-8' : ''" aria-labelledby="past-title">
-      <h2 id="past-title" class="text-lg font-semibold">Các học kỳ trước</h2>
-      <p class="mb-3 text-xs text-ink-2">Các môn học đã lưu trữ, nhóm theo học kỳ</p>
-      <p v-if="!archivedGroups.length" class="card text-center text-sm text-ink-2">Chưa có môn học nào được lưu trữ.</p>
+      <h2 id="past-title" class="text-lg font-extrabold text-ink">Các học kỳ trước</h2>
+      <p class="mb-3 text-xs font-medium text-ink-2">Các môn học đã lưu trữ, nhóm theo học kỳ</p>
+      <p v-if="!archivedGroups.length" class="card text-center text-sm font-semibold text-ink-2">Chưa có môn học nào được lưu trữ.</p>
       <div v-for="group in archivedGroups" :key="group.title" class="card mb-3">
         <button
           type="button"
@@ -338,15 +382,17 @@ onMounted(run)
           :aria-expanded="openSemester === group.title"
           @click="openSemester = openSemester === group.title ? '' : group.title"
         >
-          <AppIcon name="folder" class="text-ink-2" />
-          <span class="text-base font-semibold">{{ group.title }}</span>
+          <span class="flex size-9 items-center justify-center rounded-xl bg-muted text-primary">
+            <AppIcon name="folder" :size="18" />
+          </span>
+          <span class="text-base font-extrabold text-ink">{{ group.title }}</span>
           <span class="chip chip-muted py-1">{{ group.courses.length }} môn học • Đã lưu trữ</span>
           <AppIcon :name="openSemester === group.title ? 'expand_less' : 'expand_more'" class="ml-auto text-ink-2" />
         </button>
         <ul v-if="openSemester === group.title" class="mt-3 border-t border-line">
           <li v-for="course in group.courses" :key="course.id" class="flex flex-wrap items-center gap-3 border-b border-line py-3 last:border-0">
-            <span class="min-w-0 flex-1 basis-48 text-sm font-medium">{{ course.name }}</span>
-            <span v-if="course.instructor" class="text-xs text-ink-2">{{ course.instructor }}</span>
+            <span class="min-w-0 flex-1 basis-48 text-sm font-bold text-ink">{{ course.name }}</span>
+            <span v-if="course.instructor" class="text-xs font-semibold text-ink-2">{{ course.instructor }}</span>
             <button type="button" class="btn btn-muted btn-sm" @click="restore(course)">Khôi phục</button>
             <button type="button" class="btn-icon btn-icon-sm" :aria-label="`Xóa ${course.name}`" @click="deleting = course">
               <AppIcon name="delete" :size="16" />

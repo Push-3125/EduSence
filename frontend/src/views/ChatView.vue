@@ -234,15 +234,15 @@ onMounted(() => {
     <div class="min-w-0" aria-label="Cuộc trò chuyện">
       <div class="space-y-4" aria-live="polite">
         <AsyncState :loading="messagesLoading" :error="messagesError || null" @retry="activeId && selectConversation(activeId)">
-          <div v-if="!messages.length" class="card flex flex-col items-center justify-center py-10 text-center">
-            <span class="flex size-12 items-center justify-center rounded-full bg-primary text-on-primary">
-              <AppIcon name="auto_awesome" :size="24" fill />
+          <div v-if="!messages.length" class="card flex flex-col items-center justify-center py-12 text-center">
+            <span class="flex size-16 items-center justify-center rounded-2xl bg-primary text-on-primary shadow-[0_4px_0_0_#3A12A8]">
+              <AppIcon name="auto_awesome" :size="30" fill />
             </span>
-            <p class="mt-3 text-base font-semibold">Bạn muốn hỏi gì hôm nay?</p>
-            <p class="mt-1 max-w-md text-xs text-ink-2">
+            <p class="mt-4 text-xl font-extrabold text-ink">Bạn muốn hỏi gì hôm nay?</p>
+            <p class="mt-1.5 max-w-md text-xs font-medium text-ink-2">
               Chọn phạm vi tài liệu ở thanh nhập bên dưới để câu trả lời bám sát đúng giáo trình của bạn.
             </p>
-            <div class="mt-5 flex flex-wrap justify-center gap-2">
+            <div class="mt-6 flex flex-wrap justify-center gap-2.5">
               <button
                 v-for="suggestion in SUGGESTIONS"
                 :key="suggestion.text"
@@ -260,18 +260,18 @@ onMounted(() => {
             <template v-for="message in messages" :key="message.id">
               <div
                 v-if="message.role === 'user'"
-                class="ml-auto w-fit max-w-[85%] rounded-card rounded-tr-xs bg-inverse px-4 py-3 text-sm text-on-inverse"
+                class="ml-auto w-fit max-w-[85%] rounded-[24px] rounded-tr-xs bg-primary px-5 py-3.5 text-sm font-semibold text-on-primary shadow-[0_3px_0_0_#3A12A8]"
               >
                 <p class="whitespace-pre-wrap">{{ message.content }}</p>
-                <p class="mt-1 text-right text-xs opacity-70 tabular-nums">{{ formatTime(message.created_at) }}</p>
+                <p class="mt-1 text-right text-[11px] font-bold opacity-80 tabular-nums">{{ formatTime(message.created_at) }}</p>
               </div>
-              <div v-else class="flex gap-3">
-                <span class="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary text-on-primary">
-                  <AppIcon name="auto_awesome" :size="16" fill />
+              <div v-else class="flex gap-3.5">
+                <span class="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary text-on-primary shadow-sm">
+                  <AppIcon name="auto_awesome" :size="17" fill />
                 </span>
                 <article class="card min-w-0 flex-1">
                   <div class="mb-2.5 flex flex-wrap items-center gap-2 border-b border-line pb-2.5">
-                    <p class="text-sm font-semibold text-primary">EduSense AI</p>
+                    <p class="text-sm font-extrabold text-primary">EduSense AI</p>
                     <span class="chip chip-muted">
                       {{ scope.length ? `Đối chiếu ${scope.length} tài liệu` : 'Trên tất cả tài liệu' }}
                     </span>
@@ -284,10 +284,10 @@ onMounted(() => {
                       <AppIcon name="content_copy" :size="16" />
                     </button>
                   </div>
-                  <p class="text-sm whitespace-pre-wrap">{{ message.content }}</p>
+                  <p class="text-sm leading-relaxed font-medium whitespace-pre-wrap text-ink">{{ message.content }}</p>
                   <div
                     v-if="isRetrievalRefusal(message) && scope.length"
-                    class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-field bg-muted p-2.5 text-xs"
+                    class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-line bg-muted p-3 text-xs font-semibold"
                   >
                     <span class="text-ink-2">Bạn đang giới hạn {{ scope.length }} tài liệu. Mở rộng sang toàn bộ tài liệu?</span>
                     <button type="button" class="btn btn-soft btn-sm" @click="widenScope">Mở rộng phạm vi</button>
@@ -299,24 +299,24 @@ onMounted(() => {
         </AsyncState>
 
         <div v-if="sending" class="card flex items-center gap-3 text-sm" role="status">
-          <span class="flex size-9 items-center justify-center rounded-full bg-primary-soft text-primary">
+          <span class="flex size-10 items-center justify-center rounded-full bg-primary-soft text-primary">
             <AppIcon name="sync" class="animate-spin" />
           </span>
           <div>
-            <p class="font-medium">Trợ lý AI đang đọc tài liệu và tổng hợp câu trả lời...</p>
-            <p class="text-xs text-ink-2">Phạm vi: {{ scopeChip }}</p>
+            <p class="font-extrabold text-ink">Trợ lý AI đang đọc tài liệu và tổng hợp câu trả lời...</p>
+            <p class="text-xs font-semibold text-ink-2">Phạm vi: {{ scopeChip }}</p>
           </div>
         </div>
 
         <div
           v-if="sendError"
-          class="flex flex-wrap items-center gap-3 rounded-card border border-danger/30 bg-danger-soft/60 p-4 text-sm text-danger"
+          class="flex flex-wrap items-center gap-3 rounded-card border-2 border-danger/40 bg-danger-soft/70 p-4 text-sm text-danger"
           role="alert"
         >
-          <span class="flex size-9 items-center justify-center rounded-full bg-danger-soft"><AppIcon name="cloud_off" /></span>
+          <span class="flex size-10 items-center justify-center rounded-full bg-danger-soft"><AppIcon name="cloud_off" /></span>
           <div class="min-w-0 flex-1 basis-56">
-            <p class="font-semibold">Không thể xử lý câu hỏi</p>
-            <p class="text-xs">{{ sendError }}</p>
+            <p class="font-extrabold">Không thể xử lý câu hỏi</p>
+            <p class="text-xs font-semibold">{{ sendError }}</p>
           </div>
           <button type="button" class="btn btn-soft btn-sm" @click="send(failedDraft)">
             <AppIcon name="refresh" :size="16" />Thử lại ngay
@@ -325,7 +325,7 @@ onMounted(() => {
       </div>
 
       <section ref="composer" class="card sticky bottom-3 z-10 mt-5">
-        <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-ink-2">
+        <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-ink-2">
           <p class="flex min-w-0 items-center gap-2">
             Phạm vi học liệu:
             <span class="chip max-w-64 truncate"><AppIcon name="folder" :size="14" /><span class="truncate">{{ scopeChip }}</span></span>
@@ -335,26 +335,26 @@ onMounted(() => {
           </button>
         </div>
         <form @submit.prevent="send()">
-          <div class="flex items-center gap-2 rounded-field border border-line bg-muted/60 p-1.5">
+          <div class="flex items-center gap-2 rounded-full border-2 border-line bg-muted/60 px-3 py-1.5 focus-within:border-primary">
             <label class="sr-only" for="chat-input">Câu hỏi của bạn</label>
             <textarea
               id="chat-input"
               v-model="draft"
-              class="max-h-32 min-h-10 flex-1 resize-none bg-transparent px-2.5 py-2 text-sm outline-none placeholder:text-ink-3"
+              class="max-h-32 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-sm font-medium outline-none placeholder:text-ink-3"
               rows="1"
               placeholder="Đặt câu hỏi về bài giảng, giáo trình hoặc yêu cầu tóm tắt..."
               @keydown="onKeydown"
             />
             <button
               type="submit"
-              class="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-field bg-primary text-on-primary disabled:cursor-not-allowed disabled:opacity-50"
+              class="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-on-primary shadow-[0_3px_0_0_#3A12A8] transition-transform enabled:active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
               aria-label="Gửi câu hỏi"
               :disabled="sending || !draft.trim()"
             >
               <AppIcon name="arrow_upward" :size="18" />
             </button>
           </div>
-          <p class="mt-2 flex flex-wrap justify-between gap-2 text-xs text-ink-2">
+          <p class="mt-2 flex flex-wrap justify-between gap-2 text-xs font-semibold text-ink-2">
             <span class="flex items-center gap-1">
               <AppIcon name="verified" :size="14" class="text-primary" />{{ disclaimerText }}
             </span>

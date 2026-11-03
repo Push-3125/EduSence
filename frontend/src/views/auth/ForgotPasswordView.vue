@@ -24,7 +24,9 @@ const error = ref('')
 const fieldErrors = ref<Record<string, string>>({})
 const done = ref(false)
 
-const canReset = computed(() => isStrongPassword(password.value) && password.value === confirmPassword.value)
+const canReset = computed(
+  () => isStrongPassword(password.value) && password.value === confirmPassword.value,
+)
 
 async function requestCode(): Promise<void> {
   busy.value = true
@@ -62,35 +64,54 @@ async function resetPassword(): Promise<void> {
 </script>
 
 <template>
-  <div class="text-center">
-    <span class="mx-auto flex size-11 items-center justify-center rounded-field bg-primary-tint text-primary">
-      <AppIcon name="lock_reset" />
-    </span>
-    <h1 class="mt-3 text-2xl font-bold">Khôi phục mật khẩu</h1>
-    <p v-if="!done" class="mt-1 text-sm text-ink-2">Nhập email học tập của bạn để nhận mã xác minh khôi phục.</p>
+  <div>
+    <div class="flex items-center gap-3">
+      <span
+        class="flex size-13 items-center justify-center rounded-2xl border-2 border-primary/25 bg-primary-soft text-primary-strong"
+      >
+        <AppIcon name="lock_reset" :size="26" />
+      </span>
+      <div>
+        <span class="chip">Hỗ trợ tài khoản</span>
+        <h1 class="mt-1 text-2xl font-extrabold text-ink sm:text-3xl">Khôi phục mật khẩu</h1>
+      </div>
+    </div>
+    <p v-if="!done" class="mt-2.5 text-sm font-medium text-ink-2">
+      Nhập email học tập của bạn để nhận mã xác minh khôi phục trong tích tắc.
+    </p>
   </div>
 
   <div v-if="done" class="mt-6 text-center" role="status">
-    <p class="rounded-field bg-success-soft p-3 text-sm text-success">Mật khẩu đã được đặt lại thành công.</p>
+    <p class="rounded-2xl border-2 border-success/30 bg-success-soft p-4 text-sm font-bold text-success">
+      🎉 Mật khẩu đã được đặt lại thành công!
+    </p>
     <RouterLink to="/login" class="btn btn-primary btn-lg mt-5 w-full">Đăng nhập ngay</RouterLink>
   </div>
 
   <template v-else>
-    <ol class="mt-6 flex items-start">
-      <li v-for="(label, index) in STEPS" :key="label" class="relative flex flex-1 flex-col items-center gap-1 text-center">
+    <ol class="mt-6 flex items-start rounded-2xl bg-muted p-3">
+      <li
+        v-for="(label, index) in STEPS"
+        :key="label"
+        class="relative flex flex-1 flex-col items-center gap-1 text-center"
+      >
         <span
-          v-if="index > 0"
-          class="absolute top-3.5 right-1/2 h-0.5 w-[calc(100%-2.25rem)] -translate-x-4 bg-line"
-          aria-hidden="true"
-        />
-        <span
-          class="relative flex size-7 items-center justify-center rounded-full text-xs font-semibold tabular-nums"
-          :class="index + 1 <= step ? 'bg-primary text-on-primary' : 'bg-muted-strong text-ink-2'"
+          class="relative flex size-7 items-center justify-center rounded-full text-xs font-extrabold tabular-nums"
+          :class="
+            index + 1 <= step
+              ? 'bg-primary text-on-primary shadow-xs'
+              : 'bg-card text-ink-2'
+          "
           :aria-current="index + 1 === step ? 'step' : undefined"
         >
           {{ index + 1 }}
         </span>
-        <span class="text-xs" :class="index + 1 === step ? 'font-semibold text-primary' : 'text-ink-2'">{{ label }}</span>
+        <span
+          class="text-[11px] font-bold"
+          :class="index + 1 === step ? 'text-primary-strong' : 'text-ink-2'"
+        >
+          {{ label }}
+        </span>
       </li>
     </ol>
 
@@ -107,12 +128,18 @@ async function resetPassword(): Promise<void> {
             required
           />
         </IconField>
-        <p class="mt-1.5 flex items-center gap-1 text-xs text-ink-2">
-          <AppIcon name="info" :size="14" />
+        <p class="mt-2 flex items-center gap-1.5 text-xs font-medium text-ink-2">
+          <AppIcon name="info" :size="15" class="text-primary" />
           Nếu email tồn tại, chúng tôi sẽ gửi mã xác nhận đến hộp thư này.
         </p>
       </div>
-      <p v-if="error" class="rounded-field bg-danger-soft p-3 text-xs text-danger" role="alert">{{ error }}</p>
+      <p
+        v-if="error"
+        class="rounded-field border-2 border-danger/30 bg-danger-soft p-3 text-xs font-bold text-danger"
+        role="alert"
+      >
+        {{ error }}
+      </p>
       <button type="submit" class="btn btn-primary btn-lg w-full" :disabled="busy">
         {{ busy ? 'Đang gửi...' : 'Gửi mã xác thực' }}
         <AppIcon v-if="!busy" name="arrow_forward" :size="18" />
@@ -121,11 +148,27 @@ async function resetPassword(): Promise<void> {
 
     <form v-else-if="step === 2" class="mt-6 space-y-4" @submit.prevent="step = 3">
       <IconField id="reset-token" label="Mã xác nhận từ email" icon="pin" :error="fieldErrors.token">
-        <input id="reset-token" v-model.trim="token" class="field-input" autocomplete="one-time-code" required />
+        <input
+          id="reset-token"
+          v-model.trim="token"
+          class="field-input"
+          autocomplete="one-time-code"
+          required
+        />
       </IconField>
-      <p v-if="error" class="rounded-field bg-danger-soft p-3 text-xs text-danger" role="alert">{{ error }}</p>
-      <button type="submit" class="btn btn-primary btn-lg w-full">Tiếp tục <AppIcon name="arrow_forward" :size="18" /></button>
-      <button type="button" class="btn btn-ghost w-full" :disabled="busy" @click="requestCode">Gửi lại mã</button>
+      <p
+        v-if="error"
+        class="rounded-field border-2 border-danger/30 bg-danger-soft p-3 text-xs font-bold text-danger"
+        role="alert"
+      >
+        {{ error }}
+      </p>
+      <button type="submit" class="btn btn-primary btn-lg w-full">
+        Tiếp tục <AppIcon name="arrow_forward" :size="18" />
+      </button>
+      <button type="button" class="btn btn-soft w-full" :disabled="busy" @click="requestCode">
+        Gửi lại mã
+      </button>
     </form>
 
     <form v-else class="mt-6 space-y-4" @submit.prevent="resetPassword">
@@ -142,15 +185,22 @@ async function resetPassword(): Promise<void> {
         v-model="confirmPassword"
         label="Xác nhận mật khẩu mới"
         autocomplete="new-password"
-        :error="confirmPassword && confirmPassword !== password ? 'Mật khẩu xác nhận không khớp.' : ''"
+        :error="
+          confirmPassword && confirmPassword !== password
+            ? 'Mật khẩu xác nhận không khớp.'
+            : ''
+        "
       />
       <button type="submit" class="btn btn-primary btn-lg w-full" :disabled="busy || !canReset">
         {{ busy ? 'Đang cập nhật...' : 'Đặt lại mật khẩu' }}
       </button>
     </form>
 
-    <div class="mt-5 border-t border-line pt-4 text-center">
-      <RouterLink to="/login" class="inline-flex items-center gap-2 text-xs font-medium text-ink-2 hover:text-ink">
+    <div class="mt-5 border-t-2 border-line pt-4 text-center">
+      <RouterLink
+        to="/login"
+        class="inline-flex items-center gap-2 text-xs font-bold text-ink-2 hover:text-primary"
+      >
         <AppIcon name="arrow_back" :size="16" />Quay lại Đăng nhập
       </RouterLink>
     </div>

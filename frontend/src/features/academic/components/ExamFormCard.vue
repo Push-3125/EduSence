@@ -96,18 +96,18 @@ function submit(): void {
   <section class="card mt-8 scroll-mt-20" aria-labelledby="exam-form-title">
     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
       <div class="flex items-center gap-3">
-        <span class="flex size-10 items-center justify-center rounded-field bg-primary-soft text-primary">
-          <AppIcon name="edit_calendar" />
+        <span class="flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+          <AppIcon name="edit_calendar" :size="22" />
         </span>
         <div>
-          <h2 id="exam-form-title" class="text-base font-semibold">{{ editing ? 'Sửa lịch thi' : 'Thêm lịch thi mới' }}</h2>
-          <p class="text-xs text-ink-2">Nhập thông tin học phần để thêm vào kế hoạch thi cử</p>
+          <h2 id="exam-form-title" class="text-base font-extrabold text-ink">{{ editing ? 'Sửa lịch thi' : 'Thêm lịch thi mới' }}</h2>
+          <p class="text-xs font-medium text-ink-2">Nhập thông tin học phần để thêm vào kế hoạch thi cử</p>
         </div>
       </div>
       <span v-if="formSemester" class="chip chip-muted py-1">{{ formSemester }}</span>
     </div>
-    <p v-if="!courses.length" class="mt-4 text-sm text-ink-2">
-      Bạn cần <RouterLink to="/courses" class="font-medium text-primary-strong hover:underline">thêm môn học</RouterLink> trước khi tạo lịch thi.
+    <p v-if="!courses.length" class="mt-4 text-sm font-semibold text-ink-2">
+      Bạn cần <RouterLink to="/courses" class="font-extrabold text-primary-strong hover:underline">thêm môn học</RouterLink> trước khi tạo lịch thi.
     </p>
     <form v-else class="mt-5 grid gap-4 md:grid-cols-6" @submit.prevent="submit">
       <div class="md:col-span-3">

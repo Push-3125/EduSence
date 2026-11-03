@@ -137,29 +137,29 @@ async function logout(): Promise<void> {
         :error="mismatch"
       />
 
-      <div class="rounded-field border border-line bg-muted/50 p-3.5">
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-medium">
+      <div class="rounded-2xl border-2 border-line bg-muted/50 p-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold">
           <p>
             Mức độ an toàn:
             <span :class="strength === 4 ? 'text-success' : 'text-ink-2'">{{ STRENGTH_LABELS[strength] }} ({{ strength }}/4)</span>
           </p>
-          <span v-if="strength === 4" class="flex items-center gap-1 text-xs text-success">
+          <span v-if="strength === 4" class="flex items-center gap-1 text-xs font-extrabold text-success">
             <AppIcon name="verified" :size="15" />Đạt chuẩn EduSense
           </span>
         </div>
         <div class="mt-2 grid grid-cols-4 gap-1.5" aria-hidden="true">
-          <span v-for="index in 4" :key="index" class="h-1.5 rounded-full" :class="index <= strength ? 'bg-success' : 'bg-line'" />
+          <span v-for="index in 4" :key="index" class="h-2 rounded-full" :class="index <= strength ? 'bg-success' : 'bg-line'" />
         </div>
         <PasswordRuleList class="mt-3" :password="password" />
       </div>
 
-      <p v-if="error" class="rounded-field bg-danger-soft p-3 text-xs text-danger" role="alert">{{ error }}</p>
+      <p v-if="error" class="rounded-2xl border-2 border-danger/30 bg-danger-soft p-3 text-xs font-semibold text-danger" role="alert">{{ error }}</p>
 
       <div class="flex flex-wrap items-center justify-between gap-3">
         <button type="submit" class="btn btn-primary" :disabled="saving || !canSave">
           <AppIcon name="check" :size="18" />{{ saving ? 'Đang cập nhật...' : 'Cập nhật mật khẩu' }}
         </button>
-        <RouterLink to="/forgot-password" class="text-xs font-semibold text-primary-strong hover:underline">Quên mật khẩu?</RouterLink>
+        <RouterLink to="/forgot-password" class="text-xs font-extrabold text-primary-strong hover:underline">Quên mật khẩu?</RouterLink>
       </div>
     </form>
   </section>
@@ -171,18 +171,20 @@ async function logout(): Promise<void> {
       subtitle="Thiết bị đang truy cập tài khoản của bạn"
       heading-id="session-title"
     />
-    <div class="flex flex-wrap items-center justify-between gap-4">
+    <div class="flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 border-line bg-muted/40 p-4">
       <div class="flex items-start gap-3">
-        <AppIcon name="laptop_mac" class="text-primary" />
+        <span class="flex size-10 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+          <AppIcon name="laptop_mac" :size="20" />
+        </span>
         <div class="min-w-0 flex-1 text-sm">
-          <p class="flex flex-wrap items-center gap-2 font-semibold">
+          <p class="flex flex-wrap items-center gap-2 font-extrabold text-ink">
             Trình duyệt này
             <span class="chip chip-success"><span class="size-1.5 rounded-full bg-success" />Thiết bị này</span>
           </p>
-          <p class="break-all text-xs text-ink-2">
+          <p class="break-all text-xs font-semibold text-ink-2">
             {{ auth.user?.email }}<template v-if="auth.user"> • Tài khoản tạo ngày {{ formatDate(auth.user.created_at) }}</template>
           </p>
-          <p class="text-xs font-medium text-success">Đang hoạt động trực tuyến</p>
+          <p class="text-xs font-bold text-success">Đang hoạt động trực tuyến</p>
         </div>
       </div>
       <button type="button" class="btn btn-muted btn-sm text-danger" @click="logout">

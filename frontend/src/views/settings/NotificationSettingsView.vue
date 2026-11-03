@@ -57,13 +57,15 @@ onMounted(run)
   <div class="grid gap-4 sm:grid-cols-2">
     <section v-for="channel in ACTIVE_CHANNELS" :key="channel.title" class="card flex flex-col">
       <div class="flex items-center justify-between">
-        <AppIcon :name="channel.icon" class="text-primary" />
+        <span class="flex size-10 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+          <AppIcon :name="channel.icon" :size="20" />
+        </span>
         <ToggleSwitch :model-value="channel.on" :label="channel.title" disabled />
       </div>
-      <h3 class="mt-2.5 text-sm font-semibold">{{ channel.title }}</h3>
-      <p class="mt-1 flex-1 text-xs text-ink-2">{{ channel.text }}</p>
-      <p class="mt-3 flex items-center gap-1 text-xs font-medium text-primary">
-        <span class="size-1.5 rounded-full bg-primary" />{{ channel.status }}
+      <h3 class="mt-3 text-sm font-extrabold text-ink">{{ channel.title }}</h3>
+      <p class="mt-1 flex-1 text-xs font-medium text-ink-2">{{ channel.text }}</p>
+      <p class="mt-3 flex items-center gap-1.5 text-xs font-bold text-primary">
+        <span class="size-2 rounded-full bg-primary" />{{ channel.status }}
       </p>
     </section>
   </div>
@@ -71,10 +73,12 @@ onMounted(run)
   <SectionTitle title="2. Nhắc nhở học tập tự động" />
   <section class="card divide-y divide-line">
     <div v-for="item in ACTIVE_REMINDERS" :key="item.title" class="flex items-start gap-3.5 py-3.5 first:pt-0 last:pb-0">
-      <AppIcon :name="item.icon" class="text-primary" />
+      <span class="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+        <AppIcon :name="item.icon" :size="20" />
+      </span>
       <div class="min-w-0 flex-1">
-        <p class="text-sm font-semibold">{{ item.title }}</p>
-        <p class="text-xs text-ink-2">{{ item.text }}</p>
+        <p class="text-sm font-extrabold text-ink">{{ item.title }}</p>
+        <p class="text-xs font-medium text-ink-2">{{ item.text }}</p>
       </div>
       <ToggleSwitch :model-value="item.on" :label="item.title" disabled />
     </div>

@@ -188,16 +188,16 @@ onMounted(() => {
     </template>
   </PageHeader>
 
-  <section class="card mb-5 flex flex-wrap items-center gap-3" aria-label="Điều hướng lịch">
-    <div class="flex rounded-full bg-muted">
-      <button type="button" class="btn-icon btn-icon-sm" :aria-label="view === 'week' ? 'Tuần trước' : 'Tháng trước'" @click="move(-1)">
+  <section class="card mb-6 flex flex-wrap items-center gap-3" aria-label="Điều hướng lịch">
+    <div class="flex items-center gap-1 rounded-full border-2 border-line bg-muted p-0.5">
+      <button type="button" class="btn-icon btn-icon-sm border-0 bg-transparent" :aria-label="view === 'week' ? 'Tuần trước' : 'Tháng trước'" @click="move(-1)">
         <AppIcon name="chevron_left" />
       </button>
-      <button type="button" class="btn-icon btn-icon-sm" :aria-label="view === 'week' ? 'Tuần sau' : 'Tháng sau'" @click="move(1)">
+      <button type="button" class="btn-icon btn-icon-sm border-0 bg-transparent" :aria-label="view === 'week' ? 'Tuần sau' : 'Tháng sau'" @click="move(1)">
         <AppIcon name="chevron_right" />
       </button>
     </div>
-    <h2 class="text-base font-semibold" aria-live="polite">{{ title }}</h2>
+    <h2 class="text-base font-extrabold text-ink" aria-live="polite">{{ title }}</h2>
     <button type="button" class="btn btn-muted btn-sm" @click="anchor = new Date()">Hôm nay</button>
     <div class="ml-auto flex flex-wrap gap-1.5" role="group" aria-label="Lọc loại sự kiện">
       <button
@@ -225,20 +225,20 @@ onMounted(() => {
       @select="selected = $event"
     />
 
-    <section v-if="conflicts[0]" class="card mt-6 border-danger/30 bg-danger-soft/40" aria-labelledby="conflict-title">
+    <section v-if="conflicts[0]" class="card mt-6 border-danger/40 bg-danger-soft/30" aria-labelledby="conflict-title">
       <div class="flex flex-wrap items-start gap-4">
-        <span class="flex size-10 items-center justify-center rounded-field bg-danger-soft text-danger">
-          <AppIcon name="crisis_alert" />
+        <span class="flex size-11 items-center justify-center rounded-2xl bg-danger-soft text-danger">
+          <AppIcon name="crisis_alert" :size="22" />
         </span>
         <div class="min-w-0 flex-1 basis-72">
-          <span class="chip chip-danger font-semibold">Cảnh báo xung đột</span>
-          <h2 id="conflict-title" class="mt-1.5 text-lg font-semibold">
+          <span class="chip chip-danger font-extrabold">Cảnh báo xung đột</span>
+          <h2 id="conflict-title" class="mt-1.5 text-lg font-extrabold text-ink">
             Phát hiện {{ conflicts.length }} trùng lịch trong khoảng đang xem
           </h2>
-          <ul class="mt-1 space-y-1 text-xs text-ink-2">
+          <ul class="mt-1.5 space-y-1 text-xs font-medium text-ink-2">
             <li v-for="pair in conflicts.slice(0, 3)" :key="`${pair[0].id}-${pair[1].id}`">
-              <strong class="font-semibold text-ink">{{ pair[0].title }}</strong> ({{ formatTime(pair[0].start_time) }}, {{ dayLabel(pair[0].start_time) }})
-              trùng với <strong class="font-semibold text-ink">{{ pair[1].title }}</strong> ({{ formatTime(pair[1].start_time) }}).
+              <strong class="font-extrabold text-ink">{{ pair[0].title }}</strong> ({{ formatTime(pair[0].start_time) }}, {{ dayLabel(pair[0].start_time) }})
+              trùng với <strong class="font-extrabold text-ink">{{ pair[1].title }}</strong> ({{ formatTime(pair[1].start_time) }}).
             </li>
           </ul>
         </div>
@@ -258,29 +258,29 @@ onMounted(() => {
       <section class="card" aria-labelledby="upcoming-title">
         <div class="mb-4 flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h2 id="upcoming-title" class="text-lg font-semibold">Sự kiện sắp tới (7 ngày tới)</h2>
-            <p class="text-xs text-ink-2">Danh sách được sắp xếp theo trình tự thời gian.</p>
+            <h2 id="upcoming-title" class="text-lg font-extrabold text-ink">Sự kiện sắp tới (7 ngày tới)</h2>
+            <p class="text-xs font-medium text-ink-2">Danh sách được sắp xếp theo trình tự thời gian.</p>
           </div>
           <span class="chip py-1 tabular-nums">{{ upcoming.length }} sự kiện gần nhất</span>
         </div>
-        <p v-if="!upcoming.length" class="py-6 text-center text-sm text-ink-2">Không có sự kiện sắp tới.</p>
-        <ul v-else class="space-y-2.5">
+        <p v-if="!upcoming.length" class="py-6 text-center text-sm font-semibold text-ink-2">Không có sự kiện sắp tới.</p>
+        <ul v-else class="space-y-3">
           <li
             v-for="event in upcoming"
             :key="`${event.event_type}-${event.id}`"
-            class="flex flex-wrap items-center gap-3 rounded-field border border-line bg-muted/50 p-3.5"
+            class="flex flex-wrap items-center gap-3 rounded-2xl border-2 border-line bg-muted/40 p-3.5 transition-colors hover:border-primary/40"
           >
-            <span class="flex size-11 shrink-0 flex-col items-center justify-center rounded-field bg-primary-tint text-primary">
-              <span class="text-[0.6875rem]">{{ shortDayLabel(event.start_time) }}</span>
-              <span class="text-base leading-none font-bold tabular-nums">{{ new Date(event.start_time).getDate() }}</span>
+            <span class="flex size-12 shrink-0 flex-col items-center justify-center rounded-2xl bg-primary-soft text-primary-strong">
+              <span class="text-[0.6875rem] font-extrabold">{{ shortDayLabel(event.start_time) }}</span>
+              <span class="text-base leading-none font-extrabold tabular-nums">{{ new Date(event.start_time).getDate() }}</span>
             </span>
             <div class="min-w-0 flex-1 basis-56">
-              <p class="flex flex-wrap items-center gap-2 text-xs text-ink-2">
+              <p class="flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-2">
                 <span class="chip">{{ EVENT_TYPE_LABELS[event.event_type] ?? event.event_type }}</span>
                 {{ dayLabel(event.start_time) }}, {{ formatTime(event.start_time) }}
               </p>
-              <p class="mt-0.5 text-sm font-semibold">{{ event.title }}</p>
-              <p v-if="event.course_name || event.location" class="text-xs text-ink-2">
+              <p class="mt-0.5 text-sm font-extrabold text-ink">{{ event.title }}</p>
+              <p v-if="event.course_name || event.location" class="text-xs font-medium text-ink-2">
                 {{ [event.course_name, event.location].filter(Boolean).join(' • ') }}
               </p>
             </div>
@@ -292,33 +292,35 @@ onMounted(() => {
       <div class="space-y-6">
         <section class="card" aria-labelledby="workload-title">
           <div class="mb-3 flex items-center justify-between">
-            <h2 id="workload-title" class="text-base font-semibold">Tải trọng học tập</h2>
-            <AppIcon name="query_stats" class="text-primary" />
+            <h2 id="workload-title" class="text-base font-extrabold text-ink">Tải trọng học tập</h2>
+            <span class="flex size-8 items-center justify-center rounded-full bg-primary-soft text-primary">
+              <AppIcon name="query_stats" :size="18" />
+            </span>
           </div>
           <div class="flex items-center gap-4">
             <ProgressRing :value="(totalHours / WORKLOAD_REFERENCE_HOURS) * 100" :size="80" label="Tải trọng so với 40 giờ một tuần" />
             <div>
-              <p class="text-sm font-semibold">Mức độ bận rộn: {{ busyLevel }}</p>
-              <p class="text-xs text-ink-2">{{ totalHours.toFixed(1) }} giờ đã xếp lịch / {{ WORKLOAD_REFERENCE_HOURS }} giờ tuần.</p>
+              <p class="text-sm font-extrabold text-ink">Mức độ bận rộn: {{ busyLevel }}</p>
+              <p class="text-xs font-medium text-ink-2">{{ totalHours.toFixed(1) }} giờ đã xếp lịch / {{ WORKLOAD_REFERENCE_HOURS }} giờ tuần.</p>
             </div>
           </div>
           <ul class="mt-3 space-y-1.5 border-t border-line pt-3 text-xs">
             <li v-for="(hours, type) in workload" :key="type" class="flex items-center gap-2">
-              <span class="size-2 rounded-full bg-primary" />
-              <span class="min-w-0 flex-1 text-ink-2">{{ EVENT_TYPE_LABELS[type] ?? type }}</span>
-              <span class="font-semibold tabular-nums">{{ hours.toFixed(1) }} giờ</span>
+              <span class="size-2.5 rounded-full bg-primary" />
+              <span class="min-w-0 flex-1 font-medium text-ink-2">{{ EVENT_TYPE_LABELS[type] ?? type }}</span>
+              <span class="font-extrabold text-ink tabular-nums">{{ hours.toFixed(1) }} giờ</span>
             </li>
-            <li v-if="!totalHours" class="text-ink-2">Chưa có sự kiện có thời lượng.</li>
+            <li v-if="!totalHours" class="font-medium text-ink-2">Chưa có sự kiện có thời lượng.</li>
           </ul>
         </section>
 
         <section class="card" aria-labelledby="schedules-title">
-          <div class="mb-2 flex items-center justify-between gap-2">
+          <div class="mb-3 flex items-center justify-between gap-2">
             <div>
-              <h2 id="schedules-title" class="text-base font-semibold">Lịch học cố định</h2>
-              <p class="text-xs text-ink-2">Các buổi học lặp lại hằng tuần</p>
+              <h2 id="schedules-title" class="text-base font-extrabold text-ink">Lịch học cố định</h2>
+              <p class="text-xs font-medium text-ink-2">Các buổi học lặp lại hằng tuần</p>
             </div>
-            <RouterLink to="/plans" class="text-xs font-semibold text-primary hover:underline">Mở kế hoạch AI</RouterLink>
+            <RouterLink to="/plans" class="text-xs font-extrabold text-primary hover:underline">Mở kế hoạch AI</RouterLink>
           </div>
           <AsyncState
             :loading="schedules.loading.value"
@@ -329,11 +331,11 @@ onMounted(() => {
             :rows="2"
             @retry="schedules.run"
           >
-            <ul class="space-y-2">
-              <li v-for="item in schedules.data.value" :key="item.id" class="flex items-center gap-2 rounded-field border border-line bg-muted/40 p-2.5 text-xs">
+            <ul class="space-y-2.5">
+              <li v-for="item in schedules.data.value" :key="item.id" class="flex items-center gap-2 rounded-2xl border-2 border-line bg-muted/40 p-3 text-xs">
                 <div class="min-w-0 flex-1">
-                  <p class="truncate font-semibold text-ink">{{ courseName(item.course_id) || 'Môn học' }}</p>
-                  <p class="text-ink-2 tabular-nums">
+                  <p class="truncate font-extrabold text-ink">{{ courseName(item.course_id) || 'Môn học' }}</p>
+                  <p class="font-semibold text-ink-2 tabular-nums">
                     {{ WEEKDAYS[item.day_of_week] }}, {{ item.start_time.slice(0, 5) }} - {{ item.end_time.slice(0, 5) }}
                     <template v-if="item.location"> • {{ item.location }}</template>
                   </p>

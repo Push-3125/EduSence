@@ -19,7 +19,7 @@ interface NavItem {
 
 const NAV_SECTIONS: Record<'student' | 'settings' | 'admin', { title: string; items: NavItem[] }> = {
   student: {
-    title: 'TỔNG QUAN HỌC TẬP',
+    title: 'TỔNG QUAN',
     items: [
       { to: '/dashboard', label: 'Trang chủ', icon: 'home' },
       { to: '/calendar', label: 'Lịch trình', icon: 'calendar_today' },
@@ -49,6 +49,30 @@ const NAV_SECTIONS: Record<'student' | 'settings' | 'admin', { title: string; it
     ],
   },
 }
+
+const AI_QUICK_MODES = [
+  {
+    to: '/chat',
+    name: 'Hỏi đáp giáo trình',
+    role: 'Trợ lý RAG trích dẫn nguồn',
+    icon: 'smart_toy',
+    badge: 'bg-primary-soft text-primary-strong',
+  },
+  {
+    to: '/summaries',
+    name: 'Tóm tắt trọng tâm',
+    role: 'Cô đọng chương & bài giảng',
+    icon: 'auto_stories',
+    badge: 'bg-success-soft text-success',
+  },
+  {
+    to: '/questions',
+    name: 'Luyện đề & Chấm bài',
+    role: 'Trắc nghiệm & Tự luận Rubric',
+    icon: 'quiz',
+    badge: 'bg-warning-soft text-warning',
+  },
+]
 
 const MOBILE_BOTTOM_TABS: NavItem[] = [
   { to: '/dashboard', label: 'Trang chủ', icon: 'home' },
@@ -103,7 +127,7 @@ watch(
 </script>
 
 <template>
-  <div class="min-h-screen bg-surface pb-20 lg:pb-8" :class="zenActive ? '' : 'lg:pl-[284px]'">
+  <div class="min-h-screen bg-surface pb-24 lg:pb-8" :class="zenActive ? '' : 'lg:pl-[276px]'">
     <a
       href="#main-content"
       class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-full focus:bg-primary focus:px-5 focus:py-2.5 focus:font-bold focus:text-on-primary focus:shadow-cta"
@@ -119,10 +143,10 @@ watch(
       @click="drawerOpen = false"
     />
 
-    <!-- Floating Rounded Card Sidebar (Coursue / Duolingo friendly style) -->
+    <!-- Left Floating Card Sidebar (Exact Coursue Reference Proportions) -->
     <aside
       v-if="!zenActive"
-      class="fixed inset-y-0 left-0 z-40 flex w-[268px] flex-col overflow-y-auto border-r-2 border-line bg-card p-5 transition-transform lg:inset-y-4 lg:left-4 lg:w-[252px] lg:rounded-[28px] lg:border-2 lg:shadow-card lg:translate-x-0"
+      class="fixed inset-y-0 left-0 z-40 flex w-[264px] flex-col overflow-y-auto overscroll-contain border-r-2 border-line bg-card p-5 transition-transform duration-200 ease-out lg:inset-y-4 lg:left-4 lg:w-[248px] lg:rounded-[28px] lg:border-2 lg:shadow-card lg:translate-x-0"
       :class="drawerOpen ? 'translate-x-0' : '-translate-x-full'"
     >
       <div class="flex items-center justify-between gap-2 px-1">
@@ -138,49 +162,76 @@ watch(
         </button>
       </div>
 
-      <nav class="mt-7 flex-1" :aria-label="section.title">
-        <p class="mb-3 px-3 text-[11px] font-extrabold tracking-widest text-ink-3 uppercase">
+      <!-- Primary Navigation ("OVERVIEW" in Reference Image) -->
+      <nav class="mt-6" :aria-label="section.title">
+        <p class="mb-2.5 px-3 text-[11px] font-extrabold tracking-widest text-ink-3 uppercase">
           {{ section.title }}
         </p>
-        <ul class="space-y-1.5">
+        <ul class="space-y-1">
           <li v-for="item in section.items" :key="item.to">
             <RouterLink
               :to="item.to"
-              class="flex items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-sm font-bold transition-all"
+              class="flex items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm font-bold transition-colors duration-150"
               :class="
                 isActive(item)
-                  ? 'bg-primary text-on-primary shadow-cta'
+                  ? 'bg-primary-soft text-primary-strong'
                   : 'text-ink-2 hover:bg-muted hover:text-ink'
               "
               :aria-current="isActive(item) ? 'page' : undefined"
             >
-              <span
-                class="flex size-8 items-center justify-center rounded-xl transition-colors"
-                :class="isActive(item) ? 'bg-on-primary/20 text-on-primary' : 'bg-muted text-ink-2'"
-              >
-                <AppIcon :name="item.icon" :size="18" />
-              </span>
+              <AppIcon
+                :name="item.icon"
+                :size="20"
+                :fill="isActive(item)"
+                :class="isActive(item) ? 'text-primary' : 'text-ink-2'"
+              />
               {{ item.label }}
             </RouterLink>
           </li>
-          <li v-if="area === 'settings'" class="pt-2">
+          <li v-if="area === 'settings'" class="pt-1.5">
             <RouterLink
               :to="{ path: '/settings/security', hash: '#danger' }"
-              class="flex items-center gap-3.5 rounded-2xl px-3.5 py-2.5 text-sm font-bold text-danger hover:bg-danger-soft"
+              class="flex items-center gap-3 rounded-2xl px-3.5 py-2.5 text-sm font-bold text-danger hover:bg-danger-soft"
             >
-              <span class="flex size-8 items-center justify-center rounded-xl bg-danger-soft text-danger">
-                <AppIcon name="warning" :size="18" />
-              </span>
+              <AppIcon name="warning" :size="20" />
               Vùng nguy hiểm
             </RouterLink>
           </li>
         </ul>
       </nav>
 
-      <!-- Settings & Logout section at bottom of sidebar matching reference image -->
-      <div class="mt-6 border-t-2 border-line pt-4">
+      <!-- Middle Companion Section ("FRIENDS" in Reference Image -> AI Study Modes) -->
+      <div v-if="area === 'student'" class="mt-6 border-t border-line pt-5">
+        <p class="mb-2.5 px-3 text-[11px] font-extrabold tracking-widest text-ink-3 uppercase">
+          GÓC TỰ HỌC AI
+        </p>
+        <ul class="space-y-2">
+          <li v-for="mode in AI_QUICK_MODES" :key="mode.to">
+            <RouterLink
+              :to="mode.to"
+              class="flex items-center gap-2.5 rounded-2xl px-2.5 py-2 transition-colors hover:bg-muted"
+            >
+              <span
+                class="flex size-8 shrink-0 items-center justify-center rounded-full"
+                :class="mode.badge"
+              >
+                <AppIcon :name="mode.icon" :size="16" />
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block truncate text-xs font-extrabold text-ink">{{ mode.name }}</span>
+                <span class="block truncate text-[11px] font-medium text-ink-3">{{
+                  mode.role
+                }}</span>
+              </span>
+            </RouterLink>
+          </li>
+        </ul>
+      </div>
+
+      <!-- Bottom Settings & Logout ("SETTINGS" in Reference Image) -->
+      <div class="mt-auto border-t border-line pt-5">
         <p class="mb-2 px-3 text-[11px] font-extrabold tracking-widest text-ink-3 uppercase">
-          TÀI KHOẢN
+          CÀI ĐẶT
         </p>
         <div class="space-y-1">
           <template v-if="area === 'student'">
@@ -188,7 +239,7 @@ watch(
               to="/settings/profile"
               class="flex items-center gap-3 rounded-2xl px-3.5 py-2 text-sm font-bold text-ink-2 hover:bg-muted hover:text-ink"
             >
-              <AppIcon name="settings" :size="18" />
+              <AppIcon name="settings" :size="19" />
               Cài đặt
             </RouterLink>
           </template>
@@ -197,7 +248,7 @@ watch(
             to="/dashboard"
             class="flex items-center gap-3 rounded-2xl px-3.5 py-2 text-sm font-bold text-ink-2 hover:bg-muted hover:text-ink"
           >
-            <AppIcon name="school" :size="18" />
+            <AppIcon name="school" :size="19" />
             Về góc học tập
           </RouterLink>
           <RouterLink
@@ -205,7 +256,7 @@ watch(
             to="/admin/users"
             class="flex items-center gap-3 rounded-2xl px-3.5 py-2 text-sm font-bold text-ink-2 hover:bg-muted hover:text-ink"
           >
-            <AppIcon name="admin_panel_settings" :size="18" />
+            <AppIcon name="admin_panel_settings" :size="19" />
             Quản trị viên
           </RouterLink>
           <button
@@ -213,15 +264,17 @@ watch(
             class="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3.5 py-2 text-sm font-bold text-danger hover:bg-danger-soft"
             @click="logout"
           >
-            <AppIcon name="logout" :size="18" />
+            <AppIcon name="logout" :size="19" />
             Đăng xuất
           </button>
         </div>
       </div>
     </aside>
 
-    <!-- Friendly Top Bar with Pill Search & Quick Actions -->
-    <header class="mx-auto flex max-w-[1400px] items-center justify-between gap-3 px-4 pt-4 pb-2 sm:px-6 lg:px-8">
+    <!-- Top Search & Filter Bar (Matching Reference Top Pill Search + Filter Icon) -->
+    <header
+      class="mx-auto flex max-w-[1420px] items-center justify-between gap-3 px-4 pt-4 pb-2 sm:px-6 lg:px-8"
+    >
       <div class="flex min-w-0 flex-1 items-center gap-3">
         <button
           v-if="!zenActive"
@@ -237,26 +290,33 @@ watch(
           <AppIcon name="arrow_back" :size="16" />Thoát chế độ tập trung
         </RouterLink>
 
-        <form class="relative w-full max-w-xl" role="search" @submit.prevent="search">
-          <AppIcon name="search" :size="19" class="pointer-events-none absolute top-3.5 left-4 text-ink-3" />
-          <input
-            v-model="searchText"
-            class="h-12 w-full rounded-full border-2 border-line bg-card pr-4 pl-11 text-sm font-medium text-ink shadow-xs outline-none transition-all placeholder:text-ink-3 focus:border-primary focus:ring-4 focus:ring-primary/15"
-            type="search"
-            placeholder="Tìm bài giảng, giáo trình hoặc tài liệu của bạn..."
-            aria-label="Tìm kiếm tài liệu"
-          />
+        <form class="relative flex flex-1 items-center gap-2.5 max-w-2xl" role="search" @submit.prevent="search">
+          <div class="relative flex-1">
+            <AppIcon
+              name="search"
+              :size="19"
+              class="pointer-events-none absolute top-3.5 left-4 text-ink-3"
+            />
+            <input
+              v-model="searchText"
+              class="h-12 w-full rounded-full border-2 border-line bg-card pr-4 pl-11 text-sm font-medium text-ink outline-none transition-colors placeholder:text-ink-3 focus:border-primary focus:ring-4 focus:ring-primary/15"
+              type="search"
+              placeholder="Tìm kiếm môn học, giáo trình của bạn tại đây..."
+              aria-label="Tìm kiếm tài liệu"
+            />
+          </div>
+          <RouterLink
+            to="/documents"
+            class="btn-icon shrink-0"
+            aria-label="Bộ lọc tài liệu"
+            title="Bộ lọc tài liệu"
+          >
+            <AppIcon name="filter_alt" :size="20" />
+          </RouterLink>
         </form>
       </div>
 
       <div class="flex items-center gap-2.5">
-        <RouterLink
-          to="/chat"
-          class="btn btn-soft btn-sm hidden sm:inline-flex"
-        >
-          <span>✨</span> Hỏi AI
-        </RouterLink>
-
         <RouterLink
           to="/notifications"
           class="btn-icon relative"
@@ -275,13 +335,18 @@ watch(
         <div class="relative">
           <button
             type="button"
-            class="flex size-10 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 border-primary bg-primary-soft font-extrabold text-primary-strong transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            class="flex size-10 cursor-pointer items-center justify-center overflow-hidden rounded-full border-2 border-primary bg-primary-soft font-extrabold text-primary-strong transition-transform duration-150 ease-out enabled:active:scale-[0.96] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             aria-label="Mở menu tài khoản"
             aria-haspopup="true"
             :aria-expanded="menuOpen"
             @click="menuOpen = !menuOpen"
           >
-            <img v-if="auth.user?.avatar_url" :src="auth.user.avatar_url" alt="" class="size-full object-cover" />
+            <img
+              v-if="auth.user?.avatar_url"
+              :src="auth.user.avatar_url"
+              alt=""
+              class="size-full object-cover"
+            />
             <span v-else>{{ (auth.user?.full_name || 'SV').slice(0, 1).toUpperCase() }}</span>
           </button>
           <div
@@ -289,13 +354,21 @@ watch(
             class="absolute top-12 right-0 z-50 w-64 rounded-3xl border-2 border-line bg-card p-3 shadow-card"
             @keydown.esc="menuOpen = false"
           >
-            <p class="truncate px-3 pt-1 text-sm font-extrabold text-ink">{{ auth.user?.full_name }}</p>
+            <p class="truncate px-3 pt-1 text-sm font-extrabold text-ink">
+              {{ auth.user?.full_name }}
+            </p>
             <p class="truncate px-3 pb-2 text-xs font-medium text-ink-2">{{ auth.user?.email }}</p>
             <div class="border-t-2 border-line pt-2 space-y-1">
-              <RouterLink to="/settings/profile" class="block rounded-2xl px-3 py-2 text-sm font-bold hover:bg-muted">
+              <RouterLink
+                to="/settings/profile"
+                class="block rounded-2xl px-3 py-2 text-sm font-bold hover:bg-muted"
+              >
                 Hồ sơ cá nhân
               </RouterLink>
-              <RouterLink to="/settings/appearance" class="block rounded-2xl px-3 py-2 text-sm font-bold hover:bg-muted">
+              <RouterLink
+                to="/settings/appearance"
+                class="block rounded-2xl px-3 py-2 text-sm font-bold hover:bg-muted"
+              >
                 Tùy chỉnh giao diện
               </RouterLink>
               <button
@@ -311,11 +384,11 @@ watch(
       </div>
     </header>
 
-    <main id="main-content" class="mx-auto max-w-[1400px] px-4 py-4 sm:px-6 lg:px-8">
+    <main id="main-content" class="mx-auto max-w-[1420px] px-4 py-4 sm:px-6 lg:px-8">
       <RouterView />
     </main>
 
-    <!-- Mobile Bottom Tab Bar for Student Area (Friendly thumb navigation) -->
+    <!-- Mobile Bottom Tab Bar -->
     <nav
       v-if="!zenActive && area === 'student'"
       aria-label="Điều hướng nhanh trên di động"

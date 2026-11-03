@@ -226,17 +226,20 @@ h3 {
 @layer components {
   /* Tactile friendly containers with 24px radius & 2px warm border */
   .card {
-    @apply rounded-card border-2 border-line bg-card p-6 shadow-card transition-transform duration-150;
+    @apply rounded-card border-2 border-line bg-card p-6 shadow-card transition-shadow duration-150 ease-out;
   }
   .card-flat {
     @apply rounded-field border-2 border-line/80 bg-muted/75 p-4;
   }
 
-  /* Pill-shaped tactile buttons with press-down physical feedback */
+  /* Pill-shaped tactile buttons with exact 0.96 press scale (better-ui) */
   .btn {
-    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full border-2 border-transparent px-5 text-sm font-bold whitespace-nowrap transition-all duration-150;
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full border-2 border-transparent px-5 text-sm font-bold whitespace-nowrap;
+    transition-property: background-color, border-color, color, box-shadow, scale, translate;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
     @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary;
-    @apply active:translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-50;
+    @apply enabled:active:translate-y-0.5 enabled:active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-sm {
     @apply min-h-9 px-3.5 py-1.5 text-xs gap-1.5;
@@ -260,7 +263,10 @@ h3 {
     @apply text-primary-strong hover:bg-primary-soft;
   }
   .btn-icon {
-    @apply inline-flex size-10 cursor-pointer items-center justify-center rounded-full border-2 border-line bg-card text-ink-2 transition-all hover:border-primary/40 hover:bg-primary-soft hover:text-primary-strong active:translate-y-0.5;
+    @apply inline-flex size-10 cursor-pointer items-center justify-center rounded-full border-2 border-line bg-card text-ink-2 hover:border-primary/40 hover:bg-primary-soft hover:text-primary-strong enabled:active:translate-y-0.5 enabled:active:scale-[0.96];
+    transition-property: background-color, border-color, color, scale, translate;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
     @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary;
     @apply disabled:cursor-not-allowed disabled:opacity-50;
   }
@@ -274,7 +280,10 @@ h3 {
   }
   .field-input {
     @apply min-h-12 w-full rounded-field border-2 border-line bg-card px-4 text-sm font-medium text-ink placeholder:text-ink-3;
-    @apply outline-none transition-all;
+    @apply outline-none;
+    transition-property: border-color, box-shadow;
+    transition-duration: 150ms;
+    transition-timing-function: ease-out;
     @apply focus:border-primary focus:ring-4 focus:ring-primary/15;
     @apply disabled:cursor-not-allowed disabled:opacity-60;
   }

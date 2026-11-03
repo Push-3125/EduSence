@@ -198,24 +198,24 @@ const { target: deleting, busy: deleteBusy, confirm: confirmDelete } = useConfir
     @upload="upload"
   />
 
-  <div v-if="hasStalledPending" class="mb-4 flex items-center gap-3 rounded-field border border-warning/30 bg-warning-soft p-3 text-xs text-warning" role="status">
+  <div v-if="hasStalledPending" class="mb-4 flex items-center gap-3 rounded-2xl border-2 border-warning/40 bg-warning-soft p-3.5 text-xs font-bold text-warning" role="status">
     <AppIcon name="hourglass_top" :size="18" />
     <span>Một số tài liệu đang chờ tiến trình xử lý nền (Celery worker) của máy chủ lập chỉ mục. Bạn vẫn có thể mở xem tệp gốc ngay bây giờ.</span>
   </div>
 
-  <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+  <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
     <div class="relative min-w-64 flex-1 max-w-md">
-      <AppIcon name="search" :size="18" class="absolute top-2.5 left-3.5 text-ink-3" />
+      <AppIcon name="search" :size="18" class="absolute top-3 left-4 text-ink-3" />
       <input
         ref="searchInput"
         v-model="search"
-        class="field-input pr-16 pl-10"
+        class="field-input rounded-full pr-16 pl-11"
         type="search"
         placeholder="Tìm theo tên tài liệu..."
         aria-label="Tìm tài liệu"
         aria-keyshortcuts="Control+K"
       />
-      <span class="chip chip-muted absolute top-2 right-2.5 hidden sm:inline-flex">Ctrl K</span>
+      <span class="chip chip-muted absolute top-2.5 right-3 hidden sm:inline-flex">Ctrl K</span>
     </div>
 
     <div class="flex flex-wrap items-center gap-2">
@@ -227,7 +227,7 @@ const { target: deleting, busy: deleteBusy, confirm: confirmDelete } = useConfir
       </div>
       <label class="flex items-center gap-1.5">
         <span class="sr-only">Sắp xếp</span>
-        <select v-model="sortBy" class="field-input w-40">
+        <select v-model="sortBy" class="field-input w-40 rounded-full">
           <option value="created_at">Mới tải lên</option>
           <option value="title">Theo tên</option>
           <option value="file_size_bytes">Theo dung lượng</option>
@@ -260,26 +260,26 @@ const { target: deleting, busy: deleteBusy, confirm: confirmDelete } = useConfir
         <tbody>
           <tr v-for="doc in documents" :key="doc.id">
             <td>
-              <div class="flex items-center gap-3">
-                <span class="flex size-9 shrink-0 items-center justify-center rounded-field" :class="doc.file_type.includes('pdf') ? 'bg-danger-soft text-danger' : 'bg-primary-soft text-primary'">
-                  <AppIcon :name="fileKind(doc.file_type).icon" :size="18" />
+              <div class="flex items-center gap-3.5">
+                <span class="flex size-10 shrink-0 items-center justify-center rounded-2xl" :class="doc.file_type.includes('pdf') ? 'bg-danger-soft text-danger' : 'bg-primary-soft text-primary'">
+                  <AppIcon :name="fileKind(doc.file_type).icon" :size="20" />
                 </span>
                 <div class="min-w-0">
-                  <button type="button" class="max-w-xs cursor-pointer truncate text-left font-semibold hover:underline" @click="openFile(doc)">{{ doc.title }}</button>
-                  <div class="mt-1 flex flex-wrap gap-1">
-                    <span v-if="courseName(doc.course_id)" class="chip">{{ courseName(doc.course_id) }}</span>
+                  <button type="button" class="max-w-xs cursor-pointer truncate text-left font-extrabold text-ink hover:text-primary hover:underline" @click="openFile(doc)">{{ doc.title }}</button>
+                  <div class="mt-1 flex flex-wrap gap-1.5">
+                    <span v-if="courseName(doc.course_id)" class="rounded-md bg-primary-soft px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-primary-strong uppercase">{{ courseName(doc.course_id) }}</span>
                     <span v-for="tag in (doc.tags ?? []).slice(0, 2)" :key="tag" class="chip chip-muted">{{ tag }}</span>
                   </div>
                 </div>
               </div>
             </td>
             <td class="tabular-nums">
-              <p class="font-medium">{{ fileKind(doc.file_type).label }}</p>
-              <p class="text-xs text-ink-2">{{ formatBytes(doc.file_size_bytes) }}</p>
+              <p class="font-extrabold text-ink">{{ fileKind(doc.file_type).label }}</p>
+              <p class="text-xs font-semibold text-ink-2">{{ formatBytes(doc.file_size_bytes) }}</p>
             </td>
             <td class="tabular-nums">
-              <p>{{ formatDate(doc.created_at) }}</p>
-              <p class="text-xs text-ink-2">{{ formatTime(doc.created_at) }}</p>
+              <p class="font-bold text-ink">{{ formatDate(doc.created_at) }}</p>
+              <p class="text-xs font-semibold text-ink-2">{{ formatTime(doc.created_at) }}</p>
             </td>
             <td>
               <span class="chip" :class="{ 'chip-success': doc.status === 'embedded', 'chip-danger': doc.status === 'failed', 'chip-warning': ['pending', 'processing'].includes(doc.status) }">

@@ -224,7 +224,7 @@ onMounted(() => {
           <div>
             <div class="flex items-center justify-between gap-2">
               <label class="field-label" for="summary-document">Chọn tài liệu học phần</label>
-              <RouterLink to="/documents" class="mb-1.5 inline-flex items-center gap-1 text-xs font-medium text-primary-strong hover:underline">
+              <RouterLink to="/documents" class="mb-1.5 inline-flex items-center gap-1 text-xs font-extrabold text-primary-strong hover:underline">
                 <AppIcon name="upload_file" :size="14" />Tải tệp mới
               </RouterLink>
             </div>
@@ -235,30 +235,30 @@ onMounted(() => {
 
           <fieldset>
             <legend class="field-label">Định dạng & chiều sâu tóm tắt</legend>
-            <div class="grid gap-2.5 sm:grid-cols-3">
+            <div class="grid gap-3 sm:grid-cols-3">
               <label
                 v-for="option in TYPES"
                 :key="option.value"
-                class="flex cursor-pointer items-start gap-2.5 rounded-field border p-3 text-sm transition-colors"
-                :class="summaryType === option.value ? 'border-primary bg-primary-soft/50' : 'border-line hover:bg-muted/60'"
+                class="flex cursor-pointer items-start gap-2.5 rounded-2xl border-2 p-3.5 text-sm transition-colors"
+                :class="summaryType === option.value ? 'border-primary bg-primary-soft/60' : 'border-line bg-card hover:bg-muted/60'"
               >
                 <input v-model="summaryType" type="radio" name="summary-type" :value="option.value" class="mt-0.5 size-4 shrink-0 accent-primary" />
                 <span>
-                  <span class="block font-semibold">{{ option.label }}</span>
-                  <span class="text-xs text-ink-2">{{ option.hint }}</span>
+                  <span class="block font-extrabold text-ink">{{ option.label }}</span>
+                  <span class="text-xs font-medium text-ink-2">{{ option.hint }}</span>
                 </span>
               </label>
             </div>
           </fieldset>
 
           <div v-if="generating" aria-live="polite">
-            <p class="mb-1.5 text-xs font-medium text-ink-2">AI đang tóm tắt tài liệu...</p>
+            <p class="mb-1.5 text-xs font-bold text-ink-2">AI đang tóm tắt tài liệu...</p>
             <ProgressBar :value="jobProgress" label="Tiến độ tóm tắt" />
           </div>
-          <p v-if="generateError" class="rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ generateError }}</p>
+          <p v-if="generateError" class="rounded-2xl border-2 border-danger/30 bg-danger-soft p-3 text-sm font-semibold text-danger" role="alert">{{ generateError }}</p>
 
           <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
-            <p class="flex items-center gap-1.5 text-xs text-ink-2">
+            <p class="flex items-center gap-1.5 text-xs font-medium text-ink-2">
               <AppIcon name="info" :size="16" class="text-primary" />Tính vào hạn mức sử dụng AI trong ngày.
             </p>
             <button type="submit" class="btn btn-primary" :disabled="generating || !documentId">
@@ -272,14 +272,16 @@ onMounted(() => {
       <aside class="card flex flex-col justify-between" aria-labelledby="doc-info-title">
         <div>
           <div class="flex items-center justify-between border-b border-line pb-3">
-            <h2 id="doc-info-title" class="text-sm font-semibold">Thông tin tài liệu</h2>
-            <AppIcon name="query_stats" :size="18" class="text-ink-2" />
+            <h2 id="doc-info-title" class="text-sm font-extrabold text-ink">Thông tin tài liệu</h2>
+            <span class="flex size-8 items-center justify-center rounded-full bg-primary-soft text-primary">
+              <AppIcon name="query_stats" :size="18" />
+            </span>
           </div>
           <template v-if="selectedDoc">
             <div class="mt-4 flex items-center justify-between gap-3">
-              <div class="min-w-0 text-xs text-ink-2">
+              <div class="min-w-0 text-xs font-semibold text-ink-2">
                 <p>Đoạn đã lập chỉ mục</p>
-                <p class="text-lg font-bold text-primary tabular-nums">
+                <p class="text-xl font-extrabold text-primary tabular-nums">
                   {{ selectedDoc.chunks_processed ?? 0 }}/{{ selectedDoc.total_chunks ?? 0 }}
                 </p>
               </div>
@@ -289,28 +291,28 @@ onMounted(() => {
               />
             </div>
             <dl class="mt-4 space-y-1.5 border-t border-line pt-3 text-xs">
-              <div class="flex justify-between gap-2"><dt class="text-ink-2">Số trang</dt><dd class="font-medium tabular-nums">{{ selectedDoc.page_count ?? 'Chưa rõ' }}</dd></div>
-              <div class="flex justify-between gap-2"><dt class="text-ink-2">Dung lượng</dt><dd class="font-medium tabular-nums">{{ formatBytes(selectedDoc.file_size_bytes) }}</dd></div>
-              <div v-if="courseName(selectedDoc.course_id)" class="flex justify-between gap-2"><dt class="text-ink-2">Môn học</dt><dd class="truncate font-medium">{{ courseName(selectedDoc.course_id) }}</dd></div>
+              <div class="flex justify-between gap-2"><dt class="font-medium text-ink-2">Số trang</dt><dd class="font-extrabold text-ink tabular-nums">{{ selectedDoc.page_count ?? 'Chưa rõ' }}</dd></div>
+              <div class="flex justify-between gap-2"><dt class="font-medium text-ink-2">Dung lượng</dt><dd class="font-extrabold text-ink tabular-nums">{{ formatBytes(selectedDoc.file_size_bytes) }}</dd></div>
+              <div v-if="courseName(selectedDoc.course_id)" class="flex justify-between gap-2"><dt class="font-medium text-ink-2">Môn học</dt><dd class="truncate font-extrabold text-ink">{{ courseName(selectedDoc.course_id) }}</dd></div>
             </dl>
           </template>
         </div>
-        <p class="mt-4 rounded-field bg-muted/60 p-3 text-xs text-ink-2">
-          Bạn có thể tạo bộ câu hỏi ôn tập từ cùng tài liệu này trong mục <RouterLink to="/questions" class="font-semibold text-primary-strong hover:underline">Câu hỏi ôn tập</RouterLink>.
+        <p class="mt-4 rounded-2xl border border-line bg-muted/60 p-3 text-xs font-medium text-ink-2">
+          Bạn có thể tạo bộ câu hỏi ôn tập từ cùng tài liệu này trong mục <RouterLink to="/questions" class="font-extrabold text-primary-strong hover:underline">Câu hỏi ôn tập</RouterLink>.
         </p>
       </aside>
     </div>
 
     <section class="mt-8" aria-labelledby="saved-title">
       <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h2 id="saved-title" class="flex items-center gap-2 text-base font-semibold">
+        <h2 id="saved-title" class="flex items-center gap-2 text-base font-extrabold text-ink">
           Bản tóm tắt đã lưu
           <span class="chip tabular-nums">{{ summaries.length }}</span>
         </h2>
         <div class="flex flex-wrap items-center gap-2">
           <div class="relative">
-            <AppIcon name="search" :size="16" class="absolute top-2.5 left-3 text-ink-3" />
-            <input v-model="search" class="field-input w-56 pl-9" type="search" placeholder="Tìm theo tên tài liệu..." aria-label="Tìm bản tóm tắt theo tên tài liệu" />
+            <AppIcon name="search" :size="16" class="absolute top-3 left-3.5 text-ink-3" />
+            <input v-model="search" class="field-input w-56 rounded-full pl-9" type="search" placeholder="Tìm theo tên tài liệu..." aria-label="Tìm bản tóm tắt theo tên tài liệu" />
           </div>
           <div class="segmented" role="group" aria-label="Lọc theo loại tóm tắt">
             <button type="button" :aria-pressed="!typeTab" @click="typeTab = ''">Tất cả ({{ summaries.length }})</button>

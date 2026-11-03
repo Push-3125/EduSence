@@ -84,11 +84,12 @@ onMounted(run)
 
 <template>
   <div class="mx-auto max-w-3xl">
-    <RouterLink to="/questions" class="mb-3 inline-flex items-center gap-1 text-sm text-ink-2 hover:text-ink">
+    <RouterLink to="/questions" class="mb-3 inline-flex items-center gap-1 text-sm font-extrabold text-primary hover:underline">
       <AppIcon name="arrow_back" :size="18" />
       Câu hỏi ôn tập
     </RouterLink>
     <PageHeader
+      eyebrow="Không gian luyện đề"
       :title="data?.attempt.bank_name ?? 'Luyện tập'"
       :description="isFinished ? 'Kết quả bài luyện tập và nhận xét chi tiết từ AI.' : 'Trả lời các câu hỏi rồi nộp bài để nhận kết quả.'"
     />
@@ -103,11 +104,14 @@ onMounted(run)
       @retry="run"
     >
       <template v-if="isFinished">
-        <section class="card mb-6 flex flex-wrap items-center gap-5">
-          <ProgressRing :value="score.percent" :size="80" label="Điểm" />
+        <section class="mb-6 flex flex-wrap items-center gap-5 rounded-[28px] bg-gradient-to-r from-[#6B43F6] via-[#5B34E6] to-[#4A20CA] p-6 text-white shadow-[0_8px_0_0_#3A12A8]">
+          <div class="rounded-full bg-white p-1.5 text-ink">
+            <ProgressRing :value="score.percent" :size="80" label="Điểm" />
+          </div>
           <div>
-            <h2 class="text-lg font-semibold tabular-nums">Điểm của bạn: {{ score.total }}/{{ score.max }}</h2>
-            <p class="text-xs text-ink-2">
+            <span class="rounded-full bg-white/20 px-2.5 py-0.5 text-[10px] font-extrabold tracking-widest uppercase">KẾT QUẢ BÀI LÀM</span>
+            <h2 class="mt-1 text-2xl font-extrabold text-white tabular-nums">Điểm của bạn: {{ score.total }}/{{ score.max }}</h2>
+            <p class="mt-0.5 text-xs font-medium text-white/85">
               Câu tự luận được AI chấm theo từng tiêu chí (Rubric); hãy xem chi tiết bên dưới để cải thiện.
             </p>
           </div>
@@ -116,7 +120,7 @@ onMounted(run)
         <ol class="space-y-4">
           <li v-for="(result, index) in results" :key="result.id" class="card">
             <div class="flex flex-wrap items-start justify-between gap-3">
-              <p class="min-w-0 flex-1 text-sm font-semibold">Câu {{ index + 1 }}. {{ result.question_content }}</p>
+              <p class="min-w-0 flex-1 text-sm font-extrabold text-ink">Câu {{ index + 1 }}. {{ result.question_content }}</p>
               <span
                 v-if="result.score != null"
                 class="chip tabular-nums"
@@ -127,21 +131,23 @@ onMounted(run)
               <span v-else class="chip chip-warning">Đang chấm</span>
             </div>
 
-            <p class="mt-3 text-sm"><span class="text-ink-2">Bạn trả lời:</span> {{ result.answer_text || '(Bỏ trống)' }}</p>
-            <p v-if="result.reference_answer" class="mt-1 text-sm">
-              <span class="text-ink-2">Đáp án tham khảo:</span> {{ result.reference_answer }}
-            </p>
+            <div class="mt-3 space-y-1.5 rounded-2xl border-2 border-line bg-muted/40 p-3.5 text-sm">
+              <p><span class="font-bold text-ink-2">Bạn trả lời:</span> <strong class="font-bold text-ink">{{ result.answer_text || '(Bỏ trống)' }}</strong></p>
+              <p v-if="result.reference_answer">
+                <span class="font-bold text-ink-2">Đáp án tham khảo:</span> <span class="font-semibold text-success">{{ result.reference_answer }}</span>
+              </p>
+            </div>
 
-            <div v-if="result.feedback" class="mt-3 rounded-field bg-primary-soft/60 p-3 text-sm">
-              <p class="mb-1 flex items-center gap-1 text-xs font-semibold text-primary-strong">
+            <div v-if="result.feedback" class="mt-3 rounded-2xl border-2 border-primary/30 bg-primary-soft/60 p-3.5 text-sm">
+              <p class="mb-1 flex items-center gap-1.5 text-xs font-extrabold text-primary-strong">
                 <AppIcon name="auto_awesome" :size="15" />Nhận xét tổng quát
               </p>
-              <p class="whitespace-pre-wrap text-ink-2">{{ result.feedback }}</p>
+              <p class="font-medium whitespace-pre-wrap text-ink-2">{{ result.feedback }}</p>
             </div>
 
             <RubricBreakdownList :breakdown="result.rubric_breakdown" />
 
-            <p v-if="result.rationale" class="mt-2 text-xs whitespace-pre-wrap text-ink-2">{{ result.rationale }}</p>
+            <p v-if="result.rationale" class="mt-2 text-xs font-medium whitespace-pre-wrap text-ink-2">{{ result.rationale }}</p>
           </li>
         </ol>
 
@@ -152,12 +158,13 @@ onMounted(run)
         <ol class="space-y-4">
           <li v-for="(question, index) in data.questions" :key="question.id" class="card">
             <fieldset>
-              <legend class="text-sm font-semibold">Câu {{ index + 1 }}. {{ question.content }}</legend>
-              <div v-if="questionOptions(question).length" class="mt-3 space-y-2">
+              <legend class="text-base font-extrabold text-ink">Câu {{ index + 1 }}. {{ question.content }}</legend>
+              <div v-if="questionOptions(question).length" class="mt-3.5 space-y-2.5">
                 <label
                   v-for="option in questionOptions(question)"
                   :key="option"
-                  class="flex cursor-pointer items-center gap-3 rounded-field border border-line bg-muted/50 p-3 text-sm transition-colors hover:bg-muted"
+                  class="flex cursor-pointer items-center gap-3 rounded-2xl border-2 p-3.5 text-sm font-bold transition-colors"
+                  :class="answers[question.id] === option ? 'border-primary bg-primary-soft/70 text-primary-strong shadow-[0_3px_0_0_#5B34E6]' : 'border-line bg-muted/40 text-ink hover:bg-muted'"
                 >
                   <input v-model="answers[question.id]" type="radio" :name="question.id" :value="option" class="size-4 accent-primary" />
                   {{ option }}
@@ -175,10 +182,10 @@ onMounted(run)
           </li>
         </ol>
 
-        <p v-if="submitError" class="mt-4 rounded-field bg-danger-soft p-3 text-sm text-danger" role="alert">{{ submitError }}</p>
+        <p v-if="submitError" class="mt-4 rounded-2xl border-2 border-danger/30 bg-danger-soft p-3 text-sm font-semibold text-danger" role="alert">{{ submitError }}</p>
 
         <div class="card sticky bottom-3 mt-6 flex flex-wrap items-center justify-between gap-3">
-          <p class="text-sm text-ink-2 tabular-nums">Còn {{ unanswered }} câu chưa trả lời</p>
+          <p class="text-sm font-extrabold text-ink-2 tabular-nums">Còn {{ unanswered }} câu chưa trả lời</p>
           <button type="submit" class="btn btn-primary btn-lg" :disabled="submitting">
             {{ submitting ? 'AI đang chấm bài...' : 'Nộp bài' }}
           </button>

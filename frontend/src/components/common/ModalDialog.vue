@@ -35,14 +35,14 @@ watch(
 <template>
   <dialog
     ref="dialog"
-    class="m-auto w-[calc(100%-2rem)] rounded-card border border-line bg-card p-0 text-ink shadow-card backdrop:bg-inverse/40"
+    class="m-auto max-h-[90vh] w-[calc(100%-2rem)] overflow-y-auto overscroll-contain rounded-[28px] border-2 border-line bg-card p-0 text-ink shadow-card backdrop:bg-inverse/45 backdrop:backdrop-blur-xs"
     :class="sizeClass"
     :aria-label="title"
     @cancel.prevent="emit('close')"
   >
-    <div v-if="open" class="p-5 sm:p-6">
-      <header class="mb-4 flex items-center justify-between gap-4 border-b border-line pb-3">
-        <h2 class="text-base font-semibold tracking-tight">{{ title }}</h2>
+    <div v-if="open" class="p-6 sm:p-7">
+      <header class="mb-5 flex items-center justify-between gap-4 border-b-2 border-line pb-3.5">
+        <h2 class="text-lg font-extrabold tracking-tight text-ink">{{ title }}</h2>
         <button type="button" class="btn-icon btn-icon-sm" aria-label="Đóng" @click="emit('close')">
           <AppIcon name="close" :size="18" />
         </button>

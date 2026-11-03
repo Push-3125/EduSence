@@ -251,70 +251,73 @@ onMounted(() => {
     @retry="run"
   >
     <div v-if="(plans?.length ?? 0) > 1" class="mb-5">
-      <select v-model="selectedId" class="field-input max-w-sm" aria-label="Chọn kế hoạch">
+      <select v-model="selectedId" class="field-input max-w-sm rounded-full font-extrabold" aria-label="Chọn kế hoạch">
         <option v-for="item in plans" :key="item.id" :value="item.id">{{ item.name }}</option>
       </select>
     </div>
 
     <AsyncState :loading="detail.loading.value" :error="detail.error.value" @retry="detail.run">
       <template v-if="plan">
-        <section v-if="pendingItems.length" class="card mb-6 flex flex-wrap items-center gap-4 border-primary/30 bg-primary-tint/50">
-          <span class="flex size-10 items-center justify-center rounded-field bg-primary text-on-primary">
-            <AppIcon name="smart_toy" />
+        <section
+          v-if="pendingItems.length"
+          class="mb-6 flex flex-wrap items-center gap-4 rounded-[28px] bg-gradient-to-r from-[#6B43F6] via-[#5B34E6] to-[#4A20CA] p-5 text-white shadow-[0_6px_0_0_#3A12A8]"
+        >
+          <span class="flex size-11 items-center justify-center rounded-2xl bg-white/20 text-white backdrop-blur-xs">
+            <AppIcon name="smart_toy" :size="22" />
           </span>
           <div class="min-w-0 flex-1 basis-64">
-            <h2 class="flex flex-wrap items-center gap-2 text-base font-semibold">
+            <h2 class="flex flex-wrap items-center gap-2 text-base font-extrabold text-white">
               Có {{ pendingItems.length }} đề xuất mới cho {{ plan.name }}
-              <span class="chip bg-primary text-on-primary">CHỜ DUYỆT</span>
+              <span class="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-extrabold text-primary-strong">CHỜ DUYỆT</span>
             </h2>
-            <p class="text-xs text-ink-2">Xem lại các nhiệm vụ bên dưới, hoặc xử lý tất cả cùng lúc.</p>
+            <p class="mt-0.5 text-xs font-medium text-white/85">Xem lại các nhiệm vụ bên dưới, hoặc xử lý tất cả cùng lúc.</p>
           </div>
-          <button type="button" class="btn btn-primary btn-sm" @click="bulk('accept')">
+          <button type="button" class="btn btn-sm border-white bg-white font-extrabold text-primary-strong hover:bg-primary-soft" @click="bulk('accept')">
             <AppIcon name="check_circle" :size="16" />Chấp nhận
           </button>
-          <button type="button" class="btn btn-muted btn-sm" @click="bulk('dismiss')">
+          <button type="button" class="btn btn-sm border-white/30 bg-white/15 text-white hover:bg-white/25" @click="bulk('dismiss')">
             <AppIcon name="close" :size="16" />Bỏ qua
           </button>
         </section>
 
-        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-          <h2 class="text-lg font-semibold">{{ groupBy === 'time' ? weekTitle : plan.name }}</h2>
+        <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+          <h2 class="text-lg font-extrabold text-ink">{{ groupBy === 'time' ? weekTitle : plan.name }}</h2>
           <div class="segmented" role="group" aria-label="Cách nhóm kế hoạch">
             <button type="button" :aria-pressed="groupBy === 'time'" @click="groupBy = 'time'">Theo dòng thời gian</button>
             <button type="button" :aria-pressed="groupBy === 'course'" @click="groupBy = 'course'">Theo môn học</button>
           </div>
         </div>
 
-        <p v-if="!activeItems.length" class="card text-center text-sm text-ink-2">Kế hoạch này chưa có nhiệm vụ.</p>
+        <p v-if="!activeItems.length" class="card text-center text-sm font-semibold text-ink-2">Kế hoạch này chưa có nhiệm vụ.</p>
 
         <template v-else-if="groupBy === 'time'">
-          <p v-if="!dayCards.length" class="card mb-4 text-center text-sm text-ink-2">Tuần này chưa có nhiệm vụ.</p>
+          <p v-if="!dayCards.length" class="card mb-4 text-center text-sm font-semibold text-ink-2">Tuần này chưa có nhiệm vụ.</p>
           <section
             v-for="day in fullDayCards"
             :key="day.key"
             class="card mb-4"
-            :class="day.key === todayKey ? 'ring-2 ring-primary-tint' : ''"
+            :class="day.key === todayKey ? 'border-primary ring-2 ring-primary-soft' : ''"
             :aria-label="`${dayLabel(day.date)}, ${formatDate(day.date)}`"
           >
-            <div class="mb-3 flex flex-wrap items-center gap-3">
+            <div class="mb-3.5 flex flex-wrap items-center gap-3 border-b border-line pb-3">
               <span
-                class="flex size-9 items-center justify-center rounded-full text-xs font-semibold"
-                :class="day.key === todayKey ? 'bg-primary text-on-primary' : 'bg-muted text-ink-2'"
+                class="flex size-10 items-center justify-center rounded-2xl text-xs font-extrabold"
+                :class="day.key === todayKey ? 'bg-primary text-on-primary' : 'bg-muted text-ink'"
               >
                 {{ shortDayLabel(day.date) }}
               </span>
               <div class="min-w-0 flex-1">
-                <h3 class="flex flex-wrap items-center gap-2 text-base font-semibold">
+                <h3 class="flex flex-wrap items-center gap-2 text-base font-extrabold text-ink">
                   {{ dayLabel(day.date) }}, {{ formatDate(day.date).slice(0, 5) }}
                   <span v-if="day.key === todayKey" class="chip bg-primary-strong text-card">Hôm nay</span>
                 </h3>
-                <p class="text-xs text-ink-2 tabular-nums">{{ day.items.length }} tác vụ • {{ hoursOf(day.items).toFixed(1) }} giờ</p>
+                <p class="text-xs font-semibold text-ink-2 tabular-nums">{{ day.items.length }} tác vụ • {{ hoursOf(day.items).toFixed(1) }} giờ</p>
               </div>
-              <span v-if="doneInDay(day.items)" class="flex items-center gap-1 text-xs font-medium text-primary">
+              <span v-if="doneInDay(day.items)" class="chip chip-success">
                 <AppIcon name="check_circle" :size="15" />Đã hoàn thành
               </span>
             </div>
-            <ul class="space-y-2">
+            <ul class="space-y-2.5">
               <PlanItemRow
                 v-for="item in day.items"
                 :key="item.id"
@@ -331,11 +334,11 @@ onMounted(() => {
                   <RouterLink
                     v-if="item.status !== 'completed'"
                     :to="askAi(item)"
-                    class="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    class="btn btn-soft btn-sm"
                   >
                     <AppIcon name="smart_toy" :size="15" />Hỏi AI gợi ý
                   </RouterLink>
-                  <span v-else class="text-xs text-ink-2 tabular-nums">{{ formatTime(item.scheduled_start) }}</span>
+                  <span v-else class="text-xs font-bold text-ink-2 tabular-nums">{{ formatTime(item.scheduled_start) }}</span>
                 </template>
               </PlanItemRow>
             </ul>
@@ -343,19 +346,19 @@ onMounted(() => {
 
           <div v-if="futureDayCards.length" class="grid gap-4 md:grid-cols-2">
             <section v-for="day in futureDayCards" :key="day.key" class="card" :aria-label="`${dayLabel(day.date)}, ${formatDate(day.date)}`">
-              <h3 class="mb-3 flex items-center gap-2.5 text-base font-semibold">
-                <span class="text-xs font-medium text-ink-2">{{ shortDayLabel(day.date) }}</span>
+              <h3 class="mb-3 flex items-center gap-2.5 text-base font-extrabold text-ink">
+                <span class="rounded-lg bg-primary-soft px-2 py-0.5 text-xs font-extrabold text-primary-strong">{{ shortDayLabel(day.date) }}</span>
                 {{ dayLabel(day.date) }}, {{ formatDate(day.date).slice(0, 5) }}
               </h3>
-              <ul class="space-y-2">
-                <li v-for="item in day.items" :key="item.id" class="rounded-field border border-line bg-muted/40 p-3">
-                  <p class="text-sm font-medium">{{ item.title }}</p>
-                  <p class="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-ink-2 tabular-nums">
+              <ul class="space-y-2.5">
+                <li v-for="item in day.items" :key="item.id" class="rounded-2xl border-2 border-line bg-muted/40 p-3.5">
+                  <p class="text-sm font-extrabold text-ink">{{ item.title }}</p>
+                  <p class="mt-0.5 flex flex-wrap items-center gap-1 text-xs font-semibold text-ink-2 tabular-nums">
                     <AppIcon name="schedule" :size="13" />
                     {{ formatTime(item.scheduled_start) }}<template v-if="item.scheduled_end"> - {{ formatTime(item.scheduled_end) }}</template>
                     <template v-if="courseName(item.course_id)"> • {{ courseName(item.course_id) }}</template>
                   </p>
-                  <div v-if="item.status === 'pending'" class="mt-2 flex gap-2">
+                  <div v-if="item.status === 'pending'" class="mt-2.5 flex gap-2">
                     <button type="button" class="btn btn-soft btn-sm" @click="itemAction(item, 'accept')">Chấp nhận</button>
                     <button type="button" class="btn btn-muted btn-sm" @click="itemAction(item, 'dismiss')">Bỏ qua</button>
                   </div>
@@ -367,8 +370,8 @@ onMounted(() => {
 
         <template v-else>
           <section v-for="group in courseGroups" :key="group.key" class="card mb-4" :aria-label="group.title">
-            <h3 class="mb-3 text-base font-semibold">{{ group.title }}</h3>
-            <ul class="space-y-2">
+            <h3 class="mb-3 text-base font-extrabold text-ink">{{ group.title }}</h3>
+            <ul class="space-y-2.5">
               <PlanItemRow
                 v-for="item in group.items"
                 :key="item.id"

@@ -96,39 +96,45 @@ onMounted(run)
       <div class="grid gap-5 md:grid-cols-3">
         <section class="card flex flex-col">
           <div class="flex items-start justify-between gap-2">
-            <AppIcon name="folder_open" :size="26" class="text-primary" />
+            <span class="flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+              <AppIcon name="folder_open" :size="24" />
+            </span>
             <span class="chip py-1 tabular-nums">
               {{ formatNumber(data.storage.embedded_chunks) }}/{{ formatNumber(data.storage.total_chunks) }} đoạn
             </span>
           </div>
-          <h2 class="mt-4 text-xs font-medium tracking-wide text-ink-2 uppercase">Tài liệu đã tải lên</h2>
-          <p class="mt-1 text-3xl font-bold tabular-nums">
+          <h2 class="mt-4 text-xs font-extrabold tracking-wide text-ink-2 uppercase">Tài liệu đã tải lên</h2>
+          <p class="mt-1 text-3xl font-extrabold text-ink tabular-nums">
             {{ formatNumber(data.overview.total_documents) }}
-            <span class="text-xs font-normal text-ink-2">giáo trình & slide</span>
+            <span class="text-xs font-semibold text-ink-2">giáo trình & slide</span>
           </p>
           <div class="mt-auto pt-3"><ProgressBar :value="embeddedPercent" label="Đoạn văn đã nhúng" /></div>
         </section>
 
         <section class="card flex flex-col">
           <div class="flex items-start justify-between gap-2">
-            <AppIcon name="cloud_done" :size="26" class="text-primary" />
+            <span class="flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+              <AppIcon name="cloud_done" :size="24" />
+            </span>
             <span class="chip chip-muted py-1 tabular-nums">TB {{ formatBytes(data.storage.average_bytes) }}/tệp</span>
           </div>
-          <h2 class="mt-4 text-xs font-medium tracking-wide text-ink-2 uppercase">Dung lượng lưu trữ đã dùng</h2>
-          <p class="mt-1 text-3xl font-bold tabular-nums">{{ formatBytes(data.storage.total_bytes) }}</p>
-          <p class="mt-auto pt-3 text-xs text-ink-2">Định mức tổng chưa khả dụng</p>
+          <h2 class="mt-4 text-xs font-extrabold tracking-wide text-ink-2 uppercase">Dung lượng lưu trữ đã dùng</h2>
+          <p class="mt-1 text-3xl font-extrabold text-ink tabular-nums">{{ formatBytes(data.storage.total_bytes) }}</p>
+          <p class="mt-auto pt-3 text-xs font-semibold text-ink-2">Định mức tổng chưa khả dụng</p>
         </section>
 
         <section class="card flex flex-col">
           <div class="flex items-start justify-between gap-2">
-            <AppIcon name="smart_toy" :size="26" class="text-primary" />
+            <span class="flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+              <AppIcon name="smart_toy" :size="24" />
+            </span>
             <span class="chip chip-muted py-1 tabular-nums">
               <AppIcon name="speed" :size="13" />Phản hồi TB: {{ Math.round(data.analytics.average_latency_ms) }} ms
             </span>
           </div>
-          <h2 class="mt-4 text-xs font-medium tracking-wide text-ink-2 uppercase">Tổng yêu cầu AI đã xử lý</h2>
-          <p class="mt-1 text-3xl font-bold tabular-nums">{{ formatNumber(data.overview.total_ai_requests) }}</p>
-          <p class="mt-auto flex gap-1.5 pt-3 text-xs text-ink-2 tabular-nums">
+          <h2 class="mt-4 text-xs font-extrabold tracking-wide text-ink-2 uppercase">Tổng yêu cầu AI đã xử lý</h2>
+          <p class="mt-1 text-3xl font-extrabold text-primary tabular-nums">{{ formatNumber(data.overview.total_ai_requests) }}</p>
+          <p class="mt-auto flex gap-1.5 pt-3 text-xs font-semibold text-ink-2 tabular-nums">
             <AppIcon name="query_stats" :size="15" class="text-primary" />
             {{ formatNumber(data.analytics.total_requests) }} yêu cầu trong khoảng đang xem
           </p>
@@ -138,8 +144,8 @@ onMounted(run)
       <section class="card mt-6" aria-labelledby="ai-usage">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 id="ai-usage" class="text-lg font-semibold">Yêu cầu AI theo tính năng</h2>
-            <p class="text-xs text-ink-2 tabular-nums">
+            <h2 id="ai-usage" class="text-lg font-extrabold text-ink">Yêu cầu AI theo tính năng</h2>
+            <p class="text-xs font-semibold text-ink-2 tabular-nums">
               {{ formatNumber(data.analytics.total_tokens) }} token • chi phí ước tính ${{ data.analytics.estimated_cost.toFixed(2) }}
             </p>
           </div>
@@ -149,28 +155,28 @@ onMounted(run)
             </button>
           </div>
         </div>
-        <p v-if="peakFeature" class="mt-4 flex w-fit flex-wrap items-center gap-2 rounded-field bg-primary-soft/60 px-3.5 py-2 text-xs text-ink-2">
+        <p v-if="peakFeature" class="mt-4 flex w-fit flex-wrap items-center gap-2 rounded-full border-2 border-primary/25 bg-primary-soft px-4 py-1.5 text-xs font-semibold text-ink-2">
           <AppIcon name="bolt" :size="16" class="text-primary" />
-          Nhiều nhất: <strong class="font-semibold text-primary tabular-nums">{{ formatNumber(peakFeature.total_requests) }} yêu cầu</strong> ở tính năng {{ peakFeature.feature }}.
+          Nhiều nhất: <strong class="font-extrabold text-primary tabular-nums">{{ formatNumber(peakFeature.total_requests) }} yêu cầu</strong> ở tính năng {{ peakFeature.feature }}.
         </p>
-        <p v-if="!featureBars.length" class="py-6 text-center text-sm text-ink-2">Chưa có dữ liệu trong khoảng này.</p>
+        <p v-if="!featureBars.length" class="py-6 text-center text-sm font-semibold text-ink-2">Chưa có dữ liệu trong khoảng này.</p>
         <template v-else>
           <div class="mt-6 flex h-44 items-end gap-4 border-b border-line" role="img" :aria-label="`Biểu đồ yêu cầu AI theo ${featureBars.length} tính năng`">
             <div v-for="(bar, index) in featureBars" :key="bar.feature" class="mx-auto flex h-full max-w-20 flex-1 flex-col items-center justify-end">
               <span v-if="index === 0" class="chip mb-2 bg-primary-strong text-card tabular-nums">
                 <AppIcon name="star" :size="12" />{{ formatNumber(bar.total_requests) }}
               </span>
-              <span class="w-full rounded-t-lg" :class="index === 0 ? 'bg-primary' : 'bg-primary-tint'" :style="{ height: `${bar.height}%` }" />
+              <span class="w-full rounded-t-xl" :class="index === 0 ? 'bg-primary' : 'bg-primary-tint'" :style="{ height: `${bar.height}%` }" />
             </div>
           </div>
-          <div class="mt-2 flex gap-4 text-center text-xs text-ink-2">
-            <span v-for="(bar, index) in featureBars" :key="bar.feature" class="mx-auto max-w-20 flex-1 break-words" :class="index === 0 ? 'font-semibold text-primary' : ''">
+          <div class="mt-2 flex gap-4 text-center text-xs font-semibold text-ink-2">
+            <span v-for="(bar, index) in featureBars" :key="bar.feature" class="mx-auto max-w-20 flex-1 break-words" :class="index === 0 ? 'font-extrabold text-primary' : ''">
               {{ bar.feature }}
             </span>
           </div>
-          <p class="mt-3 flex flex-wrap gap-x-4 gap-y-1 border-t border-line pt-3 text-xs text-ink-2 tabular-nums">
+          <p class="mt-3 flex flex-wrap gap-x-4 gap-y-1 border-t border-line pt-3 text-xs font-semibold text-ink-2 tabular-nums">
             <span v-for="(bar, index) in featureBars" :key="bar.feature" class="flex items-center gap-1.5">
-              <span class="size-2 rounded-full" :class="index === 0 ? 'bg-primary' : 'bg-primary-tint'" />{{ bar.feature }} ({{ bar.share }}%)
+              <span class="size-2.5 rounded-full" :class="index === 0 ? 'bg-primary' : 'bg-primary-tint'" />{{ bar.feature }} ({{ bar.share }}%)
             </span>
           </p>
         </template>

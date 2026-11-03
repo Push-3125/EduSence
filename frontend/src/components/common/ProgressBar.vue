@@ -14,13 +14,17 @@ const toneClass = computed(
 
 <template>
   <div
-    class="h-2 w-full overflow-hidden rounded-full bg-muted-strong"
+    class="h-2.5 w-full overflow-hidden rounded-full bg-muted-strong"
     role="progressbar"
     :aria-label="label"
     :aria-valuenow="percent"
     aria-valuemin="0"
     aria-valuemax="100"
   >
-    <div class="h-full rounded-full transition-all" :class="toneClass" :style="{ width: `${percent}%` }" />
+    <div
+      class="h-full rounded-full transition-all duration-300"
+      :class="toneClass"
+      :style="{ width: `${percent}%` }"
+    />
   </div>
 </template>

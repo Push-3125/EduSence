@@ -77,40 +77,40 @@ onBeforeUnmount(store.init)
       :key="theme.value"
       type="button"
       role="radio"
-      class="card flex cursor-pointer flex-col text-left ring-2"
-      :class="draft.theme === theme.value ? 'ring-primary' : 'ring-transparent'"
+      class="card flex cursor-pointer flex-col text-left ring-2 transition-colors"
+      :class="draft.theme === theme.value ? 'border-primary ring-primary/30' : 'ring-transparent'"
       :aria-checked="draft.theme === theme.value"
       @click="draft.theme = theme.value"
     >
       <span class="flex items-center justify-between">
-        <span class="flex size-9 items-center justify-center rounded-field bg-primary-soft text-primary">
-          <AppIcon :name="theme.icon" />
+        <span class="flex size-10 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+          <AppIcon :name="theme.icon" :size="20" />
         </span>
         <span
-          class="flex size-5 items-center justify-center rounded-full border-2"
+          class="flex size-6 items-center justify-center rounded-full border-2"
           :class="draft.theme === theme.value ? 'border-primary bg-primary text-on-primary' : 'border-line'"
         >
           <AppIcon v-if="draft.theme === theme.value" name="check" :size="14" />
         </span>
       </span>
-      <span class="mt-3 grid h-20 overflow-hidden rounded-field border border-line" :class="theme.value === 'system' ? 'grid-cols-2' : ''" aria-hidden="true">
+      <span class="mt-3 grid h-20 overflow-hidden rounded-2xl border-2 border-line" :class="theme.value === 'system' ? 'grid-cols-2' : ''" aria-hidden="true">
         <span v-if="theme.value !== 'dark'" class="block space-y-2 bg-preview-light p-3">
-          <span class="block h-1 w-1/3 rounded-full bg-primary" />
-          <span class="block h-1 w-2/3 rounded-full bg-preview-light-line" />
-          <span class="block h-1 w-1/2 rounded-full bg-preview-light-line" />
+          <span class="block h-1.5 w-1/3 rounded-full bg-primary" />
+          <span class="block h-1.5 w-2/3 rounded-full bg-preview-light-line" />
+          <span class="block h-1.5 w-1/2 rounded-full bg-preview-light-line" />
         </span>
         <span v-if="theme.value !== 'light'" class="block space-y-2 bg-preview-dark p-3">
-          <span class="block h-1 w-1/3 rounded-full bg-primary" />
-          <span class="block h-1 w-2/3 rounded-full bg-preview-dark-line" />
-          <span class="block h-1 w-1/2 rounded-full bg-preview-dark-line" />
+          <span class="block h-1.5 w-1/3 rounded-full bg-primary" />
+          <span class="block h-1.5 w-2/3 rounded-full bg-preview-dark-line" />
+          <span class="block h-1.5 w-1/2 rounded-full bg-preview-dark-line" />
         </span>
       </span>
-      <span class="mt-3 flex items-start justify-between gap-2 text-sm font-semibold">
+      <span class="mt-3 flex items-start justify-between gap-2 text-sm font-extrabold text-ink">
         {{ theme.title }}
         <span v-if="draft.theme === theme.value" class="chip bg-primary text-on-primary">Đang chọn</span>
       </span>
-      <span class="mt-1 flex-1 text-xs text-ink-2">{{ theme.text }}</span>
-      <span class="mt-2.5 text-xs text-ink-2">{{ theme.footer }}</span>
+      <span class="mt-1 flex-1 text-xs font-medium text-ink-2">{{ theme.text }}</span>
+      <span class="mt-2.5 text-xs font-bold text-ink-2">{{ theme.footer }}</span>
     </button>
   </div>
 
