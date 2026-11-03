@@ -1,6 +1,6 @@
 @import 'tailwindcss';
 
-/* Design tokens: docs/DESIGN.md and the approved Figma export. */
+/* Design tokens: Modern Academic SaaS (docs/handoff/05_DESIGN_SPEC.md). */
 @theme {
   --color-primary: #5b34e6;
   --color-primary-strong: #4300cf;
@@ -25,6 +25,10 @@
   --color-danger-soft: #ffdad6;
   --color-success: #047857;
   --color-success-soft: #d1fae5;
+  --color-warning: #b45309;
+  --color-warning-soft: #fef3c7;
+  --color-info: #1d4ed8;
+  --color-info-soft: #dbeafe;
 
   --color-swatch-violet: #5b34e6;
   --color-swatch-sapphire: #2563eb;
@@ -42,14 +46,14 @@
   --color-google-yellow: #fbbc05;
   --color-google-red: #ea4335;
 
-  --font-sans: var(--app-font, 'Be Vietnam Pro'), system-ui, sans-serif;
+  --font-sans: var(--app-font, 'Be Vietnam Pro'), 'Inter', system-ui, sans-serif;
   --font-mono: 'Roboto Mono', ui-monospace, monospace;
 
-  --radius-card: 1.5rem;
-  --radius-field: 0.875rem;
+  --radius-card: 1rem;
+  --radius-field: 0.625rem;
 
-  --shadow-card: 0 4px 6px -1px rgb(91 52 230 / 0.03), 0 10px 25px -5px rgb(17 24 39 / 0.05);
-  --shadow-cta: 0 8px 20px -6px rgb(91 52 230 / 0.45);
+  --shadow-card: 0 1px 2px 0 rgb(17 24 39 / 0.04), 0 4px 12px -2px rgb(17 24 39 / 0.04);
+  --shadow-cta: 0 2px 8px -2px rgb(91 52 230 / 0.3);
 }
 
 :root {
@@ -78,6 +82,10 @@
   --color-danger-soft: #4d1a1a;
   --color-success: #6ee7b7;
   --color-success-soft: #123a2d;
+  --color-warning: #fbbf24;
+  --color-warning-soft: #3b2506;
+  --color-info: #93c5fd;
+  --color-info-soft: #172554;
 }
 
 :root[data-accent='sapphire'] {
@@ -167,7 +175,7 @@ body {
 h1,
 h2,
 h3 {
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 .material-symbols-outlined {
@@ -183,13 +191,22 @@ h3 {
 
 @layer components {
   .card {
-    @apply rounded-card bg-card p-6 shadow-card;
+    @apply rounded-card border border-line/80 bg-card p-5 shadow-card;
+  }
+  .card-flat {
+    @apply rounded-field border border-line/60 bg-muted/60 p-3.5;
   }
 
   .btn {
-    @apply inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-sm font-medium whitespace-nowrap transition-colors;
+    @apply inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-field px-4 text-sm font-medium whitespace-nowrap transition-colors;
     @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary;
     @apply disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-sm {
+    @apply min-h-8 px-3 py-1 text-xs gap-1.5;
+  }
+  .btn-lg {
+    @apply min-h-11 px-5 text-sm gap-2;
   }
   .btn-primary {
     @apply bg-primary text-on-primary shadow-cta hover:bg-primary-hover;
@@ -207,32 +224,35 @@ h3 {
     @apply text-primary-strong hover:bg-primary-soft;
   }
   .btn-icon {
-    @apply inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-muted-strong;
+    @apply inline-flex size-9 cursor-pointer items-center justify-center rounded-field text-ink-2 transition-colors hover:bg-muted-strong;
     @apply focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary;
     @apply disabled:cursor-not-allowed disabled:opacity-50;
   }
+  .btn-icon-sm {
+    @apply size-8;
+  }
 
   .field-label {
-    @apply mb-2 block text-sm font-medium text-ink;
+    @apply mb-1.5 block text-sm font-medium text-ink;
   }
   .field-input {
-    @apply min-h-12 w-full rounded-field bg-muted px-4 text-sm text-ink placeholder:text-ink-3;
-    @apply border border-transparent outline-none transition-shadow;
-    @apply focus:border-primary focus:ring-4 focus:ring-primary/15;
+    @apply min-h-10 w-full rounded-field border border-line bg-card px-3.5 text-sm text-ink placeholder:text-ink-3;
+    @apply outline-none transition-shadow;
+    @apply focus:border-primary focus:ring-3 focus:ring-primary/15;
     @apply disabled:cursor-not-allowed disabled:opacity-60;
   }
   textarea.field-input {
-    @apply py-3;
+    @apply py-2.5;
   }
   .field-input-auth {
-    @apply bg-card shadow-card;
+    @apply min-h-11 bg-card;
   }
   .field-error {
     @apply mt-1.5 text-xs text-danger;
   }
 
   .chip {
-    @apply inline-flex items-center gap-1 rounded-full bg-primary-soft px-2.5 py-0.5 text-xs font-medium whitespace-nowrap text-primary-strong;
+    @apply inline-flex items-center gap-1 rounded-md bg-primary-soft px-2 py-0.5 text-xs font-medium whitespace-nowrap text-primary-strong;
   }
   .chip-muted {
     @apply bg-muted-strong text-ink-2;
@@ -243,25 +263,31 @@ h3 {
   .chip-success {
     @apply bg-success-soft text-success;
   }
+  .chip-warning {
+    @apply bg-warning-soft text-warning;
+  }
+  .chip-info {
+    @apply bg-info-soft text-info;
+  }
 
   .segmented {
-    @apply inline-flex flex-wrap gap-1 rounded-full bg-muted p-1;
+    @apply inline-flex flex-wrap gap-1 rounded-field border border-line/70 bg-muted p-1;
   }
   .segmented > button {
-    @apply cursor-pointer rounded-full px-4 py-1.5 text-sm text-ink-2 transition-colors;
+    @apply cursor-pointer rounded-md px-3.5 py-1.5 text-xs font-medium text-ink-2 transition-colors;
     @apply focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary;
   }
   .segmented > button[aria-pressed='true'] {
-    @apply bg-card font-medium text-primary-strong shadow-sm;
+    @apply bg-card font-semibold text-primary-strong shadow-xs;
   }
 
   .data-table {
     @apply w-full border-collapse text-left text-sm;
   }
   .data-table th {
-    @apply bg-muted px-4 py-3 text-xs font-semibold tracking-wide text-ink-2 uppercase;
+    @apply border-b border-line bg-muted/70 px-4 py-3 text-xs font-semibold tracking-wider text-ink-2 uppercase;
   }
   .data-table td {
-    @apply border-t border-line px-4 py-4 align-middle;
+    @apply border-t border-line px-4 py-3.5 align-middle;
   }
 }
