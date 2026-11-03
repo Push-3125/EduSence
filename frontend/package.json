@@ -13,6 +13,8 @@
     "lint": "run-s \"lint:*\"",
     "lint:oxlint": "oxlint . --fix",
     "lint:eslint": "eslint . --fix --cache",
+    "lint:check": "oxlint .",
+    "lint:eslint-check": "eslint .",
     "format": "prettier --write --experimental-cli src/"
   },
   "dependencies": {
