@@ -100,6 +100,11 @@ class GeminiCircuitOpenError(GeminiAdapterError):
 class GeminiAdapter:
     """Centralized adapter for Google Gemini LLM API with circuit breaker and retry."""
 
+    _DEV_FALLBACK_MODELS: tuple[str, ...] = (
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3-flash-preview",
+    )
+
     def __init__(
         self,
         api_key: str | None = None,
@@ -123,7 +128,7 @@ class GeminiAdapter:
             initial_retry_delay: Initial retry backoff delay in seconds.
             max_retry_delay: Maximum retry backoff delay in seconds.
         """
-        self.model = model or settings.gemini_model or "gemini-2.5-flash"
+        self.model = model or settings.gemini_model or "gemini-3.8-flash"
         if not self.model or not self.model.strip():
             raise GeminiConfigurationError("Gemini model name cannot be empty.")
 
@@ -144,7 +149,12 @@ class GeminiAdapter:
         if client is not None:
             self._client: Any = client
         elif resolved_api_key and not self.test_mode:
-            self._client = genai.Client(api_key=resolved_api_key)
+            self._client = genai.Client(
+                api_key=resolved_api_key,
+                http_options=types.HttpOptions(
+                    retry_options=types.HttpRetryOptions(attempts=1)
+                ),
+            )
             self._allow_dev_fallback = settings.app_env == "development"
         else:
             self._client = None
@@ -409,10 +419,67 @@ class GeminiAdapter:
             finish_reason="STOP",
         )
 
-    def _mock_structured_response(self, schema: type[ModelT]) -> ModelT:
+    def _mock_structured_response(
+        self,
+        schema: type[ModelT],
+        prompt: str = "",
+        system_instruction: str | None = None,
+    ) -> ModelT:
         """Generate deterministic mock Pydantic model instance for test mode."""
+        import re
         import types as py_types
         import typing
+
+        schema_name = getattr(schema, "__name__", "")
+        if schema_name == "EssayGradingResult" and not self.test_mode:
+            max_pts = 10.0
+            if system_instruction:
+                m = re.search(r"maximum score for this essay question is\s+([\d\.]+)", system_instruction)
+                if m:
+                    try:
+                        max_pts = float(m.group(1))
+                    except ValueError:
+                        max_pts = 10.0
+            c1_max = round(max_pts * 0.5, 2)
+            c2_max = round(max_pts * 0.3, 2)
+            c3_max = round(max_pts - c1_max - c2_max, 2)
+            c1_aw = round(c1_max * 0.7, 2)
+            c2_aw = round(c2_max * 0.7, 2)
+            c3_aw = round(c3_max * 0.7, 2)
+            total_aw = round(c1_aw + c2_aw + c3_aw, 2)
+            return schema.model_validate(
+                {
+                    "score": total_aw,
+                    "max_score": max_pts,
+                    "feedback": (
+                        "Hệ thống đã ghi nhận câu trả lời tự luận của bạn. "
+                        "Hãy đối chiếu với đáp án mẫu để bổ sung đầy đủ các luận điểm và dẫn chứng."
+                    ),
+                    "rationale": (
+                        "Đánh giá dự phòng dựa trên mức độ hoàn thành câu trả lời so với thang điểm tiêu chí."
+                    ),
+                    "rubric_breakdown": [
+                        {
+                            "criterion_name": "Độ chính xác nội dung (Content Accuracy)",
+                            "max_points": c1_max,
+                            "awarded_points": c1_aw,
+                            "comment": "Cần đối chiếu các khái niệm cốt lõi với đáp án tham khảo.",
+                        },
+                        {
+                            "criterion_name": "Độ đầy đủ (Completeness)",
+                            "max_points": c2_max,
+                            "awarded_points": c2_aw,
+                            "comment": "Cần trình bày đầy đủ các ý chính theo yêu cầu câu hỏi.",
+                        },
+                        {
+                            "criterion_name": "Bố cục & Lập luận (Structure)",
+                            "max_points": c3_max,
+                            "awarded_points": c3_aw,
+                            "comment": "Trình bày rõ ràng, mạch lạc.",
+                        },
+                    ],
+                }
+            )
 
         def _mock_val(ann: Any, field_name: str) -> Any:
             origin = getattr(ann, "__origin__", None)
@@ -493,6 +560,72 @@ class GeminiAdapter:
 
         return contents, combined_sys
 
+    def _try_dev_fallback_sync(
+        self,
+        call_fn: Callable[[], T],
+        mock_fn: Callable[[], T],
+        initial_exc: GeminiAdapterError,
+    ) -> T:
+        """Attempt live fallback models before returning a single-request mock response."""
+        exc: Exception = initial_exc
+        if self._client is not None:
+            for fb_model in self._DEV_FALLBACK_MODELS:
+                if fb_model == self.model:
+                    continue
+                logger.warning(
+                    "Model %s unavailable (%s); falling back to live %s.",
+                    self.model,
+                    exc,
+                    fb_model,
+                )
+                self.model = fb_model
+                self._circuit_breaker.reset()
+                try:
+                    return self._execute_with_retry_sync(call_fn)
+                except GeminiAdapterError as fallback_exc:
+                    exc = fallback_exc
+
+        logger.warning(
+            "All live Gemini models failed in dev mode (%s); returning fallback response for this request only.",
+            exc,
+        )
+        self.model = self._DEV_FALLBACK_MODELS[0]
+        self._circuit_breaker.reset()
+        return mock_fn()
+
+    async def _try_dev_fallback_async(
+        self,
+        call_fn: Callable[[], Awaitable[T]],
+        mock_fn: Callable[[], T],
+        initial_exc: GeminiAdapterError,
+    ) -> T:
+        """Attempt live async fallback models before returning a single-request mock response."""
+        exc: Exception = initial_exc
+        if self._client is not None:
+            for fb_model in self._DEV_FALLBACK_MODELS:
+                if fb_model == self.model:
+                    continue
+                logger.warning(
+                    "Model %s unavailable (%s); falling back to live %s.",
+                    self.model,
+                    exc,
+                    fb_model,
+                )
+                self.model = fb_model
+                self._circuit_breaker.reset()
+                try:
+                    return await self._execute_with_retry_async(call_fn)
+                except GeminiAdapterError as fallback_exc:
+                    exc = fallback_exc
+
+        logger.warning(
+            "All live Gemini models failed in dev mode (%s); returning fallback response for this request only.",
+            exc,
+        )
+        self.model = self._DEV_FALLBACK_MODELS[0]
+        self._circuit_breaker.reset()
+        return mock_fn()
+
     # -----------------------------------------------------------------------
     # Public Generation API
     # -----------------------------------------------------------------------
@@ -531,10 +664,11 @@ class GeminiAdapter:
             return self._execute_with_retry_sync(_call)
         except GeminiAdapterError as exc:
             if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_text_response(prompt)
+                return self._try_dev_fallback_sync(
+                    _call,
+                    lambda: self._mock_text_response(prompt),
+                    exc,
+                )
             raise
 
     async def agenerate_text(
@@ -580,10 +714,11 @@ class GeminiAdapter:
             return await self._execute_with_retry_async(_call)
         except GeminiAdapterError as exc:
             if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_text_response(prompt)
+                return await self._try_dev_fallback_async(
+                    _call,
+                    lambda: self._mock_text_response(prompt),
+                    exc,
+                )
             raise
 
     def generate_structured(
@@ -602,7 +737,7 @@ class GeminiAdapter:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
         if self.test_mode and self._client is None:
-            return self._mock_structured_response(response_schema)
+            return self._mock_structured_response(response_schema, prompt, system_instruction)
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -623,10 +758,13 @@ class GeminiAdapter:
             return self._execute_with_retry_sync(_call)
         except GeminiAdapterError as exc:
             if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_structured_response(response_schema)
+                return self._try_dev_fallback_sync(
+                    _call,
+                    lambda: self._mock_structured_response(
+                        response_schema, prompt, system_instruction
+                    ),
+                    exc,
+                )
             raise
 
     async def agenerate_structured(
@@ -645,7 +783,7 @@ class GeminiAdapter:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
         if self.test_mode and self._client is None:
-            return self._mock_structured_response(response_schema)
+            return self._mock_structured_response(response_schema, prompt, system_instruction)
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -675,10 +813,13 @@ class GeminiAdapter:
             return await self._execute_with_retry_async(_call)
         except GeminiAdapterError as exc:
             if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_structured_response(response_schema)
+                return await self._try_dev_fallback_async(
+                    _call,
+                    lambda: self._mock_structured_response(
+                        response_schema, prompt, system_instruction
+                    ),
+                    exc,
+                )
             raise
 
     def generate_chat(
@@ -714,10 +855,11 @@ class GeminiAdapter:
             return self._execute_with_retry_sync(_call)
         except GeminiAdapterError as exc:
             if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_chat_response(messages)
+                return self._try_dev_fallback_sync(
+                    _call,
+                    lambda: self._mock_chat_response(messages),
+                    exc,
+                )
             raise
 
     async def agenerate_chat(
@@ -762,10 +904,11 @@ class GeminiAdapter:
             return await self._execute_with_retry_async(_call)
         except GeminiAdapterError as exc:
             if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_chat_response(messages)
+                return await self._try_dev_fallback_async(
+                    _call,
+                    lambda: self._mock_chat_response(messages),
+                    exc,
+                )
             raise
 
 

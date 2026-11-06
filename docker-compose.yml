@@ -90,9 +90,10 @@ services:
       MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
       MINIO_SECURE: "false"
       SECRET_KEY: ${SECRET_KEY:-edusense-dev-secret-key-change-in-production-min32chars}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3-flash-preview}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
       GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-768}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -139,7 +140,7 @@ services:
       MINIO_SECURE: "false"
       SECRET_KEY: ${SECRET_KEY:-edusense-dev-secret-key-change-in-production-min32chars}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3-flash-preview}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
       GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-768}
       SEPAY_API_KEY: ${SEPAY_API_KEY:-}
@@ -200,6 +201,22 @@ services:
     restart: unless-stopped
     ports:
       - "${FRONTEND_PORT:-5173}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: edusense-ngrok
+    restart: unless-stopped
+    command:
+      - "http"
+      - "--url=${NGROK_DOMAIN:-}"
+      - "backend:8000"
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:-}
+    ports:
+      - "4040:4040"
     depends_on:
       backend:
         condition: service_healthy

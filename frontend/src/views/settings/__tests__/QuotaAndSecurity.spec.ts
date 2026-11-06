@@ -89,14 +89,15 @@ describe('Quota & Security Settings views (WP-5)', () => {
     wrapper.unmount()
   })
 
-  it('SecurityView groups unavailable features into collapsible details block', async () => {
+  it('SecurityView renders active password and session sections without unavailable feature templates', async () => {
     const router = makeRouter()
     await router.push('/settings/security')
     await router.isReady()
 
     const wrapper = mount(SecurityView, { global: { plugins: [router] } })
-    const details = wrapper.find('details')
-    expect(details.exists()).toBe(true)
-    expect(details.text()).toContain('Tính năng bảo mật nâng cao')
+    expect(wrapper.text()).toContain('Đổi mật khẩu')
+    expect(wrapper.text()).toContain('Phiên đăng nhập hiện tại')
+    expect(wrapper.find('details').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Chưa khả dụng')
   })
 })

@@ -9,18 +9,12 @@ import IconField from '@/components/common/IconField.vue'
 import PasswordField from '@/components/common/PasswordField.vue'
 import PasswordRuleList from '@/components/common/PasswordRuleList.vue'
 import SettingsHeader from '@/components/common/SettingsHeader.vue'
-import ToggleSwitch from '@/components/common/ToggleSwitch.vue'
 import { useToast } from '@/composables/useToast'
-import UnavailableFeaturesCollapsible from '@/features/settings/components/UnavailableFeaturesCollapsible.vue'
 import { useAuthStore } from '@/stores/auth'
 import { errorMessage, extractFieldErrors, formatDate } from '@/utils/format'
 import { isStrongPassword, passwordRules } from '@/utils/password'
 
 const STRENGTH_LABELS = ['Yếu', 'Yếu', 'Trung bình', 'Mạnh', 'Rất mạnh']
-const TWO_FACTOR_METHODS = [
-  { icon: 'phonelink_lock', title: 'Ứng dụng xác thực', text: 'Google Authenticator / Microsoft Authenticator' },
-  { icon: 'pin', title: 'Mã dự phòng (Backup Codes)', text: 'Sử dụng khi mất điện thoại hoặc không có sóng' },
-]
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -34,7 +28,6 @@ const codeSent = ref(false)
 const saving = ref(false)
 const error = ref('')
 const fieldErrors = ref<Record<string, string>>({})
-const twoFactor = ref(false)
 
 const strength = computed(() => passwordRules(password.value).filter((rule) => rule.passed).length)
 const mismatch = computed(() =>
@@ -192,56 +185,4 @@ async function logout(): Promise<void> {
       </button>
     </div>
   </section>
-
-  <UnavailableFeaturesCollapsible
-    title="Tính năng bảo mật nâng cao (2FA, quản lý thiết bị & xóa tài khoản)"
-    subtitle="Xem danh sách các tính năng đang chờ hỗ trợ từ máy chủ"
-  >
-    <div class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
-        <div>
-          <p class="text-sm font-semibold">Quản lý các thiết bị khác</p>
-          <p class="text-xs text-ink-2">Danh sách thiết bị khác và đăng xuất từ xa hiện chưa khả dụng.</p>
-        </div>
-        <button type="button" class="btn btn-muted btn-sm" disabled title="Chưa khả dụng">
-          <AppIcon name="logout" :size="15" />Đăng xuất tất cả thiết bị khác
-        </button>
-      </div>
-
-      <div class="border-b border-line pb-4">
-        <div class="mb-3 flex items-center justify-between gap-3">
-          <div>
-            <p class="text-sm font-semibold">Xác thực hai bước (2FA)</p>
-            <p class="text-xs text-ink-2">Bảo vệ bổ sung qua ứng dụng xác thực và mã dự phòng</p>
-          </div>
-          <ToggleSwitch v-model="twoFactor" label="Bật xác thực hai bước" disabled />
-        </div>
-        <ul class="space-y-3">
-          <li v-for="method in TWO_FACTOR_METHODS" :key="method.title" class="flex items-start gap-3 text-xs">
-            <AppIcon :name="method.icon" class="text-primary" :size="18" />
-            <div class="min-w-0 flex-1">
-              <p class="font-semibold text-ink">{{ method.title }}</p>
-              <p class="text-ink-2">{{ method.text }}</p>
-            </div>
-            <span class="chip chip-muted">Chưa khả dụng</span>
-          </li>
-        </ul>
-      </div>
-
-      <div class="border-b border-line pb-4">
-        <p class="text-sm font-semibold">Lịch sử an toàn gần đây</p>
-        <p class="text-xs text-ink-2">Chưa khả dụng. Máy chủ chưa cung cấp nhật ký bảo mật cho sinh viên.</p>
-      </div>
-
-      <div id="danger" class="flex flex-wrap items-center justify-between gap-3 pt-1">
-        <div>
-          <p class="text-sm font-semibold text-danger">Xóa tài khoản</p>
-          <p class="text-xs text-ink-2">Chưa khả dụng trên tự phục vụ</p>
-        </div>
-        <button type="button" class="btn btn-danger btn-sm" disabled title="Chưa khả dụng">
-          <AppIcon name="delete_forever" :size="15" />Xóa tài khoản
-        </button>
-      </div>
-    </div>
-  </UnavailableFeaturesCollapsible>
 </template>

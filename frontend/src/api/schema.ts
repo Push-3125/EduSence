@@ -102,13 +102,17 @@ export interface Schemas {
   "PaymentStatusResponse": { success?: boolean; data: Schemas["PaymentStatusData"]; message?: string }
   "ProfileData": { id: string; user_id: string; email: string; full_name: string; display_name?: string | null; avatar_url?: string | null; phone_number?: string | null; university?: string | null; major?: string | null; academic_year?: number | null; created_at: string; updated_at: string }
   "ProfileResponse": { success?: boolean; data: Schemas["ProfileData"]; message?: string }
-  "PracticeQuestionBankDTO": { id: string; user_id: string; course_id?: string | null; document_id?: string | null; name: string; description?: string | null; questions?: (Schemas["PracticeQuestionDTO"])[]; created_at: string; updated_at: string }
-  "PracticeQuestionDTO": { id: string; question_bank_id: string; question_type: string; content: string; options?: (unknown)[] | null; difficulty?: string; created_at: string; updated_at: string }
-  "QuestionBankDTO": { id: string; user_id: string; course_id?: string | null; document_id?: string | null; name: string; description?: string | null; questions?: (Schemas["PracticeQuestionDTO"])[]; created_at: string; updated_at: string }
+  "PracticeQuestionBankDTO": { id: string; user_id: string; course_id?: string | null; document_id?: string | null; name: string; description?: string | null; bank_type?: string; preset_type?: string | null; chapter_index?: number | null; chapter_name?: string | null; questions?: (Schemas["PracticeQuestionDTO"])[]; created_at: string; updated_at: string }
+  "PracticeQuestionDTO": { id: string; question_bank_id: string; question_type: string; content: string; options?: (unknown)[] | null; difficulty?: string; taxonomy_level?: string | null; chapter_index?: number | null; chapter_name?: string | null; created_at: string; updated_at: string }
+  "QuestionBankDTO": { id: string; user_id: string; course_id?: string | null; document_id?: string | null; name: string; description?: string | null; bank_type?: string; preset_type?: string | null; chapter_index?: number | null; chapter_name?: string | null; questions?: (Schemas["PracticeQuestionDTO"])[]; created_at: string; updated_at: string }
   "QuestionBankListResponse": { success?: boolean; data: (Schemas["PracticeQuestionBankDTO"])[]; message?: string; meta?: Record<string, unknown> | null }
   "QuestionBankResponse": { success?: boolean; data: Schemas["PracticeQuestionBankDTO"]; message?: string }
-  "QuestionDTO": { id: string; question_bank_id: string; question_type: string; content: string; options?: (unknown)[] | null; difficulty?: string; created_at: string; updated_at: string }
+  "QuestionDTO": { id: string; question_bank_id: string; question_type: string; content: string; options?: (unknown)[] | null; difficulty?: string; taxonomy_level?: string | null; chapter_index?: number | null; chapter_name?: string | null; created_at: string; updated_at: string }
   "QuestionResponse": { success?: boolean; data: Schemas["PracticeQuestionDTO"]; message?: string }
+  "CourseSummaryData": { id: string; course_id: string; overview: string; chapters: Array<{ chapter_index: number; title: string; description: string; key_topics?: string[] }>; key_concepts: Array<{ concept: string; definition: string; chapter_index?: number }>; status: string; source_document_ids: string[]; created_at: string; updated_at: string }
+  "CourseSummaryResponse": { success?: boolean; data: Schemas["CourseSummaryData"] | null; message?: string }
+  "CourseSummaryRequest": { force_refresh?: boolean }
+  "GenerateCourseQuestionsRequest": { preset?: 'chapter_review' | 'midterm' | 'final'; chapter_index?: number | null; chapter_name?: string | null }
   "QuotaPolicyData": { id: string; plan_id: string; plan_code: string; plan_name: string; request_limit_per_day: number; token_limit_per_day?: number | null; warning_threshold_percent: number; updated_by?: string | null; updater_email?: string | null; created_at: string; updated_at: string }
   "QuotaPolicyListResponse": { success?: boolean; data: (Schemas["QuotaPolicyData"])[]; message?: string }
   "QuotaPolicySingleResponse": { success?: boolean; data: Schemas["QuotaPolicyData"]; message?: string }
@@ -234,6 +238,13 @@ export interface Paths {
   }
   "/api/v1/courses/{course_id}/archive": {
     post: { path: { course_id: string }; query: never; body: never; form: never; response: Schemas["CourseResponse"] }
+  }
+  "/api/v1/courses/{course_id}/summary": {
+    get: { path: { course_id: string }; query: never; body: never; form: never; response: Schemas["CourseSummaryResponse"] }
+    post: { path: { course_id: string }; query: never; body: Schemas["CourseSummaryRequest"]; form: never; response: Schemas["CourseSummaryResponse"] }
+  }
+  "/api/v1/courses/{course_id}/question-banks/generate": {
+    post: { path: { course_id: string }; query: never; body: Schemas["GenerateCourseQuestionsRequest"]; form: never; response: Schemas["QuestionBankResponse"] }
   }
   "/api/v1/assignments": {
     post: { path: never; query: never; body: Schemas["AssignmentCreateRequest"]; form: never; response: Schemas["AssignmentResponse"] }

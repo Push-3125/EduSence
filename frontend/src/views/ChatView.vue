@@ -230,7 +230,21 @@ onMounted(() => {
     </template>
   </PageHeader>
 
-  <div class="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_300px]">
+  <div class="grid items-start gap-5 lg:grid-cols-[300px_minmax(0,1fr)]">
+    <!-- CỘT 1 (NGOÀI CÙNG BÊN TRÁI): LỊCH SỬ HỘI THOẠI & PHẠM VI TÀI LIỆU -->
+    <ChatSidebar
+      :scoped-documents="scopedDocuments"
+      :conversations="conversationList"
+      :active-id="activeId"
+      :loading="loading"
+      :error="error"
+      @select="selectConversation"
+      @rename="renaming = $event"
+      @remove="deletingId = $event"
+      @retry="run"
+    />
+
+    <!-- CỘT 2: KHUNG TRÒ CHUYỆN & TIN NHẮN STREAMING -->
     <div class="min-w-0" aria-label="Cuộc trò chuyện">
       <div class="space-y-4" aria-live="polite">
         <AsyncState :loading="messagesLoading" :error="messagesError || null" @retry="activeId && selectConversation(activeId)">
@@ -363,18 +377,6 @@ onMounted(() => {
         </form>
       </section>
     </div>
-
-    <ChatSidebar
-      :scoped-documents="scopedDocuments"
-      :conversations="conversationList"
-      :active-id="activeId"
-      :loading="loading"
-      :error="error"
-      @select="selectConversation"
-      @rename="renaming = $event"
-      @remove="deletingId = $event"
-      @retry="run"
-    />
   </div>
 
   <ChatModals

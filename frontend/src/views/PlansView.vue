@@ -6,15 +6,13 @@ import type { Schemas } from '@/api/schema'
 import AppIcon from '@/components/common/AppIcon.vue'
 import AsyncState from '@/components/common/AsyncState.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import PageHeader from '@/components/common/PageHeader.vue'
-import RowMenu from '@/components/common/RowMenu.vue'
 import { useAsync } from '@/composables/useAsync'
 import { useConfirmAction } from '@/composables/useConfirmAction'
 import { useCourses } from '@/composables/useCourses'
 import { useToast } from '@/composables/useToast'
 import PlanAnalyticsPanels from '@/features/plans/components/PlanAnalyticsPanels.vue'
 import PlanCreateModal from '@/features/plans/components/PlanCreateModal.vue'
-import { addDays, dayLabel, formatDate, formatRelative, formatTime, shortDayLabel, startOfWeek, toIsoDate } from '@/utils/format'
+import { addDays, dayLabel, formatDate, formatTime, shortDayLabel, startOfWeek, toIsoDate } from '@/utils/format'
 import { PLAN_ITEM_STATUS_LABELS } from '@/utils/labels'
 import { completionStreak, groupByWeek, itemHours } from '@/utils/plans'
 import PlanItemRow from './plans/PlanItemRow.vue'
@@ -223,41 +221,127 @@ onMounted(() => {
 </script>
 
 <template>
-  <PageHeader
-    :eyebrow="plan ? `${formatDate(plan.start_date)} - ${formatDate(plan.end_date)} • Cập nhật ${formatRelative(plan.updated_at)}${plan.generated_by_ai ? ' bởi AI' : ''}` : undefined"
-    title="Kế hoạch học tập"
-    description="Lộ trình học tập cá nhân hóa được AI tính toán dựa trên hạn nộp bài tập và lịch thi sắp tới."
-  >
-    <template #actions>
-      <button type="button" class="btn btn-primary" @click="formMode = 'ai'">
-        <AppIcon name="auto_awesome" :size="18" />Tạo kế hoạch bằng AI
-      </button>
-      <RowMenu label="Tùy chọn kế hoạch" icon="tune">
-        <button type="button" @click="formMode = 'manual'"><AppIcon name="add" :size="18" />Tạo thủ công</button>
-        <button v-if="plan" type="button" class="text-danger" @click="deleting = plan">
-          <AppIcon name="delete" :size="18" />Xóa kế hoạch này
-        </button>
-      </RowMenu>
-    </template>
-  </PageHeader>
+  <div class="space-y-6">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <!-- ================================================================= -->
+      <!-- CỘT 1 (NGOÀI CÙNG BÊN TRÁI): KẾ HOẠCH & MỤC TIÊU                  -->
+      <!-- ================================================================= -->
+      <aside class="lg:col-span-3 xl:col-span-3 flex flex-col gap-4">
+        <div class="bg-card rounded-2xl border border-line p-4 shadow-xs space-y-4">
+          <!-- Header with AI Action -->
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <AppIcon name="insights" :size="20" class="text-primary shrink-0" />
+              <h2 class="text-sm font-bold text-ink truncate">Lộ trình học</h2>
+              <span class="rounded-full bg-primary-soft text-primary px-2 py-0.5 text-xs font-bold">
+                {{ plans?.length || 0 }}
+              </span>
+            </div>
 
-  <AsyncState
-    :loading="loading"
-    :error="error"
-    :empty="!plans?.length"
-    empty-icon="checklist"
-    empty-title="Chưa có kế hoạch học tập"
-    empty-hint="Để AI lập kế hoạch từ bài tập và lịch thi của bạn, hoặc tự tạo một kế hoạch."
-    @retry="run"
-  >
-    <div v-if="(plans?.length ?? 0) > 1" class="mb-5">
-      <select v-model="selectedId" class="field-input max-w-sm rounded-full font-extrabold" aria-label="Chọn kế hoạch">
-        <option v-for="item in plans" :key="item.id" :value="item.id">{{ item.name }}</option>
-      </select>
-    </div>
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
+              @click="formMode = 'ai'"
+            >
+              <AppIcon name="auto_awesome" :size="15" />
+              <span>Tạo AI</span>
+            </button>
+          </div>
 
-    <AsyncState :loading="detail.loading.value" :error="detail.error.value" @retry="detail.run">
-      <template v-if="plan">
+          <!-- Progress summary -->
+          <div v-if="plan" class="rounded-xl border border-line/60 bg-surface/60 p-3 space-y-2 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="text-ink-3">Tiến độ hoàn thành:</span>
+              <strong class="text-primary font-bold">{{ Math.round(completion) }}%</strong>
+            </div>
+            <div class="h-2 w-full rounded-full bg-muted overflow-hidden">
+              <div
+                class="h-full bg-primary rounded-full transition-all duration-300"
+                :style="{ width: `${Math.round(completion)}%` }"
+              />
+            </div>
+            <p class="text-[10px] text-ink-3">
+              {{ activeItems.filter((i) => i.status === 'completed').length }}/{{ activeItems.length }} nhiệm vụ đã hoàn tất
+            </p>
+          </div>
+
+          <!-- Select Plan dropdown / list -->
+          <div v-if="plans?.length" class="space-y-2">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-ink-3">Kế hoạch đang xem</p>
+            <div class="space-y-1">
+              <button
+                v-for="item in plans"
+                :key="item.id"
+                type="button"
+                class="w-full flex items-center justify-between p-2 rounded-xl text-xs font-bold transition-colors cursor-pointer text-left"
+                :class="selectedId === item.id ? 'bg-primary-soft text-primary' : 'text-ink hover:bg-muted'"
+                @click="selectedId = item.id"
+              >
+                <span class="truncate pr-2">{{ item.name }}</span>
+                <AppIcon v-if="selectedId === item.id" name="check" :size="15" />
+              </button>
+            </div>
+          </div>
+
+          <!-- Group By Switch -->
+          <div class="space-y-2 pt-2 border-t border-line/60">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-ink-3">Cách xem nhiệm vụ</p>
+            <div class="flex gap-1 bg-muted/60 p-1 rounded-xl">
+              <button
+                type="button"
+                class="flex-1 py-1 text-center text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                :class="groupBy === 'time' ? 'bg-card text-primary shadow-xs' : 'text-ink-3 hover:text-ink'"
+                @click="groupBy = 'time'"
+              >
+                Dòng thời gian
+              </button>
+              <button
+                type="button"
+                class="flex-1 py-1 text-center text-xs font-bold rounded-lg transition-colors cursor-pointer"
+                :class="groupBy === 'course' ? 'bg-card text-primary shadow-xs' : 'text-ink-3 hover:text-ink'"
+                @click="groupBy = 'course'"
+              >
+                Theo môn học
+              </button>
+            </div>
+          </div>
+
+          <!-- Secondary Actions -->
+          <div class="flex items-center justify-between pt-1">
+            <button
+              type="button"
+              class="text-xs font-semibold text-ink-3 hover:text-ink cursor-pointer"
+              @click="formMode = 'manual'"
+            >
+              + Tạo thủ công
+            </button>
+            <button
+              v-if="plan"
+              type="button"
+              class="text-xs font-semibold text-danger hover:underline cursor-pointer"
+              @click="deleting = plan"
+            >
+              Xóa kế hoạch
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- ================================================================= -->
+      <!-- CỘT 2 (NỘI DUNG CHÍNH): TIMELINE & CHECKLIST NHIỆM VỤ             -->
+      <!-- ================================================================= -->
+      <main class="lg:col-span-9 xl:col-span-9 flex flex-col gap-4">
+        <AsyncState
+          :loading="loading"
+          :error="error"
+          :empty="!plans?.length"
+          empty-icon="checklist"
+          empty-title="Chưa có kế hoạch học tập"
+          empty-hint="Để AI lập kế hoạch từ bài tập và lịch thi của bạn, hoặc tự tạo một kế hoạch."
+          @retry="run"
+        >
+          <AsyncState :loading="detail.loading.value" :error="detail.error.value" @retry="detail.run">
+            <template v-if="plan">
         <section
           v-if="pendingItems.length"
           class="mb-6 flex flex-wrap items-center gap-4 rounded-[28px] bg-gradient-to-r from-[#6B43F6] via-[#5B34E6] to-[#4A20CA] p-5 text-white shadow-[0_6px_0_0_#3A12A8]"
@@ -410,15 +494,18 @@ onMounted(() => {
       </template>
     </AsyncState>
   </AsyncState>
+      </main>
+    </div>
 
-  <PlanCreateModal :mode="formMode" :saving="saving" @close="formMode = null" @save="savePlan" />
+    <PlanCreateModal :mode="formMode" :saving="saving" @close="formMode = null" @save="savePlan" />
 
-  <ConfirmDialog
-    :open="Boolean(deleting)"
-    title="Xóa kế hoạch"
-    :message="`Xóa kế hoạch “${deleting?.name}” và toàn bộ nhiệm vụ của nó? Thao tác này không thể hoàn tác.`"
-    :busy="deleteBusy"
-    @close="deleting = null"
-    @confirm="confirmDelete"
-  />
+    <ConfirmDialog
+      :open="Boolean(deleting)"
+      title="Xóa kế hoạch"
+      :message="`Xóa kế hoạch “${deleting?.name}” và toàn bộ nhiệm vụ của nó? Thao tác này không thể hoàn tác.`"
+      :busy="deleteBusy"
+      @close="deleting = null"
+      @confirm="confirmDelete"
+    />
+  </div>
 </template>

@@ -78,16 +78,22 @@ def ingest_document_task(
                 chunking_service=chunking_svc,
             )
 
-            processed_doc = await service.process_document_ingestion(
-                document_id=doc_uuid,
-                user_id=resolved_user_uuid,
-                raise_on_error=True,
-            )
-            await session.commit()
-            return processed_doc.status
+            try:
+                processed_doc = await service.process_document_ingestion(
+                    document_id=doc_uuid,
+                    user_id=resolved_user_uuid,
+                    raise_on_error=True,
+                )
+                await session.commit()
+                return processed_doc.status
+            except Exception:
+                await session.commit()
+                raise
 
     try:
         loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError("Event loop is closed")
     except RuntimeError:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)

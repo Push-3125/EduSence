@@ -14,9 +14,19 @@ const auth = useAuthStore()
 const error = ref('')
 
 onMounted(async () => {
+  if (route.query.error) {
+    const errParam = String(route.query.error_description || route.query.error)
+    if (errParam.toLowerCase().includes('denied') || errParam.toLowerCase().includes('cancel')) {
+      error.value = 'Bạn đã hủy yêu cầu đăng nhập bằng Google. Vui lòng thử lại.'
+    } else {
+      error.value = `Đăng nhập Google không thành công: ${errParam}`
+    }
+    return
+  }
+
   const code = route.query.code
   if (typeof code !== 'string' || !consumeOAuthState(route.query.state)) {
-    error.value = 'Phiên đăng nhập Google không hợp lệ. Vui lòng thử lại.'
+    error.value = 'Phiên đăng nhập Google không hợp lệ hoặc đã hết hạn. Vui lòng thử lại.'
     return
   }
   try {

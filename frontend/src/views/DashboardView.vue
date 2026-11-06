@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted } from 'vue'
 
 import { apiRequest } from '@/api/client'
 import AppIcon from '@/components/common/AppIcon.vue'
@@ -22,9 +22,6 @@ import { fileKind } from '@/utils/labels'
 
 const auth = useAuthStore()
 const toast = useToast()
-
-// Collapsible state for right panel on screens >= 1280px (default expanded)
-const showRightPanel = ref(true)
 
 const { data, loading, error, run } = useAsync(async () => {
   const weekStart = startOfWeek(new Date())
@@ -52,12 +49,6 @@ const { data, loading, error, run } = useAsync(async () => {
 })
 
 const firstName = computed(() => auth.user?.full_name.trim().split(/\s+/).pop() ?? 'Bạn')
-const greetingByHour = computed(() => {
-  const h = new Date().getHours()
-  if (h < 12) return 'Chào buổi sáng'
-  if (h < 18) return 'Chào buổi chiều'
-  return 'Chào buổi tối'
-})
 
 const today = new Date()
 const todayEvents = computed(() =>
@@ -73,12 +64,6 @@ const nextDeadlines = computed(() => {
 
 const overallPercent = computed(() =>
   Math.min(100, Math.max(0, Math.round(data.value?.progress.overall_progress_percent ?? 0))),
-)
-
-// SVG Ring circumference for radius=42 (2 * pi * 42 = 263.89)
-const RING_CIRCUMFERENCE = 263.89
-const ringDashOffset = computed(
-  () => RING_CIRCUMFERENCE - (overallPercent.value / 100) * RING_CIRCUMFERENCE,
 )
 
 const totalAssignmentsStats = computed(() => {
@@ -144,7 +129,7 @@ onMounted(run)
   <AsyncState :loading="loading" :error="error" :rows="6" @retry="run">
     <template v-if="data">
       <div class="space-y-6">
-        <!-- Page Header (Tiêu đề, mô tả ngắn, 1 hành động chính + toggle panel) -->
+        <!-- Page Header (Tiêu đề, mô tả ngắn, 1 hành động chính) -->
         <div class="flex flex-wrap items-center justify-between gap-4 border-b border-line/60 pb-4">
           <div>
             <h1 class="text-2xl font-bold tracking-tight text-ink sm:text-3xl">
@@ -156,17 +141,6 @@ onMounted(run)
           </div>
 
           <div class="flex items-center gap-3">
-            <!-- Toggle Right Panel Button (only on >=1280px) -->
-            <button
-              type="button"
-              class="btn btn-muted btn-sm hidden xl:inline-flex"
-              :aria-expanded="showRightPanel"
-              @click="showRightPanel = !showRightPanel"
-            >
-              <AppIcon :name="showRightPanel ? 'side_navigation' : 'dock_to_right'" :size="16" />
-              <span>{{ showRightPanel ? 'Thu gọn hồ sơ' : 'Mở xem hồ sơ' }}</span>
-            </button>
-
             <!-- 1 Primary Action of the Page -->
             <RouterLink to="/chat" class="btn btn-primary btn-sm">
               <AppIcon name="smart_toy" :size="16" />
@@ -175,15 +149,11 @@ onMounted(run)
           </div>
         </div>
 
-        <!-- Main Responsive Layout (Center Stream + Collapsible Right Panel) -->
-        <div class="grid items-start gap-6" :class="showRightPanel ? 'xl:grid-cols-12' : 'grid-cols-1'">
-          <!-- ================================================================
-               CENTER LEARNING STREAM (Exactly 4 logical blocks, no clutter)
-               ================================================================ -->
-          <div class="space-y-6" :class="showRightPanel ? 'xl:col-span-8' : 'col-span-1'">
-            <!-- BLOCK 1: Hero Banner (Việc nên làm tiếp) -->
+        <!-- Main Learning Stream Layout (Full-width, thoáng đãng) -->
+        <div class="space-y-6">
+          <!-- BLOCK 1: Hero Banner (Việc nên làm tiếp) -->
             <section
-              class="relative overflow-hidden rounded-card bg-gradient-to-r from-primary via-[#5229db] to-[#4300CF] p-6 text-on-primary shadow-card sm:p-8"
+              class="relative overflow-hidden rounded-xl bg-gradient-to-br from-primary via-primary-hover to-primary-strong p-6 text-on-primary shadow-card sm:p-7"
               aria-label="Tổng quan nhiệm vụ học tập"
             >
               <!-- Ambient Subtle Starburst Motif -->
@@ -217,7 +187,7 @@ onMounted(run)
                 <div class="mt-5">
                   <RouterLink
                     to="/chat"
-                    class="inline-flex items-center gap-2.5 rounded-full bg-white px-5 py-2.5 text-xs font-bold text-primary shadow-xs transition-transform duration-150 hover:-translate-y-0.5 active:scale-[0.98]"
+                    class="inline-flex items-center gap-2.5 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-primary shadow-xs transition-transform duration-150 hover:-translate-y-0.5 active:scale-[0.98]"
                   >
                     <span>Hỏi trợ lý giáo trình</span>
                     <AppIcon name="arrow_forward" :size="15" />
@@ -432,16 +402,16 @@ onMounted(run)
               </div>
             </section>
 
-            <!-- Tablet & Mobile Quick Access Card (Đảm bảo thông tin tiến độ môn học, thông báo, hạn mức AI truy cập dễ dàng) -->
-            <section class="xl:hidden card p-5 space-y-4" aria-label="Tiến độ môn học và lối tắt nhanh">
+            <!-- BLOCK 5: Tiến độ môn học (Course Progress Cards) -->
+            <section class="card p-5 space-y-4" aria-label="Tiến độ môn học">
               <div class="flex items-center justify-between border-b border-line/60 pb-3">
                 <div class="flex items-center gap-2.5">
                   <span class="flex size-8 items-center justify-center rounded-full bg-primary-soft text-primary font-bold text-xs">
                     {{ overallPercent }}%
                   </span>
                   <div>
-                    <h3 class="text-xs font-bold text-ink uppercase tracking-wider">Tiến độ môn học</h3>
-                    <p class="text-[11px] font-normal text-ink-3">Kỳ học hiện tại</p>
+                    <h2 class="text-sm font-bold text-ink uppercase tracking-wider">Tiến độ môn học</h2>
+                    <p class="text-[11px] font-normal text-ink-3">Học kỳ hiện tại • {{ data.progress.total_courses }} môn học</p>
                   </div>
                 </div>
                 <RouterLink to="/courses" class="text-xs font-semibold text-primary hover:underline">
@@ -449,192 +419,38 @@ onMounted(run)
                 </RouterLink>
               </div>
 
-              <ul class="space-y-2.5">
-                <li
-                  v-for="course in data.progress.courses.slice(0, 3)"
-                  :key="course.course_id"
-                  class="rounded-xl border border-line/60 bg-surface/50 p-3"
-                >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="truncate text-xs font-bold text-ink">{{ course.course_name }}</span>
-                    <span class="text-[11px] font-semibold text-primary tabular-nums">{{ Math.round(course.progress_percent) }}%</span>
-                  </div>
-                  <div class="mt-2">
-                    <ProgressBar
-                      :value="Math.round(course.progress_percent)"
-                      tone="primary"
-                      :label="`Tiến độ môn ${course.course_name}`"
-                    />
-                  </div>
-                </li>
-              </ul>
-
-              <div class="flex items-center justify-around border-t border-line/60 pt-3 text-xs font-medium">
-                <RouterLink to="/notifications" class="flex items-center gap-1.5 text-ink-2 hover:text-primary">
-                  <AppIcon name="notifications" :size="16" />
-                  <span>Thông báo</span>
-                </RouterLink>
-                <RouterLink to="/plans" class="flex items-center gap-1.5 text-ink-2 hover:text-primary">
-                  <AppIcon name="checklist" :size="16" />
-                  <span>Kế hoạch</span>
-                </RouterLink>
-                <RouterLink to="/settings/quota" class="flex items-center gap-1.5 text-ink-2 hover:text-primary">
-                  <AppIcon name="smart_toy" :size="16" />
-                  <span>Hạn mức AI</span>
-                </RouterLink>
-              </div>
-            </section>
-          </div>
-
-          <!-- ================================================================
-               COLLAPSIBLE RIGHT COMPANION PANEL (Hồ sơ, Lời chào, Thống kê)
-               CHỈ hiện từ 1280px (xl) trở lên và có thể thu gọn per user spec.
-               Tối đa 3 khối: 1) Hồ sơ & Vòng tiến độ, 2) 3 Nút tắt nhanh, 3) Tiến độ môn học.
-               ================================================================ -->
-          <aside
-            v-if="showRightPanel"
-            class="hidden xl:block card space-y-6 xl:col-span-4"
-            aria-label="Hồ sơ học tập cá nhân"
-          >
-            <!-- KHỐI 1: Profile Greeting & SVG Progress Ring -->
-            <div class="text-center pb-2">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold text-ink-3 uppercase tracking-wider">HỒ SƠ CỦA BẠN</span>
-                <RouterLink
-                  to="/settings/profile"
-                  class="btn-icon btn-icon-sm"
-                  aria-label="Chỉnh sửa hồ sơ"
-                  title="Chỉnh sửa hồ sơ"
-                >
-                  <AppIcon name="edit" :size="15" />
-                </RouterLink>
-              </div>
-
-              <!-- Concentric Avatar with Progress Ring -->
-              <div class="relative mx-auto mt-4 flex size-24 items-center justify-center">
-                <svg class="size-full -rotate-90" viewBox="0 0 100 100" aria-hidden="true">
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="42"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="6"
-                    class="text-muted"
-                  />
-                  <circle
-                    cx="50"
-                    cy="50"
-                    r="42"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="6"
-                    stroke-linecap="round"
-                    class="text-primary transition-all duration-500"
-                    :stroke-dasharray="RING_CIRCUMFERENCE"
-                    :stroke-dashoffset="ringDashOffset"
-                  />
-                </svg>
-                <div class="absolute flex size-18 items-center justify-center rounded-full bg-primary-soft text-xl font-bold text-primary">
-                  {{ (auth.user?.full_name || 'SV').slice(0, 1).toUpperCase() }}
-                </div>
-                <span class="absolute -bottom-1 rounded-full border border-line bg-card px-2 py-0.5 text-[10px] font-bold text-primary shadow-xs">
-                  {{ overallPercent }}%
-                </span>
-              </div>
-
-              <h3 class="mt-3 text-base font-bold text-ink">
-                {{ greetingByHour }}, {{ firstName }} 👋
-              </h3>
-              <p class="mx-auto mt-0.5 max-w-[240px] text-xs font-normal text-ink-3">
-                Kiên trì mỗi ngày để đạt kết quả xuất sắc trong kỳ học này!
-              </p>
-            </div>
-
-            <!-- KHỐI 2: Quick Circular Shortcut Actions -->
-            <div class="border-t border-line/60 pt-4 text-center">
-              <p class="text-[11px] font-semibold text-ink-3 uppercase tracking-wider mb-3">LỐI TẮT NHANH</p>
-              <div class="flex items-center justify-center gap-3">
-                <RouterLink
-                  to="/notifications"
-                  class="btn-icon"
-                  aria-label="Xem thông báo"
-                  title="Thông báo"
-                >
-                  <AppIcon name="notifications" :size="18" />
-                </RouterLink>
-                <RouterLink
-                  to="/plans"
-                  class="btn-icon"
-                  aria-label="Kế hoạch học tập"
-                  title="Kế hoạch học tập"
-                >
-                  <AppIcon name="checklist" :size="18" />
-                </RouterLink>
-                <RouterLink
-                  to="/settings/quota"
-                  class="btn-icon"
-                  aria-label="Hạn mức AI"
-                  title="Hạn mức AI"
-                >
-                  <AppIcon name="smart_toy" :size="18" />
-                </RouterLink>
-              </div>
-            </div>
-
-            <!-- KHỐI 3: Course Progress List (Real Courses from DB) -->
-            <div class="border-t border-line/60 pt-4">
-              <div class="flex items-center justify-between gap-2">
-                <h4 class="text-xs font-semibold text-ink-3 uppercase tracking-wider">
-                  TIẾN ĐỘ MÔN HỌC
-                </h4>
-                <RouterLink
-                  to="/courses"
-                  class="text-xs font-medium text-primary hover:underline"
-                >
-                  Tất cả
-                </RouterLink>
-              </div>
-
-              <p
-                v-if="!data.progress.courses.length"
-                class="py-4 text-center text-xs font-normal text-ink-3"
-              >
+              <div v-if="!data.progress.courses.length" class="py-4 text-center text-xs text-ink-3">
                 Chưa có môn học nào được đăng ký.
-              </p>
+              </div>
 
-              <ul v-else class="mt-3 space-y-2.5">
-                <li
-                  v-for="course in data.progress.courses.slice(0, 4)"
+              <div v-else class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div
+                  v-for="course in data.progress.courses"
                   :key="course.course_id"
-                  class="rounded-xl border border-line/60 bg-surface/50 p-3"
+                  class="rounded-xl border border-line/60 bg-surface/50 p-3.5 space-y-2.5 hover:border-primary/40 transition-colors"
                 >
                   <div class="flex items-center justify-between gap-2">
-                    <span class="truncate text-xs font-bold text-ink">
+                    <span class="truncate text-xs font-bold text-ink" :title="course.course_name">
                       {{ course.course_name }}
                     </span>
                     <span class="text-[11px] font-semibold text-primary tabular-nums">
                       {{ Math.round(course.progress_percent) }}%
                     </span>
                   </div>
-                  <div class="mt-2">
-                    <ProgressBar
-                      :value="Math.round(course.progress_percent)"
-                      tone="primary"
-                      :label="`Tiến độ môn ${course.course_name}`"
-                    />
+                  <ProgressBar
+                    :value="Math.round(course.progress_percent)"
+                    tone="primary"
+                    :label="`Tiến độ môn ${course.course_name}`"
+                  />
+                  <div class="flex items-center justify-between text-[11px] text-ink-3 pt-0.5">
+                    <span>{{ course.assignments_completed }}/{{ course.assignments_total }} bài tập</span>
+                    <RouterLink :to="`/courses/${course.course_id}`" class="text-primary hover:underline font-medium">
+                      Chi tiết →
+                    </RouterLink>
                   </div>
-                </li>
-              </ul>
-
-              <RouterLink
-                to="/courses"
-                class="mt-4 btn btn-muted btn-sm w-full justify-center"
-              >
-                <span>Xem tất cả môn học ({{ data.progress.total_courses }})</span>
-              </RouterLink>
-            </div>
-          </aside>
+                </div>
+              </div>
+            </section>
         </div>
       </div>
     </template>

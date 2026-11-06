@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { apiRequest } from '@/api/client'
 import type { Schemas } from '@/api/schema'
 import AppIcon from '@/components/common/AppIcon.vue'
 import AsyncState from '@/components/common/AsyncState.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import PageHeader from '@/components/common/PageHeader.vue'
 import ProgressRing from '@/components/common/ProgressRing.vue'
 import RowMenu from '@/components/common/RowMenu.vue'
 import { useAsync } from '@/composables/useAsync'
@@ -22,6 +21,7 @@ type Bank = Schemas['QuestionBankDTO']
 
 const COUNTS = [5, 10, 20]
 
+const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const { courses, courseName, run: loadCourses } = useCourses()
@@ -44,12 +44,26 @@ const documentsState = useAsync(async (signal) => {
 const documents = computed(() => documentsState.data.value ?? [])
 
 const banks = computed(() => data.value?.banks ?? [])
+const banksById = computed(() => new Map(banks.value.map((bank) => [bank.id, bank])))
 const answeredCount = computed(() =>
-  (data.value?.attempts ?? []).reduce((total, attempt) => total + (attempt.results?.length ?? 0), 0),
+  (data.value?.attempts ?? []).reduce((total, attempt) => {
+    if (attempt.results?.length) return total + attempt.results.length
+    if (attempt.status === 'graded') {
+      return total + (banksById.value.get(attempt.bank_id)?.questions?.length ?? 0)
+    }
+    return total
+  }, 0),
 )
 
-const courseFilter = ref('')
+const courseFilter = ref(typeof route.query.course === 'string' ? route.query.course : '')
 const customCount = ref(false)
+
+watch(
+  () => route.query.course,
+  (c) => {
+    if (typeof c === 'string') courseFilter.value = c
+  },
+)
 const visibleBanks = computed(() =>
   banks.value.filter((bank) => !courseFilter.value || bank.course_id === courseFilter.value),
 )
@@ -76,6 +90,10 @@ function bestScore(bankId: string): string | null {
 
 function unfinishedAttempt(bankId: string) {
   return attemptsOf(bankId).find((attempt) => attempt.status === 'in_progress')
+}
+
+function latestGradedAttempt(bankId: string) {
+  return attemptsOf(bankId).find((attempt) => attempt.status === 'graded')
 }
 
 const generateForm = reactive({
@@ -156,221 +174,282 @@ onMounted(async () => {
   void run()
   void loadCourses()
   await documentsState.run()
-  generateForm.document_id = documents.value[0]?.id ?? ''
+  const initialDoc = typeof route.query.document === 'string'
+    ? documents.value.find((d) => d.id === route.query.document)
+    : null
+  generateForm.document_id = initialDoc?.id ?? documents.value[0]?.id ?? ''
 })
 </script>
 
 <template>
-  <PageHeader
-    eyebrow="Luyện thi & tự đánh giá"
-    title="Câu hỏi ôn tập"
-    description="Khởi tạo bộ đề trắc nghiệm và câu hỏi tự luận bám sát nội dung giáo trình."
-  >
-    <template #actions>
-      <span class="chip chip-success tabular-nums">
-        <AppIcon name="verified" :size="15" />Đã luyện {{ answeredCount }} câu
-      </span>
-      <button type="button" class="btn btn-muted btn-sm" @click="bankFormOpen = true">
-        <AppIcon name="add" :size="16" />Tạo bộ thủ công
-      </button>
-    </template>
-  </PageHeader>
-
-  <section class="card" aria-labelledby="generate-title">
-    <div class="mb-4 flex items-center gap-3 border-b border-line pb-3">
-      <span class="flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary">
-        <AppIcon name="psychology" :size="22" />
-      </span>
-      <div>
-        <h2 id="generate-title" class="text-base font-extrabold text-ink">Khởi tạo đề ôn tập bằng AI</h2>
-        <p class="text-xs font-medium text-ink-2">AI trích xuất trọng tâm lý thuyết từ tài liệu đã lập chỉ mục</p>
-      </div>
-    </div>
-
-    <p v-if="!documents.length && !documentsState.loading.value" class="text-sm font-semibold text-ink-2">
-      Chưa có tài liệu sẵn sàng.
-      <RouterLink to="/documents" class="font-extrabold text-primary-strong hover:underline">Tải tài liệu lên</RouterLink>
-      để tạo câu hỏi bằng AI, hoặc bấm <strong>Tạo bộ thủ công</strong> ở góc phải.
-    </p>
-
-    <form v-else class="space-y-4" @submit.prevent="generate">
-      <div>
-        <label class="field-label" for="generate-document">Tài liệu học tập nguồn</label>
-        <select id="generate-document" v-model="generateForm.document_id" class="field-input" required>
-          <option v-for="doc in documents" :key="doc.id" :value="doc.id">
-            {{ courseName(doc.course_id) ? `${courseName(doc.course_id)} - ` : '' }}{{ doc.title }}
-          </option>
-        </select>
-      </div>
-
-      <div class="grid gap-4 lg:grid-cols-3">
-        <div>
-          <p class="field-label">Hình thức câu hỏi</p>
-          <div class="segmented" role="group" aria-label="Hình thức câu hỏi">
-            <button
-              v-for="(label, value) in QUESTION_TYPE_LABELS"
-              :key="value"
-              type="button"
-              :aria-pressed="generateForm.question_type === value"
-              @click="generateForm.question_type = value"
-            >
-              {{ label }}
-            </button>
-          </div>
-        </div>
-        <div>
-          <p class="field-label">Mức độ nhận thức</p>
-          <div class="segmented" role="group" aria-label="Mức độ nhận thức">
-            <button
-              v-for="(label, value) in DIFFICULTY_LABELS"
-              :key="value"
-              type="button"
-              :aria-pressed="generateForm.difficulty === value"
-              @click="generateForm.difficulty = value"
-            >
-              {{ label }}
-            </button>
-          </div>
-        </div>
-        <div>
-          <p class="field-label">Số lượng câu hỏi</p>
-          <div class="segmented" role="group" aria-label="Số lượng câu hỏi">
-            <button
-              v-for="count in COUNTS"
-              :key="count"
-              type="button"
-              :aria-pressed="!customCount && generateForm.num_questions === count"
-              @click="
-                customCount = false;
-                generateForm.num_questions = count
-              "
-            >
-              {{ count }} câu
-            </button>
-            <button type="button" :aria-pressed="customCount" @click="customCount = true">Tùy chỉnh</button>
-          </div>
-          <input
-            v-if="customCount"
-            v-model.number="generateForm.num_questions"
-            class="field-input mt-2"
-            type="number"
-            min="1"
-            max="20"
-            aria-label="Số câu hỏi tùy chỉnh, từ 1 đến 20"
-            required
-          />
-        </div>
-      </div>
-
-      <p v-if="generateError" class="rounded-2xl border-2 border-danger/30 bg-danger-soft p-3 text-sm font-semibold text-danger" role="alert">{{ generateError }}</p>
-
-      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
-        <p class="flex items-center gap-1.5 text-xs font-medium text-ink-2">
-          <AppIcon name="info" :size="16" class="text-primary" />Tính vào hạn mức sử dụng AI trong ngày.
-        </p>
-        <button type="submit" class="btn btn-primary" :disabled="generating">
-          <AppIcon name="auto_awesome" :size="18" />
-          {{ generating ? 'AI đang tạo câu hỏi...' : 'Tạo câu hỏi' }}
-        </button>
-      </div>
-    </form>
-  </section>
-
-  <section class="mt-8" aria-labelledby="banks-title">
-    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-      <h2 id="banks-title" class="flex items-center gap-2 text-lg font-extrabold text-ink">
-        Ngân hàng bộ câu hỏi
-        <span class="chip tabular-nums">{{ visibleBanks.length }}</span>
-      </h2>
-      <label class="flex items-center gap-2">
-        <span class="sr-only">Lọc theo môn học</span>
-        <select v-model="courseFilter" class="field-input w-52 rounded-full">
-          <option value="">Tất cả môn học</option>
-          <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
-        </select>
-      </label>
-    </div>
-
-    <AsyncState
-      :loading="loading"
-      :error="error"
-      :empty="!visibleBanks.length"
-      empty-icon="quiz"
-      :empty-title="courseFilter ? 'Môn này chưa có bộ câu hỏi' : 'Chưa có bộ câu hỏi nào'"
-      empty-hint="Tạo bộ đề đầu tiên từ tài liệu hoặc tạo thủ công."
-      @retry="run"
-    >
-      <ul class="space-y-3">
-        <li
-          v-for="bank in visibleBanks"
-          :key="bank.id"
-          class="card flex flex-wrap items-center gap-4 p-4 transition-colors hover:border-primary/40"
-        >
-          <span class="flex size-12 items-center justify-center rounded-2xl bg-primary-soft text-primary">
-            <AppIcon name="quiz" :size="22" />
-          </span>
-          <div class="min-w-0 flex-1 basis-64">
-            <div class="flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-2">
-              <span v-if="courseName(bank.course_id)" class="rounded-md bg-primary-soft px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-primary-strong uppercase">{{ courseName(bank.course_id) }}</span>
-              <span class="tabular-nums">{{ formatDate(bank.created_at) }} • {{ bank.questions?.length ?? 0 }} câu</span>
+  <div class="space-y-6">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <!-- ================================================================= -->
+      <!-- CỘT 1 (NGOÀI CÙNG BÊN TRÁI): BỘ LỌC ĐỀ THI & CHỈ SỐ LUYỆN TẬP      -->
+      <!-- ================================================================= -->
+      <aside class="lg:col-span-3 xl:col-span-3 flex flex-col gap-4">
+        <div class="bg-card rounded-2xl border border-line p-4 shadow-xs space-y-4">
+          <!-- Header with Manual Create Button -->
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <AppIcon name="quiz" :size="20" class="text-primary shrink-0" />
+              <h2 class="text-sm font-bold text-ink truncate">Ngân hàng đề thi</h2>
+              <span class="rounded-full bg-primary-soft text-primary px-2 py-0.5 text-xs font-bold">
+                {{ visibleBanks.length }}
+              </span>
             </div>
-            <p class="mt-1 text-base font-extrabold text-ink">{{ bank.name }}</p>
-            <p class="mt-0.5 flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-2 tabular-nums">
-              <template v-if="bestScore(bank.id)">
-                Điểm cao nhất: <strong class="font-extrabold text-primary">{{ bestScore(bank.id) }}</strong> • Đã luyện {{ attemptsOf(bank.id).length }} lần
-              </template>
-              <template v-else>
-                <span class="chip chip-muted">Chưa làm</span>
-              </template>
+
+            <button
+              type="button"
+              class="inline-flex items-center gap-1 rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-primary-hover transition-colors cursor-pointer shrink-0"
+              @click="bankFormOpen = true"
+            >
+              <AppIcon name="add" :size="15" />
+              <span>Tạo bộ</span>
+            </button>
+          </div>
+
+          <!-- Practice Stats Card -->
+          <div class="rounded-xl border border-line/60 bg-surface/60 p-3 space-y-2 text-xs">
+            <div class="flex items-center justify-between">
+              <span class="text-ink-3">Số câu đã luyện:</span>
+              <strong class="text-primary font-bold">{{ answeredCount }} câu</strong>
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-ink-3">Lượt làm bài:</span>
+              <strong class="text-ink font-bold">{{ data?.attempts?.length ?? 0 }} lượt</strong>
+            </div>
+          </div>
+
+          <!-- Readiness Progress Ring Card -->
+          <div v-if="readiness" class="rounded-xl border border-primary/20 bg-primary-soft/40 p-3 text-center space-y-2">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-primary">Mức độ sẵn sàng thi</p>
+            <div class="flex justify-center py-1">
+              <ProgressRing :value="readiness.percent" :size="64" label="Mức độ sẵn sàng thi" />
+            </div>
+            <p class="text-[11px] font-semibold text-ink-2">
+              {{ readiness.score }}/{{ readiness.max }} điểm • {{ readiness.attempts }} bài đã chấm
             </p>
           </div>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            :disabled="startingId === bank.id || !bank.questions?.length"
-            @click="practice(bank)"
+
+          <!-- Filter by Course -->
+          <div class="space-y-2">
+            <p class="text-[11px] font-bold uppercase tracking-wider text-ink-3">Lọc theo môn học</p>
+            <select
+              v-model="courseFilter"
+              class="w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs font-semibold text-ink outline-none focus:border-primary cursor-pointer"
+            >
+              <option value="">Tất cả môn học</option>
+              <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
+            </select>
+          </div>
+        </div>
+
+        <RouterLink
+          to="/courses"
+          class="rounded-xl border border-primary-border bg-primary-soft p-3.5 flex items-start gap-3 hover:border-primary/50 transition-colors shadow-xs"
+        >
+          <AppIcon name="auto_awesome" :size="20" class="text-primary mt-0.5 shrink-0" />
+          <div class="text-xs">
+            <p class="font-bold text-ink">Luyện đề ma trận đại học</p>
+            <p class="text-ink-2 text-[11px] mt-0.5 leading-snug">
+              Vào trực tiếp từng Môn học để sinh đề Giữa kỳ (25 câu), Cuối kỳ (27 câu) chuẩn Bloom!
+            </p>
+          </div>
+        </RouterLink>
+      </aside>
+
+      <!-- ================================================================= -->
+      <!-- CỘT 2 (NỘI DUNG CHÍNH): TẠO ĐỀ AI & DANH SÁCH BỘ CÂU HỎI          -->
+      <!-- ================================================================= -->
+      <main class="lg:col-span-9 xl:col-span-9 flex flex-col gap-5">
+        <section class="card" aria-labelledby="generate-title">
+          <div class="mb-4 flex items-center gap-3 border-b border-line pb-3">
+            <span class="flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+              <AppIcon name="psychology" :size="22" />
+            </span>
+            <div>
+              <h2 id="generate-title" class="text-base font-extrabold text-ink">Khởi tạo đề ôn tập bằng AI</h2>
+              <p class="text-xs font-medium text-ink-2">AI trích xuất trọng tâm lý thuyết từ tài liệu đã lập chỉ mục</p>
+            </div>
+          </div>
+
+          <p v-if="!documents.length && !documentsState.loading.value" class="text-sm font-semibold text-ink-2">
+            Chưa có tài liệu sẵn sàng.
+            <RouterLink to="/documents" class="font-extrabold text-primary-strong hover:underline">Tải tài liệu lên</RouterLink>
+            để tạo câu hỏi bằng AI, hoặc bấm <strong>Tạo bộ thủ công</strong> ở góc phải.
+          </p>
+
+          <form v-else class="space-y-4" @submit.prevent="generate">
+            <div>
+              <label class="field-label" for="generate-document">Tài liệu học tập nguồn</label>
+              <select id="generate-document" v-model="generateForm.document_id" class="field-input" required>
+                <option v-for="doc in documents" :key="doc.id" :value="doc.id">
+                  {{ courseName(doc.course_id) ? `${courseName(doc.course_id)} - ` : '' }}{{ doc.title }}
+                </option>
+              </select>
+            </div>
+
+            <div class="grid gap-4 lg:grid-cols-3">
+              <div>
+                <p class="field-label">Hình thức câu hỏi</p>
+                <div class="segmented" role="group" aria-label="Hình thức câu hỏi">
+                  <button
+                    v-for="(label, value) in QUESTION_TYPE_LABELS"
+                    :key="value"
+                    type="button"
+                    :aria-pressed="generateForm.question_type === value"
+                    @click="generateForm.question_type = value"
+                  >
+                    {{ label }}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <p class="field-label">Mức độ nhận thức</p>
+                <div class="segmented" role="group" aria-label="Mức độ nhận thức">
+                  <button
+                    v-for="(label, value) in DIFFICULTY_LABELS"
+                    :key="value"
+                    type="button"
+                    :aria-pressed="generateForm.difficulty === value"
+                    @click="generateForm.difficulty = value"
+                  >
+                    {{ label }}
+                  </button>
+                </div>
+              </div>
+              <div>
+                <p class="field-label">Số lượng câu hỏi</p>
+                <div class="segmented" role="group" aria-label="Số lượng câu hỏi">
+                  <button
+                    v-for="count in COUNTS"
+                    :key="count"
+                    type="button"
+                    :aria-pressed="!customCount && generateForm.num_questions === count"
+                    @click="
+                      customCount = false;
+                      generateForm.num_questions = count
+                    "
+                  >
+                    {{ count }} câu
+                  </button>
+                  <button type="button" :aria-pressed="customCount" @click="customCount = true">Tùy chỉnh</button>
+                </div>
+                <input
+                  v-if="customCount"
+                  v-model.number="generateForm.num_questions"
+                  class="field-input mt-2"
+                  type="number"
+                  min="1"
+                  max="20"
+                  aria-label="Số câu hỏi tùy chỉnh, từ 1 đến 20"
+                  required
+                />
+              </div>
+            </div>
+
+            <p v-if="generateError" class="rounded-2xl border-2 border-danger/30 bg-danger-soft p-3 text-sm font-semibold text-danger" role="alert">{{ generateError }}</p>
+
+            <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3">
+              <p class="flex items-center gap-1.5 text-xs font-medium text-ink-2">
+                <AppIcon name="info" :size="16" class="text-primary" />Tính vào hạn mức sử dụng AI trong ngày.
+              </p>
+              <button type="submit" class="btn btn-primary" :disabled="generating">
+                <AppIcon name="auto_awesome" :size="18" />
+                {{ generating ? 'AI đang tạo câu hỏi...' : 'Tạo câu hỏi' }}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section aria-labelledby="banks-title">
+          <div class="mb-4 flex items-center justify-between">
+            <h2 id="banks-title" class="text-base font-bold text-ink flex items-center gap-2">
+              <span class="size-2 rounded-full bg-primary" />
+              <span>Danh sách bộ câu hỏi</span>
+              <span class="text-xs text-ink-3">({{ visibleBanks.length }} bộ đề)</span>
+            </h2>
+          </div>
+
+          <AsyncState
+            :loading="loading"
+            :error="error"
+            :empty="!visibleBanks.length"
+            empty-icon="quiz"
+            :empty-title="courseFilter ? 'Môn này chưa có bộ câu hỏi' : 'Chưa có bộ câu hỏi nào'"
+            empty-hint="Tạo bộ đề đầu tiên từ tài liệu hoặc tạo thủ công."
+            @retry="run"
           >
-            {{ unfinishedAttempt(bank.id) ? 'Tiếp tục làm' : 'Bắt đầu ôn tập' }}
-            <AppIcon name="arrow_forward" :size="16" />
-          </button>
-          <RowMenu :label="`Thao tác với ${bank.name}`">
-            <button type="button" @click="openDetail(bank)"><AppIcon name="edit" :size="18" />Quản lý câu hỏi</button>
-            <button type="button" class="text-danger" @click="deleting = bank"><AppIcon name="delete" :size="18" />Xóa bộ câu hỏi</button>
-          </RowMenu>
-        </li>
-      </ul>
-    </AsyncState>
-  </section>
-
-  <section v-if="readiness" class="card mt-5 flex flex-wrap items-center gap-4" aria-labelledby="readiness-title">
-    <ProgressRing :value="readiness.percent" :size="76" label="Mức độ sẵn sàng thi" />
-    <div class="min-w-0 flex-1 basis-64">
-      <h2 id="readiness-title" class="text-base font-extrabold text-ink">
-        Mức độ sẵn sàng thi{{ courseFilter ? ` môn ${courseName(courseFilter)}` : '' }}
-      </h2>
-      <p class="text-xs font-semibold text-ink-2 tabular-nums">
-        Bạn đã đạt {{ readiness.score }}/{{ readiness.max }} điểm trong {{ readiness.attempts }} lượt làm đã chấm.
-      </p>
+            <ul class="space-y-3">
+              <li
+                v-for="bank in visibleBanks"
+                :key="bank.id"
+                class="card flex flex-wrap items-center gap-4 p-4 transition-colors hover:border-primary/40"
+              >
+                <span class="flex size-12 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+                  <AppIcon name="quiz" :size="22" />
+                </span>
+                <div class="min-w-0 flex-1 basis-64">
+                  <div class="flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-2">
+                    <span v-if="courseName(bank.course_id)" class="rounded-md bg-primary-soft px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-primary-strong uppercase">{{ courseName(bank.course_id) }}</span>
+                    <span class="tabular-nums">{{ formatDate(bank.created_at) }} • {{ bank.questions?.length ?? 0 }} câu</span>
+                  </div>
+                  <p class="mt-1 text-base font-extrabold text-ink">{{ bank.name }}</p>
+                  <p class="mt-0.5 flex flex-wrap items-center gap-2 text-xs font-semibold text-ink-2 tabular-nums">
+                    <template v-if="bestScore(bank.id)">
+                      Điểm cao nhất: <strong class="font-extrabold text-primary">{{ bestScore(bank.id) }}</strong> • Đã luyện {{ attemptsOf(bank.id).length }} lần
+                    </template>
+                    <template v-else>
+                      <span class="chip chip-muted">Chưa làm</span>
+                    </template>
+                  </p>
+                </div>
+                <RouterLink
+                  v-if="latestGradedAttempt(bank.id)"
+                  :to="{ name: 'practice', params: { attemptId: latestGradedAttempt(bank.id)!.id } }"
+                  class="btn btn-muted btn-sm"
+                >
+                  Xem kết quả
+                </RouterLink>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="startingId === bank.id || !bank.questions?.length"
+                  @click="practice(bank)"
+                >
+                  {{ unfinishedAttempt(bank.id) ? 'Tiếp tục làm' : 'Bắt đầu ôn tập' }}
+                  <AppIcon name="arrow_forward" :size="16" />
+                </button>
+                <RowMenu :label="`Thao tác với ${bank.name}`">
+                  <button type="button" @click="openDetail(bank)"><AppIcon name="edit" :size="18" />Quản lý câu hỏi</button>
+                  <button type="button" class="text-danger" @click="deleting = bank"><AppIcon name="delete" :size="18" />Xóa bộ câu hỏi</button>
+                </RowMenu>
+              </li>
+            </ul>
+          </AsyncState>
+        </section>
+      </main>
     </div>
-  </section>
 
-  <QuestionBankModals
-    :bank-form-open="bankFormOpen"
-    :courses="courses"
-    :detail-bank="detailBank"
-    :detail-stats="detailStats"
-    @close-bank-form="bankFormOpen = false"
-    @saved-bank="run"
-    @close-detail="detailBank = null"
-    @refresh-detail="handleDetailRefresh"
-  />
+    <QuestionBankModals
+      :bank-form-open="bankFormOpen"
+      :courses="courses"
+      :detail-bank="detailBank"
+      :detail-stats="detailStats"
+      @close-bank-form="bankFormOpen = false"
+      @saved-bank="run"
+      @close-detail="detailBank = null"
+      @refresh-detail="handleDetailRefresh"
+    />
 
-  <ConfirmDialog
-    :open="Boolean(deleting)"
-    title="Xóa bộ câu hỏi"
-    :message="`Xóa “${deleting?.name}” và toàn bộ câu hỏi của nó? Thao tác này không thể hoàn tác.`"
-    :busy="deleteBusy"
-    @close="deleting = null"
-    @confirm="confirmDelete"
-  />
+    <ConfirmDialog
+      :open="Boolean(deleting)"
+      title="Xóa bộ câu hỏi"
+      :message="`Xóa “${deleting?.name}” và toàn bộ câu hỏi của nó? Thao tác này không thể hoàn tác.`"
+      :busy="deleteBusy"
+      @close="deleting = null"
+      @confirm="confirmDelete"
+    />
+  </div>
 </template>

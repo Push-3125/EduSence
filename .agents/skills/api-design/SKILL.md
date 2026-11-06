@@ -1,6 +1,6 @@
 ---
 name: api-design
-description: Designs FastAPI REST endpoints for EduSense: resources, request/response schemas, status codes, error format, and per-endpoint authorization. Use when adding or changing API endpoints.
+description: "Designs FastAPI REST endpoints for EduSense: resources, request/response schemas, status codes, error format, and per-endpoint authorization. Use when adding or changing API endpoints."
 ---
 
 # API Design (EduSense)

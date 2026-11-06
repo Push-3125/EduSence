@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
@@ -18,6 +18,13 @@ from app.services.course_service import (
     CourseServiceError,
     CourseValidationError,
     get_course_service,
+)
+from app.services.course_summary_service import (
+    CourseSummaryDTO,
+    CourseSummaryError,
+    CourseSummaryService,
+    NoEmbeddedDocumentsError,
+    get_course_summary_service,
 )
 
 router = APIRouter(prefix="/api/v1/courses", tags=["courses"])
@@ -170,6 +177,37 @@ class CourseActionResponse(BaseModel):
     message: str
 
 
+class CourseSummaryRequest(BaseModel):
+    """Payload schema for generating course summary."""
+
+    force_refresh: bool = Field(
+        default=False,
+        description="Whether to force regeneration of summary even if one already exists",
+    )
+
+
+class CourseSummaryData(BaseModel):
+    """Data payload representing a course summary and extracted chapters."""
+
+    id: uuid.UUID
+    course_id: uuid.UUID
+    overview: str
+    chapters: list[dict[str, Any]]
+    key_concepts: list[dict[str, Any]]
+    status: str
+    source_document_ids: list[str]
+    created_at: datetime
+    updated_at: datetime
+
+
+class CourseSummaryResponse(BaseModel):
+    """Standardized API response envelope for course summary."""
+
+    success: bool = True
+    data: CourseSummaryData | None = None
+    message: str = "Course summary operation successful."
+
+
 # ---------------------------------------------------------------------------
 # Helper
 # ---------------------------------------------------------------------------
@@ -187,6 +225,21 @@ def _to_course_data(dto: CourseDTO) -> CourseData:
         semester=dto.semester,
         academic_year=dto.academic_year,
         status=dto.status,
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+    )
+
+
+def _to_summary_data(dto: CourseSummaryDTO) -> CourseSummaryData:
+    """Map domain CourseSummaryDTO to presentation CourseSummaryData schema."""
+    return CourseSummaryData(
+        id=dto.id,
+        course_id=dto.course_id,
+        overview=dto.overview,
+        chapters=dto.chapters,
+        key_concepts=dto.key_concepts,
+        status=dto.status,
+        source_document_ids=dto.source_document_ids,
         created_at=dto.created_at,
         updated_at=dto.updated_at,
     )
@@ -452,4 +505,64 @@ async def delete_course(
     return CourseActionResponse(
         success=True,
         message="Course deleted successfully.",
+    )
+
+
+@router.get(
+    "/{course_id}/summary",
+    response_model=CourseSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get course-level summary and chapters",
+)
+async def get_course_summary(
+    course_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> CourseSummaryResponse:
+    """Retrieve existing course-level summary and extracted chapters."""
+    dto = await summary_service.get_summary(user_id=current_user.id, course_id=course_id)
+    if not dto:
+        return CourseSummaryResponse(
+            success=True,
+            data=None,
+            message="No summary exists for this course yet.",
+        )
+    return CourseSummaryResponse(
+        success=True,
+        data=_to_summary_data(dto),
+        message="Course summary retrieved successfully.",
+    )
+
+
+@router.post(
+    "/{course_id}/summary",
+    response_model=CourseSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Generate or update course-level summary",
+)
+async def generate_course_summary(
+    course_id: uuid.UUID,
+    payload: CourseSummaryRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> CourseSummaryResponse:
+    """Generate course summary, extracting chapters and key concepts."""
+    try:
+        dto = await summary_service.generate_or_update_summary(
+            user_id=current_user.id,
+            course_id=course_id,
+            plan_code=current_user.current_plan_code or "free",
+            force_refresh=payload.force_refresh,
+        )
+    except CourseNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except NoEmbeddedDocumentsError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except CourseSummaryError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
+    return CourseSummaryResponse(
+        success=True,
+        data=_to_summary_data(dto),
+        message="Course summary generated successfully.",
     )

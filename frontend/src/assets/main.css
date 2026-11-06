@@ -64,43 +64,43 @@
   --font-sans: 'Be Vietnam Pro', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
   --font-mono: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
 
-  /* Generous clean geometry per DESIGN.md */
-  --radius-card: 1.5rem; /* 24px */
-  --radius-field: 1rem; /* 16px */
+  /* Strict geometry per docs/DESIGN.md: Card 12px (rounded.xl), Fields & Buttons 8px (rounded.md) */
+  --radius-card: 0.75rem; /* 12px */
+  --radius-field: 0.5rem; /* 8px */
 
   /* Soft ambient shadows per DESIGN.md */
   --shadow-card: 0 4px 6px -1px rgba(91, 52, 230, 0.03), 0 20px 25px -5px rgba(17, 24, 39, 0.05);
   --shadow-cta: 0 4px 14px 0 rgba(91, 52, 230, 0.28);
 }
 
-/* Local font declaration for Be Vietnam Pro (auto-activates when files exist in public/fonts/) */
+/* Local font declaration for Be Vietnam Pro (prefers local/system install; CDN fallback provided in index.html) */
 @font-face {
   font-family: 'Be Vietnam Pro';
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: local('Be Vietnam Pro'), url('/fonts/BeVietnamPro-Regular.woff2') format('woff2'), url('/fonts/BeVietnamPro-Regular.ttf') format('truetype');
+  src: local('Be Vietnam Pro');
 }
 @font-face {
   font-family: 'Be Vietnam Pro';
   font-style: normal;
   font-weight: 500;
   font-display: swap;
-  src: local('Be Vietnam Pro Medium'), url('/fonts/BeVietnamPro-Medium.woff2') format('woff2'), url('/fonts/BeVietnamPro-Medium.ttf') format('truetype');
+  src: local('Be Vietnam Pro Medium'), local('Be Vietnam Pro');
 }
 @font-face {
   font-family: 'Be Vietnam Pro';
   font-style: normal;
   font-weight: 600;
   font-display: swap;
-  src: local('Be Vietnam Pro SemiBold'), url('/fonts/BeVietnamPro-SemiBold.woff2') format('woff2'), url('/fonts/BeVietnamPro-SemiBold.ttf') format('truetype');
+  src: local('Be Vietnam Pro SemiBold'), local('Be Vietnam Pro');
 }
 @font-face {
   font-family: 'Be Vietnam Pro';
   font-style: normal;
   font-weight: 700;
   font-display: swap;
-  src: local('Be Vietnam Pro Bold'), url('/fonts/BeVietnamPro-Bold.woff2') format('woff2'), url('/fonts/BeVietnamPro-Bold.ttf') format('truetype');
+  src: local('Be Vietnam Pro Bold'), local('Be Vietnam Pro');
 }
 
 :root {
@@ -252,17 +252,17 @@ h3 {
 }
 
 @layer components {
-  /* Clean surfaces with 24px radius, 1px low-contrast line & soft diffused shadow per DESIGN.md */
+  /* Clean surfaces with 12px radius, 1px low-contrast line & soft diffused shadow per DESIGN.md */
   .card {
-    @apply rounded-card border border-line bg-card p-6 shadow-card transition-shadow duration-150 ease-out;
+    @apply rounded-xl border border-line bg-card p-5 sm:p-6 shadow-card transition-shadow duration-150 ease-out;
   }
   .card-flat {
-    @apply rounded-field border border-line/80 bg-muted/60 p-4;
+    @apply rounded-lg border border-line/80 bg-muted/60 p-4;
   }
 
-  /* Pill-shaped buttons per DESIGN.md (9999px radius, active press scale 0.98) */
+  /* Buttons per DESIGN.md (8px radius rounded.md, 40px standard height, no 9999px pill on buttons) */
   .btn {
-    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-full border border-transparent px-5 text-sm font-semibold whitespace-nowrap;
+    @apply inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent px-4 text-sm font-medium whitespace-nowrap;
     transition-property: background-color, border-color, color, box-shadow, scale, translate;
     transition-duration: 150ms;
     transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
@@ -270,10 +270,10 @@ h3 {
     @apply enabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-sm {
-    @apply min-h-9 px-3.5 py-1.5 text-xs gap-1.5;
+    @apply min-h-8.5 px-3 py-1 text-xs gap-1.5;
   }
   .btn-lg {
-    @apply min-h-12 px-6 text-base gap-2.5;
+    @apply min-h-11 px-5 text-base gap-2.5;
   }
   .btn-primary {
     @apply bg-primary text-on-primary shadow-cta hover:bg-primary-hover active:scale-[0.98];
@@ -291,7 +291,7 @@ h3 {
     @apply text-primary hover:bg-primary-soft;
   }
   .btn-icon {
-    @apply inline-flex size-10 cursor-pointer items-center justify-center rounded-full border border-line bg-card text-ink-2 hover:border-primary/40 hover:bg-primary-soft hover:text-primary enabled:active:scale-[0.98];
+    @apply inline-flex size-9 cursor-pointer items-center justify-center rounded-lg border border-line bg-card text-ink-2 hover:border-primary/40 hover:bg-primary-soft hover:text-primary enabled:active:scale-[0.98];
     transition-property: background-color, border-color, color, scale, translate;
     transition-duration: 150ms;
     transition-timing-function: cubic-bezier(0.2, 0, 0, 1);

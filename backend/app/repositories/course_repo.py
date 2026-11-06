@@ -9,6 +9,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -44,6 +45,12 @@ class Course(Base):
     semester: Mapped[str | None] = mapped_column(String(50), nullable=True)
     academic_year: Mapped[str | None] = mapped_column(String(20), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    question_generation_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    last_consolidated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -131,6 +138,14 @@ class CourseRepository:
         )
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def get_by_id(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> Course | None:
+        """Alias for get_by_id_and_user ensuring tenant isolation."""
+        return await self.get_by_id_and_user(course_id=course_id, user_id=user_id)
 
     async def get_by_code_semester_year(
         self,
@@ -284,6 +299,28 @@ class CourseRepository:
             course: Target Course instance to remove.
         """
         await self.session.delete(course)
+        await self.session.flush()
+
+    async def increment_question_generation_count(
+        self, course_id: uuid.UUID, user_id: uuid.UUID
+    ) -> int:
+        """Increment question_generation_count by 1 and return new count."""
+        course = await self.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            return 0
+        course.question_generation_count += 1
+        await self.session.flush()
+        return course.question_generation_count
+
+    async def reset_question_generation_count(
+        self, course_id: uuid.UUID, user_id: uuid.UUID
+    ) -> None:
+        """Reset question_generation_count to 0 and record last_consolidated_at."""
+        course = await self.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            return
+        course.question_generation_count = 0
+        course.last_consolidated_at = datetime.now(UTC)
         await self.session.flush()
 
 

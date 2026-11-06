@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     password_reset_token_expire_hours: int = Field(
         default=1, alias="PASSWORD_RESET_TOKEN_EXPIRE_HOURS"
     )
+    frontend_base_url: str = Field(
+        default="http://localhost:5173", alias="FRONTEND_BASE_URL"
+    )
 
     # CORS
     cors_origins: list[str] | str = Field(
@@ -73,7 +76,7 @@ class Settings(BaseSettings):
 
     # Gemini AI Model Configuration
     gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
-    gemini_model: str = Field(default="gemini-3-flash-preview", alias="GEMINI_MODEL")
+    gemini_model: str = Field(default="gemini-3.8-flash", alias="GEMINI_MODEL")
     gemini_embedding_model: str = Field(default="gemini-embedding-2", alias="GEMINI_EMBEDDING_MODEL")
     gemini_embedding_dimension: int = Field(default=768, alias="GEMINI_EMBEDDING_DIMENSION")
 

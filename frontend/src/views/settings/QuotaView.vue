@@ -138,24 +138,7 @@ onBeforeUnmount(stopPolling)
 
   <AsyncState :loading="loading" :error="error" :rows="3" @retry="run">
     <template v-if="data">
-      <div class="grid gap-5 md:grid-cols-3">
-        <section class="card flex flex-col" aria-labelledby="stat-today">
-          <div class="flex items-start gap-2.5">
-            <span class="flex size-10 items-center justify-center rounded-2xl bg-primary-soft text-primary">
-              <AppIcon name="today" :size="20" />
-            </span>
-            <div class="min-w-0 flex-1">
-              <h2 id="stat-today" class="text-base font-extrabold text-ink">Hôm nay</h2>
-              <p class="text-xs font-medium text-ink-2">Hỏi đáp & Trợ lý học tập</p>
-            </div>
-          </div>
-          <p class="mt-4 text-lg font-extrabold text-ink-2">Chưa khả dụng</p>
-          <div class="mt-2"><ProgressBar :value="0" label="Lượt dùng hôm nay chưa khả dụng" /></div>
-          <p class="mt-2 flex items-center gap-1 text-xs font-medium text-ink-2">
-            <AppIcon name="schedule" :size="14" />Máy chủ chưa trả số lượt đã dùng trong ngày
-          </p>
-        </section>
-
+      <div class="grid gap-5 md:grid-cols-2">
         <section class="card flex flex-col" aria-labelledby="stat-plan">
           <div class="flex items-start gap-2.5">
             <span class="flex size-10 items-center justify-center rounded-2xl bg-primary-soft text-primary">

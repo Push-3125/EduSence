@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError, apiRequest } from '@/api/client'
@@ -23,6 +23,20 @@ const submitting = ref(false)
 const googleBusy = ref(false)
 const error = ref('')
 const fieldErrors = ref<Record<string, string>>({})
+
+onMounted(() => {
+  const queryErr = route.query.error
+  if (typeof queryErr === 'string' && queryErr.trim()) {
+    if (
+      queryErr.toLowerCase().includes('denied') ||
+      queryErr.toLowerCase().includes('cancel')
+    ) {
+      error.value = 'Bạn đã hủy đăng nhập với Google. Vui lòng thử lại.'
+    } else {
+      error.value = `Lỗi đăng nhập Google: ${queryErr}`
+    }
+  }
+})
 
 async function submit(): Promise<void> {
   submitting.value = true

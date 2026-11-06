@@ -62,6 +62,22 @@ class GenerateQuestionsRequest(BaseModel):
     )
 
 
+class GenerateCourseQuestionsRequest(BaseModel):
+    """Request payload for generating question bank for a course using approved presets."""
+
+    preset: str = Field(
+        default="midterm",
+        pattern="^(chapter_review|midterm|final)$",
+        description="Exam preset: 'chapter_review', 'midterm', or 'final'",
+    )
+    chapter_index: int | None = Field(
+        default=None, ge=1, description="Optional chapter index (for chapter_review)"
+    )
+    chapter_name: str | None = Field(
+        default=None, description="Optional chapter title (for chapter_review)"
+    )
+
+
 class CreateQuestionBankRequest(BaseModel):
     """Request payload for manually creating an empty question bank."""
 
@@ -151,6 +167,68 @@ async def generate_question_bank(
             success=True,
             data=PracticeQuestionBankDTO.from_bank_dto(bank),
             message="Question bank generated successfully.",
+        )
+    except (DocumentNotFoundError, CourseNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except EmptyDocumentError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except InvalidQuestionConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily AI question generation quota limit reached.",
+        ) from exc
+    except QuotaServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Quota service temporarily unavailable (fail-closed).",
+        ) from exc
+    except GeminiRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Google Gemini rate limit reached. Please try again shortly.",
+        ) from exc
+    except GeminiCircuitOpenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI service circuit breaker open due to high upstream failure rate.",
+        ) from exc
+    except GeminiTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="AI service timed out while generating questions.",
+        ) from exc
+
+
+@router.post(
+    "/courses/{course_id}/question-banks/generate",
+    response_model=QuestionBankResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Generate question bank for a course based on approved preset matrix",
+)
+async def generate_course_question_bank(
+    course_id: uuid.UUID,
+    body: GenerateCourseQuestionsRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    question_service: Annotated[QuestionGenerationService, Depends(get_question_service)],
+) -> QuestionBankResponse:
+    """Generate university-grade exam/exercise question bank for a course based on matrix presets."""
+    try:
+        bank = await question_service.generate_questions_for_course(
+            user_id=current_user.id,
+            course_id=course_id,
+            preset=body.preset,
+            chapter_index=body.chapter_index,
+            chapter_name=body.chapter_name,
+            plan_code=current_user.current_plan_code or "free",
+        )
+        return QuestionBankResponse(
+            success=True,
+            data=PracticeQuestionBankDTO.from_bank_dto(bank),
+            message=f"Question bank generated successfully using preset '{body.preset}'.",
         )
     except (DocumentNotFoundError, CourseNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

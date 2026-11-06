@@ -72,7 +72,12 @@ function submit(): void {
 <template>
   <ModalDialog :open="Boolean(selected)" :title="selected?.title ?? ''" size="sm" @close="emit('closeSelected')">
     <template v-if="selected">
-      <span class="chip">{{ EVENT_TYPE_LABELS[selected.event_type] ?? selected.event_type }}</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="chip">{{ EVENT_TYPE_LABELS[selected.event_type] ?? selected.event_type }}</span>
+        <span v-if="selected.status === 'completed'" class="chip chip-success">Đã hoàn thành</span>
+        <span v-else-if="selected.status === 'cancelled'" class="chip chip-danger">Đã hủy</span>
+        <span v-else-if="selected.status === 'scheduled'" class="chip chip-muted">Đã lên lịch</span>
+      </div>
       <dl class="mt-4 space-y-2 text-sm">
         <div class="flex gap-2">
           <dt class="text-ink-2">Thời gian:</dt>
@@ -95,8 +100,30 @@ function submit(): void {
         </div>
       </dl>
       <div v-if="selected.event_type === 'class_session'" class="mt-5 flex flex-wrap justify-end gap-2.5">
-        <button type="button" class="btn btn-muted" @click="emit('setSessionStatus', 'cancelled')">Hủy buổi học</button>
-        <button type="button" class="btn btn-primary" @click="emit('setSessionStatus', 'completed')">Đánh dấu đã học</button>
+        <button
+          v-if="selected.status && selected.status !== 'scheduled'"
+          type="button"
+          class="btn btn-muted"
+          @click="emit('setSessionStatus', 'scheduled')"
+        >
+          Đặt lại: Chưa học
+        </button>
+        <button
+          v-if="selected.status !== 'cancelled'"
+          type="button"
+          class="btn btn-muted text-danger"
+          @click="emit('setSessionStatus', 'cancelled')"
+        >
+          Hủy buổi học
+        </button>
+        <button
+          v-if="selected.status !== 'completed'"
+          type="button"
+          class="btn btn-primary"
+          @click="emit('setSessionStatus', 'completed')"
+        >
+          Đánh dấu đã học
+        </button>
       </div>
     </template>
   </ModalDialog>

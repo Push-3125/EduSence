@@ -45,6 +45,9 @@ class ModelPricing:
 # Upstream Google Gemini pricing reference table (USD per 1M tokens)
 # Source: Google Cloud Vertex AI & Google AI Studio official pricing (Gemini 2.5/2.0/1.5)
 MODEL_PRICING_TABLE: dict[str, ModelPricing] = {
+    # Gemini 3.8 / 3.6 Flash models
+    "gemini-3.8-flash": ModelPricing(input_cost_per_million=0.75, output_cost_per_million=3.75),
+    "gemini-3.6-flash": ModelPricing(input_cost_per_million=1.50, output_cost_per_million=7.50),
     # Gemini Flash models ($0.075 / 1M prompt, $0.30 / 1M completion)
     "gemini-2.5-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
     "gemini-2.0-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),

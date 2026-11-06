@@ -46,6 +46,7 @@ const router = createRouter({
         { path: 'dashboard', name: 'home', component: () => import('@/views/DashboardView.vue') },
         { path: 'calendar', name: 'calendar', component: () => import('@/views/CalendarView.vue') },
         { path: 'courses', name: 'courses', component: () => import('@/views/CoursesView.vue') },
+        { path: 'courses/:id', name: 'course-detail', component: () => import('@/views/CourseDetailView.vue') },
         { path: 'documents', name: 'documents', component: () => import('@/views/DocumentsView.vue') },
         { path: 'summaries', name: 'summaries', component: () => import('@/views/SummariesView.vue') },
         { path: 'chat', name: 'chat', component: () => import('@/views/ChatView.vue') },

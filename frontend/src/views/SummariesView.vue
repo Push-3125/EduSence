@@ -309,7 +309,7 @@ onMounted(() => {
           Bản tóm tắt đã lưu
           <span class="chip tabular-nums">{{ summaries.length }}</span>
         </h2>
-        <div class="flex flex-wrap items-center gap-2">
+        <div v-if="summaries.length" class="flex flex-wrap items-center gap-2">
           <div class="relative">
             <AppIcon name="search" :size="16" class="absolute top-3 left-3.5 text-ink-3" />
             <input v-model="search" class="field-input w-56 rounded-full pl-9" type="search" placeholder="Tìm theo tên tài liệu..." aria-label="Tìm bản tóm tắt theo tên tài liệu" />

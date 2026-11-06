@@ -229,35 +229,4 @@ onBeforeUnmount(store.init)
       </li>
     </ul>
   </section>
-
-  <SectionTitle title="5. Bản xem trước giao diện thực tế" note="Cập nhật trực tiếp" />
-  <section class="card">
-    <div class="mb-3 flex items-center justify-between gap-2 text-xs text-ink-2">
-      Mô phỏng bài học & gợi ý AI
-      <span class="chip chip-muted tabular-nums">Cỡ chữ {{ scalePercent }}%</span>
-    </div>
-    <div class="rounded-field border border-line bg-muted/50 p-4">
-      <div class="flex items-center gap-2 border-b border-line pb-2.5">
-        <span class="flex size-7 items-center justify-center rounded-full bg-primary text-on-primary">
-          <AppIcon name="auto_awesome" :size="15" fill />
-        </span>
-        <span class="text-xs font-semibold">EduSense AI</span>
-        <span class="ml-auto size-2 rounded-full bg-primary" />
-      </div>
-      <div class="mt-3 rounded-field border border-line bg-card p-3">
-        <span class="chip">Ví dụ minh họa</span>
-        <h3 class="mt-2 text-base font-semibold">Chuẩn hóa cơ sở dữ liệu 3NF & BCNF</h3>
-        <p class="mt-1 text-xs text-ink-2">
-          Một lược đồ quan hệ R ở dạng chuẩn 3NF nếu với mọi phụ thuộc hàm X → A, hoặc X là siêu khóa hoặc A là thuộc tính khóa nguyên tố.
-        </p>
-      </div>
-      <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
-        <span class="flex items-center gap-1 text-xs text-primary"><AppIcon name="timer" :size="15" />Ước tính đọc: 8 phút</span>
-        <span class="btn btn-primary btn-sm">Bắt đầu ôn thi <AppIcon name="arrow_forward" :size="14" /></span>
-      </div>
-    </div>
-    <p class="mt-3 flex items-center gap-2 rounded-field bg-muted p-3 text-xs text-ink-2">
-      <AppIcon name="info" :size="16" class="text-primary" />Các thay đổi chỉ áp dụng trên trình duyệt này sau khi bấm Lưu.
-    </p>
-  </section>
 </template>

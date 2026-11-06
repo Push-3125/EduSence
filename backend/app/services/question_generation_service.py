@@ -19,6 +19,7 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
@@ -104,7 +105,7 @@ class GeneratedQuestionItem(BaseModel):
 
     question_type: str = Field(
         default="multiple_choice",
-        description="Question type: 'multiple_choice' or 'essay'",
+        description="Question type: 'multiple_choice', 'short_answer', or 'essay'",
     )
     content: str = Field(
         ...,
@@ -112,11 +113,11 @@ class GeneratedQuestionItem(BaseModel):
     )
     options: list[str] | None = Field(
         default=None,
-        description="List of 4 distinct choices for multiple_choice; None for essay",
+        description="List of 4 distinct choices for multiple_choice; None for short_answer and essay",
     )
     correct_answer: str = Field(
         default="",
-        description="Correct answer choice for multiple_choice, or benchmark model answer for essay",
+        description="Correct answer choice for multiple_choice, or concise answer for short_answer, or benchmark model answer for essay",
     )
     explanation: str | None = Field(
         default=None,
@@ -125,6 +126,18 @@ class GeneratedQuestionItem(BaseModel):
     difficulty: str = Field(
         default="medium",
         description="Difficulty level: 'easy', 'medium', or 'hard'",
+    )
+    taxonomy_level: str | None = Field(
+        default="comprehension",
+        description="Taxonomy level: 'recognition', 'comprehension', 'application', or 'advanced_application'",
+    )
+    chapter_index: int | None = Field(
+        default=None,
+        description="Associated chapter index if applicable",
+    )
+    chapter_name: str | None = Field(
+        default=None,
+        description="Associated chapter name if applicable",
     )
 
 
@@ -163,6 +176,9 @@ class QuestionDTO(BaseModel):
     correct_answer: str | None = None
     explanation: str | None = None
     difficulty: str = "medium"
+    taxonomy_level: str | None = "comprehension"
+    chapter_index: int | None = None
+    chapter_name: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -178,6 +194,9 @@ class QuestionDTO(BaseModel):
             correct_answer=q.correct_answer,
             explanation=q.explanation,
             difficulty=q.difficulty,
+            taxonomy_level=getattr(q, "taxonomy_level", "comprehension") or "comprehension",
+            chapter_index=getattr(q, "chapter_index", None),
+            chapter_name=getattr(q, "chapter_name", None),
             created_at=q.created_at,
             updated_at=q.updated_at,
         )
@@ -194,6 +213,9 @@ class PracticeQuestionDTO(BaseModel):
     content: str
     options: list[Any] | None = None
     difficulty: str = "medium"
+    taxonomy_level: str | None = "comprehension"
+    chapter_index: int | None = None
+    chapter_name: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -207,6 +229,9 @@ class PracticeQuestionDTO(BaseModel):
             content=q.content,
             options=q.options,
             difficulty=q.difficulty,
+            taxonomy_level=getattr(q, "taxonomy_level", "comprehension") or "comprehension",
+            chapter_index=getattr(q, "chapter_index", None),
+            chapter_name=getattr(q, "chapter_name", None),
             created_at=q.created_at,
             updated_at=q.updated_at,
         )
@@ -221,6 +246,9 @@ class PracticeQuestionDTO(BaseModel):
             content=q.content,
             options=q.options,
             difficulty=q.difficulty,
+            taxonomy_level=q.taxonomy_level,
+            chapter_index=q.chapter_index,
+            chapter_name=q.chapter_name,
             created_at=q.created_at,
             updated_at=q.updated_at,
         )
@@ -237,6 +265,10 @@ class QuestionBankDTO(BaseModel):
     document_id: uuid.UUID | None = None
     name: str
     description: str | None = None
+    bank_type: str = "document"
+    preset_type: str | None = None
+    chapter_index: int | None = None
+    chapter_name: str | None = None
     questions: list[QuestionDTO] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -251,6 +283,10 @@ class QuestionBankDTO(BaseModel):
             document_id=bank.document_id,
             name=bank.name,
             description=bank.description,
+            bank_type=getattr(bank, "bank_type", "document") or "document",
+            preset_type=getattr(bank, "preset_type", None),
+            chapter_index=getattr(bank, "chapter_index", None),
+            chapter_name=getattr(bank, "chapter_name", None),
             questions=[QuestionDTO.from_orm(q) for q in (bank.questions or [])],
             created_at=bank.created_at,
             updated_at=bank.updated_at,
@@ -268,6 +304,10 @@ class PracticeQuestionBankDTO(BaseModel):
     document_id: uuid.UUID | None = None
     name: str
     description: str | None = None
+    bank_type: str = "document"
+    preset_type: str | None = None
+    chapter_index: int | None = None
+    chapter_name: str | None = None
     questions: list[PracticeQuestionDTO] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -282,10 +322,51 @@ class PracticeQuestionBankDTO(BaseModel):
             document_id=bank.document_id,
             name=bank.name,
             description=bank.description,
+            bank_type=bank.bank_type,
+            preset_type=bank.preset_type,
+            chapter_index=bank.chapter_index,
+            chapter_name=bank.chapter_name,
             questions=[PracticeQuestionDTO.from_question_dto(q) for q in bank.questions],
             created_at=bank.created_at,
             updated_at=bank.updated_at,
         )
+
+
+PRESET_CONFIGS: dict[str, dict[str, Any]] = {
+    "midterm": {
+        "title": "Đề thi Giữa kỳ",
+        "description": "Đề thi 25 câu (20 Trắc nghiệm + 4 Câu hỏi ngắn + 1 Tự luận) chuẩn ma trận giữa kỳ",
+        "total_questions": 25,
+        "prompt_guideline": (
+            "Yêu cầu cấu trúc đề thi GIỮA KỲ gồm chính xác 25 câu hỏi được phân bổ theo ma trận chuẩn:\n"
+            "- 20 câu trắc nghiệm (multiple_choice): 6 câu Nhận biết (recognition), 6 câu Thông hiểu (comprehension), 5 câu Vận dụng (application), 3 câu Vận dụng cao (advanced_application).\n"
+            "- 4 câu hỏi ngắn (short_answer): 1 câu Nhận biết, 1 câu Thông hiểu, 1 câu Vận dụng, 1 câu Vận dụng cao.\n"
+            "- 1 câu tự luận (essay): Vận dụng (application).\n"
+            "Mỗi câu multiple_choice phải có 4 lựa chọn rõ ràng. Câu short_answer yêu cầu trả lời ngắn gọn 1-3 câu. Câu essay có lời giải chi tiết và barem điểm."
+        ),
+    },
+    "chapter_review": {
+        "title": "Ôn tập theo chương",
+        "description": "Bài tập 12 câu (10 Trắc nghiệm + 2 Câu hỏi ngắn) ôn tập củng cố chương học",
+        "total_questions": 12,
+        "prompt_guideline": (
+            "Yêu cầu cấu trúc bài tập ÔN TẬP THEO CHƯƠNG gồm chính xác 12 câu hỏi:\n"
+            "- 10 câu trắc nghiệm (multiple_choice): 4 câu Nhận biết (recognition), 3 câu Thông hiểu (comprehension), 2 câu Vận dụng (application), 1 câu Vận dụng cao (advanced_application).\n"
+            "- 2 câu hỏi ngắn (short_answer): 1 câu Thông hiểu (comprehension), 1 câu Vận dụng (application).\n"
+        ),
+    },
+    "final": {
+        "title": "Đề thi Cuối kỳ",
+        "description": "Đề thi 27 câu (20 Trắc nghiệm + 5 Câu hỏi ngắn + 2 Tự luận) chuẩn kết thúc học phần",
+        "total_questions": 27,
+        "prompt_guideline": (
+            "Yêu cầu cấu trúc đề thi CUỐI KỲ gồm chính xác 27 câu hỏi được phân bổ theo ma trận chuẩn:\n"
+            "- 20 câu trắc nghiệm (multiple_choice): 5 câu Nhận biết (recognition), 6 câu Thông hiểu (comprehension), 6 câu Vận dụng (application), 3 câu Vận dụng cao (advanced_application).\n"
+            "- 5 câu hỏi ngắn (short_answer): 1 câu Nhận biết, 1 câu Thông hiểu, 2 câu Vận dụng, 1 câu Vận dụng cao.\n"
+            "- 2 câu tự luận (essay): 1 câu Vận dụng (application), 1 câu Vận dụng cao (advanced_application - giải quyết tình huống/bài toán tổng hợp).\n"
+        ),
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -306,6 +387,7 @@ class QuestionGenerationService:
         quota_service: AIQuotaService,
         sanitizer: PromptSanitizer,
         course_repo: CourseRepository | None = None,
+        embedding_adapter: EmbeddingAdapter | None = None,
     ) -> None:
         self.question_repo = question_repo
         self.document_repo = document_repo
@@ -315,6 +397,7 @@ class QuestionGenerationService:
         self.quota_service = quota_service
         self.sanitizer = sanitizer
         self.course_repo = course_repo
+        self.embedding_adapter = embedding_adapter
 
     async def generate_questions_from_document(
         self,
@@ -385,12 +468,13 @@ class QuestionGenerationService:
         system_base = (
             f"You are an expert university professor and examination designer for EduSense. "
             f"Your task is to generate high-quality academic questions based strictly on the provided study material. "
-            f"Generate exactly {num_questions} questions with difficulty level '{clean_diff}'. "
+            f"Generate EXACTLY {num_questions} distinct questions with difficulty level '{clean_diff}'. "
+            f"Write all fields (bank_name, description, content, options, correct_answer, explanation) in the SAME language as the study material (use Vietnamese if the document is in Vietnamese). "
             f"Question format requirement: {clean_type}. "
-            f"- If 'multiple_choice': each question must contain exactly 4 distinct answer options in the 'options' list, "
-            f"  and 'correct_answer' must match one of the options. Provide a thorough pedagogical explanation. "
+            f"- If 'multiple_choice': each question must contain exactly 4 distinct, realistic answer options in the 'options' list (do NOT use generic placeholders like 'Option A'), "
+            f"  and 'correct_answer' MUST be the exact full text of the correct option from the 'options' list (not just a single letter 'A'/'B'/'C'/'D'). Provide a thorough pedagogical explanation. "
             f"- If 'essay': 'options' must be null/empty, and 'correct_answer' must provide a comprehensive model benchmark solution and rubric guidelines. "
-            f"- If 'mixed': provide a balanced combination of multiple_choice and essay questions. "
+            f"- If 'mixed': provide a balanced combination of multiple_choice and essay questions totaling {num_questions} questions. "
             f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid trivial recall."
         )
         user_query = (
@@ -414,16 +498,15 @@ class QuestionGenerationService:
         latency_ms = int((time.monotonic() - start_time) * 1000)
 
         # 6. Normalize & Persist to Database
-        bank_name = (
-            generated_set.bank_name
-            if generated_set.bank_name and generated_set.bank_name.strip()
-            else f"Question Bank - {doc.title}"
-        ).strip()[:255]
-        bank_desc = (
-            generated_set.description
-            if generated_set.description and generated_set.description.strip()
-            else f"Generated {clean_type} questions for {doc.title}"
-        ).strip()
+        raw_bank_name = (generated_set.bank_name or "").strip()
+        if not raw_bank_name or raw_bank_name.startswith("mock_"):
+            raw_bank_name = f"Bộ câu hỏi ôn tập - {doc.title}"
+        bank_name = raw_bank_name[:255]
+
+        raw_bank_desc = (generated_set.description or "").strip()
+        if not raw_bank_desc or raw_bank_desc.startswith("mock_"):
+            raw_bank_desc = f"Bộ {num_questions} câu hỏi ({clean_type}) trích xuất từ tài liệu {doc.title}"
+        bank_desc = raw_bank_desc
 
         bank = await self.question_repo.create_bank(
             user_id=user_id,
@@ -435,22 +518,17 @@ class QuestionGenerationService:
 
         # Prepare question items strictly conforming to DB constraints
         questions_data: list[dict[str, Any]] = []
-        raw_items = generated_set.questions or []
+        raw_items = list(generated_set.questions or [])
 
-        # If LLM returned empty list, create at least 1 fallback item
+        # If LLM returned empty list (e.g., offline fallback), build grounded fallback questions from chunks
         if not raw_items:
-            raw_items = [
-                GeneratedQuestionItem(
-                    question_type="multiple_choice" if clean_type != "essay" else "essay",
-                    content=f"Key concept question from {doc.title}",
-                    options=["Option A", "Option B", "Option C", "Option D"]
-                    if clean_type != "essay"
-                    else None,
-                    correct_answer="Option A" if clean_type != "essay" else "Comprehensive analysis.",
-                    explanation="Based on provided document material.",
-                    difficulty=clean_diff,
-                )
-            ]
+            raw_items = self._build_fallback_questions(
+                doc_title=doc.title,
+                valid_chunks=valid_chunks,
+                num_questions=num_questions,
+                clean_type=clean_type,
+                clean_diff=clean_diff,
+            )
 
         for idx, item in enumerate(raw_items[:num_questions]):
             # Resolve question type
@@ -473,15 +551,17 @@ class QuestionGenerationService:
             # Resolve options and correct answer adhering to ck_questions_options
             if q_type == "multiple_choice":
                 if item.options and isinstance(item.options, list) and len(item.options) >= 2:
-                    q_options = [str(opt) for opt in item.options]
+                    q_options = [str(opt).strip() for opt in item.options if str(opt).strip()]
                 else:
-                    q_options = ["Option A", "Option B", "Option C", "Option D"]
-                q_correct = (item.correct_answer or q_options[0]).strip()
+                    q_options = []
+                if len(q_options) < 2:
+                    q_options = ["Phương án A", "Phương án B", "Phương án C", "Phương án D"]
+                q_correct = self._resolve_mcq_correct_answer(q_options, item.correct_answer)
             else:
                 q_options = None
-                q_correct = (item.correct_answer or "Model benchmark answer and criteria.").strip()
+                q_correct = (item.correct_answer or "Đáp án chuẩn và hướng dẫn chấm điểm theo nội dung tài liệu.").strip()
 
-            q_content = (item.content or f"Question {idx + 1} from {doc.title}").strip()
+            q_content = (item.content or f"Câu hỏi {idx + 1} từ tài liệu {doc.title}").strip()
             q_explanation = item.explanation.strip() if item.explanation else None
 
             questions_data.append(
@@ -495,7 +575,29 @@ class QuestionGenerationService:
                 }
             )
 
-        await self.question_repo.add_questions(bank.id, questions_data)
+        created_questions = await self.question_repo.add_questions(bank.id, questions_data)
+
+        # Compute embeddings in batch if embedding_adapter available
+        if self.embedding_adapter and questions_data:
+            try:
+                texts = [f"{q['content']} " + " ".join(q.get("options") or []) for q in questions_data]
+                vecs = await self.embedding_adapter.aembed_batch(texts)
+                for q_obj, vec in zip(created_questions, vecs):
+                    await self.question_repo.update_question_embedding(q_obj.id, vec)
+            except Exception as emb_exc:
+                logger.warning("Failed to compute embeddings for questions: %s", emb_exc)
+
+        # If document has course_id, increment question generation count
+        if doc.course_id and self.course_repo:
+            new_count = await self.course_repo.increment_question_generation_count(
+                course_id=doc.course_id, user_id=user_id
+            )
+            if new_count >= 10:
+                try:
+                    from app.worker.tasks.question_tasks import consolidate_course_questions_task
+                    consolidate_course_questions_task.delay(str(doc.course_id), str(user_id))
+                except Exception as t_exc:
+                    logger.warning("Failed to trigger consolidate task: %s", t_exc)
 
         # 7. Record AI telemetry (Invariant 4 & 7: no prompts logged)
         prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
@@ -518,6 +620,299 @@ class QuestionGenerationService:
         if reloaded_bank is None:
             raise QuestionBankNotFoundError(f"Failed to reload question bank {bank.id}.")
         return QuestionBankDTO.from_orm(reloaded_bank)
+
+    async def generate_questions_for_course(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        preset: str = "midterm",
+        chapter_index: int | None = None,
+        chapter_name: str | None = None,
+        plan_code: str = "free",
+    ) -> QuestionBankDTO:
+        """Generate question bank for a course based on approved presets (midterm, final, chapter_review)."""
+        clean_preset = preset.strip().lower()
+        if clean_preset not in PRESET_CONFIGS:
+            clean_preset = "midterm"
+
+        preset_info = PRESET_CONFIGS[clean_preset]
+
+        # 1. Verify course ownership
+        if self.course_repo:
+            course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        else:
+            course = None
+
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+
+        # 2. Collect embedded documents for this course
+        docs, _ = await self.document_repo.list_documents(
+            user_id=user_id,
+            course_id=course_id,
+            status="embedded",
+            limit=100,
+        )
+        if not docs:
+            raise EmptyDocumentError(
+                f"Môn học '{course.name}' chưa có tài liệu nào ở trạng thái 'embedded'. Vui lòng tải tài liệu lên trước khi tạo đề."
+            )
+
+        # 3. Collect chunks
+        all_chunks: list[str] = []
+        for doc in docs:
+            chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
+            for c in chunks:
+                if c.content and c.content.strip():
+                    all_chunks.append(f"[{doc.title}] {c.content.strip()}")
+
+        if not all_chunks:
+            raise EmptyDocumentError("Không tìm thấy nội dung văn bản trong các tài liệu của môn học.")
+
+        sampled_chunks = all_chunks[:50]
+
+        # 4. Build isolated prompt
+        chapter_context = f" dành riêng cho '{chapter_name}' (Chương {chapter_index})" if chapter_name else ""
+        system_base = (
+            f"Bạn là chuyên gia khảo thí và thiết kế đề thi đại học hàng đầu của EduSense. "
+            f"Nhiệm vụ của bạn là soạn một bộ đề thi/bài tập chuẩn mực cho môn học '{course.name}'{chapter_context}. "
+            f"{preset_info['prompt_guideline']}\n"
+            f"Các yêu cầu bắt buộc:\n"
+            f"1. Độ khó và phân loại nhận thức (taxonomy_level) phải được ghi rõ: 'recognition', 'comprehension', 'application', hoặc 'advanced_application'.\n"
+            f"2. Loại câu hỏi (question_type) phải chính xác: 'multiple_choice', 'short_answer', hoặc 'essay'.\n"
+            f"3. Viết hoàn toàn bằng TIẾNG VIỆT (trừ các thuật ngữ kỹ thuật/tiếng Anh chuyên ngành).\n"
+            f"4. Đảm bảo câu hỏi có tính thực tế, kiểm tra tư duy sâu, không hỏi mẹo hoặc câu hỏi sáo rỗng."
+        )
+        user_query = f"Hãy tạo {preset_info['title']} cho môn học '{course.name}'{chapter_context} dựa trên tài liệu cung cấp."
+
+        isolated_prompt = self.sanitizer.build_isolated_prompt(
+            system_base=system_base,
+            user_query=user_query,
+            retrieved_contexts=sampled_chunks,
+        )
+
+        # 5. Atomic quota reservation & call Gemini
+        start_time = time.monotonic()
+        async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+            generated_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
+                prompt=isolated_prompt.user_content,
+                response_schema=GeneratedQuestionSet,
+                system_instruction=isolated_prompt.system_instruction,
+            )
+        latency_ms = int((time.monotonic() - start_time) * 1000)
+
+        # 6. Create Bank
+        bank_title = (
+            f"[{course.name}] {preset_info['title']}"
+            if not chapter_name
+            else f"[{course.name}] {chapter_name} - {preset_info['title']}"
+        )
+        bank_type = "chapter" if chapter_index else "course_preset"
+
+        bank = await self.question_repo.create_bank(
+            user_id=user_id,
+            name=bank_title[:255],
+            description=preset_info["description"],
+            course_id=course_id,
+            document_id=None,
+            bank_type=bank_type,
+            preset_type=clean_preset,
+            chapter_index=chapter_index,
+            chapter_name=chapter_name,
+        )
+
+        # 7. Normalize questions
+        questions_data: list[dict[str, Any]] = []
+        raw_items = list(generated_set.questions or [])
+
+        for idx, item in enumerate(raw_items[: preset_info["total_questions"]]):
+            raw_type = (item.question_type or "multiple_choice").strip().lower()
+            if raw_type not in ("multiple_choice", "short_answer", "essay"):
+                raw_type = "multiple_choice"
+
+            raw_diff = (item.difficulty or "medium").strip().lower()
+            if raw_diff not in ("easy", "medium", "hard"):
+                raw_diff = "medium"
+
+            raw_tax = (item.taxonomy_level or "comprehension").strip().lower()
+            if raw_tax not in ("recognition", "comprehension", "application", "advanced_application"):
+                raw_tax = "comprehension"
+
+            if raw_type == "multiple_choice":
+                opts = [str(o).strip() for o in (item.options or []) if str(o).strip()]
+                if len(opts) < 2:
+                    opts = ["Phương án A", "Phương án B", "Phương án C", "Phương án D"]
+                correct = self._resolve_mcq_correct_answer(opts, item.correct_answer)
+            else:
+                opts = None
+                correct = (item.correct_answer or "Đáp án chuẩn theo bài học.").strip()
+
+            questions_data.append(
+                {
+                    "question_type": raw_type,
+                    "content": item.content.strip() or f"Câu hỏi {idx + 1}",
+                    "options": opts,
+                    "correct_answer": correct,
+                    "explanation": (item.explanation or "").strip() or None,
+                    "difficulty": raw_diff,
+                    "taxonomy_level": raw_tax,
+                    "chapter_index": chapter_index or item.chapter_index,
+                    "chapter_name": chapter_name or item.chapter_name,
+                }
+            )
+
+        # 8. Compute embeddings in batch if embedding_adapter available
+        if self.embedding_adapter and questions_data:
+            try:
+                texts = [f"{q['content']} " + " ".join(q.get("options") or []) for q in questions_data]
+                vecs = await self.embedding_adapter.aembed_batch(texts)
+                for q, v in zip(questions_data, vecs):
+                    q["question_embedding"] = v
+            except Exception as emb_exc:
+                logger.warning("Failed to compute embeddings for generated questions: %s", emb_exc)
+
+        # 9. Persist questions in DB
+        await self.question_repo.add_questions(bank_id=bank.id, questions_data=questions_data)
+
+        # 10. Increment course generation count & check >= 10
+        if self.course_repo:
+            new_count = await self.course_repo.increment_question_generation_count(
+                course_id=course_id, user_id=user_id
+            )
+            if new_count >= 10:
+                try:
+                    from app.worker.tasks.question_tasks import consolidate_course_questions_task
+                    consolidate_course_questions_task.delay(str(course_id), str(user_id))
+                    logger.info("Triggered consolidate_course_questions_task for course %s (count=%s)", course_id, new_count)
+                except Exception as t_exc:
+                    logger.warning("Failed to trigger consolidate_course_questions_task: %s", t_exc)
+
+        # 11. Log telemetry
+        await self.usage_logger.log_ai_call(
+            user_id=user_id,
+            feature="question_generation_course",
+            model_name=self.gemini_adapter.model,
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            latency_ms=latency_ms,
+            request_status="success",
+        )
+
+        full_bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
+        assert full_bank is not None
+        return QuestionBankDTO.from_orm(full_bank)
+
+    @staticmethod
+    def _resolve_mcq_correct_answer(options: list[str], raw_correct: str | None) -> str:
+        """Normalize MCQ correct_answer so it matches the exact option string in options."""
+        import re
+
+        if not options:
+            return (raw_correct or "").strip()
+        if not raw_correct or not raw_correct.strip():
+            return options[0]
+
+        clean_c = raw_correct.strip()
+        if clean_c in options:
+            return clean_c
+
+        # Case-insensitive exact match
+        clean_lower = clean_c.lower()
+        for opt in options:
+            if opt.strip().lower() == clean_lower:
+                return opt
+
+        # Single-letter match ("A", "B", "C", "D" or "A.", "B)")
+        letter_match = re.match(r"^([a-dA-D])[\.\)\:\-]?\s*$", clean_c)
+        if letter_match:
+            letter = letter_match.group(1).lower()
+            for opt in options:
+                opt_low = opt.strip().lower()
+                if opt_low.startswith((f"{letter}.", f"{letter})", f"{letter}:", f"{letter} ")):
+                    return opt
+            idx = ord(letter) - ord("a")
+            if 0 <= idx < len(options):
+                return options[idx]
+
+        # Match after stripping leading "A. " / "B) " prefix from both
+        def _strip_prefix(val: str) -> str:
+            return re.sub(r"^[a-dA-D][\.\)\:\-]\s*", "", val.strip()).strip().lower()
+
+        stripped_c = _strip_prefix(clean_c)
+        if stripped_c:
+            for opt in options:
+                if _strip_prefix(opt) == stripped_c:
+                    return opt
+
+        return clean_c
+
+    @staticmethod
+    def _build_fallback_questions(
+        doc_title: str,
+        valid_chunks: list[str],
+        num_questions: int,
+        clean_type: str,
+        clean_diff: str,
+    ) -> list[GeneratedQuestionItem]:
+        """Build document-grounded Vietnamese fallback questions when LLM returns empty items."""
+        import re
+
+        combined_text = "\n".join(valid_chunks)
+        raw_sentences = [
+            s.strip()
+            for s in re.split(r"(?<=[\.\!\?\n])\s+", combined_text)
+            if len(s.strip()) >= 25
+        ]
+        if not raw_sentences:
+            raw_sentences = [c.strip()[:200] for c in valid_chunks if c.strip()]
+
+        items: list[GeneratedQuestionItem] = []
+        for idx in range(num_questions):
+            q_type = (
+                clean_type
+                if clean_type in ("multiple_choice", "essay")
+                else ("multiple_choice" if idx % 2 == 0 else "essay")
+            )
+            fact = raw_sentences[idx % len(raw_sentences)] if raw_sentences else doc_title
+            if q_type == "multiple_choice":
+                distractors = [
+                    "Thông tin không được đề cập hoặc trái ngược với nội dung tài liệu.",
+                    "Nhận định suy diễn ngoài phạm vi kiến thức của bài học.",
+                    "Khái niệm thuộc lĩnh vực khác không liên quan đến chủ đề chính.",
+                ]
+                opts = [fact, *distractors]
+                # Rotate correct option position deterministically by idx
+                rot = idx % 4
+                rotated_opts = opts[rot:] + opts[:rot]
+                items.append(
+                    GeneratedQuestionItem(
+                        question_type="multiple_choice",
+                        content=(
+                            f"Câu {idx + 1}: Dựa trên tài liệu \"{doc_title}\", "
+                            f"nhận định nào sau đây phản ánh đúng nội dung bài học?"
+                        ),
+                        options=rotated_opts,
+                        correct_answer=fact,
+                        explanation=f"Theo nội dung tài liệu \"{doc_title}\": {fact}",
+                        difficulty=clean_diff,
+                    )
+                )
+            else:
+                items.append(
+                    GeneratedQuestionItem(
+                        question_type="essay",
+                        content=(
+                            f"Câu {idx + 1}: Dựa trên tài liệu \"{doc_title}\", hãy phân tích và làm rõ "
+                            f"nội dung trọng tâm sau: \"{fact[:140]}...\""
+                        ),
+                        options=None,
+                        correct_answer=fact,
+                        explanation="Trình bày đầy đủ ý chính, giải thích rõ khái niệm và liên hệ nội dung trong tài liệu.",
+                        difficulty=clean_diff,
+                    )
+                )
+        return items
 
     async def create_bank(
         self,
@@ -769,6 +1164,7 @@ def get_question_service(
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
+    embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
 ) -> QuestionGenerationService:
     """FastAPI dependency yielding a configured QuestionGenerationService instance."""
     return QuestionGenerationService(
@@ -780,4 +1176,5 @@ def get_question_service(
         quota_service=quota_service,
         sanitizer=sanitizer,
         course_repo=course_repo,
+        embedding_adapter=embedding_adapter,
     )

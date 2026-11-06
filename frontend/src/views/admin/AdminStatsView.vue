@@ -120,7 +120,9 @@ onMounted(run)
           </div>
           <h2 class="mt-4 text-xs font-extrabold tracking-wide text-ink-2 uppercase">Dung lượng lưu trữ đã dùng</h2>
           <p class="mt-1 text-3xl font-extrabold text-ink tabular-nums">{{ formatBytes(data.storage.total_bytes) }}</p>
-          <p class="mt-auto pt-3 text-xs font-semibold text-ink-2">Định mức tổng chưa khả dụng</p>
+          <p class="mt-auto pt-3 text-xs font-semibold text-ink-2 tabular-nums">
+            {{ formatNumber(data.overview.total_documents) }} tệp đang lưu trữ
+          </p>
         </section>
 
         <section class="card flex flex-col">

@@ -116,9 +116,9 @@ onMounted(run)
           </button>
         </div>
         <p class="mt-3 text-base font-extrabold text-ink">{{ form.full_name }}</p>
-        <p class="text-xs font-medium text-ink-2">Mã học viên: Chưa khả dụng</p>
+        <p class="text-xs font-medium text-ink-2">{{ data.email }}</p>
         <div class="mt-3 flex flex-wrap justify-center gap-3 text-xs font-bold">
-          <span class="text-primary">{{ form.university || 'Chưa có trường' }}</span>
+          <span v-if="form.university" class="text-primary">{{ form.university }}</span>
           <span class="flex items-center gap-1 text-success">
             <span class="size-2 rounded-full bg-success" />
             {{ auth.user?.is_active === false ? 'Đã khóa' : 'Đang hoạt động' }}
@@ -159,11 +159,6 @@ onMounted(run)
         <IconField id="profile-avatar" label="Đường dẫn ảnh đại diện" icon="image" :error="fieldErrors.avatar_url">
           <input id="profile-avatar" ref="avatarInput" v-model="form.avatar_url" class="field-input" type="url" placeholder="https://" />
         </IconField>
-        <div class="sm:col-span-2">
-          <IconField id="profile-code" label="Mã học viên" icon="pin">
-            <input id="profile-code" class="field-input" value="Chưa khả dụng" disabled />
-          </IconField>
-        </div>
         <div class="flex flex-wrap items-center justify-between gap-3 pt-2 sm:col-span-2">
           <p class="flex items-center gap-1 text-xs text-ink-2">
             <AppIcon name="verified_user" :size="16" class="text-primary" />

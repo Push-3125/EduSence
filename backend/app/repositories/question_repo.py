@@ -13,10 +13,12 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Integer,
     String,
     Text,
     func,
@@ -64,6 +66,12 @@ class QuestionBank(Base):
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bank_type: Mapped[str] = mapped_column(
+        String(30), server_default="document", default="document", nullable=False
+    )
+    preset_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    chapter_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    chapter_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -108,6 +116,12 @@ class Question(Base):
     difficulty: Mapped[str] = mapped_column(
         String(10), server_default="medium", default="medium", nullable=False
     )
+    taxonomy_level: Mapped[str | None] = mapped_column(
+        String(30), server_default="comprehension", default="comprehension", nullable=True
+    )
+    chapter_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    chapter_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    question_embedding: Mapped[list[float] | None] = mapped_column(Vector(768), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -126,7 +140,7 @@ class Question(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "question_type IN ('multiple_choice', 'essay')",
+            "question_type IN ('multiple_choice', 'short_answer', 'essay')",
             name="ck_questions_type",
         ),
         CheckConstraint(
@@ -134,8 +148,12 @@ class Question(Base):
             name="ck_questions_difficulty",
         ),
         CheckConstraint(
-            "(question_type = 'multiple_choice' AND options IS NOT NULL AND jsonb_typeof(options) = 'array') OR (question_type = 'essay')",
+            "(question_type = 'multiple_choice' AND options IS NOT NULL AND jsonb_typeof(options) = 'array') OR (question_type IN ('short_answer', 'essay'))",
             name="ck_questions_options",
+        ),
+        CheckConstraint(
+            "taxonomy_level IS NULL OR taxonomy_level IN ('recognition', 'comprehension', 'application', 'advanced_application')",
+            name="ck_questions_taxonomy_level",
         ),
     )
 
@@ -158,6 +176,10 @@ class QuestionRepository:
         description: str | None = None,
         course_id: uuid.UUID | None = None,
         document_id: uuid.UUID | None = None,
+        bank_type: str = "document",
+        preset_type: str | None = None,
+        chapter_index: int | None = None,
+        chapter_name: str | None = None,
     ) -> QuestionBank:
         """Create and persist a new question bank.
 
@@ -167,6 +189,10 @@ class QuestionRepository:
             description: Optional description of the bank.
             course_id: Optional linked course UUID.
             document_id: Optional linked document UUID.
+            bank_type: 'document', 'chapter', 'course_preset', or 'consolidated'.
+            preset_type: 'chapter_review', 'midterm', 'final', etc.
+            chapter_index: Optional index of the chapter.
+            chapter_name: Optional name of the chapter.
 
         Returns:
             Created QuestionBank instance.
@@ -177,6 +203,10 @@ class QuestionRepository:
             description=description.strip() if description else None,
             course_id=course_id,
             document_id=document_id,
+            bank_type=bank_type,
+            preset_type=preset_type,
+            chapter_index=chapter_index,
+            chapter_name=chapter_name,
         )
         self.session.add(bank)
         await self.session.flush()
@@ -298,12 +328,47 @@ class QuestionRepository:
                 correct_answer=item.get("correct_answer"),
                 explanation=item.get("explanation"),
                 difficulty=item.get("difficulty", "medium"),
+                taxonomy_level=item.get("taxonomy_level", "comprehension"),
+                chapter_index=item.get("chapter_index"),
+                chapter_name=item.get("chapter_name"),
+                question_embedding=item.get("question_embedding"),
             )
             self.session.add(q)
             created.append(q)
 
         await self.session.flush()
         return created
+
+    async def get_all_questions_for_course(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+    ) -> list[Question]:
+        """Fetch all questions across all banks for a specific course belonging to user."""
+        stmt = (
+            select(Question)
+            .join(QuestionBank, Question.question_bank_id == QuestionBank.id)
+            .where(
+                QuestionBank.user_id == user_id,
+                QuestionBank.course_id == course_id,
+            )
+            .order_by(Question.created_at.asc())
+        )
+        res = await self.session.execute(stmt)
+        return list(res.scalars().all())
+
+    async def update_question_embedding(
+        self,
+        question_id: uuid.UUID,
+        embedding: list[float],
+    ) -> None:
+        """Update question_embedding vector for similarity searches."""
+        stmt = select(Question).where(Question.id == question_id)
+        res = await self.session.execute(stmt)
+        q = res.scalar_one_or_none()
+        if q:
+            q.question_embedding = embedding
+            await self.session.flush()
 
     async def get_question(
         self,

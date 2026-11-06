@@ -7,7 +7,8 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from urllib.parse import urlencode
 from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
 
@@ -512,6 +513,53 @@ async def get_google_auth_url(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+
+@router.get(
+    "/google/callback",
+    status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+    summary="Google OAuth browser redirect callback",
+    description="Receives GET redirect from Google, then redirects browser to frontend SPA callback.",
+    response_class=RedirectResponse,
+)
+async def google_callback_redirect(
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    error_description: str | None = None,
+) -> RedirectResponse:
+    """Forward browser from Google OAuth GET callback to frontend SPA callback."""
+    frontend_base = settings.frontend_base_url.rstrip("/")
+    if error:
+        logger.warning(
+            "Google OAuth error callback: error=%s, description=%s",
+            error,
+            error_description,
+        )
+        err_msg = error_description or error or "OAuth authorization failed"
+        query_str = urlencode({"error": err_msg})
+        return RedirectResponse(
+            url=f"{frontend_base}/login?{query_str}",
+            status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+        )
+
+    if not code or not code.strip():
+        logger.warning("Google OAuth callback received without code parameter")
+        query_str = urlencode({"error": "Missing authorization code from Google"})
+        return RedirectResponse(
+            url=f"{frontend_base}/login?{query_str}",
+            status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+        )
+
+    params: dict[str, str] = {"code": code.strip()}
+    if state and state.strip():
+        params["state"] = state.strip()
+
+    target_url = f"{frontend_base}/auth/google/callback?{urlencode(params)}"
+    return RedirectResponse(
+        url=target_url,
+        status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+    )
 
 
 @router.post(

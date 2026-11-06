@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import { apiRequest } from '@/api/client'
 import type { Schemas } from '@/api/schema'
@@ -21,6 +22,7 @@ type Assignment = Schemas['AssignmentData']
 
 const PRIORITY_DOT: Record<string, string> = { high: 'bg-danger', medium: 'bg-primary', low: 'bg-ink-3' }
 
+const route = useRoute()
 const toast = useToast()
 const { courses, courseName, run: loadCourses } = useCourses()
 const { data, loading, error, run } = useAsync(async () => {
@@ -29,10 +31,17 @@ const { data, loading, error, run } = useAsync(async () => {
 })
 
 const search = ref('')
-const courseFilter = ref('')
+const courseFilter = ref(typeof route.query.course === 'string' ? route.query.course : '')
 const priorityFilter = ref('')
 const dueBefore = ref('')
 const showCompleted = ref(false)
+
+watch(
+  () => route.query.course,
+  (c) => {
+    if (typeof c === 'string') courseFilter.value = c
+  },
+)
 
 const filtered = computed(() =>
   (data.value?.items ?? []).filter(

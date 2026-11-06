@@ -424,18 +424,10 @@ class GradingService:
                 correct_ans = (q.correct_answer or "").strip()
                 explanation = (q.explanation or "").strip()
 
-                student_norm = student_ans.lower()
-                correct_norm = correct_ans.lower()
-
-                # Robust matching: exact match, or single-letter choice match (e.g. "a" matches "a. ...")
-                is_correct = bool(student_norm) and (
-                    student_norm == correct_norm
-                    or (
-                        len(student_norm) == 1
-                        and correct_norm.startswith(
-                            (f"{student_norm}.", f"{student_norm})", f"{student_norm} ")
-                        )
-                    )
+                is_correct = self._is_mcq_answer_correct(
+                    student_ans=student_ans,
+                    correct_ans=correct_ans,
+                    options=q.options if isinstance(q.options, list) else None,
                 )
 
                 if is_correct:
@@ -472,6 +464,41 @@ class GradingService:
                 crit2_pts = round(max_score_per_q * 0.3, 2)
                 crit3_pts = round(max_score_per_q - crit1_pts - crit2_pts, 2)
 
+                if not student_ans.strip():
+                    results_data.append(
+                        {
+                            "question_id": q.id,
+                            "answer_text": "",
+                            "score": 0.0,
+                            "max_score": max_score_per_q,
+                            "feedback": "Bạn chưa nhập câu trả lời cho câu hỏi tự luận này.",
+                            "rationale": "Bài làm để trống nên đạt 0 điểm trên tất cả các tiêu chí đánh giá.",
+                            "rubric_breakdown": [
+                                {
+                                    "criterion_name": "Độ chính xác nội dung (Content Accuracy)",
+                                    "max_points": crit1_pts,
+                                    "awarded_points": 0.0,
+                                    "comment": "Không có câu trả lời để đánh giá.",
+                                },
+                                {
+                                    "criterion_name": "Độ đầy đủ (Completeness)",
+                                    "max_points": crit2_pts,
+                                    "awarded_points": 0.0,
+                                    "comment": "Chưa trình bày bất kỳ luận điểm nào.",
+                                },
+                                {
+                                    "criterion_name": "Bố cục & Lập luận (Structure)",
+                                    "max_points": crit3_pts,
+                                    "awarded_points": 0.0,
+                                    "comment": "Không có nội dung bài viết.",
+                                },
+                            ],
+                            "reference_answer": reference_ans,
+                            "grader_model": "deterministic_empty_essay_guard",
+                        }
+                    )
+                    continue
+
                 system_instruction = (
                     "You are an expert university professor and rigorous academic evaluator. "
                     "Your task is to grade a student's subjective essay answer based on the question, reference answer, "
@@ -484,7 +511,8 @@ class GradingService:
                     "Constraints:\n"
                     f"- Total awarded score must be between 0.0 and {max_score_per_q:.2f}.\n"
                     "- Sum of awarded_points in rubric_breakdown must equal the overall score.\n"
-                    "- Provide clear, constructive feedback in Vietnamese to help the student improve.\n"
+                    "- If the student's answer is completely wrong, irrelevant, gibberish, or merely repeats the question without answering it, award 0.0 points.\n"
+                    "- Provide clear, constructive feedback, rationale, and rubric comments in Vietnamese to help the student improve.\n"
                     "- Provide a detailed rationale explaining why specific points were awarded or deducted."
                 )
 
@@ -493,9 +521,7 @@ class GradingService:
                     f"Reference Solution / Model Answer: {reference_ans}\n"
                     f"Explanation / Rubric Notes: {explanation}"
                 )
-                student_submission = (
-                    student_ans if student_ans.strip() else "[Không có câu trả lời]"
-                )
+                student_submission = student_ans.strip()
                 user_query = (
                     f"Evaluate this student's essay answer:\n{student_submission}"
                 )
@@ -595,6 +621,57 @@ class GradingService:
 
         # 6. Return AttemptResultDTO
         return AttemptResultDTO.from_orm_model(updated_attempt)
+
+    @staticmethod
+    def _is_mcq_answer_correct(
+        student_ans: str,
+        correct_ans: str,
+        options: list[str] | None = None,
+    ) -> bool:
+        """Evaluate whether a student's MCQ answer matches the reference answer."""
+        import re
+
+        student_norm = student_ans.strip().lower()
+        correct_norm = correct_ans.strip().lower()
+        if not student_norm or not correct_norm:
+            return False
+
+        # 1. Exact case-insensitive match
+        if student_norm == correct_norm:
+            return True
+
+        # 2. Student submitted a single letter (e.g. "a" or "a.") matching "a. ..."
+        student_letter_m = re.match(r"^([a-d])[\.\)\:\-]?\s*$", student_norm)
+        if student_letter_m:
+            s_letter = student_letter_m.group(1)
+            if correct_norm.startswith((f"{s_letter}.", f"{s_letter})", f"{s_letter}:", f"{s_letter} ")):
+                return True
+            if options:
+                idx = ord(s_letter) - ord("a")
+                if 0 <= idx < len(options) and str(options[idx]).strip().lower() == correct_norm:
+                    return True
+
+        # 3. Reference answer is a single letter (e.g. "A" or "A.") while student submitted full option text
+        correct_letter_m = re.match(r"^([a-d])[\.\)\:\-]?\s*$", correct_norm)
+        if correct_letter_m:
+            c_letter = correct_letter_m.group(1)
+            if student_norm.startswith((f"{c_letter}.", f"{c_letter})", f"{c_letter}:", f"{c_letter} ")):
+                return True
+            if options:
+                idx = ord(c_letter) - ord("a")
+                if 0 <= idx < len(options) and str(options[idx]).strip().lower() == student_norm:
+                    return True
+
+        # 4. Compare after stripping leading "A. " / "B) " prefix from both
+        def _strip_prefix(val: str) -> str:
+            return re.sub(r"^[a-d][\.\)\:\-]\s*", "", val).strip()
+
+        s_stripped = _strip_prefix(student_norm)
+        c_stripped = _strip_prefix(correct_norm)
+        if s_stripped and c_stripped and s_stripped == c_stripped:
+            return True
+
+        return False
 
 
 # ---------------------------------------------------------------------------

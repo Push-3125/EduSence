@@ -91,7 +91,7 @@ const FEATURE_COURSES = [
     instructor: 'Bộ đề 20 câu hỏi',
     meta: 'Chấm theo 4 tiêu chí chuẩn',
     actionText: 'Luyện đề',
-    actionTo: '/practice',
+    actionTo: '/questions',
   },
   {
     id: 3,
@@ -200,6 +200,8 @@ const FAQS = [
 ]
 
 const startPath = () => (auth.isAuthenticated ? '/dashboard' : '/register')
+const actionPath = (target: string) =>
+  auth.isAuthenticated ? target : { path: '/register', query: { redirect: target } }
 
 const handleSearchSubmit = () => {
   if (searchPrompt.value.trim()) {
@@ -559,7 +561,7 @@ const handleNewsletterSubmit = () => {
                     <p class="truncate text-[10px] font-medium text-ink-3">{{ course.meta }}</p>
                   </div>
                   <RouterLink
-                    :to="startPath()"
+                    :to="actionPath(course.actionTo)"
                     class="rounded-full bg-primary-soft px-4 py-1.5 text-xs font-extrabold text-primary-strong transition-colors hover:bg-primary hover:text-white"
                   >
                     {{ course.actionText }}

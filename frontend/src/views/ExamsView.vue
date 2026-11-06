@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 
 import { apiRequest } from '@/api/client'
 import type { Schemas } from '@/api/schema'
@@ -17,6 +18,7 @@ import { dayLabel, daysUntil, formatDate, formatTime, shortDayLabel } from '@/ut
 
 type Exam = Schemas['ExamData']
 
+const route = useRoute()
 const toast = useToast()
 const { courses, courseName, run: loadCourses } = useCourses()
 const { data, loading, error, run } = useAsync(async () => {
@@ -26,8 +28,29 @@ const { data, loading, error, run } = useAsync(async () => {
   return [...exams.items].sort((a, b) => new Date(a.exam_at).getTime() - new Date(b.exam_at).getTime())
 })
 
-const nextExam = computed(() => data.value?.[0] ?? null)
-const laterExams = computed(() => data.value?.slice(1) ?? [])
+const search = ref('')
+const courseFilter = ref(typeof route.query.course === 'string' ? route.query.course : '')
+
+watch(
+  () => route.query.course,
+  (c) => {
+    if (typeof c === 'string') courseFilter.value = c
+  },
+)
+
+const filteredExams = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return (data.value ?? []).filter((exam) => {
+    const course = courseOf(exam.course_id)
+    const matchesQuery = !q || `${exam.title} ${exam.location ?? ''} ${course?.name ?? ''} ${course?.course_code ?? ''}`.toLowerCase().includes(q)
+    const matchesCourse = !courseFilter.value || exam.course_id === courseFilter.value
+    return matchesQuery && matchesCourse
+  })
+})
+
+const hasFilters = computed(() => Boolean(search.value.trim() || courseFilter.value))
+const nextExam = computed(() => filteredExams.value[0] ?? null)
+const laterExams = computed(() => filteredExams.value.slice(1))
 
 function timeRange(exam: Exam): string {
   if (!exam.duration_minutes) return formatTime(exam.exam_at)
@@ -99,6 +122,33 @@ onMounted(() => {
     </template>
   </PageHeader>
 
+  <section v-if="data?.length" class="mb-6 flex flex-wrap items-center justify-between gap-3" aria-label="Bộ lọc lịch thi">
+    <div class="relative w-full sm:w-72">
+      <AppIcon name="search" class="pointer-events-none absolute top-3 left-4 text-ink-3" />
+      <input
+        v-model="search"
+        class="field-input rounded-full pl-11"
+        type="search"
+        placeholder="Tìm môn thi, phòng thi..."
+        aria-label="Tìm lịch thi"
+      />
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <select v-model="courseFilter" class="field-input w-52 rounded-full" aria-label="Lọc theo môn học">
+        <option value="">Tất cả môn học</option>
+        <option v-for="course in courses" :key="course.id" :value="course.id">{{ course.name }}</option>
+      </select>
+      <button
+        v-if="hasFilters"
+        type="button"
+        class="btn btn-muted btn-sm"
+        @click="search = ''; courseFilter = ''"
+      >
+        <AppIcon name="restart_alt" :size="15" />Xóa lọc
+      </button>
+    </div>
+  </section>
+
   <AsyncState
     :loading="loading"
     :error="error"
@@ -108,6 +158,9 @@ onMounted(() => {
     empty-hint="Thêm lịch thi để nhận nhắc nhở và theo dõi trên lịch."
     @retry="run"
   >
+    <p v-if="hasFilters && !filteredExams.length" class="card text-center text-sm font-semibold text-ink-2">
+      Không tìm thấy lịch thi phù hợp với bộ lọc.
+    </p>
     <section
       v-if="nextExam"
       class="relative overflow-hidden rounded-[28px] bg-gradient-to-r from-[#6B43F6] via-[#5B34E6] to-[#4A20CA] p-6 text-white shadow-[0_8px_0_0_#3A12A8] sm:p-8"

@@ -278,6 +278,33 @@ class DocumentRepository:
         documents = list(result.scalars().all())
         return documents, total
 
+    async def list_documents(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None = None,
+        status: str | None = None,
+        search_query: str | None = None,
+        file_type: str | None = None,
+        tag: str | None = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+        skip: int = 0,
+        limit: int = 50,
+    ) -> tuple[list[Document], int]:
+        """Alias for list_by_user supporting filter-based retrieval."""
+        return await self.list_by_user(
+            user_id=user_id,
+            course_id=course_id,
+            status=status,
+            search_query=search_query,
+            file_type=file_type,
+            tag=tag,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            skip=skip,
+            limit=limit,
+        )
+
     async def update(self, document: Document, **kwargs: Any) -> Document:
         """Update fields on a document instance and flush changes.
 
