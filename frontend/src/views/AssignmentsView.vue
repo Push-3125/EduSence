@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { apiRequest } from '@/api/client'
 import type { Schemas } from '@/api/schema'
@@ -23,6 +23,7 @@ type Assignment = Schemas['AssignmentData']
 const PRIORITY_DOT: Record<string, string> = { high: 'bg-danger', medium: 'bg-primary', low: 'bg-ink-3' }
 
 const route = useRoute()
+const router = useRouter()
 const toast = useToast()
 const { courses, courseName, run: loadCourses } = useCourses()
 const { data, loading, error, run } = useAsync(async () => {
@@ -69,11 +70,57 @@ const hasOpenResults = computed(() => sections.value.some((section) => section.i
 const formOpen = ref(false)
 const saving = ref(false)
 const editingAssignment = ref<Assignment | null>(null)
+const fetchingRouteItem = ref(false)
 
 function openForm(item?: Assignment): void {
   editingAssignment.value = item ?? null
   formOpen.value = true
 }
+
+function closeForm(): void {
+  formOpen.value = false
+  editingAssignment.value = null
+  if (route.params.id) {
+    void router.replace({ name: 'assignments' })
+  }
+}
+
+async function fetchSingleAssignment(id: string): Promise<void> {
+  if (fetchingRouteItem.value) return
+  fetchingRouteItem.value = true
+  try {
+    const { data: item } = await apiRequest('/api/v1/assignments/{assignment_id}', 'get', {
+      path: { assignment_id: id },
+    })
+    if (item) {
+      openForm(item)
+    }
+  } catch {
+    toast.error('Không tìm thấy bài tập hoặc bạn không có quyền truy cập.')
+    await router.replace({ name: 'assignments' })
+  } finally {
+    fetchingRouteItem.value = false
+  }
+}
+
+watch(
+  [() => route.params.id, () => data.value?.items],
+  ([id, items]) => {
+    if (typeof id === 'string' && id.trim()) {
+      if (editingAssignment.value?.id === id && formOpen.value) return
+      const found = items?.find((item) => item.id === id)
+      if (found) {
+        openForm(found)
+      } else if (!loading.value) {
+        void fetchSingleAssignment(id)
+      }
+    } else if (!id && formOpen.value && editingAssignment.value) {
+      formOpen.value = false
+      editingAssignment.value = null
+    }
+  },
+  { immediate: true },
+)
 
 async function save(body: {
   course_id: string
@@ -94,7 +141,7 @@ async function save(body: {
       await apiRequest('/api/v1/assignments', 'post', { body })
     }
     toast.success('Đã lưu bài tập.')
-    formOpen.value = false
+    closeForm()
     await run()
   } catch (caught) {
     toast.error(caught)
@@ -305,7 +352,7 @@ onMounted(() => {
     :saving="saving"
     :editing="editingAssignment"
     :courses="courses"
-    @close="formOpen = false"
+    @close="closeForm"
     @save="save"
   />
 

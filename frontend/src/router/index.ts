@@ -51,8 +51,16 @@ const router = createRouter({
         { path: 'summaries', name: 'summaries', component: () => import('@/views/SummariesView.vue') },
         { path: 'chat', name: 'chat', component: () => import('@/views/ChatView.vue') },
         { path: 'plans', name: 'plans', component: () => import('@/views/PlansView.vue') },
-        { path: 'assignments', name: 'assignments', component: () => import('@/views/AssignmentsView.vue') },
-        { path: 'exams', name: 'exams', component: () => import('@/views/ExamsView.vue') },
+        {
+          path: 'assignments/:id([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?',
+          name: 'assignments',
+          component: () => import('@/views/AssignmentsView.vue'),
+        },
+        {
+          path: 'exams/:id([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?',
+          name: 'exams',
+          component: () => import('@/views/ExamsView.vue'),
+        },
         { path: 'questions', name: 'questions', component: () => import('@/views/QuestionsView.vue') },
         { path: 'practice/:attemptId', name: 'practice', component: () => import('@/views/PracticeView.vue') },
         { path: 'notifications', name: 'notifications', component: () => import('@/views/NotificationsView.vue') },
@@ -85,7 +93,7 @@ const router = createRouter({
         },
       ],
     },
-    { path: '/:pathMatch(.*)*', redirect: '/' },
+    { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('@/views/NotFoundView.vue') },
   ],
 })
 

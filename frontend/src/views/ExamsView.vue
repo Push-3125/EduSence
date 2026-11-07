@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { apiRequest } from '@/api/client'
 import type { Schemas } from '@/api/schema'
@@ -19,6 +19,7 @@ import { dayLabel, daysUntil, formatDate, formatTime, shortDayLabel } from '@/ut
 type Exam = Schemas['ExamData']
 
 const route = useRoute()
+const router = useRouter()
 const toast = useToast()
 const { courses, courseName, run: loadCourses } = useCourses()
 const { data, loading, error, run } = useAsync(async () => {
@@ -69,12 +70,56 @@ function examDocuments(exam: Exam) {
 const formAnchor = ref<HTMLElement | null>(null)
 const saving = ref(false)
 const editingExam = ref<Exam | null>(null)
+const fetchingRouteExam = ref(false)
 
 async function edit(exam?: Exam | null): Promise<void> {
   editingExam.value = exam ?? null
   await nextTick()
   formAnchor.value?.scrollIntoView?.({ behavior: 'smooth' })
 }
+
+function cancelEdit(): void {
+  editingExam.value = null
+  if (route.params.id) {
+    void router.replace({ name: 'exams' })
+  }
+}
+
+async function fetchSingleExam(id: string): Promise<void> {
+  if (fetchingRouteExam.value) return
+  fetchingRouteExam.value = true
+  try {
+    const { data: item } = await apiRequest('/api/v1/exams/{exam_id}', 'get', {
+      path: { exam_id: id },
+    })
+    if (item) {
+      await edit(item)
+    }
+  } catch {
+    toast.error('Không tìm thấy lịch thi hoặc bạn không có quyền truy cập.')
+    await router.replace({ name: 'exams' })
+  } finally {
+    fetchingRouteExam.value = false
+  }
+}
+
+watch(
+  [() => route.params.id, () => data.value],
+  ([id, exams]) => {
+    if (typeof id === 'string' && id.trim()) {
+      if (editingExam.value?.id === id) return
+      const found = exams?.find((exam) => exam.id === id)
+      if (found) {
+        void edit(found)
+      } else if (!loading.value) {
+        void fetchSingleExam(id)
+      }
+    } else if (!id && editingExam.value) {
+      editingExam.value = null
+    }
+  },
+  { immediate: true },
+)
 
 async function save(body: {
   course_id: string
@@ -92,7 +137,7 @@ async function save(body: {
       await apiRequest('/api/v1/exams', 'post', { body })
     }
     toast.success('Đã lưu lịch thi.')
-    editingExam.value = null
+    cancelEdit()
     await run()
   } catch (caught) {
     toast.error(caught)
@@ -285,7 +330,7 @@ onMounted(() => {
   </AsyncState>
 
   <div ref="formAnchor">
-    <ExamFormCard :courses="courses" :editing="editingExam" :saving="saving" @cancel="editingExam = null" @save="save" />
+    <ExamFormCard :courses="courses" :editing="editingExam" :saving="saving" @cancel="cancelEdit" @save="save" />
   </div>
 
   <ConfirmDialog
