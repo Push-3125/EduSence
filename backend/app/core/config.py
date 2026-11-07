@@ -90,6 +90,7 @@ class Settings(BaseSettings):
 
     # SePay Payment Gateway Integration (VietQR)
     sepay_api_key: str | None = Field(default=None, alias="SEPAY_API_KEY")
+    allow_insecure_webhook: bool = Field(default=False, alias="ALLOW_INSECURE_WEBHOOK")
     sepay_account_number: str = Field(default="0123456789", alias="SEPAY_ACCOUNT_NUMBER")
     sepay_bank_name: str = Field(default="MBBank", alias="SEPAY_BANK_NAME")
 
@@ -105,8 +106,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def enforce_production_security(self) -> Self:
-        """Enforce strict security invariants when running in production environment."""
-        if self.app_env.strip().lower() == "production":
+        """Enforce strict security invariants for any environment outside local development/test."""
+        normalized_env = self.app_env.strip().lower()
+        dev_environments = {"development", "dev", "test", "local"}
+        if normalized_env not in dev_environments:
             self.debug = False
             weak_keys = {
                 "edusense-dev-secret-key-change-in-production-min32chars",
@@ -114,8 +117,16 @@ class Settings(BaseSettings):
             }
             if len(self.secret_key.strip()) < 32 or self.secret_key.strip() in weak_keys:
                 raise ValueError(
-                    "Production security error: SECRET_KEY must be a strong custom secret "
-                    "of at least 32 characters when APP_ENV=production."
+                    f"Production security error: SECRET_KEY must be a strong custom secret "
+                    f"of at least 32 characters when APP_ENV='{self.app_env}'."
+                )
+            if not self.sepay_api_key or not self.sepay_api_key.strip():
+                raise ValueError(
+                    f"Production security error: SEPAY_API_KEY must be configured when APP_ENV='{self.app_env}'."
+                )
+            if self.allow_insecure_webhook:
+                raise ValueError(
+                    f"Production security error: ALLOW_INSECURE_WEBHOOK must NOT be True when APP_ENV='{self.app_env}'."
                 )
         return self
 
