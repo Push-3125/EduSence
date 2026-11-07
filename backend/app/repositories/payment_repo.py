@@ -12,11 +12,13 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     String,
+    UniqueConstraint,
     func,
     select,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 
@@ -87,6 +89,13 @@ class PaymentTransaction(Base):
 
     __tablename__ = "payment_transactions"
 
+    __table_args__ = (
+        UniqueConstraint(
+            "sepay_transaction_id",
+            name="uq_payment_transactions_sepay_id",
+        ),
+    )
+
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
@@ -106,7 +115,7 @@ class PaymentTransaction(Base):
         String(30), default="sepay", nullable=False
     )
     sepay_transaction_id: Mapped[str | None] = mapped_column(
-        String(255), unique=True, nullable=True, index=True
+        String(255), nullable=True
     )
     reference_code: Mapped[str | None] = mapped_column(
         String(255), nullable=True, index=True
@@ -244,6 +253,7 @@ class PaymentRepository:
             .options(selectinload(PaymentTransaction.subscription))
             .where(PaymentTransaction.id == transaction_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         res = await self.session.execute(stmt)
         transaction = res.scalar_one_or_none()
@@ -300,8 +310,12 @@ class PaymentRepository:
             )
         )
 
-        await self.session.commit()
-        await self.session.refresh(transaction)
+        try:
+            await self.session.commit()
+            await self.session.refresh(transaction)
+        except IntegrityError:
+            await self.session.rollback()
+            raise
         await invalidate_cached_auth_user(transaction.user_id)
         return transaction
 

@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import re
 import secrets
 import urllib.parse
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends
+from sqlalchemy.exc import IntegrityError
 
 from app.core.config import Settings, get_settings
 from app.repositories.payment_repo import (
@@ -19,6 +21,9 @@ from app.repositories.payment_repo import (
     PaymentTransaction,
     get_payment_repo,
 )
+
+
+logger = logging.getLogger("edusense.payments.webhook")
 
 
 class PaymentServiceError(Exception):
@@ -74,21 +79,36 @@ class PaymentService:
         self.settings = settings_obj or get_settings()
 
     def verify_webhook_auth(self, auth_header: str | None) -> None:
-        """Validate SePay webhook API key if configured; allow bypass in dev mode if None."""
+        """Validate SePay webhook API key fail-closed; allow bypass ONLY if app_env in {development, dev, test, local} AND allow_insecure_webhook is True."""
         configured_key = self.settings.sepay_api_key
+        normalized_env = self.settings.app_env.strip().lower()
+        allowed_dev_envs = {"development", "dev", "test", "local"}
+
         if not configured_key:
-            # Dev bypass allowed when no API key configured
-            return
+            if normalized_env in allowed_dev_envs and self.settings.allow_insecure_webhook:
+                logger.warning(
+                    "SePay webhook authentication bypassed in non-production environment (env='%s', ALLOW_INSECURE_WEBHOOK=true).",
+                    normalized_env,
+                )
+                return
+            logger.error(
+                "SePay webhook rejected: SEPAY_API_KEY is not configured (env='%s', allow_insecure_webhook=%s).",
+                normalized_env,
+                self.settings.allow_insecure_webhook,
+            )
+            raise PaymentAuthenticationError("Webhook authentication failed.")
 
         if not auth_header:
-            raise PaymentAuthenticationError("Missing SePay webhook authorization header.")
+            logger.warning("SePay webhook rejected: Missing Authorization header.")
+            raise PaymentAuthenticationError("Webhook authentication failed.")
 
         token = auth_header.strip()
         if token.lower().startswith("apikey ") or token.lower().startswith("bearer "):
             token = token[7:].strip()
 
         if not hmac.compare_digest(token, configured_key):
-            raise PaymentAuthenticationError("Invalid SePay webhook authorization token.")
+            logger.warning("SePay webhook rejected: Invalid authorization token.")
+            raise PaymentAuthenticationError("Webhook authentication failed.")
 
     async def create_payment_qr(
         self, user_id: uuid.UUID, plan_code: str = "pro"
@@ -170,9 +190,40 @@ class PaymentService:
             raise PaymentValidationError("Missing required 'id' in SePay webhook payload.")
         sepay_transaction_id = str(raw_id).strip()
 
+        # Validate transfer direction: transferType must be present; 'out' is skipped (200 OK)
+        raw_direction = payload.get("transferType") or payload.get("transfer_type")
+        if not raw_direction:
+            logger.warning(
+                "SePay webhook rejected: Missing required 'transferType' for sepay_transaction_id=%s.",
+                sepay_transaction_id,
+            )
+            raise PaymentValidationError("Missing required 'transferType' in SePay webhook payload.")
+
+        direction = str(raw_direction).strip().lower()
+        if direction == "out":
+            logger.info(
+                "SePay webhook ignored: Outgoing transfer ('out') skipped for sepay_transaction_id=%s.",
+                sepay_transaction_id,
+            )
+            return False
+
+        if direction != "in":
+            logger.warning(
+                "SePay webhook rejected: Invalid transfer direction '%s' for sepay_transaction_id=%s.",
+                direction,
+                sepay_transaction_id,
+            )
+            raise PaymentValidationError(
+                f"Invalid transfer direction: '{direction}'. Only incoming transfers ('in') are accepted."
+            )
+
         # Idempotency check 1: Has this SePay transaction ID already been processed?
         existing_tx = await self.payment_repo.get_transaction_by_sepay_id(sepay_transaction_id)
         if existing_tx and existing_tx.status == "completed":
+            logger.info(
+                "SePay webhook deduplicated: sepay_transaction_id=%s already completed.",
+                sepay_transaction_id,
+            )
             return True
 
         # Extract transfer amount
@@ -212,28 +263,93 @@ class PaymentService:
                     break
 
         if not tx:
-            # Invalid or unknown reference code handled gracefully
+            logger.info(
+                "SePay webhook unhandled: No matching payment order found for sepay_transaction_id=%s.",
+                sepay_transaction_id,
+            )
             return False
 
         # Idempotency check 2: Is matched transaction already completed?
         if tx.status == "completed":
+            logger.info(
+                "SePay webhook deduplicated: transaction reference=%s already completed.",
+                tx.reference_code,
+            )
             return True
+
+        # Check order validity / expiry (orders expire after 24 hours)
+        order_created_at = tx.created_at if tx.created_at.tzinfo else tx.created_at.replace(tzinfo=UTC)
+        if datetime.now(UTC) - order_created_at > timedelta(hours=24):
+            logger.warning(
+                "SePay webhook rejected: Payment order reference=%s (id=%s) has expired.",
+                tx.reference_code,
+                tx.id,
+            )
+            raise PaymentValidationError(
+                f"Payment order '{tx.reference_code}' has expired."
+            )
 
         # Verify sufficient payment amount
         if transfer_amount < tx.amount_vnd:
+            logger.warning(
+                "SePay webhook rejected: Transfer amount %d VND is less than required %d VND for reference=%s.",
+                transfer_amount,
+                tx.amount_vnd,
+                tx.reference_code,
+            )
             raise PaymentValidationError(
                 f"Transfer amount {transfer_amount} VND is less than required {tx.amount_vnd} VND."
             )
 
         # Execute atomic payment completion and subscription activation
         duration_days = 30
-        await self.payment_repo.complete_payment_and_activate_subscription(
-            transaction_id=tx.id,
-            sepay_transaction_id=sepay_transaction_id,
-            provider_payload=payload,
-            duration_days=duration_days,
-        )
+        try:
+            await self.payment_repo.complete_payment_and_activate_subscription(
+                transaction_id=tx.id,
+                sepay_transaction_id=sepay_transaction_id,
+                provider_payload=payload,
+                duration_days=duration_days,
+            )
+        except IntegrityError as exc:
+            orig = getattr(exc, "orig", None)
+            constraint_name = getattr(orig, "constraint_name", None)
+            if not constraint_name and orig is not None:
+                diag = getattr(orig, "diag", None)
+                if diag is not None:
+                    constraint_name = getattr(diag, "constraint_name", None)
 
+            expected_constraints = {
+                "uq_payment_transactions_sepay_id",
+            }
+            err_msg = str(exc).lower()
+            is_matching_constraint = (
+                constraint_name in expected_constraints
+                or any(name in err_msg for name in expected_constraints)
+            )
+
+            refreshed_tx = await self.payment_repo.get_transaction_by_sepay_id(sepay_transaction_id)
+            if is_matching_constraint or (refreshed_tx and refreshed_tx.status == "completed"):
+                logger.warning(
+                    "Concurrent duplicate SePay webhook detected for reference=%s (sepay_transaction_id=%s). Handled idempotently.",
+                    tx.reference_code,
+                    sepay_transaction_id,
+                )
+                return True
+            logger.error(
+                "Unexpected IntegrityError during webhook processing for reference=%s (sepay_transaction_id=%s): %s",
+                tx.reference_code,
+                sepay_transaction_id,
+                exc,
+            )
+            raise
+
+        logger.info(
+            "SePay webhook processed successfully: transaction_id=%s, sepay_transaction_id=%s, reference_code=%s, amount_vnd=%d.",
+            tx.id,
+            sepay_transaction_id,
+            tx.reference_code,
+            transfer_amount,
+        )
         return True
 
 
