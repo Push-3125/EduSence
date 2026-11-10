@@ -320,7 +320,7 @@ class FakePracticeRepository(PracticeRepository):
         now = datetime.now(UTC)
         attempt.total_score = total_score
         attempt.status = status
-        attempt.graded_at = now
+        attempt.graded_at = now if status != "grading" else None
         if attempt.submitted_at is None:
             attempt.submitted_at = now
 
@@ -344,7 +344,7 @@ class FakePracticeRepository(PracticeRepository):
                 rubric_breakdown=data.get("rubric_breakdown"),
                 reference_answer=data.get("reference_answer"),
                 grader_model=data.get("grader_model"),
-                graded_at=now,
+                graded_at=now if status != "grading" else None,
                 created_at=now,
                 updated_at=now,
             )
@@ -355,6 +355,32 @@ class FakePracticeRepository(PracticeRepository):
         attempt.results = saved_results
         if self.question_repo and attempt.question_bank_id in self.question_repo.banks:
             attempt.bank = self.question_repo.banks[attempt.question_bank_id]
+        return attempt
+
+    async def mark_grading_failed(
+        self,
+        attempt_id: uuid.UUID,
+        error_message: str | None = None,
+    ) -> PracticeAttempt:
+        attempt = self.attempts.get(attempt_id)
+        if not attempt:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+        attempt.status = "grading_failed"
+        attempt.total_score = None
+        attempt.graded_at = None
+        return attempt
+
+    async def reset_for_regrade(
+        self,
+        attempt_id: uuid.UUID,
+    ) -> PracticeAttempt:
+        attempt = self.attempts.get(attempt_id)
+        if not attempt:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+        attempt.status = "grading"
+        attempt.total_score = None
+        attempt.graded_at = None
+        attempt.submitted_at = datetime.now(UTC)
         return attempt
 
 
@@ -491,6 +517,14 @@ class MockGeminiAdapter(GeminiAdapter):
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _disable_live_celery_dispatch():
+    """Prevent unit tests from publishing synthetic tasks to live Redis."""
+    from unittest.mock import patch
+    with patch("app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay") as mock_delay:
+        yield mock_delay
+
+
 @pytest.fixture
 def fake_user_repo() -> FakeUserRepository:
     return FakeUserRepository()
@@ -615,6 +649,7 @@ async def test_practice_attempt_lifecycle_end_to_end(
     client: AsyncClient,
     fake_user_repo: FakeUserRepository,
     fake_question_repo: FakeQuestionRepository,
+    grading_service: GradingService,
 ) -> None:
     """Validate full end-to-end lifecycle: Start -> List -> Get -> Submit -> Check Statistics."""
     # 1. Create student and question bank
@@ -694,7 +729,7 @@ async def test_practice_attempt_lifecycle_end_to_end(
     assert get_data["data"]["results"][0]["score"] is None
     assert get_data["data"]["results"][0]["reference_answer"] is None
 
-    # 5. Submit attempt (POST /attempts/{attempt_id}/submit) -> 200 OK
+    # 5. Submit attempt (POST /attempts/{attempt_id}/submit) -> 202 Accepted (asynchronous grading for essay)
     submit_payload = {
         "answers": [
             {
@@ -712,28 +747,28 @@ async def test_practice_attempt_lifecycle_end_to_end(
         json=submit_payload,
         headers=headers,
     )
-    assert submit_resp.status_code == 200
+    assert submit_resp.status_code == 202
     submit_data = submit_resp.json()
     assert submit_data["success"] is True
     res_data = submit_data["data"]
     assert res_data["id"] == str(attempt_id)
-    assert res_data["status"] == "graded"
-    assert res_data["total_score"] is not None
-    assert res_data["total_score"] > 0
-    assert res_data["percentage"] is not None
+    assert res_data["status"] == "grading"
+    assert res_data["graded_at"] is None
     assert len(res_data["results"]) == 2
 
-    # Check MCQ result (score: 50.0, feedback contains 'Chính xác')
+    # Check MCQ result (evaluated immediately: score 50.0)
     mcq_res = next(r for r in res_data["results"] if r["question_id"] == str(mcq_q.id))
     assert mcq_res["score"] == 50.0
     assert "Chính xác" in (mcq_res["feedback"] or "")
 
-    # Check Essay result (score: 45.0 from mock, feedback, rubric breakdown)
-    essay_res = next(r for r in res_data["results"] if r["question_id"] == str(essay_q.id))
-    assert essay_res["score"] == 45.0
-    assert len(essay_res["rubric_breakdown"]) == 3
+    # Check Essay result (queued for Celery background grading: score is None)
+    essay_res_initial = next(r for r in res_data["results"] if r["question_id"] == str(essay_q.id))
+    assert essay_res_initial["score"] is None
 
-    # 6. Get attempt details after submit (GET /attempts/{attempt_id}) -> 200 OK
+    # Simulate background Celery worker execution
+    await grading_service.process_background_grading(student.id, attempt_id)
+
+    # 6. Get attempt details after background grading completes (GET /attempts/{attempt_id}) -> 200 OK
     get_after = await client.get(
         f"/api/v1/practice/attempts/{attempt_id}", headers=headers
     )
@@ -741,7 +776,15 @@ async def test_practice_attempt_lifecycle_end_to_end(
     after_data = get_after.json()["data"]
     assert after_data["status"] == "graded"
     assert after_data["total_score"] == 95.0
+    assert after_data["total_score"] > 0
+    assert after_data["percentage"] == 95.0
     assert after_data["submitted_at"] is not None
+    assert after_data["graded_at"] is not None
+
+    # Check Essay result after grading (score: 45.0 from mock, feedback, rubric breakdown)
+    essay_res = next(r for r in after_data["results"] if r["question_id"] == str(essay_q.id))
+    assert essay_res["score"] == 45.0
+    assert len(essay_res["rubric_breakdown"]) == 3
     assert after_data["graded_at"] is not None
 
     # 7. Check bank statistics (GET /banks/{bank_id}/statistics) -> 200 OK
@@ -1255,3 +1298,32 @@ async def test_practice_service_direct_unit_tests(
     assert isinstance(detail_dto, AttemptDetailDTO)
     assert detail_dto.id == start_dto.attempt_id
     assert detail_dto.status == "in_progress"
+
+
+@pytest.mark.asyncio
+async def test_regrade_attempt_api_endpoints(
+    client: AsyncClient,
+    fake_user_repo: FakeUserRepository,
+    fake_question_repo: FakeQuestionRepository,
+    fake_practice_repo: FakePracticeRepository,
+) -> None:
+    """Test POST /attempts/{attempt_id}/regrade: success on failed, 400 on graded/in_progress."""
+    student = await fake_user_repo.create_user(email="regrade_api@university.edu")
+    headers = make_auth_headers(student.id)
+
+    bank = await fake_question_repo.create_bank(user_id=student.id, name="Regrade Bank")
+    start_resp = await client.post(f"/api/v1/practice/banks/{bank.id}/attempts", headers=headers)
+    attempt_id = start_resp.json()["data"]["attempt_id"]
+
+    # 1. Regrading an 'in_progress' attempt returns 400
+    r1 = await client.post(f"/api/v1/practice/attempts/{attempt_id}/regrade", headers=headers)
+    assert r1.status_code == 400
+
+    # 2. Mark attempt as 'grading_failed'
+    await fake_practice_repo.mark_grading_failed(uuid.UUID(attempt_id), "Simulated AI crash")
+
+    # 3. Regrading a 'grading_failed' attempt returns 202 Accepted
+    r2 = await client.post(f"/api/v1/practice/attempts/{attempt_id}/regrade", headers=headers)
+    assert r2.status_code == 202
+    assert r2.json()["data"]["status"] == "grading"
+

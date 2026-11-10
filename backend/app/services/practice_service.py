@@ -34,6 +34,7 @@ from app.services.grading_service import (
     AttemptResultDTO,
     GradingService,
     InvalidSubmissionError,
+    PracticeAttemptStatus,
     QuestionBankNotFoundError,
     QuotaExceededError,
     QuotaServiceUnavailableError,
@@ -90,9 +91,10 @@ class AttemptDetailDTO(BaseModel):
     user_id: uuid.UUID
     bank_id: uuid.UUID
     bank_name: str
-    status: str
+    status: PracticeAttemptStatus
     total_score: float | None = None
     max_score: float
+    percentage: float | None = None
     started_at: datetime
     submitted_at: datetime | None = None
     graded_at: datetime | None = None
@@ -147,14 +149,22 @@ class AttemptDetailDTO(BaseModel):
         else:
             results = []
 
+        tot = float(obj.total_score) if obj.total_score is not None else None
+        mx = float(obj.max_score) if obj.max_score is not None else 100.0
+        pct = (
+            round((tot / mx) * 100, 2)
+            if tot is not None and mx > 0
+            else None
+        )
         return cls(
             id=obj.id,
             user_id=obj.user_id,
             bank_id=obj.question_bank_id,
             bank_name=resolved_bank_name,
             status=obj.status,
-            total_score=float(obj.total_score) if obj.total_score is not None else None,
-            max_score=float(obj.max_score) if obj.max_score is not None else 100.0,
+            total_score=tot,
+            max_score=mx,
+            percentage=pct,
             started_at=obj.started_at,
             submitted_at=obj.submitted_at,
             graded_at=obj.graded_at,
@@ -352,12 +362,27 @@ class PracticeService:
                 answers=answers,
                 plan_code=plan_code,
                 preloaded_attempt=attempt,
+                force_sync=False,
             )
 
         return await self.grading_service.grade_attempt(
             user_id=user_id,
             attempt_id=attempt_id,
             answers=answers,
+            plan_code=plan_code,
+            force_sync=False,
+        )
+
+    async def regrade_attempt(
+        self,
+        user_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+        plan_code: str = "free",
+    ) -> AttemptResultDTO:
+        """Trigger re-evaluation of a practice attempt that failed or was stuck."""
+        return await self.grading_service.regrade_attempt(
+            user_id=user_id,
+            attempt_id=attempt_id,
             plan_code=plan_code,
         )
 

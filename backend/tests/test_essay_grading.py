@@ -141,19 +141,20 @@ class FakePracticeRepository(PracticeRepository):
             raise ValueError(f"Practice attempt {attempt_id} not found.")
 
         # Validate check constraints as enforced by PostgreSQL
-        valid_statuses = ("in_progress", "submitted", "graded", "failed")
+        valid_statuses = ("in_progress", "submitted", "grading", "graded", "failed", "grading_failed")
         if status not in valid_statuses:
             raise ValueError(f"Invalid status '{status}'. Must be one of {valid_statuses}")
 
-        if total_score < 0:
-            raise ValueError("total_score must be >= 0")
-        if attempt.max_score is not None and total_score > attempt.max_score:
-            raise ValueError(f"total_score ({total_score}) cannot exceed max_score ({attempt.max_score})")
+        if total_score is not None:
+            if total_score < 0:
+                raise ValueError("total_score must be >= 0")
+            if attempt.max_score is not None and total_score > attempt.max_score:
+                raise ValueError(f"total_score ({total_score}) cannot exceed max_score ({attempt.max_score})")
 
         now = datetime.now(UTC)
         attempt.total_score = total_score
         attempt.status = status
-        attempt.graded_at = now
+        attempt.graded_at = now if status != "grading" else None
         if attempt.submitted_at is None:
             attempt.submitted_at = now
 
@@ -194,6 +195,19 @@ class FakePracticeRepository(PracticeRepository):
 
         self.results[attempt_id] = saved_results
         attempt.results = saved_results
+        return attempt
+
+    async def mark_grading_failed(
+        self,
+        attempt_id: uuid.UUID,
+        error_message: str | None = None,
+    ) -> PracticeAttempt:
+        attempt = self.attempts.get(attempt_id)
+        if not attempt:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+        attempt.status = "grading_failed"
+        attempt.total_score = None
+        attempt.graded_at = None
         return attempt
 
 

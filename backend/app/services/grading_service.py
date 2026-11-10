@@ -14,14 +14,19 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from datetime import datetime
-from typing import Annotated, Any
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.config import settings
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.repositories.notification_repo import (
+    NotificationRepository,
+    get_notification_repo,
+)
 from app.repositories.practice_repo import (
     PracticeAnswerResult,
     PracticeAttempt,
@@ -47,12 +52,14 @@ __all__ = [
     "AnswerResultDTO",
     "AnswerSubmissionDTO",
     "AttemptAlreadyGradedError",
+    "AttemptCannotBeRegradedError",
     "AttemptNotFoundError",
     "AttemptResultDTO",
     "EssayGradingResult",
     "GradingService",
     "GradingServiceError",
     "InvalidSubmissionError",
+    "PracticeAttemptStatus",
     "QuestionBankNotFoundError",
     "QuotaExceededError",
     "QuotaServiceUnavailableError",
@@ -76,6 +83,10 @@ class AttemptNotFoundError(GradingServiceError):
 
 class AttemptAlreadyGradedError(GradingServiceError):
     """Raised when target practice attempt is already graded or not in_progress."""
+
+
+class AttemptCannotBeRegradedError(GradingServiceError):
+    """Raised when target practice attempt is not in 'grading_failed' status and cannot be regraded."""
 
 
 class QuestionBankNotFoundError(GradingServiceError):
@@ -194,6 +205,16 @@ class AnswerResultDTO(BaseModel):
         )
 
 
+PracticeAttemptStatus = Literal[
+    "in_progress",
+    "submitted",
+    "grading",
+    "graded",
+    "failed",
+    "grading_failed",
+]
+
+
 class AttemptResultDTO(BaseModel):
     """DTO representing the overall practice attempt status and scores."""
 
@@ -202,7 +223,7 @@ class AttemptResultDTO(BaseModel):
     id: uuid.UUID
     user_id: uuid.UUID
     question_bank_id: uuid.UUID
-    status: str
+    status: PracticeAttemptStatus
     total_score: float | None = None
     max_score: float | None = None
     percentage: float | None = None
@@ -254,6 +275,7 @@ class GradingService:
         quota_service: AIQuotaService,
         usage_logger: AIUsageLogger,
         sanitizer: PromptSanitizer,
+        notification_repo: NotificationRepository | None = None,
     ) -> None:
         self.practice_repo = practice_repo
         self.question_repo = question_repo
@@ -261,6 +283,58 @@ class GradingService:
         self.quota_service = quota_service
         self.usage_logger = usage_logger
         self.sanitizer = sanitizer
+        self.notification_repo = notification_repo
+
+    async def _send_graded_notification(
+        self,
+        user_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+        bank_name: str,
+        total_score: float | None,
+        max_score: float | None,
+    ) -> None:
+        """Create an in-app notification when practice attempt grading is completed."""
+        if not self.notification_repo:
+            return
+        score_val = total_score or 0.0
+        max_val = max_score or 100.0
+        pct = round((score_val / max_val) * 100.0, 1) if max_val > 0 else 0.0
+        try:
+            await self.notification_repo.create(
+                user_id=user_id,
+                notification_type="practice_graded",
+                category="practice",
+                title=f"Đã chấm xong bài luyện tập: {bank_name}",
+                content=f"Bài làm của bạn đạt {score_val:.1f}/{max_val:.1f} điểm ({pct:.0f}%). Nhấn để xem chi tiết kết quả.",
+                target_url=f"/practice/{attempt_id}",
+                channel="in_app",
+                deduplication_key=f"practice_graded:{attempt_id}",
+            )
+        except Exception:
+            logger.exception("Failed to create practice graded notification for attempt %s", attempt_id)
+
+    async def _send_failed_notification(
+        self,
+        user_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+        bank_name: str,
+    ) -> None:
+        """Create an in-app notification if background essay grading encountered a fatal failure."""
+        if not self.notification_repo:
+            return
+        try:
+            await self.notification_repo.create(
+                user_id=user_id,
+                notification_type="practice_grading_failed",
+                category="practice",
+                title=f"Chấm bài tự luận không thành công: {bank_name}",
+                content="Hệ thống AI gặp sự cố khi chấm bài tự luận. Bài làm của bạn đã được lưu lại an toàn.",
+                target_url=f"/practice/{attempt_id}",
+                channel="in_app",
+                deduplication_key=f"practice_failed:{attempt_id}",
+            )
+        except Exception:
+            logger.exception("Failed to create practice grading failed notification for attempt %s", attempt_id)
 
     async def start_attempt(
         self,
@@ -318,6 +392,47 @@ class GradingService:
         )
         if attempt is None:
             raise AttemptNotFoundError(f"Practice attempt {attempt_id} not found.")
+
+        # Detect stale 'grading' attempts (stuck > configured timeout, default 15 minutes)
+        if attempt.status == "grading":
+            now = datetime.now(UTC)
+            ref_time = attempt.submitted_at or attempt.started_at
+            timeout_minutes = settings.practice_stale_grading_timeout_minutes
+            if ref_time and (now - ref_time) > timedelta(minutes=timeout_minutes):
+                stale_threshold = now - timedelta(minutes=timeout_minutes)
+                logger.warning(
+                    "Detected stale grading attempt %s (stuck since %s). Auto-marking as grading_failed with conditional update.",
+                    attempt_id,
+                    ref_time,
+                )
+                updated = await self.practice_repo.mark_stale_grading_failed_conditional(
+                    attempt_id=attempt.id,
+                    stale_threshold=stale_threshold,
+                    error_message="Lượt chấm bài bị quá thời gian chờ (stale grading timeout). Vui lòng thử lại với nút 'Chấm lại'.",
+                )
+                if updated:
+                    bank_name = (
+                        attempt.bank.name
+                        if getattr(attempt, "bank", None) and getattr(attempt.bank, "name", None)
+                        else "Bài luyện tập"
+                    )
+                    await self._send_failed_notification(
+                        user_id=user_id,
+                        attempt_id=attempt.id,
+                        bank_name=bank_name,
+                    )
+                else:
+                    logger.info(
+                        "Attempt %s was already transitioned (race condition won by worker). Keeping worker result.",
+                        attempt_id,
+                    )
+
+                reloaded = await self.practice_repo.get_attempt(
+                    user_id=user_id, attempt_id=attempt_id
+                )
+                if reloaded is not None:
+                    attempt = reloaded
+
         return AttemptResultDTO.from_orm_model(attempt)
 
     async def list_attempts(
@@ -336,6 +451,137 @@ class GradingService:
         )
         return [AttemptResultDTO.from_orm_model(a) for a in attempts], total
 
+    async def _evaluate_single_essay_question(
+        self,
+        q: Question,
+        student_ans: str,
+        max_score_per_q: float,
+        user_id: uuid.UUID,
+        plan_code: str,
+    ) -> dict[str, Any]:
+        """Grade a single essay question using Gemini with rubric and quota guards."""
+        reference_ans = (q.correct_answer or "").strip()
+        explanation = (q.explanation or "").strip()
+
+        crit1_pts = round(max_score_per_q * 0.5, 2)
+        crit2_pts = round(max_score_per_q * 0.3, 2)
+        crit3_pts = round(max_score_per_q - crit1_pts - crit2_pts, 2)
+
+        if not student_ans.strip():
+            return {
+                "question_id": q.id,
+                "answer_text": "",
+                "score": 0.0,
+                "max_score": max_score_per_q,
+                "feedback": "Bạn chưa nhập câu trả lời cho câu hỏi tự luận này.",
+                "rationale": "Bài làm để trống nên đạt 0 điểm trên tất cả các tiêu chí đánh giá.",
+                "rubric_breakdown": [
+                    {
+                        "criterion_name": "Độ chính xác nội dung (Content Accuracy)",
+                        "max_points": crit1_pts,
+                        "awarded_points": 0.0,
+                        "comment": "Không có câu trả lời để đánh giá.",
+                    },
+                    {
+                        "criterion_name": "Độ đầy đủ (Completeness)",
+                        "max_points": crit2_pts,
+                        "awarded_points": 0.0,
+                        "comment": "Chưa trình bày bất kỳ luận điểm nào.",
+                    },
+                    {
+                        "criterion_name": "Bố cục & Lập luận (Structure)",
+                        "max_points": crit3_pts,
+                        "awarded_points": 0.0,
+                        "comment": "Không có nội dung bài viết.",
+                    },
+                ],
+                "reference_answer": reference_ans,
+                "grader_model": "deterministic_empty_essay_guard",
+            }
+
+        system_instruction = (
+            "You are an expert university professor and rigorous academic evaluator. "
+            "Your task is to grade a student's subjective essay answer based on the question, reference answer, "
+            "and pedagogical rubric.\n\n"
+            f"The maximum score for this essay question is {max_score_per_q:.2f} points.\n"
+            "Evaluate against three explicit rubric criteria:\n"
+            f"1. Content Accuracy: Correctness of core concepts and factual claims (Max {crit1_pts:.2f} points).\n"
+            f"2. Completeness: Thoroughness, key points covered, and adequate depth (Max {crit2_pts:.2f} points).\n"
+            f"3. Structure: Coherent argumentation, logical organization, and academic clarity (Max {crit3_pts:.2f} points).\n\n"
+            "Constraints:\n"
+            f"- Total awarded score must be between 0.0 and {max_score_per_q:.2f}.\n"
+            "- Sum of awarded_points in rubric_breakdown must equal the overall score.\n"
+            "- If the student's answer is completely wrong, irrelevant, gibberish, or merely repeats the question without answering it, award 0.0 points.\n"
+            "- Provide clear, constructive feedback, rationale, and rubric comments in Vietnamese to help the student improve.\n"
+            "- Provide a detailed rationale explaining why specific points were awarded or deducted."
+        )
+
+        ref_context = (
+            f"Question: {q.content}\n"
+            f"Reference Solution / Model Answer: {reference_ans}\n"
+            f"Explanation / Rubric Notes: {explanation}"
+        )
+        student_submission = student_ans.strip()
+        user_query = f"Evaluate this student's essay answer:\n{student_submission}"
+
+        isolated_prompt = self.sanitizer.build_isolated_prompt(
+            system_base=system_instruction,
+            user_query=user_query,
+            retrieved_contexts=[ref_context],
+        )
+
+        start_time = time.monotonic()
+        async with self.quota_service.reserve(
+            user_id=user_id, plan_code=plan_code
+        ):
+            grading_output: EssayGradingResult = (
+                await self.gemini_adapter.agenerate_structured(
+                    prompt=isolated_prompt.user_content,
+                    response_schema=EssayGradingResult,
+                    system_instruction=isolated_prompt.system_instruction,
+                    temperature=0.2,
+                )
+            )
+        latency_ms = int((time.monotonic() - start_time) * 1000)
+
+        prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
+        completion_tokens = max(
+            1, len(str(grading_output.model_dump()).split())
+        )
+        total_tokens = prompt_tokens + completion_tokens
+
+        await self.usage_logger.log_ai_call(
+            user_id=user_id,
+            feature="grading",
+            model_name=self.gemini_adapter.model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            latency_ms=latency_ms,
+            request_status="success",
+        )
+
+        awarded_score = max(
+            0.0, min(float(grading_output.score), max_score_per_q)
+        )
+
+        rubric_list = [
+            item.model_dump() if hasattr(item, "model_dump") else dict(item)
+            for item in grading_output.rubric_breakdown
+        ]
+
+        return {
+            "question_id": q.id,
+            "answer_text": student_ans,
+            "score": awarded_score,
+            "max_score": max_score_per_q,
+            "feedback": grading_output.feedback,
+            "rationale": grading_output.rationale,
+            "rubric_breakdown": rubric_list,
+            "reference_answer": reference_ans,
+            "grader_model": self.gemini_adapter.model,
+        }
+
     async def grade_attempt(
         self,
         user_id: uuid.UUID,
@@ -344,33 +590,14 @@ class GradingService:
         plan_code: str = "free",
         *,
         preloaded_attempt: PracticeAttempt | None = None,
+        force_sync: bool = True,
     ) -> AttemptResultDTO:
-        """Evaluate all student answers in a practice attempt and record grades.
+        """Evaluate student answers in a practice attempt and record grades.
 
-        Steps:
-        1. Validates attempt exists, belongs to user_id, and is currently 'in_progress'.
-        2. Retrieves bank questions.
-        3. For each question:
-           - Multiple-choice: Deterministic evaluation against correct_answer.
-           - Essay: Subjective grading with Gemini structured output and rubric.
-        4. Sums scores, verifies total_score <= max_score.
-        5. Saves all answer results and updates attempt status to 'graded' in DB.
-        6. Returns AttemptResultDTO.
-
-        Args:
-            user_id: Authenticated student UUID (strict tenant isolation).
-            attempt_id: Target practice attempt UUID.
-            answers: List of AnswerSubmissionDTO with student responses.
-            plan_code: User subscription tier for quota check ('free' or 'pro').
-
-        Returns:
-            AttemptResultDTO with final score and question-level breakdowns.
-
-        Raises:
-            AttemptNotFoundError: If attempt does not exist or is not owned by user.
-            AttemptAlreadyGradedError: If attempt is not in 'in_progress' state.
-            QuotaExceededError: If daily AI quota is exhausted.
-            QuotaServiceUnavailableError: If quota service is unreachable.
+        Objective/MCQ questions are evaluated immediately.
+        If non-empty essay questions are present and force_sync is False,
+        the attempt status transitions to 'grading' and a background Celery task
+        is dispatched for AI rubric evaluation.
         """
         # 1. Validate attempt existence and status
         attempt = preloaded_attempt
@@ -407,20 +634,19 @@ class GradingService:
             else 0.0
         )
 
-        # Map student answers by question_id
         answers_map: dict[uuid.UUID, str] = {
             a.question_id: a.answer_text.strip() if a.answer_text else ""
             for a in answers
         }
 
         results_data: list[dict[str, Any]] = []
+        has_pending_essay: bool = False
 
         # 3. Evaluate each question
         for q in questions:
             student_ans = answers_map.get(q.id, "")
 
             if q.question_type == "multiple_choice":
-                # Deterministic grading
                 correct_ans = (q.correct_answer or "").strip()
                 explanation = (q.explanation or "").strip()
 
@@ -430,15 +656,12 @@ class GradingService:
                     options=q.options if isinstance(q.options, list) else None,
                 )
 
-                if is_correct:
-                    score = max_score_per_q
-                    feedback = "Chính xác."
-                else:
-                    score = 0.0
-                    exp_part = f" {explanation}" if explanation else ""
-                    feedback = (
-                        f"Chưa chính xác. Đáp án đúng là {correct_ans}.{exp_part}"
-                    ).strip()
+                score = max_score_per_q if is_correct else 0.0
+                feedback = (
+                    "Chính xác."
+                    if is_correct
+                    else (f"Chưa chính xác. Đáp án đúng là {correct_ans}. {explanation}".strip())
+                )
 
                 results_data.append(
                     {
@@ -455,144 +678,43 @@ class GradingService:
                 )
 
             elif q.question_type == "essay":
-                # Subjective essay grading via Gemini
-                reference_ans = (q.correct_answer or "").strip()
-                explanation = (q.explanation or "").strip()
-
-                # Build rubric criteria distribution
-                crit1_pts = round(max_score_per_q * 0.5, 2)
-                crit2_pts = round(max_score_per_q * 0.3, 2)
-                crit3_pts = round(max_score_per_q - crit1_pts - crit2_pts, 2)
-
                 if not student_ans.strip():
+                    empty_res = await self._evaluate_single_essay_question(
+                        q=q,
+                        student_ans="",
+                        max_score_per_q=max_score_per_q,
+                        user_id=user_id,
+                        plan_code=plan_code,
+                    )
+                    results_data.append(empty_res)
+                    continue
+
+                if force_sync:
+                    essay_res = await self._evaluate_single_essay_question(
+                        q=q,
+                        student_ans=student_ans,
+                        max_score_per_q=max_score_per_q,
+                        user_id=user_id,
+                        plan_code=plan_code,
+                    )
+                    results_data.append(essay_res)
+                else:
+                    has_pending_essay = True
                     results_data.append(
                         {
                             "question_id": q.id,
-                            "answer_text": "",
-                            "score": 0.0,
+                            "answer_text": student_ans,
+                            "score": None,
                             "max_score": max_score_per_q,
-                            "feedback": "Bạn chưa nhập câu trả lời cho câu hỏi tự luận này.",
-                            "rationale": "Bài làm để trống nên đạt 0 điểm trên tất cả các tiêu chí đánh giá.",
-                            "rubric_breakdown": [
-                                {
-                                    "criterion_name": "Độ chính xác nội dung (Content Accuracy)",
-                                    "max_points": crit1_pts,
-                                    "awarded_points": 0.0,
-                                    "comment": "Không có câu trả lời để đánh giá.",
-                                },
-                                {
-                                    "criterion_name": "Độ đầy đủ (Completeness)",
-                                    "max_points": crit2_pts,
-                                    "awarded_points": 0.0,
-                                    "comment": "Chưa trình bày bất kỳ luận điểm nào.",
-                                },
-                                {
-                                    "criterion_name": "Bố cục & Lập luận (Structure)",
-                                    "max_points": crit3_pts,
-                                    "awarded_points": 0.0,
-                                    "comment": "Không có nội dung bài viết.",
-                                },
-                            ],
-                            "reference_answer": reference_ans,
-                            "grader_model": "deterministic_empty_essay_guard",
+                            "feedback": "Câu trả lời tự luận đang được hệ thống AI chấm điểm trong nền.",
+                            "rationale": "Đang trong hàng đợi xử lý bất đồng bộ (Celery worker).",
+                            "rubric_breakdown": None,
+                            "reference_answer": (q.correct_answer or "").strip(),
+                            "grader_model": "pending_celery_ai_grader",
                         }
                     )
-                    continue
-
-                system_instruction = (
-                    "You are an expert university professor and rigorous academic evaluator. "
-                    "Your task is to grade a student's subjective essay answer based on the question, reference answer, "
-                    "and pedagogical rubric.\n\n"
-                    f"The maximum score for this essay question is {max_score_per_q:.2f} points.\n"
-                    "Evaluate against three explicit rubric criteria:\n"
-                    f"1. Content Accuracy: Correctness of core concepts and factual claims (Max {crit1_pts:.2f} points).\n"
-                    f"2. Completeness: Thoroughness, key points covered, and adequate depth (Max {crit2_pts:.2f} points).\n"
-                    f"3. Structure: Coherent argumentation, logical organization, and academic clarity (Max {crit3_pts:.2f} points).\n\n"
-                    "Constraints:\n"
-                    f"- Total awarded score must be between 0.0 and {max_score_per_q:.2f}.\n"
-                    "- Sum of awarded_points in rubric_breakdown must equal the overall score.\n"
-                    "- If the student's answer is completely wrong, irrelevant, gibberish, or merely repeats the question without answering it, award 0.0 points.\n"
-                    "- Provide clear, constructive feedback, rationale, and rubric comments in Vietnamese to help the student improve.\n"
-                    "- Provide a detailed rationale explaining why specific points were awarded or deducted."
-                )
-
-                ref_context = (
-                    f"Question: {q.content}\n"
-                    f"Reference Solution / Model Answer: {reference_ans}\n"
-                    f"Explanation / Rubric Notes: {explanation}"
-                )
-                student_submission = student_ans.strip()
-                user_query = (
-                    f"Evaluate this student's essay answer:\n{student_submission}"
-                )
-
-                # Invariant 13: Untrusted context isolated within boundary fences
-                isolated_prompt = self.sanitizer.build_isolated_prompt(
-                    system_base=system_instruction,
-                    user_query=user_query,
-                    retrieved_contexts=[ref_context],
-                )
-
-                # Invariant 7: Atomic quota reservation before LLM call
-                start_time = time.monotonic()
-                async with self.quota_service.reserve(
-                    user_id=user_id, plan_code=plan_code
-                ):
-                    grading_output: EssayGradingResult = (
-                        await self.gemini_adapter.agenerate_structured(
-                            prompt=isolated_prompt.user_content,
-                            response_schema=EssayGradingResult,
-                            system_instruction=isolated_prompt.system_instruction,
-                            temperature=0.2,
-                        )
-                    )
-                latency_ms = int((time.monotonic() - start_time) * 1000)
-
-                # Invariant 4 & 7: AI telemetry logging (no prompts or user data logged)
-                prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
-                completion_tokens = max(
-                    1, len(str(grading_output.model_dump()).split())
-                )
-                total_tokens = prompt_tokens + completion_tokens
-
-                await self.usage_logger.log_ai_call(
-                    user_id=user_id,
-                    feature="grading",
-                    model_name=self.gemini_adapter.model,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    total_tokens=total_tokens,
-                    latency_ms=latency_ms,
-                    request_status="success",
-                )
-
-                # Clamp awarded score strictly between 0 and max_score_per_q (DB constraint guard)
-                awarded_score = max(
-                    0.0, min(float(grading_output.score), max_score_per_q)
-                )
-
-                # Serialize rubric breakdown
-                rubric_list = [
-                    item.model_dump() if hasattr(item, "model_dump") else dict(item)
-                    for item in grading_output.rubric_breakdown
-                ]
-
-                results_data.append(
-                    {
-                        "question_id": q.id,
-                        "answer_text": student_ans,
-                        "score": awarded_score,
-                        "max_score": max_score_per_q,
-                        "feedback": grading_output.feedback,
-                        "rationale": grading_output.rationale,
-                        "rubric_breakdown": rubric_list,
-                        "reference_answer": reference_ans,
-                        "grader_model": self.gemini_adapter.model,
-                    }
-                )
 
             else:
-                # Fallback for unexpected question types
                 results_data.append(
                     {
                         "question_id": q.id,
@@ -607,7 +729,59 @@ class GradingService:
                     }
                 )
 
-        # 4. Calculate total score and enforce DB constraint total_score <= max_score
+        if has_pending_essay:
+            # Pre-flight quota check to fail-closed immediately if quota is exhausted or Redis is offline
+            async with self.quota_service.reserve(
+                user_id=user_id, plan_code=plan_code
+            ):
+                pass
+
+            # 4. Save attempt with status='grading', total_score=None, graded_at=None
+            updated_attempt = await self.practice_repo.save_answer_results(
+                attempt_id=attempt.id,
+                results_data=results_data,
+                total_score=None,
+                status="grading",
+            )
+
+            # 5. Dispatch background task
+            try:
+                from app.worker.tasks.practice_tasks import grade_essay_attempt_task
+
+                grading_token = (
+                    updated_attempt.submitted_at.isoformat()
+                    if updated_attempt.submitted_at
+                    else datetime.now(UTC).isoformat()
+                )
+                grade_essay_attempt_task.delay(
+                    attempt_id_str=str(attempt.id),
+                    user_id_str=str(user_id),
+                    plan_code=plan_code,
+                    grading_token=grading_token,
+                )
+            except Exception as e:
+                logger.exception(
+                    "Failed to dispatch grade_essay_attempt_task for attempt %s", attempt.id
+                )
+                bank_name = (
+                    attempt.bank.name
+                    if getattr(attempt, "bank", None) and getattr(attempt.bank, "name", None)
+                    else "Bài luyện tập"
+                )
+                await self.practice_repo.mark_grading_failed(
+                    attempt_id=attempt.id,
+                    error_message=f"Hệ thống không thể kích hoạt tác vụ chấm bài nền: {e}",
+                )
+                await self._send_failed_notification(
+                    user_id=user_id,
+                    attempt_id=attempt.id,
+                    bank_name=bank_name,
+                )
+                raise
+
+            return AttemptResultDTO.from_orm_model(updated_attempt)
+
+        # 4. Pure objective or force_sync: calculate total score
         raw_total = sum(r["score"] for r in results_data if r.get("score") is not None)
         total_score = max(0.0, min(round(raw_total, 2), total_max_score))
 
@@ -619,7 +793,276 @@ class GradingService:
             status="graded",
         )
 
-        # 6. Return AttemptResultDTO
+        # 6. Return AttemptResultDTO (No duplicate notification for immediate objective grading)
+        return AttemptResultDTO.from_orm_model(updated_attempt)
+
+    async def process_background_grading(
+        self,
+        user_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+        plan_code: str = "free",
+        grading_token: str | None = None,
+    ) -> AttemptResultDTO:
+        """Process pending essay questions in the background Celery worker and finalize score.
+
+        Enforces generation validation: skips evaluation and aborts result persistence
+        if the attempt is no longer in 'grading' status or if a newer grading run has superseded it.
+        """
+        attempt = await self.practice_repo.get_attempt(
+            user_id=user_id, attempt_id=attempt_id
+        )
+        if attempt is None:
+            raise AttemptNotFoundError(f"Practice attempt {attempt_id} not found.")
+
+        # Guard 1: Verify attempt is still in 'grading' status
+        if attempt.status != "grading":
+            logger.warning(
+                "Attempt %s is in status '%s', expected 'grading'. Discarding background grading run.",
+                attempt_id,
+                attempt.status,
+            )
+            return AttemptResultDTO.from_orm_model(attempt)
+
+        # Guard 2: Verify grading token matches current submitted_at timestamp
+        current_token = (
+            attempt.submitted_at.isoformat()
+            if attempt.submitted_at
+            else None
+        )
+        if grading_token is not None and current_token != grading_token:
+            logger.warning(
+                "Attempt %s grading token mismatch (got %s, current %s). Obsolete worker run discarded.",
+                attempt_id,
+                grading_token,
+                current_token,
+            )
+            return AttemptResultDTO.from_orm_model(attempt)
+
+        questions: list[Question] = []
+        if attempt.bank and attempt.bank.questions:
+            questions = list(attempt.bank.questions)
+        else:
+            bank = await self.question_repo.get_bank(
+                user_id=user_id, bank_id=attempt.question_bank_id
+            )
+            if bank and bank.questions:
+                questions = list(bank.questions)
+
+        num_questions = len(questions)
+        total_max_score = float(attempt.max_score or 100.0)
+        max_score_per_q = (
+            round(total_max_score / num_questions, 2)
+            if num_questions > 0
+            else 0.0
+        )
+
+        existing_results_map: dict[uuid.UUID, PracticeAnswerResult] = {
+            r.question_id: r for r in (attempt.results or [])
+        }
+
+        final_results_data: list[dict[str, Any]] = []
+
+        for q in questions:
+            existing_res = existing_results_map.get(q.id)
+            student_ans = (existing_res.answer_text or "").strip() if existing_res else ""
+
+            if q.question_type == "multiple_choice":
+                if existing_res and existing_res.score is not None:
+                    final_results_data.append(
+                        {
+                            "question_id": q.id,
+                            "answer_text": existing_res.answer_text,
+                            "score": existing_res.score,
+                            "max_score": existing_res.max_score or max_score_per_q,
+                            "feedback": existing_res.feedback,
+                            "rationale": existing_res.rationale,
+                            "rubric_breakdown": existing_res.rubric_breakdown,
+                            "reference_answer": existing_res.reference_answer,
+                            "grader_model": existing_res.grader_model,
+                        }
+                    )
+                else:
+                    correct_ans = (q.correct_answer or "").strip()
+                    explanation = (q.explanation or "").strip()
+                    is_correct = self._is_mcq_answer_correct(
+                        student_ans=student_ans,
+                        correct_ans=correct_ans,
+                        options=q.options if isinstance(q.options, list) else None,
+                    )
+                    score = max_score_per_q if is_correct else 0.0
+                    feedback = (
+                        "Chính xác."
+                        if is_correct
+                        else (f"Chưa chính xác. Đáp án đúng là {correct_ans}. {explanation}".strip())
+                    )
+                    final_results_data.append(
+                        {
+                            "question_id": q.id,
+                            "answer_text": student_ans,
+                            "score": score,
+                            "max_score": max_score_per_q,
+                            "feedback": feedback,
+                            "rationale": "Chấm điểm tự động cho câu hỏi trắc nghiệm khách quan.",
+                            "rubric_breakdown": None,
+                            "reference_answer": correct_ans,
+                            "grader_model": "deterministic_mcq_evaluator",
+                        }
+                    )
+            elif q.question_type == "essay":
+                essay_result = await self._evaluate_single_essay_question(
+                    q=q,
+                    student_ans=student_ans,
+                    max_score_per_q=max_score_per_q,
+                    user_id=user_id,
+                    plan_code=plan_code,
+                )
+                final_results_data.append(essay_result)
+            else:
+                final_results_data.append(
+                    {
+                        "question_id": q.id,
+                        "answer_text": student_ans,
+                        "score": 0.0,
+                        "max_score": max_score_per_q,
+                        "feedback": "Loại câu hỏi không được hỗ trợ để tự động chấm điểm.",
+                        "rationale": f"Question type '{q.question_type}' is unrecognized.",
+                        "rubric_breakdown": None,
+                        "reference_answer": q.correct_answer,
+                        "grader_model": "unsupported_type_fallback",
+                    }
+                )
+
+        raw_total = sum(r["score"] for r in final_results_data if r.get("score") is not None)
+        total_score = max(0.0, min(round(raw_total, 2), total_max_score))
+
+        # Guard 3: Re-verify state atomically before persisting to avoid race with newer regrade
+        latest_attempt = await self.practice_repo.get_attempt(user_id=user_id, attempt_id=attempt.id)
+        if latest_attempt is None or latest_attempt.status != "grading":
+            logger.warning(
+                "Attempt %s status changed to '%s' while grading. Aborting result write.",
+                attempt.id,
+                getattr(latest_attempt, "status", None),
+            )
+            return AttemptResultDTO.from_orm_model(latest_attempt or attempt)
+
+        latest_token = (
+            latest_attempt.submitted_at.isoformat()
+            if latest_attempt.submitted_at
+            else None
+        )
+        if grading_token is not None and latest_token != grading_token:
+            logger.warning(
+                "Attempt %s was regraded concurrently (token %s -> %s). Aborting obsolete worker result write.",
+                attempt.id,
+                grading_token,
+                latest_token,
+            )
+            return AttemptResultDTO.from_orm_model(latest_attempt)
+
+        updated_attempt = await self.practice_repo.save_answer_results(
+            attempt_id=attempt.id,
+            results_data=final_results_data,
+            total_score=total_score,
+            status="graded",
+        )
+
+        bank_name = (
+            attempt.bank.name
+            if getattr(attempt, "bank", None) and getattr(attempt.bank, "name", None)
+            else "Bài luyện tập"
+        )
+        await self._send_graded_notification(
+            user_id=user_id,
+            attempt_id=attempt.id,
+            bank_name=bank_name,
+            total_score=total_score,
+            max_score=total_max_score,
+        )
+
+        return AttemptResultDTO.from_orm_model(updated_attempt)
+
+    async def regrade_attempt(
+        self,
+        user_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+        plan_code: str = "free",
+    ) -> AttemptResultDTO:
+        """Re-evaluate an attempt that previously encountered a grading failure.
+
+        Args:
+            user_id: Authenticated student UUID.
+            attempt_id: Practice attempt UUID.
+            plan_code: Subscription plan code for quota accounting.
+
+        Returns:
+            AttemptResultDTO in 'grading' status.
+
+        Raises:
+            AttemptNotFoundError: If attempt does not exist or user lacks ownership.
+            AttemptCannotBeRegradedError: If attempt is not in 'grading_failed' status.
+        """
+        attempt = await self.practice_repo.get_attempt(
+            user_id=user_id, attempt_id=attempt_id
+        )
+        if attempt is None:
+            raise AttemptNotFoundError(f"Practice attempt {attempt_id} not found.")
+
+        if attempt.status not in ("grading_failed", "failed"):
+            raise AttemptCannotBeRegradedError(
+                f"Practice attempt {attempt_id} is in status '{attempt.status}' and cannot be regraded. Only failed attempts can be regraded."
+            )
+
+        # Pre-flight quota check before accepting regrade
+        async with self.quota_service.reserve(
+            user_id=user_id, plan_code=plan_code
+        ):
+            pass
+
+        # Reset status to 'grading'
+        updated_attempt = await self.practice_repo.reset_for_regrade(attempt.id)
+
+        # Release any existing idempotency guard lock for this attempt so the worker task will execute freshly
+        from app.worker.idempotency import get_idempotency_guard
+
+        get_idempotency_guard().release(
+            key=str(attempt.id), task_name="practice_essay_grading"
+        )
+
+        # Dispatch background task
+        try:
+            from app.worker.tasks.practice_tasks import grade_essay_attempt_task
+
+            grading_token = (
+                updated_attempt.submitted_at.isoformat()
+                if updated_attempt.submitted_at
+                else datetime.now(UTC).isoformat()
+            )
+            grade_essay_attempt_task.delay(
+                attempt_id_str=str(attempt.id),
+                user_id_str=str(user_id),
+                plan_code=plan_code,
+                grading_token=grading_token,
+            )
+        except Exception as e:
+            logger.exception(
+                "Failed to dispatch regrade task for attempt %s", attempt.id
+            )
+            bank_name = (
+                attempt.bank.name
+                if getattr(attempt, "bank", None) and getattr(attempt.bank, "name", None)
+                else "Bài luyện tập"
+            )
+            await self.practice_repo.mark_grading_failed(
+                attempt_id=attempt.id,
+                error_message=f"Hệ thống không thể kích hoạt tác vụ chấm lại: {e}",
+            )
+            await self._send_failed_notification(
+                user_id=user_id,
+                attempt_id=attempt.id,
+                bank_name=bank_name,
+            )
+            raise
+
         return AttemptResultDTO.from_orm_model(updated_attempt)
 
     @staticmethod
@@ -668,10 +1111,7 @@ class GradingService:
 
         s_stripped = _strip_prefix(student_norm)
         c_stripped = _strip_prefix(correct_norm)
-        if s_stripped and c_stripped and s_stripped == c_stripped:
-            return True
-
-        return False
+        return bool(s_stripped and c_stripped and s_stripped == c_stripped)
 
 
 # ---------------------------------------------------------------------------
@@ -686,6 +1126,7 @@ async def get_grading_service(
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
+    notification_repo: Annotated[NotificationRepository, Depends(get_notification_repo)],
 ) -> GradingService:
     """FastAPI dependency yielding a GradingService instance."""
     return GradingService(
@@ -695,4 +1136,5 @@ async def get_grading_service(
         quota_service=quota_service,
         usage_logger=usage_logger,
         sanitizer=sanitizer,
+        notification_repo=notification_repo,
     )

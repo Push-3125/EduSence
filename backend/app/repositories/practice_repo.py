@@ -24,6 +24,7 @@ from sqlalchemy import (
     delete,
     func,
     select,
+    update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -114,7 +115,7 @@ class PracticeAttempt(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('in_progress', 'submitted', 'graded', 'failed')",
+            "status IN ('in_progress', 'submitted', 'grading', 'graded', 'failed', 'grading_failed')",
             name="ck_practice_attempts_status",
         ),
         CheckConstraint(
@@ -406,7 +407,7 @@ class PracticeRepository:
         self,
         attempt_id: uuid.UUID,
         results_data: list[dict[str, Any]],
-        total_score: float,
+        total_score: float | None,
         status: str = "graded",
     ) -> PracticeAttempt:
         """Save student answer evaluation results and update practice attempt status.
@@ -414,8 +415,8 @@ class PracticeRepository:
         Args:
             attempt_id: Practice attempt UUID.
             results_data: List of dictionaries matching PracticeAnswerResult columns.
-            total_score: Overall calculated attempt score.
-            status: Target attempt status ('graded' or 'submitted').
+            total_score: Overall calculated attempt score (None if async grading is pending).
+            status: Target attempt status ('graded', 'grading', etc.).
 
         Returns:
             Updated PracticeAttempt entity with results and questions eagerly loaded.
@@ -429,7 +430,7 @@ class PracticeRepository:
         now = datetime.now(UTC)
         attempt.total_score = total_score
         attempt.status = status
-        attempt.graded_at = now
+        attempt.graded_at = now if status != "grading" else None
         if attempt.submitted_at is None:
             attempt.submitted_at = now
 
@@ -451,13 +452,134 @@ class PracticeRepository:
                 rubric_breakdown=data.get("rubric_breakdown"),
                 reference_answer=data.get("reference_answer"),
                 grader_model=data.get("grader_model"),
-                graded_at=now,
+                graded_at=now if status != "grading" else None,
             )
             self.session.add(answer_result)
 
         await self.session.flush()
 
         # Reload with full associations
+        reload_stmt = (
+            select(PracticeAttempt)
+            .where(PracticeAttempt.id == attempt_id)
+            .options(
+                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+            )
+            .execution_options(populate_existing=True)
+        )
+        reloaded_res = await self.session.execute(reload_stmt)
+        return reloaded_res.scalar_one()
+
+    async def mark_grading_failed(
+        self,
+        attempt_id: uuid.UUID,
+        error_message: str | None = None,
+    ) -> PracticeAttempt:
+        """Mark practice attempt as 'grading_failed' while preserving student's submitted answers.
+
+        Args:
+            attempt_id: Practice attempt UUID.
+            error_message: Diagnostic explanation of grading failure.
+
+        Returns:
+            Updated PracticeAttempt entity.
+        """
+        stmt = select(PracticeAttempt).where(PracticeAttempt.id == attempt_id)
+        res = await self.session.execute(stmt)
+        attempt = res.scalar_one_or_none()
+        if attempt is None:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+
+        attempt.status = "grading_failed"
+        attempt.graded_at = None
+        attempt.total_score = None
+
+        if error_message:
+            stmt_results = select(PracticeAnswerResult).where(PracticeAnswerResult.attempt_id == attempt_id)
+            res_results = await self.session.execute(stmt_results)
+            for r in res_results.scalars():
+                if r.score is None:
+                    r.feedback = "Đã xảy ra lỗi khi chấm bài bằng AI. Bài làm của bạn đã được lưu lại an toàn."
+                    r.rationale = error_message[:500]
+
+        await self.session.flush()
+
+        reload_stmt = (
+            select(PracticeAttempt)
+            .where(PracticeAttempt.id == attempt_id)
+            .options(
+                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+            )
+            .execution_options(populate_existing=True)
+        )
+        reloaded_res = await self.session.execute(reload_stmt)
+        return reloaded_res.scalar_one()
+
+    async def mark_stale_grading_failed_conditional(
+        self,
+        attempt_id: uuid.UUID,
+        stale_threshold: datetime,
+        error_message: str | None = None,
+    ) -> bool:
+        """Atomically mark a stale attempt as 'grading_failed' ONLY IF status is still 'grading'
+        and submitted_at or started_at is <= stale_threshold.
+
+        Returns:
+            True if row was conditionally updated, False if attempt status had already transitioned.
+        """
+        stmt = (
+            update(PracticeAttempt)
+            .where(
+                PracticeAttempt.id == attempt_id,
+                PracticeAttempt.status == "grading",
+                func.coalesce(PracticeAttempt.submitted_at, PracticeAttempt.started_at) <= stale_threshold,
+            )
+            .values(
+                status="grading_failed",
+                graded_at=None,
+                total_score=None,
+            )
+        )
+        res = await self.session.execute(stmt)
+        if res.rowcount == 0:
+            return False
+
+        if error_message:
+            stmt_results = (
+                update(PracticeAnswerResult)
+                .where(
+                    PracticeAnswerResult.attempt_id == attempt_id,
+                    PracticeAnswerResult.score.is_(None),
+                )
+                .values(
+                    feedback="Đã xảy ra lỗi khi chấm bài bằng AI. Bài làm của bạn đã được lưu lại an toàn.",
+                    rationale=error_message[:500],
+                )
+            )
+            await self.session.execute(stmt_results)
+
+        await self.session.flush()
+        return True
+
+    async def reset_for_regrade(
+        self,
+        attempt_id: uuid.UUID,
+    ) -> PracticeAttempt:
+        """Reset an attempt from 'grading_failed' to 'grading' for asynchronous re-evaluation."""
+        stmt = select(PracticeAttempt).where(PracticeAttempt.id == attempt_id)
+        res = await self.session.execute(stmt)
+        attempt = res.scalar_one_or_none()
+        if attempt is None:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+
+        attempt.status = "grading"
+        attempt.graded_at = None
+        attempt.total_score = None
+        attempt.submitted_at = datetime.now(UTC)
+        await self.session.flush()
+
         reload_stmt = (
             select(PracticeAttempt)
             .where(PracticeAttempt.id == attempt_id)

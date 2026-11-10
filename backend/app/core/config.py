@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     frontend_base_url: str = Field(
         default="http://localhost:5173", alias="FRONTEND_BASE_URL"
     )
+    forwarded_allow_ips: str = Field(
+        default="127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", alias="FORWARDED_ALLOW_IPS"
+    )
 
     # CORS
     cors_origins: list[str] | str = Field(
@@ -66,6 +69,11 @@ class Settings(BaseSettings):
     redis_db: int = Field(default=0, alias="REDIS_DB")
     redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL")
 
+    # Practice & Async Grading
+    practice_stale_grading_timeout_minutes: int = Field(
+        default=15, alias="PRACTICE_STALE_GRADING_TIMEOUT_MINUTES"
+    )
+
     # MinIO Object Storage
     minio_endpoint: str = Field(default="localhost:9000", alias="MINIO_ENDPOINT")
     minio_public_endpoint: str | None = Field(default=None, alias="MINIO_PUBLIC_ENDPOINT")
@@ -79,6 +87,7 @@ class Settings(BaseSettings):
     gemini_model: str = Field(default="gemini-3.8-flash", alias="GEMINI_MODEL")
     gemini_embedding_model: str = Field(default="gemini-embedding-2", alias="GEMINI_EMBEDDING_MODEL")
     gemini_embedding_dimension: int = Field(default=768, alias="GEMINI_EMBEDDING_DIMENSION")
+    enable_gemini_ocr: bool = Field(default=False, alias="ENABLE_GEMINI_OCR")
 
     # Google OAuth2 Social Login
     google_client_id: str | None = Field(default=None, alias="GOOGLE_CLIENT_ID")
@@ -89,10 +98,14 @@ class Settings(BaseSettings):
     )
 
     # SePay Payment Gateway Integration (VietQR)
+    payments_enabled: bool = Field(default=False, alias="PAYMENTS_ENABLED")
     sepay_api_key: str | None = Field(default=None, alias="SEPAY_API_KEY")
     allow_insecure_webhook: bool = Field(default=False, alias="ALLOW_INSECURE_WEBHOOK")
     sepay_account_number: str = Field(default="0123456789", alias="SEPAY_ACCOUNT_NUMBER")
     sepay_bank_name: str = Field(default="MBBank", alias="SEPAY_BANK_NAME")
+    payment_expired_grace_days: int = Field(default=7, alias="PAYMENT_EXPIRED_GRACE_DAYS")
+    webhook_event_lock_timeout_seconds: int = Field(default=300, alias="WEBHOOK_EVENT_LOCK_TIMEOUT_SECONDS")
+    admin_alert_email: str = Field(default="", alias="ADMIN_ALERT_EMAIL")
 
     # Email / SMTP Configuration
     smtp_host: str = Field(default="localhost", alias="SMTP_HOST")
@@ -124,9 +137,17 @@ class Settings(BaseSettings):
                 raise ValueError(
                     f"Production security error: SEPAY_API_KEY must be configured when APP_ENV='{self.app_env}'."
                 )
+            if not self.sepay_account_number or self.sepay_account_number.strip() in ("", "0123456789"):
+                raise ValueError(
+                    f"Production security error: SEPAY_ACCOUNT_NUMBER must be configured with a real bank account when APP_ENV='{self.app_env}'."
+                )
             if self.allow_insecure_webhook:
                 raise ValueError(
                     f"Production security error: ALLOW_INSECURE_WEBHOOK must NOT be True when APP_ENV='{self.app_env}'."
+                )
+            if self.forwarded_allow_ips.strip() == "*":
+                raise ValueError(
+                    f"Production security error: FORWARDED_ALLOW_IPS must NOT be '*' when APP_ENV='{self.app_env}'."
                 )
         return self
 
