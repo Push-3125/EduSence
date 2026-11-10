@@ -14,9 +14,11 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Numeric,
     String,
     Text,
@@ -112,6 +114,13 @@ class PracticeAttempt(Base):
         "User",
         lazy="select",
     )
+    files: Mapped[list[AttemptFile]] = relationship(
+        "AttemptFile",
+        back_populates="attempt",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="AttemptFile.created_at.asc()",
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -198,6 +207,61 @@ class PracticeAnswerResult(Base):
             "AND (score IS NULL OR max_score IS NULL OR score <= max_score)",
             name="ck_practice_answer_results_scores",
         ),
+    )
+
+
+class AttemptFile(Base):
+    """Attempt file model representing attempt_files table (NR-04)."""
+
+    __tablename__ = "attempt_files"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    attempt_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("practice_attempts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    question_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("questions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    minio_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+    attempt: Mapped[PracticeAttempt] = relationship(
+        "PracticeAttempt",
+        back_populates="files",
+    )
+    question: Mapped[Question] = relationship(
+        "Question",
+        lazy="select",
+    )
+    user: Mapped[User] = relationship(
+        "User",
+        lazy="select",
+    )
+
+    __table_args__ = (
+        Index("idx_attempt_files_attempt_question", "attempt_id", "question_id"),
     )
 
 
@@ -592,6 +656,143 @@ class PracticeRepository:
         reloaded_res = await self.session.execute(reload_stmt)
         return reloaded_res.scalar_one()
 
+    def _get_in_memory_files(self) -> dict[uuid.UUID, AttemptFile]:
+        if not hasattr(self, "_in_memory_files_dict"):
+            self._in_memory_files_dict: dict[uuid.UUID, AttemptFile] = {}
+        return self._in_memory_files_dict
+
+    async def add_attempt_file(
+        self,
+        attempt_id: uuid.UUID,
+        question_id: uuid.UUID,
+        user_id: uuid.UUID,
+        minio_key: str,
+        file_name: str,
+        file_type: str,
+        file_size_bytes: int,
+    ) -> AttemptFile:
+        """Create and persist a new attempt file attachment."""
+        attempt_file = AttemptFile(
+            id=uuid.uuid4(),
+            attempt_id=attempt_id,
+            question_id=question_id,
+            user_id=user_id,
+            minio_key=minio_key,
+            file_name=file_name,
+            file_type=file_type,
+            file_size_bytes=file_size_bytes,
+        )
+        if not hasattr(self, "session") or self.session is None:
+            self._get_in_memory_files()[attempt_file.id] = attempt_file
+            return attempt_file
+
+        self.session.add(attempt_file)
+        await self.session.flush()
+        return attempt_file
+
+    async def get_attempt_file(
+        self,
+        file_id: uuid.UUID,
+        user_id: uuid.UUID | None = None,
+    ) -> AttemptFile | None:
+        """Fetch attempt file by ID optionally scoped to user_id."""
+        if not hasattr(self, "session") or self.session is None:
+            f = self._get_in_memory_files().get(file_id)
+            if f and (user_id is None or f.user_id == user_id):
+                return f
+            return None
+
+        stmt = select(AttemptFile).where(AttemptFile.id == file_id)
+        if user_id is not None:
+            stmt = stmt.where(AttemptFile.user_id == user_id)
+        res = await self.session.execute(stmt)
+        return res.scalar_one_or_none()
+
+    async def count_question_files(
+        self,
+        attempt_id: uuid.UUID,
+        question_id: uuid.UUID,
+    ) -> int:
+        """Count existing uploaded files for a specific question in an attempt."""
+        if not hasattr(self, "session") or self.session is None:
+            return sum(
+                1
+                for f in self._get_in_memory_files().values()
+                if f.attempt_id == attempt_id and f.question_id == question_id
+            )
+
+        stmt = (
+            select(func.count(AttemptFile.id))
+            .where(
+                AttemptFile.attempt_id == attempt_id,
+                AttemptFile.question_id == question_id,
+            )
+        )
+        res = await self.session.execute(stmt)
+        return int(res.scalar_one() or 0)
+
+    async def list_attempt_files(
+        self,
+        attempt_id: uuid.UUID,
+        question_id: uuid.UUID | None = None,
+    ) -> list[AttemptFile]:
+        """List all attempt files for an attempt, optionally filtered by question_id."""
+        if not hasattr(self, "session") or self.session is None:
+            return [
+                f
+                for f in self._get_in_memory_files().values()
+                if f.attempt_id == attempt_id
+                and (question_id is None or f.question_id == question_id)
+            ]
+
+        stmt = (
+            select(AttemptFile)
+            .where(AttemptFile.attempt_id == attempt_id)
+            .order_by(AttemptFile.created_at.asc())
+        )
+        if question_id is not None:
+            stmt = stmt.where(AttemptFile.question_id == question_id)
+        res = await self.session.execute(stmt)
+        return list(res.scalars().all())
+
+    async def delete_attempt_file(
+        self,
+        file_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> AttemptFile | None:
+        """Delete an attempt file if owned by user_id."""
+        if not hasattr(self, "session") or self.session is None:
+            f = await self.get_attempt_file(file_id=file_id, user_id=user_id)
+            if f:
+                self._get_in_memory_files().pop(file_id, None)
+            return f
+
+        attempt_file = await self.get_attempt_file(file_id=file_id, user_id=user_id)
+        if attempt_file is None:
+            return None
+        await self.session.delete(attempt_file)
+        await self.session.flush()
+        return attempt_file
+
+    async def delete_all_attempt_files(
+        self,
+        attempt_id: uuid.UUID,
+    ) -> list[AttemptFile]:
+        """Delete and return all files attached to an attempt (for storage cleanup)."""
+        if not hasattr(self, "session") or self.session is None:
+            files = await self.list_attempt_files(attempt_id=attempt_id)
+            for f in files:
+                self._get_in_memory_files().pop(f.id, None)
+            return files
+
+        files = await self.list_attempt_files(attempt_id=attempt_id)
+        if files:
+            await self.session.execute(
+                delete(AttemptFile).where(AttemptFile.attempt_id == attempt_id)
+            )
+            await self.session.flush()
+        return files
+
 
 # ---------------------------------------------------------------------------
 # Dependency Provider
@@ -606,6 +807,7 @@ async def get_practice_repo(
 
 
 __all__ = [
+    "AttemptFile",
     "PracticeAnswerResult",
     "PracticeAttempt",
     "PracticeRepository",

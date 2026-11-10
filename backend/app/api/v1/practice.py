@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
 
 from app.core.security import get_current_active_user
@@ -25,6 +25,7 @@ from app.services.auth_service import UserDTO
 from app.services.grading_service import (
     AnswerSubmissionDTO,
     AttemptAlreadyGradedError,
+    AttemptCannotBeRegradedError,
     AttemptNotFoundError,
     AttemptResultDTO,
     InvalidSubmissionError,
@@ -34,9 +35,15 @@ from app.services.grading_service import (
 )
 from app.services.practice_service import (
     AttemptDetailDTO,
+    AttemptFileDTO,
+    AttemptFileNotFoundError,
+    AttemptNotInProgressError,
     BankStatisticsDTO,
+    FileLimitExceededError,
+    FileTooLargeError,
     PracticeService,
     StartAttemptDTO,
+    UnsupportedFileTypeError,
     get_practice_service,
 )
 
@@ -96,6 +103,21 @@ class BankStatisticsResponse(BaseModel):
     success: bool = True
     data: BankStatisticsDTO
     message: str = "Bank practice statistics retrieved successfully."
+
+
+class AttemptFileUploadResponse(BaseModel):
+    """Standard envelope for uploading an attempt file (NR-04)."""
+
+    success: bool = True
+    data: AttemptFileDTO
+    message: str = "Tệp đính kèm bài làm đã được tải lên thành công."
+
+
+class AttemptFileDeleteResponse(BaseModel):
+    """Standard envelope for deleting an attempt file (NR-04)."""
+
+    success: bool = True
+    message: str = "Tệp đính kèm bài làm đã được xóa thành công."
 
 
 # ---------------------------------------------------------------------------
@@ -184,11 +206,23 @@ async def get_attempt(
 @router.post(
     "/attempts/{attempt_id}/submit",
     response_model=SubmitAttemptResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        200: {
+            "model": SubmitAttemptResponse,
+            "description": "Attempt submitted and graded synchronously (e.g. objective questions only)",
+        },
+        202: {
+            "model": SubmitAttemptResponse,
+            "description": "Attempt submitted and queued for asynchronous AI essay grading",
+        },
+    },
     summary="Submit answers and receive graded evaluation",
 )
 async def submit_attempt(
     attempt_id: uuid.UUID,
     body: SubmitAttemptRequest,
+    response: Response,
     current_user: Annotated[UserDTO, Depends(get_current_active_user)],
     practice_service: Annotated[PracticeService, Depends(get_practice_service)],
 ) -> SubmitAttemptResponse:
@@ -200,10 +234,16 @@ async def submit_attempt(
             answers=body.answers,
             plan_code=current_user.current_plan_code,
         )
+        if result.status == "grading":
+            response.status_code = status.HTTP_202_ACCEPTED
+            msg = "Practice attempt submitted; essay questions are queued for AI grading."
+        else:
+            response.status_code = status.HTTP_200_OK
+            msg = "Practice attempt submitted and graded successfully."
         return SubmitAttemptResponse(
             success=True,
             data=result,
-            message="Practice attempt submitted and graded successfully.",
+            message=msg,
         )
     except AttemptNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -240,6 +280,58 @@ async def submit_attempt(
         ) from exc
 
 
+@router.post(
+    "/attempts/{attempt_id}/regrade",
+    response_model=SubmitAttemptResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    responses={
+        202: {
+            "model": SubmitAttemptResponse,
+            "description": "Practice attempt successfully re-queued for asynchronous AI grading",
+        },
+        400: {
+            "description": "Attempt is not in a failed state and cannot be regraded",
+        },
+        404: {
+            "description": "Attempt not found or user lacks ownership",
+        },
+    },
+    summary="Regrade failed practice attempt",
+    description="Trigger asynchronous re-evaluation of an attempt that previously encountered a grading failure.",
+)
+async def regrade_attempt(
+    attempt_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    practice_service: Annotated[PracticeService, Depends(get_practice_service)],
+) -> SubmitAttemptResponse:
+    """Trigger re-evaluation of an essay practice attempt in 'grading_failed' status."""
+    try:
+        result = await practice_service.regrade_attempt(
+            user_id=current_user.id,
+            attempt_id=attempt_id,
+            plan_code=current_user.current_plan_code,
+        )
+        return SubmitAttemptResponse(
+            success=True,
+            data=result,
+            message="Practice attempt queued for regrading.",
+        )
+    except AttemptNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AttemptCannotBeRegradedError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily AI grading quota limit reached.",
+        ) from exc
+    except QuotaServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Quota service temporarily unavailable (fail-closed).",
+        ) from exc
+
+
 @router.get(
     "/banks/{bank_id}/statistics",
     response_model=BankStatisticsResponse,
@@ -262,4 +354,109 @@ async def get_bank_statistics(
             message="Bank practice statistics retrieved successfully.",
         )
     except QuestionBankNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post(
+    "/attempts/{attempt_id}/files",
+    response_model=AttemptFileUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload and attach file to practice question (NR-04)",
+    description="Attach a document or image file (max 20 MB, max 3 files per question) to a question in an in-progress attempt.",
+)
+async def upload_attempt_file(
+    attempt_id: uuid.UUID,
+    question_id: Annotated[uuid.UUID, Form(description="Target question UUID")],
+    file: Annotated[UploadFile, File(description="File payload to upload")],
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    practice_service: Annotated[PracticeService, Depends(get_practice_service)],
+) -> AttemptFileUploadResponse:
+    """Attach a student file submission to an in_progress practice question."""
+    try:
+        file_bytes = await file.read()
+        dto = await practice_service.upload_attempt_file(
+            user_id=current_user.id,
+            attempt_id=attempt_id,
+            question_id=question_id,
+            file_name=file.filename or "attachment",
+            file_bytes=file_bytes,
+            raw_content_type=file.content_type,
+        )
+        return AttemptFileUploadResponse(
+            success=True,
+            data=dto,
+            message="Tải tệp đính kèm lên thành công.",
+        )
+    except AttemptNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AttemptNotInProgressError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except InvalidSubmissionError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except FileLimitExceededError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except FileTooLargeError as exc:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)) from exc
+    except UnsupportedFileTypeError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/attempts/{attempt_id}/files/{file_id}",
+    response_model=AttemptFileDeleteResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Delete an attached attempt file (NR-04)",
+    description="Remove an attached file and delete its backing storage in MinIO. Only allowed when attempt is in_progress.",
+)
+async def delete_attempt_file(
+    attempt_id: uuid.UUID,
+    file_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    practice_service: Annotated[PracticeService, Depends(get_practice_service)],
+) -> AttemptFileDeleteResponse:
+    """Delete an attached attempt file and remove it from MinIO storage."""
+    try:
+        await practice_service.delete_attempt_file(
+            user_id=current_user.id,
+            attempt_id=attempt_id,
+            file_id=file_id,
+        )
+        return AttemptFileDeleteResponse(
+            success=True,
+            message="Xóa tệp đính kèm thành công.",
+        )
+    except AttemptNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AttemptFileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AttemptNotInProgressError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/attempts/{attempt_id}/files/{file_id}/download",
+    summary="Download attached attempt file",
+    description="Download the binary contents of an attached practice attempt file with strict ownership enforcement.",
+)
+async def download_attempt_file(
+    attempt_id: uuid.UUID,
+    file_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    practice_service: Annotated[PracticeService, Depends(get_practice_service)],
+) -> Response:
+    """Stream binary file contents for an attached practice file."""
+    try:
+        file_bytes, file_name, file_type = await practice_service.get_attempt_file_download(
+            user_id=current_user.id,
+            attempt_id=attempt_id,
+            file_id=file_id,
+        )
+        return Response(
+            content=file_bytes,
+            media_type=file_type,
+            headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+        )
+    except AttemptNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AttemptFileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

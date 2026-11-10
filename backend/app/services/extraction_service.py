@@ -82,6 +82,10 @@ class EmptyDocumentError(ExtractionError):
     """Raised when document has 0 pages or contains no extractable text."""
 
 
+class GeminiOCRDisabledError(ExtractionError):
+    """Raised when OCR via Gemini is attempted or requested but disabled in settings."""
+
+
 # ---------------------------------------------------------------------------
 # OCR Handler Protocol & Default Implementation
 # ---------------------------------------------------------------------------
@@ -93,6 +97,30 @@ class OCRHandler(Protocol):
     def __call__(self, image: Image.Image) -> str:
         """Process PIL Image and return extracted text."""
         ...
+
+
+def gemini_ocr_engine(image: Image.Image, mime_type: str = "image/png") -> str:
+    """OCR handler using Gemini Multimodal vision when ENABLE_GEMINI_OCR is True.
+
+    Raises:
+        GeminiOCRDisabledError: If settings.enable_gemini_ocr is False.
+    """
+    from app.core.config import settings
+
+    if not getattr(settings, "enable_gemini_ocr", False):
+        raise GeminiOCRDisabledError(
+            "Gemini OCR is disabled by configuration (ENABLE_GEMINI_OCR=False)."
+        )
+
+    buf = io.BytesIO()
+    fmt = image.format or "PNG"
+    image.save(buf, format=fmt)
+    img_bytes = buf.getvalue()
+
+    from app.providers.gemini_adapter import get_gemini_adapter
+
+    adapter = get_gemini_adapter()
+    return adapter.extract_text_from_image(img_bytes, mime_type=f"image/{fmt.lower()}")
 
 
 def _default_ocr_engine(image: Image.Image) -> str:
@@ -109,7 +137,7 @@ def _default_ocr_engine(image: Image.Image) -> str:
 
         return str(pytesseract.image_to_string(image)).strip()
     except (ImportError, RuntimeError, OSError, ValueError) as exc:
-        logger.debug("Default OCR execution unavailable or failed: %s", exc)
+        logger.warning("Default OCR execution unavailable or failed: %s", exc)
         return ""
 
 
@@ -279,8 +307,18 @@ class DocxExtractor:
 class ImageExtractor:
     """Extractor for raster images (PNG, JPEG, WEBP) using PIL and OCR."""
 
-    def __init__(self, ocr_handler: Callable[[Image.Image], str] | None = None) -> None:
+    def __init__(
+        self,
+        ocr_handler: Callable[[Image.Image], str] | None = None,
+        enable_gemini_ocr: bool | None = None,
+    ) -> None:
         self.ocr_handler = ocr_handler or _default_ocr_engine
+        if enable_gemini_ocr is not None:
+            self.enable_gemini_ocr = enable_gemini_ocr
+        else:
+            from app.core.config import settings
+
+            self.enable_gemini_ocr = getattr(settings, "enable_gemini_ocr", False)
 
     def extract(self, file_bytes: bytes, file_type: str = "image/png") -> ExtractedDocument:
         """Validate image bytes, inspect dimensions/format, and run OCR extraction.
@@ -319,8 +357,19 @@ class ImageExtractor:
         # 3. Perform OCR extraction
         try:
             extracted_text = self.ocr_handler(img).strip()
+        except GeminiOCRDisabledError:
+            raise
         except Exception as exc:
             raise ExtractionError(f"OCR processing failed: {exc}") from exc
+
+        # Fallback to Gemini OCR if local OCR returned empty and Gemini OCR is enabled
+        if not extracted_text and self.enable_gemini_ocr:
+            try:
+                extracted_text = gemini_ocr_engine(img, mime_type=file_type).strip()
+            except GeminiOCRDisabledError:
+                raise
+            except Exception as exc:
+                logger.warning("Gemini OCR fallback failed: %s", exc)
 
         if not extracted_text:
             raise EmptyDocumentError(
@@ -391,6 +440,19 @@ class ExtractionService:
                 ".jpg": "image/jpeg",
                 ".jpeg": "image/jpeg",
                 ".webp": "image/webp",
+                ".txt": "text/plain",
+                ".md": "text/markdown",
+                ".py": "text/x-python",
+                ".js": "text/javascript",
+                ".ts": "text/typescript",
+                ".java": "text/x-java-source",
+                ".cpp": "text/x-c++src",
+                ".c": "text/x-csrc",
+                ".cs": "text/x-csharp",
+                ".html": "text/html",
+                ".css": "text/css",
+                ".json": "application/json",
+                ".sql": "text/x-sql",
             }
             mime = extension_map.get(ext, mime)
 
@@ -404,6 +466,30 @@ class ExtractionService:
             return self.docx_extractor.extract(file_bytes)
         elif mime.startswith("image/"):
             return self.image_extractor.extract(file_bytes, file_type=mime)
+        elif mime.startswith("text/") or mime in (
+            "application/json",
+            "application/javascript",
+            "application/x-javascript",
+            "application/xml",
+        ):
+            if b"\x00" in file_bytes:
+                raise CorruptFileError("Nội dung tệp văn bản chứa ký tự nhị phân không hợp lệ.")
+            try:
+                decoded_text = file_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                try:
+                    decoded_text = file_bytes.decode("latin-1")
+                except Exception as exc:
+                    raise CorruptFileError(f"Không thể giải mã nội dung tệp văn bản: {exc}") from exc
+            cleaned = re.sub(r"[ \t]+", " ", decoded_text).strip()
+            if not cleaned:
+                raise EmptyDocumentError("Tệp văn bản rỗng hoặc không có nội dung chữ.")
+            return ExtractedDocument(
+                pages=[ExtractedPage(page_number=1, text=cleaned)],
+                total_pages=1,
+                full_text=cleaned,
+                file_type=mime,
+            )
         else:
             raise UnsupportedFileTypeError(
                 f"Unsupported file type for text extraction: '{file_type}'."
@@ -427,10 +513,12 @@ __all__ = [
     "ExtractedPage",
     "ExtractionError",
     "ExtractionService",
+    "GeminiOCRDisabledError",
     "ImageExtractor",
     "OCRHandler",
     "PDFExtractor",
     "PageLimitExceededError",
     "UnsupportedFileTypeError",
+    "gemini_ocr_engine",
     "get_extraction_service",
 ]
