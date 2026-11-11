@@ -91,6 +91,6 @@
     * Kiểm tra Responsive mobile (375x667): Bảng có container `overflow-x-auto`, thanh cuộn ngang mượt mà, bubble chat không bị vỡ.
     * Kiểm tra Dark mode: Màu nền bảng dark slate, công thức KaTeX tương phản cao, rõ nét.
     * Console không có lỗi Javascript runtime.
-- [ ] **PHASE 6 – BÁO CÁO NGHIỆM THU**:
-  - Tạo `QA/bug-reports/ai-format-fix-report.md`.
+- [x] **PHASE 6 – BÁO CÁO NGHIỆM THU**:
+  - Tạo `QA/bug-reports/ai-format-fix-report.md` (hoàn tất báo cáo toàn diện và cập nhật bằng chứng nghiệm thu).
 
