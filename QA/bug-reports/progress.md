@@ -40,3 +40,35 @@
 - [x] **Phase 6 – Sửa Bug #3 (Study Plan Timeout 504)**: Đã hoàn thành (Chuyển endpoint `POST /api/v1/study-plans/generate` sang async 202 Accepted < 0.2s, tạo Celery background task `plan_tasks.generate_study_plan` với engine NullPool, Frontend polling backoff với finally handler và thanh tiến trình)
 - [x] **Phase 7 – Hồi quy tự động & E2E Verification**: Đã hoàn thành (27/27 frontend unit tests passed, 4/4 backend regression tests passed, E2E live verification thành công cả 5 bug)
 - [x] **Phase 8 – Báo cáo cuối (Fix Report & Regression Report)**: Đang lập báo cáo nghiệm thu chi tiết
+
+---
+
+## 3. Nhiệm vụ: Chuẩn hóa Định dạng Nội dung AI (Bảng, Công thức, Markdown)
+
+**Branch:** `fix/ai-content-formatting`  
+**Mục tiêu:** Chuẩn hóa toàn bộ nội dung văn bản do AI trả về trong EduSense để bảng GFM, công thức toán KaTeX và markdown luôn hiển thị đúng, nhất quán ở mọi nơi.
+
+### Tiến độ theo Phase:
+- [x] **PHASE 1 – ĐIỀU TRA (chỉ đọc, chưa sửa code)**:
+  - Rà soát toàn bộ nơi hiển thị AI text: Chat, Practice (đề bài, đáp án trắc nghiệm, nhận xét feedback, căn cứ lý thuyết rationale, đáp án chuẩn), Course Summary (overview, chương, khái niệm cốt lõi), Study Plan, Landing RAG demo.
+  - Xác nhận renderer hiện tại: `FormattedMessage.tsx` dùng custom regex thô, thiếu GFM table parser và thiếu KaTeX math renderer, chưa import CSS KaTeX.
+  - Xác nhận dữ liệu thô trong PostgreSQL `ai_messages`: Bảng GFM và công thức LaTeX `$1.44 \log n$` trong DB là hoàn toàn chuẩn chỉnh.
+  - Xác nhận chat hiện tại không có streaming (REST JSON request/response).
+  - Phân tích rủi ro lỗi backslash trong structured JSON output của Gemini.
+  - Lưu kết quả vào `QA/bug-reports/ai-format-root-cause.md`.
+- [ ] **PHASE 2 – COMPONENT RENDER DÙNG CHUNG**:
+  - Viết pure function `normalizeAIMarkdown` chuẩn hóa regex, LaTeX delimiters, bảng thiếu dòng trống, code fence wrapper, tiền tệ.
+  - Xây dựng component dùng chung `<AIMarkdown content={...} />` với hỗ trợ GFM, KaTeX, responsive table container, dark/light mode.
+  - Viết Unit Tests đầy đủ cho pure function và component.
+- [ ] **PHASE 3 – HỢP ĐỒNG ĐẦU RA PHÍA LLM**:
+  - Tạo hằng số hợp đồng dùng chung `AI_OUTPUT_FORMAT_INSTRUCTIONS` ở backend.
+  - Tích hợp vào System Prompt / Prompt Template của Chat, Summary, Course Summary, Question Generation, Grading, Study Plan.
+  - Xử lý tiền chuẩn hóa escape backslash cho structured JSON trong GeminiAdapter.
+- [ ] **PHASE 4 – ÁP DỤNG TOÀN APP**:
+  - Áp dụng `<AIMarkdown />` cho Chat, Practice, Course Summary, Study Plan, Landing Demo.
+- [ ] **PHASE 5 – TEST & BROWSER VERIFICATION**:
+  - Chạy unit tests frontend và pytest backend.
+  - Browser verification kiểm tra chat thực tế, bảng, công thức toán học, dark/light mode, mobile 375px.
+- [ ] **PHASE 6 – BÁO CÁO NGHIỆM THU**:
+  - Tạo `QA/bug-reports/ai-format-fix-report.md`.
+
