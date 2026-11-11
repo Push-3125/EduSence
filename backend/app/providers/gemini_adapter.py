@@ -700,14 +700,14 @@ class GeminiAdapter:
                     contents=prompt,
                     config=config,
                 )
-                response = await res if inspect.isawaitable(res) else res
+                response = await asyncio.wait_for(res, timeout=30.0) if inspect.isawaitable(res) else res
             else:
-                res = self._client.models.generate_content(
+                call_fn = lambda: self._client.models.generate_content(
                     model=self.model,
                     contents=prompt,
                     config=config,
                 )
-                response = await res if inspect.isawaitable(res) else res
+                response = await asyncio.to_thread(call_fn)
             return self._extract_response(response)
 
         try:
@@ -799,14 +799,14 @@ class GeminiAdapter:
                     contents=prompt,
                     config=config,
                 )
-                response = await res if inspect.isawaitable(res) else res
+                response = await asyncio.wait_for(res, timeout=30.0) if inspect.isawaitable(res) else res
             else:
-                res = self._client.models.generate_content(
+                call_fn = lambda: self._client.models.generate_content(
                     model=self.model,
                     contents=prompt,
                     config=config,
                 )
-                response = await res if inspect.isawaitable(res) else res
+                response = await asyncio.to_thread(call_fn)
             return self._parse_structured_response(response, response_schema)
 
         try:
@@ -910,6 +910,60 @@ class GeminiAdapter:
                     exc,
                 )
             raise
+
+
+    def extract_text_from_image(
+        self,
+        image_bytes: bytes,
+        mime_type: str = "image/png",
+        prompt: str | None = None,
+    ) -> str:
+        """Extract text from image bytes using Gemini Multimodal vision capabilities.
+
+        Guarded by settings.enable_gemini_ocr: if False, raises GeminiConfigurationError.
+        """
+        if not getattr(settings, "enable_gemini_ocr", False):
+            raise GeminiConfigurationError(
+                "Gemini OCR is disabled by configuration (ENABLE_GEMINI_OCR=False)."
+            )
+
+        if not image_bytes:
+            return ""
+
+        if self.test_mode and self._client is None:
+            return "Extracted text via Gemini OCR mock"
+
+        default_prompt = (
+            "Extract all text, formulas, diagrams, and written content from this image accurately. "
+            "Return only the extracted text without introductory commentary."
+        )
+        content_prompt = prompt or default_prompt
+
+        def _call_gemini() -> str:
+            response = self._client.models.generate_content(
+                model=self.model,
+                contents=[
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                    content_prompt,
+                ],
+            )
+            return (response.text or "").strip()
+
+        return self._execute_with_retry_sync(_call_gemini)
+
+    async def aextract_text_from_image(
+        self,
+        image_bytes: bytes,
+        mime_type: str = "image/png",
+        prompt: str | None = None,
+    ) -> str:
+        """Asynchronously extract text from image bytes using Gemini Multimodal vision capabilities."""
+        return await asyncio.to_thread(
+            self.extract_text_from_image,
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            prompt=prompt,
+        )
 
 
 # ---------------------------------------------------------------------------

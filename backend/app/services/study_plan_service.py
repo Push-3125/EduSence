@@ -29,6 +29,10 @@ from app.providers.usage_logger import (
     AIUsageLogger,
     get_ai_usage_logger,
 )
+from app.repositories.job_repo import (
+    JobRepository,
+    get_job_repo,
+)
 from app.repositories.study_plan_repo import (
     StudyPlanRepository,
     get_study_plan_repo,
@@ -178,6 +182,7 @@ class StudyPlanService:
         sanitizer: PromptSanitizer,
         quota_service: AIQuotaService,
         usage_logger: AIUsageLogger,
+        job_repo: JobRepository | None = None,
     ) -> None:
         self.study_plan_repo = study_plan_repo
         self.calendar_service = calendar_service
@@ -185,6 +190,44 @@ class StudyPlanService:
         self.sanitizer = sanitizer
         self.quota_service = quota_service
         self.usage_logger = usage_logger
+        self.job_repo = job_repo
+
+    async def enqueue_ai_study_plan(
+        self,
+        user_id: uuid.UUID,
+        name: str | None,
+        start_date: date,
+        end_date: date,
+        target_goals: str | None = None,
+        plan_code: str = "free",
+    ) -> uuid.UUID:
+        """Enqueue an asynchronous background task to generate study plan via Celery."""
+        if end_date < start_date:
+            raise InvalidPlanDateError(
+                f"Invalid date range: end_date ({end_date}) must be on or after start_date ({start_date})."
+            )
+
+        if not self.job_repo:
+            raise StudyPlanServiceError("Job repository is not configured for asynchronous execution.")
+
+        job = await self.job_repo.create_job(
+            user_id=user_id,
+            job_type="study_plan_generation",
+        )
+        await self.job_repo.session.commit()
+
+        from app.worker.tasks.plan_tasks import generate_study_plan_task
+
+        generate_study_plan_task.delay(
+            job_id=str(job.id),
+            user_id=str(user_id),
+            name=name,
+            start_date_str=start_date.isoformat(),
+            end_date_str=end_date.isoformat(),
+            target_goals=target_goals,
+            plan_code=plan_code,
+        )
+        return job.id
 
     async def generate_ai_study_plan(
         self,
@@ -644,6 +687,7 @@ def get_study_plan_service(
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    job_repo: Annotated[JobRepository, Depends(get_job_repo)],
 ) -> StudyPlanService:
     """FastAPI dependency provider for StudyPlanService."""
     return StudyPlanService(
@@ -653,6 +697,7 @@ def get_study_plan_service(
         sanitizer=sanitizer,
         quota_service=quota_service,
         usage_logger=usage_logger,
+        job_repo=job_repo,
     )
 
 
