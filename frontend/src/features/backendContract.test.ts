@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveConversationType } from '../types/chat';
+import { mapQuizPresetToBackend, formatQuizPresetLabel } from '../types/questionBanks';
 
 // 1. Kiểm tra Document status contract
 test('Document status contract: "embedded" is ready, pending/processing are in-progress', () => {
@@ -145,4 +146,27 @@ test('Chat conversation_type contract: courseId maps to "rag", no course maps to
   assert.ok(validTypes.has(resolveConversationType(null)));
   assert.ok(validTypes.has(resolveConversationType('some-uuid')));
   assert.ok(!validTypes.has('course_qa'));
+});
+
+// 6. Kiểm tra Quiz preset mapping contract (Bug #2)
+test('Quiz preset contract: maps chapter_quiz->chapter_review, midterm_exam->midterm, final_exam->final', () => {
+  assert.equal(mapQuizPresetToBackend('chapter_quiz'), 'chapter_review');
+  assert.equal(mapQuizPresetToBackend('chapter_review'), 'chapter_review');
+  assert.equal(mapQuizPresetToBackend('midterm_exam'), 'midterm');
+  assert.equal(mapQuizPresetToBackend('midterm'), 'midterm');
+  assert.equal(mapQuizPresetToBackend('final_exam'), 'final');
+  assert.equal(mapQuizPresetToBackend('final'), 'final');
+  assert.equal(mapQuizPresetToBackend('unknown_preset'), 'midterm');
+
+  // Backend valid patterns strictly: ^(chapter_review|midterm|final)$
+  const backendRegex = /^(chapter_review|midterm|final)$/;
+  assert.ok(backendRegex.test(mapQuizPresetToBackend('chapter_quiz')));
+  assert.ok(backendRegex.test(mapQuizPresetToBackend('midterm_exam')));
+  assert.ok(backendRegex.test(mapQuizPresetToBackend('final_exam')));
+
+  // Label formatting
+  assert.equal(formatQuizPresetLabel('chapter_review'), 'Ôn tập chương');
+  assert.equal(formatQuizPresetLabel('midterm'), 'Giữa kỳ');
+  assert.equal(formatQuizPresetLabel('final'), 'Cuối kỳ');
+  assert.equal(formatQuizPresetLabel(null), 'Đề tổng hợp');
 });
