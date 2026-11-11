@@ -1,0 +1,42 @@
+# EduSense QA Bug Fix Progress Tracker
+
+**Branch:** `fix/qa-reported-bugs`  
+**Created At:** 2026-11-11  
+**Status Reference:** NOT_STARTED / INVESTIGATING / IN_PROGRESS / FIXED / UNVERIFIED / BLOCKED
+
+---
+
+## 1. Overall Status Summary
+
+| Bug ID | Title | Module | Severity | Target Phase | Status | Verified Evidence |
+| :--- | :--- | :--- | :---: | :---: | :---: | :--- |
+| **Bug #4** | Demo accounts 401 Unauthorized (`student@edusense.vn`, `admin@edusense.vn`) | Auth / Seed | Medium | Phase 2 | **FIXED** | Verified via test_demo_accounts_seed.py (200 OK student/admin login, POS 361 accessible, 403 on admin endpoint for student) |
+| **Bug #1** | AI Chat 422 (`conversation_type` mismatch: `course_qa` vs `rag`) | Chat / RAG | Critical | Phase 3 | **NOT_STARTED** | Chưa verify |
+| **Bug #2** | Quiz generator 422 (`preset` mismatch: `chapter_quiz` vs `chapter_review`) | Practice / Quiz | High | Phase 4 | **NOT_STARTED** | Chưa verify |
+| **Bug #5** | Course header upload button non-responsive | Course Detail | Low | Phase 5 | **NOT_STARTED** | Chưa verify |
+| **Bug #3** | AI Study plan 504 Gateway Timeout & silent UI failure | Study Plans | High | Phase 6 | **NOT_STARTED** | Chưa verify |
+
+---
+
+## 2. Phase Execution Log
+
+- [x] **Phase 0 – Chuẩn bị**:
+  - Lưu `QA/bug-reports/browser-qa-report.md`.
+  - Tạo git branch `fix/qa-reported-bugs`.
+  - Kiểm tra stack Docker Compose (8/8 containers healthy/running).
+  - Xác nhận framework test (Backend: pytest, Frontend: tsx --test & tsc, E2E: browser subagent).
+  - Tạo `QA/bug-reports/progress.md`.
+- [x] **Phase 1 – Điều tra (Chỉ đọc & kiểm chứng)**:
+  - Điều tra Bug #4 (Demo Auth): Đã xác nhận nguyên nhân kép (domain email `.vn` vs `.edu.vn`, password hash không khớp `Secret123!`, POS 361 thuộc user khác).
+  - Điều tra Bug #1 (Chat RAG 422): Đã xác nhận Frontend gửi `course_qa` trong khi Backend & DB chỉ nhận `general | rag`.
+  - Điều tra Bug #2 (Quiz preset 422): Đã xác nhận Frontend gửi `chapter_quiz` / `midterm_exam` trong khi Backend chỉ nhận `chapter_review | midterm | final`.
+  - Điều tra Bug #5 (Header Upload): Đã xác nhận nút chỉ gọi click input ẩn mà không chuyển tab sang `materials`, làm mất ngữ cảnh.
+  - Điều tra Bug #3 (Study Plan Timeout 504): Đã xác nhận sinh lộ trình AI chạy đồng bộ kéo dài vượt quá timeout proxy và UI bị silent failure.
+  - Tạo `QA/bug-reports/root-cause-analysis.md`.
+- [x] **Phase 2 – Sửa Bug #4 (Demo Accounts)**: Đã hoàn thành (seed script idempotent `app.core.seed_demo`, tích hợp lifespan dev/test, verify login `student@edusense.vn`, `admin@edusense.vn`, phân quyền RBAC và POS 361)
+- [ ] **Phase 3 – Sửa Bug #1 (Chat RAG 422)**: Đang thực hiện
+- [ ] **Phase 4 – Sửa Bug #2 (Quiz Presets 422)**
+- [ ] **Phase 5 – Sửa Bug #5 (Header Upload Button)**
+- [ ] **Phase 6 – Sửa Bug #3 (Study Plan Timeout 504)**
+- [ ] **Phase 7 – Hồi quy tự động & E2E Verification**
+- [ ] **Phase 8 – Báo cáo cuối (Fix Report & Regression Report)**
