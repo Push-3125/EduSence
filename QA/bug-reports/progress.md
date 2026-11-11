@@ -11,7 +11,7 @@
 | Bug ID | Title | Module | Severity | Target Phase | Status | Verified Evidence |
 | :--- | :--- | :--- | :---: | :---: | :---: | :--- |
 | **Bug #4** | Demo accounts 401 Unauthorized (`student@edusense.vn`, `admin@edusense.vn`) | Auth / Seed | Medium | Phase 2 | **FIXED** | Verified via test_demo_accounts_seed.py (200 OK student/admin login, POS 361 accessible, 403 on admin endpoint for student) |
-| **Bug #1** | AI Chat 422 (`conversation_type` mismatch: `course_qa` vs `rag`) | Chat / RAG | Critical | Phase 3 | **NOT_STARTED** | Chưa verify |
+| **Bug #1** | AI Chat 422 (`conversation_type` mismatch: `course_qa` vs `rag`) | Chat / RAG | Critical | Phase 3 | **FIXED** | Verified via test_chat_conversation_types.py & real RAG query API test (201 Created for both general & rag, message answered with document citations) |
 | **Bug #2** | Quiz generator 422 (`preset` mismatch: `chapter_quiz` vs `chapter_review`) | Practice / Quiz | High | Phase 4 | **NOT_STARTED** | Chưa verify |
 | **Bug #5** | Course header upload button non-responsive | Course Detail | Low | Phase 5 | **NOT_STARTED** | Chưa verify |
 | **Bug #3** | AI Study plan 504 Gateway Timeout & silent UI failure | Study Plans | High | Phase 6 | **NOT_STARTED** | Chưa verify |
@@ -34,8 +34,8 @@
   - Điều tra Bug #3 (Study Plan Timeout 504): Đã xác nhận sinh lộ trình AI chạy đồng bộ kéo dài vượt quá timeout proxy và UI bị silent failure.
   - Tạo `QA/bug-reports/root-cause-analysis.md`.
 - [x] **Phase 2 – Sửa Bug #4 (Demo Accounts)**: Đã hoàn thành (seed script idempotent `app.core.seed_demo`, tích hợp lifespan dev/test, verify login `student@edusense.vn`, `admin@edusense.vn`, phân quyền RBAC và POS 361)
-- [ ] **Phase 3 – Sửa Bug #1 (Chat RAG 422)**: Đang thực hiện
-- [ ] **Phase 4 – Sửa Bug #2 (Quiz Presets 422)**
+- [x] **Phase 3 – Sửa Bug #1 (Chat RAG 422)**: Đã hoàn thành (mapping enum `resolveConversationType`, sửa `ChatPage.tsx`, verify API general/rag, test backendContract và test_chat_conversation_types.py)
+- [ ] **Phase 4 – Sửa Bug #2 (Quiz Presets 422)**: Đang thực hiện
 - [ ] **Phase 5 – Sửa Bug #5 (Header Upload Button)**
 - [ ] **Phase 6 – Sửa Bug #3 (Study Plan Timeout 504)**
 - [ ] **Phase 7 – Hồi quy tự động & E2E Verification**
