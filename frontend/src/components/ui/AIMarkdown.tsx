@@ -102,64 +102,64 @@ export const AIMarkdown: React.FC<AIMarkdownProps> = ({
 
   return (
     <div
-      className={`ai-markdown-content text-sm leading-relaxed text-slate-800 dark:text-slate-100 max-w-full space-y-2 overflow-hidden ${className}`}
+      className={`ai-markdown-content text-sm leading-relaxed text-slate-900 font-medium max-w-full space-y-2 overflow-hidden ${className}`}
     >
       <Markdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[[rehypeKatex, { throwOnError: false, errorColor: '#dc2626' }]]}
         components={{
-          // Headings
+          // Headings with prominent boldness and high contrast
           h1: ({ children }) => (
-            <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white mt-4 mb-2">
+            <h1 className="text-xl sm:text-2xl font-black text-slate-950 mt-4 mb-2 tracking-tight">
               {children}
             </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white mt-3.5 mb-1.5">
+            <h2 className="text-lg sm:text-xl font-black text-slate-950 mt-3.5 mb-1.5">
               {children}
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="text-sm sm:text-base font-extrabold text-slate-850 dark:text-slate-100 mt-3 mb-1">
+            <h3 className="text-base sm:text-lg font-bold text-slate-950 mt-3 mb-1">
               {children}
             </h3>
           ),
           h4: ({ children }) => (
-            <h4 className="text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-200 mt-2 mb-1">
+            <h4 className="text-sm sm:text-base font-bold text-slate-900 mt-2.5 mb-1">
               {children}
             </h4>
           ),
 
-          // Paragraphs
+          // Paragraphs: strong contrast, clear weight, easy to read
           p: ({ children }) => (
-            <p className="my-1.5 leading-relaxed text-[#334155] dark:text-slate-200">{children}</p>
+            <p className="my-1.5 leading-relaxed text-slate-900 font-medium">{children}</p>
           ),
 
           // Bold & Italic
           strong: ({ children }) => (
-            <strong className="font-bold text-slate-900 dark:text-white">{children}</strong>
+            <strong className="font-bold text-slate-950">{children}</strong>
           ),
-          em: ({ children }) => <em className="italic">{children}</em>,
+          em: ({ children }) => <em className="italic text-slate-900">{children}</em>,
 
           // Blockquotes
           blockquote: ({ children }) => (
-            <blockquote className="my-2.5 border-l-4 border-[#7C3AED] bg-[#EDE9FE]/30 dark:bg-slate-800/60 p-3 rounded-r-xl text-slate-700 dark:text-slate-300 italic">
+            <blockquote className="my-2.5 border-l-4 border-[#7C3AED] bg-[#EDE9FE]/50 p-3 rounded-r-xl text-slate-900 font-medium italic">
               {children}
             </blockquote>
           ),
 
-          // Lists
+          // Lists: deep color, distinct bullets, readable font weight
           ul: ({ children }) => (
-            <ul className="list-disc pl-5 my-2 space-y-1 text-slate-700 dark:text-slate-300">
+            <ul className="list-disc pl-5 my-2 space-y-1.5 text-slate-900 font-medium">
               {children}
             </ul>
           ),
           ol: ({ children }) => (
-            <ol className="list-decimal pl-5 my-2 space-y-1 text-slate-700 dark:text-slate-300">
+            <ol className="list-decimal pl-5 my-2 space-y-1.5 text-slate-900 font-medium">
               {children}
             </ol>
           ),
-          li: ({ children }) => <li className="pl-1 leading-relaxed">{children}</li>,
+          li: ({ children }) => <li className="pl-1 leading-relaxed text-slate-900 font-medium">{children}</li>,
 
           // Links
           a: ({ href, children }) => (
@@ -167,7 +167,7 @@ export const AIMarkdown: React.FC<AIMarkdownProps> = ({
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-[#6D28D9] dark:text-violet-400 hover:underline font-medium break-all"
+              className="text-[#6D28D9] hover:underline font-bold break-all"
             >
               {children}
             </a>
@@ -177,33 +177,33 @@ export const AIMarkdown: React.FC<AIMarkdownProps> = ({
           pre: ({ children }) => <>{children}</>,
 
           // Horizontal rule
-          hr: () => <hr className="my-3 border-[#E5E7EB] dark:border-slate-800" />,
+          hr: () => <hr className="my-3 border-slate-200" />,
 
-          // Tables (Wrapped in responsive overflow container)
+          // Tables: Crisp borders, deep text, distinguished header
           table: ({ children }) => (
-            <div className="my-3 w-full overflow-x-auto rounded-xl border border-[#E5E7EB] dark:border-slate-700 shadow-2xs">
-              <table className="min-w-full divide-y divide-[#E5E7EB] dark:divide-slate-700 text-left text-xs sm:text-sm border-collapse bg-white dark:bg-slate-900">
+            <div className="my-3.5 w-full overflow-x-auto rounded-xl border border-slate-300 shadow-2xs bg-white">
+              <table className="min-w-full divide-y divide-slate-300 text-left text-xs sm:text-sm border-collapse bg-white">
                 {children}
               </table>
             </div>
           ),
           thead: ({ children }) => (
-            <thead className="bg-[#F8FAFC] dark:bg-slate-800 text-[#334155] dark:text-slate-200 font-bold border-b border-[#E5E7EB] dark:border-slate-700">
+            <thead className="bg-slate-100 text-slate-950 font-bold border-b border-slate-300">
               {children}
             </thead>
           ),
           tbody: ({ children }) => (
-            <tbody className="divide-y divide-[#F1F5F9] dark:divide-slate-800">{children}</tbody>
+            <tbody className="divide-y divide-slate-200 bg-white">{children}</tbody>
           ),
           tr: ({ children }) => (
-            <tr className="odd:bg-white even:bg-[#F8FAFC]/60 dark:odd:bg-slate-900 dark:even:bg-slate-800/40 hover:bg-[#EDE9FE]/20 transition-colors">
+            <tr className="odd:bg-white even:bg-slate-50/70 hover:bg-[#EDE9FE]/20 transition-colors">
               {children}
             </tr>
           ),
           th: ({ children, style, align }) => (
             <th
               style={{ textAlign: (align as any) || style?.textAlign || 'left' }}
-              className="px-3.5 py-2.5 font-extrabold text-[#334155] dark:text-slate-200 whitespace-nowrap"
+              className="px-3.5 py-2.5 font-bold text-slate-950 whitespace-nowrap"
             >
               {children}
             </th>
@@ -211,7 +211,7 @@ export const AIMarkdown: React.FC<AIMarkdownProps> = ({
           td: ({ children, style, align }) => (
             <td
               style={{ textAlign: (align as any) || style?.textAlign || 'left' }}
-              className="px-3.5 py-2.5 text-[#334155] dark:text-slate-300 leading-relaxed"
+              className="px-3.5 py-2.5 text-slate-900 font-medium leading-relaxed"
             >
               {children}
             </td>
@@ -231,7 +231,7 @@ export const AIMarkdown: React.FC<AIMarkdownProps> = ({
                     <span className="uppercase font-bold tracking-wider">{lang || 'CODE'}</span>
                     <CodeCopyButton codeText={codeString} />
                   </div>
-                  <pre className="p-3.5 overflow-x-auto text-xs font-mono leading-relaxed text-slate-100">
+                  <pre className="p-3.5 overflow-x-auto text-xs font-mono leading-relaxed text-slate-100 font-semibold">
                     <code className={codeClassName} {...props}>
                       {children}
                     </code>
@@ -243,7 +243,7 @@ export const AIMarkdown: React.FC<AIMarkdownProps> = ({
             // Inline code
             return (
               <code
-                className="px-1.5 py-0.5 rounded font-mono text-xs bg-slate-100 dark:bg-slate-800 text-[#6D28D9] dark:text-violet-300 border border-slate-200 dark:border-slate-700 break-all"
+                className="px-1.5 py-0.5 rounded font-mono text-xs font-bold bg-slate-100 text-[#5B34E6] border border-slate-300 break-all"
                 {...props}
               >
                 {children}

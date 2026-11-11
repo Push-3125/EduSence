@@ -28,6 +28,7 @@ import {
   useCourses,
 } from './hooks';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/EduSenseVisuals';
+import { FormattedMessage } from './FormattedMessage';
 import type { MessageData } from '../../types';
 import { resolveConversationType } from '../../types/chat';
 
@@ -526,14 +527,14 @@ export const ChatPage: React.FC = () => {
                     className={`max-w-xl p-4 rounded-2xl text-sm leading-relaxed ${
                       m.role === 'user'
                         ? 'bg-[#7C3AED] text-white rounded-tr-xs shadow-xs'
-                        : 'bg-white text-[#334155] border border-[#E5E7EB] rounded-tl-xs shadow-2xs'
+                        : 'bg-white text-slate-900 border border-slate-200/90 rounded-tl-xs shadow-xs'
                     }`}
                   >
-                    <p className="whitespace-pre-line">{m.content}</p>
+                    <FormattedMessage content={m.content} isUser={m.role === 'user'} />
 
                     {/* Hiển thị model_name và thông tin phản hồi (KHÔNG citations) */}
                     {m.role === 'assistant' && (
-                      <div className="mt-2.5 pt-2 border-t border-[#E5E7EB]/70 flex items-center justify-between text-[10px] font-mono text-[#94A3B8]">
+                      <div className="mt-2.5 pt-2 border-t border-slate-200 flex items-center justify-between text-[11px] font-mono text-slate-500 font-semibold">
                         <span>{m.model_name || 'gemini-2.0-flash'}</span>
                         {m.latency_ms ? <span>{m.latency_ms}ms</span> : null}
                       </div>
