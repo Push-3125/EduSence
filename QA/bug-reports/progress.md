@@ -63,10 +63,17 @@
   - Import CSS KaTeX `katex/dist/katex.min.css` vào `frontend/src/main.tsx`.
   - Cập nhật `FormattedMessage.tsx` dùng chung `<AIMarkdown />`.
   - Viết 18 unit tests cho `normalizeAIMarkdown` và `AIMarkdown` (tổng cộng 49 tests passed).
-- [ ] **PHASE 3 – HỢP ĐỒNG ĐẦU RA PHÍA LLM**:
-  - Tạo hằng số hợp đồng dùng chung `AI_OUTPUT_FORMAT_INSTRUCTIONS` ở backend.
-  - Tích hợp vào System Prompt / Prompt Template của Chat, Summary, Course Summary, Question Generation, Grading, Study Plan.
-  - Xử lý tiền chuẩn hóa escape backslash cho structured JSON trong GeminiAdapter.
+- [x] **PHASE 3 – HỢP ĐỒNG ĐẦU RA PHÍA LLM**:
+  - Tạo hằng số hợp đồng dùng chung `AI_OUTPUT_FORMAT_INSTRUCTIONS` và `AI_JSON_FORMAT_INSTRUCTIONS` trong `backend/app/core/prompts.py`.
+  - Tích hợp chuẩn định dạng vào System Prompt của:
+    * `chat_service.py` (`DEFAULT_SYSTEM_INSTRUCTION` cho cả RAG và General Chat).
+    * `summary_service.py` (`SUMMARY_SYSTEM_INSTRUCTIONS` cho brief, general, detailed).
+    * `course_summary_service.py` (`system_base`).
+    * `question_generation_service.py` (cả document questions và course questions).
+    * `grading_service.py` (chấm tự luận theo rubric).
+    * `study_plan_service.py` (sinh lộ trình học tập).
+  - Thêm tiện ích `sanitize_json_latex_escapes` tiền xử lý unescaped backslashes trong `GeminiAdapter._parse_structured_response`.
+  - Viết unit tests kiểm thử hợp đồng và parse LaTeX escapes (`test_prompts_and_latex.py`).
 - [ ] **PHASE 4 – ÁP DỤNG TOÀN APP**:
   - Áp dụng `<AIMarkdown />` cho Chat, Practice, Course Summary, Study Plan, Landing Demo.
 - [ ] **PHASE 5 – TEST & BROWSER VERIFICATION**:

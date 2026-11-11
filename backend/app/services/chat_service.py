@@ -21,6 +21,7 @@ from typing import Annotated
 
 from fastapi import Depends
 
+from app.core.prompts import AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.gemini_adapter import (
     ChatMessage,
     GeminiAdapter,
@@ -176,7 +177,8 @@ class ChatService:
     DEFAULT_SYSTEM_INSTRUCTION = (
         "You are EduSense AI, an intelligent, helpful, and supportive academic assistant "
         "for university students. Provide clear, accurate, and structured educational explanations. "
-        "Help students understand concepts, structure their thoughts, solve academic problems, and study effectively."
+        "Help students understand concepts, structure their thoughts, solve academic problems, and study effectively.\n\n"
+        f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
     )
 
     def __init__(

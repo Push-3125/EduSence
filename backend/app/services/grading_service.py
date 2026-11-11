@@ -47,6 +47,7 @@ from app.services.quota_service import (
     QuotaServiceUnavailableError,
     get_quota_service,
 )
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 
 logger = logging.getLogger("edusense.services.grading")
@@ -344,7 +345,7 @@ class GradingService:
         if not self.notification_repo:
             return
         score_val = total_score or 0.0
-        max_val = max_score or 100.0
+        max_val = max_score or 10.0
         pct = round((score_val / max_val) * 100.0, 1) if max_val > 0 else 0.0
         try:
             await self.notification_repo.create(
@@ -387,7 +388,7 @@ class GradingService:
         self,
         user_id: uuid.UUID,
         question_bank_id: uuid.UUID,
-        max_score: float = 100.0,
+        max_score: float = 10.0,
     ) -> AttemptResultDTO:
         """Initialize a new practice attempt for a student on a question bank.
 
@@ -621,7 +622,9 @@ class GradingService:
             "- Sum of awarded_points in rubric_breakdown must equal the overall score.\n"
             "- If the student's answer is completely wrong, irrelevant, gibberish, or merely repeats the question without answering it, award 0.0 points.\n"
             "- Provide clear, constructive feedback, rationale, and rubric comments in Vietnamese to help the student improve.\n"
-            "- Provide a detailed rationale explaining why specific points were awarded or deducted."
+            "- Provide a detailed rationale explaining why specific points were awarded or deducted.\n\n"
+            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+            f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
 
         ref_context = (
@@ -758,7 +761,7 @@ class GradingService:
                 questions = list(bank.questions)
 
         num_questions = len(questions)
-        total_max_score = float(attempt.max_score or 100.0)
+        total_max_score = float(attempt.max_score or 10.0)
         max_score_per_q = (
             round(total_max_score / num_questions, 2)
             if num_questions > 0
@@ -992,7 +995,7 @@ class GradingService:
                 questions = list(bank.questions)
 
         num_questions = len(questions)
-        total_max_score = float(attempt.max_score or 100.0)
+        total_max_score = float(attempt.max_score or 10.0)
         max_score_per_q = (
             round(total_max_score / num_questions, 2)
             if num_questions > 0

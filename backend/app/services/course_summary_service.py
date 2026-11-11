@@ -10,7 +10,11 @@ from typing import Annotated
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
-from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
+from app.providers.gemini_adapter import (
+    GeminiAdapter,
+    GeminiAdapterError,
+    get_gemini_adapter,
+)
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.course_repo import CourseRepository, get_course_repo
@@ -22,8 +26,10 @@ from app.repositories.course_summary_repo import (
 from app.repositories.document_repo import DocumentRepository, get_document_repo
 from app.services.quota_service import (
     AIQuotaService,
+    QuotaError,
     get_quota_service,
 )
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 
 logger = logging.getLogger(__name__)
@@ -158,7 +164,9 @@ class CourseSummaryService:
             f"1. 'overview': Bản tóm tắt tổng quan súc tích nhưng đầy đủ về mục tiêu môn học, khối lượng kiến thức và các chủ đề trọng tâm.\n"
             f"2. 'chapters': Danh sách các chương học được bóc tách từ tài liệu (phải có chapter_index từ 1, title, description, key_topics).\n"
             f"3. 'key_concepts': Các thuật ngữ/khái niệm quan trọng nhất, định nghĩa rõ ràng kèm chapter_index tương ứng.\n"
-            f"4. Viết bằng TIẾNG VIỆT chuẩn học thuật, dễ hiểu."
+            f"4. Viết bằng TIẾNG VIỆT chuẩn học thuật, dễ hiểu.\n\n"
+            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+            f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         user_query = f"Hãy tổng hợp môn học '{course.name}' và bóc tách các chương học dựa trên các tài liệu được cung cấp."
 
@@ -177,6 +185,8 @@ class CourseSummaryService:
                     response_schema=GeneratedCourseSummary,
                     system_instruction=isolated_prompt.system_instruction,
                 )
+            except (QuotaError, GeminiAdapterError):
+                raise
             except Exception as exc:
                 logger.error("Course summary generation failed via Gemini: %s", exc)
                 raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
@@ -198,6 +208,13 @@ class CourseSummaryService:
                 }
             ]
 
+        adapter_model = getattr(self.gemini_adapter, "model", None)
+        resolved_model = (
+            adapter_model
+            if isinstance(adapter_model, str) and adapter_model.strip()
+            else "gemini-structured"
+        )
+
         # 8. Upsert in DB
         summary = await self.summary_repo.upsert_summary(
             course_id=course_id,
@@ -206,7 +223,7 @@ class CourseSummaryService:
             chapters=chapters_data,
             key_concepts=concepts_data,
             source_document_ids=source_doc_ids,
-            model_name="gemini-structured",
+            model_name=resolved_model,
             status="completed",
         )
 
@@ -214,7 +231,7 @@ class CourseSummaryService:
         await self.usage_logger.log_ai_call(
             user_id=user_id,
             feature="course_summary",
-            model_name="gemini-structured",
+            model_name=resolved_model,
             prompt_tokens=0,
             completion_tokens=0,
             total_tokens=0,

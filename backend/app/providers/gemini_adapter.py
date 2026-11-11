@@ -374,16 +374,22 @@ class GeminiAdapter:
 
         try:
             return response_schema.model_validate_json(clean_text)
-        except Exception as exc:
-            logger.error(
-                "Failed to parse structured output with schema %s: %s (Raw text: %s)",
-                response_schema.__name__,
-                exc,
-                clean_text,
-            )
-            raise GeminiAdapterError(
-                f"Failed to validate response against schema {response_schema.__name__}: {exc}"
-            ) from exc
+        except Exception as initial_exc:
+            from app.core.prompts import sanitize_json_latex_escapes
+
+            try:
+                fixed_text = sanitize_json_latex_escapes(clean_text)
+                return response_schema.model_validate_json(fixed_text)
+            except Exception as exc:
+                logger.error(
+                    "Failed to parse structured output with schema %s: %s (Raw text: %s)",
+                    response_schema.__name__,
+                    exc,
+                    clean_text,
+                )
+                raise GeminiAdapterError(
+                    f"Failed to validate response against schema {response_schema.__name__}: {exc}"
+                ) from exc
 
     def _mock_text_response(self, prompt: str) -> GeminiResponse:
         """Generate deterministic mock text response for test mode."""

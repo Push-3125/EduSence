@@ -10,6 +10,7 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import time
 import uuid
@@ -19,6 +20,7 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
@@ -475,7 +477,9 @@ class QuestionGenerationService:
             f"  and 'correct_answer' MUST be the exact full text of the correct option from the 'options' list (not just a single letter 'A'/'B'/'C'/'D'). Provide a thorough pedagogical explanation. "
             f"- If 'essay': 'options' must be null/empty, and 'correct_answer' must provide a comprehensive model benchmark solution and rubric guidelines. "
             f"- If 'mixed': provide a balanced combination of multiple_choice and essay questions totaling {num_questions} questions. "
-            f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid trivial recall."
+            f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid trivial recall.\n\n"
+            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+            f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         user_query = (
             f"Generate {num_questions} academic questions (type: {clean_type}, difficulty: {clean_diff}) "
@@ -593,9 +597,19 @@ class QuestionGenerationService:
                 course_id=doc.course_id, user_id=user_id
             )
             if new_count >= 10:
+                db_session = getattr(self.question_repo, "session", None)
+                if db_session is not None and hasattr(db_session, "commit"):
+                    commit_res = db_session.commit()
+                    if inspect.isawaitable(commit_res):
+                        await commit_res
                 try:
                     from app.worker.tasks.question_tasks import consolidate_course_questions_task
-                    consolidate_course_questions_task.delay(str(doc.course_id), str(user_id))
+
+                    consolidate_course_questions_task.delay(
+                        str(doc.course_id),
+                        str(user_id),
+                        run_key=f"{doc.course_id}:{uuid.uuid4().hex}",
+                    )
                 except Exception as t_exc:
                     logger.warning("Failed to trigger consolidate task: %s", t_exc)
 
@@ -681,7 +695,9 @@ class QuestionGenerationService:
             f"1. Độ khó và phân loại nhận thức (taxonomy_level) phải được ghi rõ: 'recognition', 'comprehension', 'application', hoặc 'advanced_application'.\n"
             f"2. Loại câu hỏi (question_type) phải chính xác: 'multiple_choice', 'short_answer', hoặc 'essay'.\n"
             f"3. Viết hoàn toàn bằng TIẾNG VIỆT (trừ các thuật ngữ kỹ thuật/tiếng Anh chuyên ngành).\n"
-            f"4. Đảm bảo câu hỏi có tính thực tế, kiểm tra tư duy sâu, không hỏi mẹo hoặc câu hỏi sáo rỗng."
+            f"4. Đảm bảo câu hỏi có tính thực tế, kiểm tra tư duy sâu, không hỏi mẹo hoặc câu hỏi sáo rỗng.\n\n"
+            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+            f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         user_query = f"Hãy tạo {preset_info['title']} cho môn học '{course.name}'{chapter_context} dựa trên tài liệu cung cấp."
 
@@ -780,9 +796,28 @@ class QuestionGenerationService:
                 course_id=course_id, user_id=user_id
             )
             if new_count >= 10:
+                db_session = getattr(self.question_repo, "session", None)
+                if db_session is not None and hasattr(db_session, "commit"):
+                    commit_res = db_session.commit()
+                    if inspect.isawaitable(commit_res):
+                        await commit_res
+                course_session = getattr(self.course_repo, "session", None)
+                if (
+                    course_session is not None
+                    and course_session is not db_session
+                    and hasattr(course_session, "commit")
+                ):
+                    c_commit_res = course_session.commit()
+                    if inspect.isawaitable(c_commit_res):
+                        await c_commit_res
                 try:
                     from app.worker.tasks.question_tasks import consolidate_course_questions_task
-                    consolidate_course_questions_task.delay(str(course_id), str(user_id))
+
+                    consolidate_course_questions_task.delay(
+                        str(course_id),
+                        str(user_id),
+                        run_key=f"{course_id}:{uuid.uuid4().hex}",
+                    )
                     logger.info("Triggered consolidate_course_questions_task for course %s (count=%s)", course_id, new_count)
                 except Exception as t_exc:
                     logger.warning("Failed to trigger consolidate_course_questions_task: %s", t_exc)
