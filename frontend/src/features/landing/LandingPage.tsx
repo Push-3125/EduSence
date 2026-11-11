@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useAuthStore } from '../../stores/auth';
+import { AIMarkdown } from '../../components/ui/AIMarkdown';
 import { MockBanner } from '../../components/MockBanner';
 import {
   PERSONA_SHOWCASES,
@@ -825,9 +826,9 @@ export const LandingPage: React.FC = () => {
                         Trợ lý AI EduSense
                       </span>
                     </div>
-                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
-                      {activePrompt.answer}
-                    </p>
+                    <div className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                      <AIMarkdown content={activePrompt.answer} />
+                    </div>
                     <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                       <span className="px-2.5 py-1 rounded-lg bg-[#EDE9FE]/70 text-[11px] font-mono font-bold text-[#6D28D9]">
                         Trọng tâm: {activePrompt.conceptTag}

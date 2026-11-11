@@ -30,6 +30,7 @@ import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Tabs } from '../../components/ui/Tabs';
 import { Modal } from '../../components/ui/Modal';
+import { AIMarkdown } from '../../components/ui/AIMarkdown';
 import { useUIStore } from '../../stores/ui';
 import {
   useCourse,
@@ -560,9 +561,9 @@ export const CourseDetailPage: React.FC = () => {
                   </div>
                 </div>
 
-                <p className="text-sm text-[#334155] leading-relaxed bg-[#F8FAFC] p-4.5 rounded-2xl border border-[#E5E7EB]">
-                  {summary.overview}
-                </p>
+                <div className="text-sm text-[#334155] leading-relaxed bg-[#F8FAFC] p-4.5 rounded-2xl border border-[#E5E7EB]">
+                  <AIMarkdown content={summary.overview} />
+                </div>
 
                 <div>
                   <h3 className="text-sm font-extrabold text-[#334155] mb-3 uppercase tracking-wider font-mono">
@@ -589,9 +590,9 @@ export const CourseDetailPage: React.FC = () => {
                               {chap.title || `Chương ${chapNum}`}
                             </h4>
                             {chapDesc && (
-                              <p className="text-xs text-[#64748B] leading-relaxed">
-                                {chapDesc}
-                              </p>
+                              <div className="text-xs text-[#64748B] leading-relaxed">
+                                <AIMarkdown content={chapDesc} />
+                              </div>
                             )}
                             {Array.isArray(chap.key_topics) && chap.key_topics.length > 0 && (
                               <div className="flex flex-wrap gap-1.5 pt-1">
@@ -647,9 +648,9 @@ export const CourseDetailPage: React.FC = () => {
                               </span>
                             )}
                           </div>
-                          <span className="text-xs text-[#334155] mt-1 block leading-relaxed">
-                            {concept.definition || 'Chưa có định nghĩa chi tiết.'}
-                          </span>
+                          <div className="text-xs text-[#334155] mt-1 block leading-relaxed">
+                            <AIMarkdown content={concept.definition || 'Chưa có định nghĩa chi tiết.'} />
+                          </div>
                         </div>
                       );
                     })

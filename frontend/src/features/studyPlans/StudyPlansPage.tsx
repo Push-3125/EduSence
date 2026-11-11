@@ -25,6 +25,7 @@ import { Badge } from '../../components/ui/Badge';
 import { Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { Skeleton } from '../../components/ui/Skeleton';
+import { AIMarkdown } from '../../components/ui/AIMarkdown';
 import { useUIStore } from '../../stores/ui';
 import {
   useStudyPlans,
@@ -737,9 +738,9 @@ export const StudyPlansPage: React.FC = () => {
                   <h2 className="text-base sm:text-lg font-extrabold text-[#334155]">
                     {activePlan?.name}
                   </h2>
-                  <p className="text-xs text-[#64748B] mt-0.5 leading-relaxed">
-                    {activePlan?.description}
-                  </p>
+                  <div className="text-xs text-[#64748B] mt-0.5 leading-relaxed">
+                    <AIMarkdown content={activePlan?.description} />
+                  </div>
                 </div>
 
                 {/* Nút "Chấp nhận tất cả" ở đầu danh sách chặng */}
@@ -857,9 +858,9 @@ export const StudyPlansPage: React.FC = () => {
                         >
                           {item.title}
                         </h3>
-                        <p className="text-xs text-[#64748B] leading-relaxed">
-                          {item.description || 'Chưa có ghi chú cụ thể cho chặng này.'}
-                        </p>
+                        <div className="text-xs text-[#64748B] leading-relaxed">
+                          <AIMarkdown content={item.description || 'Chưa có ghi chú cụ thể cho chặng này.'} />
+                        </div>
                       </div>
 
                       {/* Bottom: Action Buttons */}

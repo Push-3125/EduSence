@@ -74,8 +74,14 @@
     * `study_plan_service.py` (sinh lộ trình học tập).
   - Thêm tiện ích `sanitize_json_latex_escapes` tiền xử lý unescaped backslashes trong `GeminiAdapter._parse_structured_response`.
   - Viết unit tests kiểm thử hợp đồng và parse LaTeX escapes (`test_prompts_and_latex.py`).
-- [ ] **PHASE 4 – ÁP DỤNG TOÀN APP**:
-  - Áp dụng `<AIMarkdown />` cho Chat, Practice, Course Summary, Study Plan, Landing Demo.
+- [x] **PHASE 4 – ÁP DỤNG TOÀN APP**:
+  - Áp dụng `<AIMarkdown />` và cập nhật layout đồng bộ tại:
+    * `frontend/src/features/chat/ChatPage.tsx` (qua `FormattedMessage.tsx`).
+    * `frontend/src/features/practice/PracticeAttemptPage.tsx` (đề bài câu hỏi, lựa chọn trắc nghiệm, nhận xét feedback, căn cứ lý thuyết rationale, đáp án mẫu reference_answer).
+    * `frontend/src/features/courses/CourseDetailPage.tsx` (tổng quan tóm tắt overview, mô tả chương học chapDesc, định nghĩa khái niệm cốt lõi concept.definition).
+    * `frontend/src/features/studyPlans/StudyPlansPage.tsx` (mô tả lộ trình học tập, nội dung nhiệm vụ chặng item.description).
+    * `frontend/src/features/landing/LandingPage.tsx` (câu trả lời RAG demo).
+  - Đảm bảo kiểm tra type check TypeScript (`tsc --noEmit`) và build Vite thành công.
 - [ ] **PHASE 5 – TEST & BROWSER VERIFICATION**:
   - Chạy unit tests frontend và pytest backend.
   - Browser verification kiểm tra chat thực tế, bảng, công thức toán học, dark/light mode, mobile 375px.
