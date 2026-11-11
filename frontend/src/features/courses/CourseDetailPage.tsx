@@ -20,7 +20,11 @@ import {
   Play,
   CheckSquare,
   GraduationCap,
+  Trash2,
 } from 'lucide-react';
+import { useQueryClient, useMutation } from '@tanstack/react-query';
+import * as documentsApi from '../../api/documents';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { Card } from '../../components/ui/Card';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
@@ -69,6 +73,10 @@ export const CourseDetailPage: React.FC = () => {
   const [pollStartTime, setPollStartTime] = useState<number | null>(null);
   const [pollTimedOut, setPollTimedOut] = useState(false);
 
+  // Modal xác nhận xóa tài liệu
+  const [docToDelete, setDocToDelete] = useState<DocumentData | null>(null);
+  const queryClient = useQueryClient();
+
   // Queries
   const {
     data: course,
@@ -110,6 +118,29 @@ export const CourseDetailPage: React.FC = () => {
   // Mutations
   const uploadDocMutation = useUploadCourseDocument();
   const retryDocMutation = useRetryDocument();
+  const deleteDocMutation = useMutation({
+    mutationFn: (documentId: string) => documentsApi.deleteDocument(documentId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['documents'] });
+      if (id) {
+        queryClient.invalidateQueries({ queryKey: ['courses', id] });
+        queryClient.invalidateQueries({ queryKey: ['courses', id, 'summary'] });
+      }
+      addToast({
+        title: 'Xóa tài liệu thành công',
+        description: `Tài liệu "${docToDelete?.title || docToDelete?.original_file_name}" đã được xóa khỏi hệ thống.`,
+        variant: 'success',
+      });
+      setDocToDelete(null);
+    },
+    onError: (err: any) => {
+      addToast({
+        title: 'Xóa tài liệu thất bại',
+        description: err?.message || 'Không thể xóa tài liệu. Vui lòng thử lại.',
+        variant: 'error',
+      });
+    },
+  });
   const generateSummaryMutation = useGenerateCourseSummary();
   const generateBankMutation = useGenerateChapterQuestionBank();
   const startAttemptMutation = useStartPracticeAttempt();
@@ -222,7 +253,12 @@ export const CourseDetailPage: React.FC = () => {
     if (att.status === 'graded' || Boolean(att.graded_at)) {
       return (
         <Badge variant="success">
-          Đã chấm ({att.total_score ?? 0}/{att.max_score ?? 10}đ)
+          Đã chấm ({att.total_score !== null && att.total_score !== undefined
+            ? (att.max_score && att.max_score !== 10
+                ? (att.total_score / att.max_score) * 10
+                : att.total_score
+              ).toFixed(1)
+            : 0}/10đ)
         </Badge>
       );
     }
@@ -413,14 +449,16 @@ export const CourseDetailPage: React.FC = () => {
         <div>
           {/* Trường hợp 1: Đang chuẩn bị tóm tắt (status = "generating" hoặc đang yêu cầu tạo) */}
           {isGenerating && !pollTimedOut && (
-            <Card className="p-10 text-center space-y-4 max-w-lg mx-auto rounded-3xl">
-              <RotateCw className="w-10 h-10 text-[#7C3AED] mx-auto animate-spin" strokeWidth={2} />
-              <h2 className="text-base font-extrabold text-[#334155]">
-                Đang chuẩn bị tóm tắt...
-              </h2>
-              <p className="text-xs text-[#64748B] leading-relaxed">
-                Hệ thống đang tự động trích xuất nội dung từ tài liệu khóa học. Quá trình này sẽ mất một vài giây.
-              </p>
+            <Card className="w-full p-10 text-center rounded-3xl">
+              <div className="max-w-md mx-auto space-y-4">
+                <RotateCw className="w-10 h-10 text-[#7C3AED] mx-auto animate-spin" strokeWidth={2} />
+                <h2 className="text-base font-extrabold text-[#334155]">
+                  Đang chuẩn bị tóm tắt...
+                </h2>
+                <p className="text-xs text-[#64748B] leading-relaxed">
+                  Hệ thống đang tự động trích xuất nội dung từ tài liệu khóa học. Quá trình này sẽ mất một vài giây.
+                </p>
+              </div>
             </Card>
           )}
 
@@ -428,53 +466,57 @@ export const CourseDetailPage: React.FC = () => {
           {!isGenerating && !isCompleted && (
             <>
               {!hasReadyDocs ? (
-                <Card className="p-10 text-center space-y-4 max-w-lg mx-auto rounded-3xl">
-                  <img
-                    src={EDUSENSE_3D_ASSETS.rag}
-                    alt="Tải tài liệu để AI tóm tắt"
-                    className="w-24 h-24 rounded-2xl object-cover mx-auto border border-[#7C3AED]/20 shadow-xs"
-                  />
-                  <h2 className="text-base font-extrabold text-[#334155]">
-                    Tải tài liệu lên để hệ thống tự tóm tắt
-                  </h2>
-                  <p className="text-xs text-[#64748B] leading-relaxed">
-                    Khi bạn tải lên tài liệu học tập dạng PDF/DOCX, trợ lý AI sẽ tự động phân tích và tạo cấu trúc tóm tắt tổng quan khóa học trực tuyến.
-                  </p>
-                  <div className="pt-2 flex justify-center">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      leftIcon={<Upload className="w-4 h-4" />}
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      Tải tài liệu ngay
-                    </Button>
+                <Card className="w-full p-10 text-center rounded-3xl">
+                  <div className="max-w-md mx-auto space-y-4">
+                    <img
+                      src={EDUSENSE_3D_ASSETS.rag}
+                      alt="Tải tài liệu để AI tóm tắt"
+                      className="w-24 h-24 rounded-2xl object-cover mx-auto border border-[#7C3AED]/20 shadow-xs"
+                    />
+                    <h2 className="text-base font-extrabold text-[#334155]">
+                      Tải tài liệu lên để hệ thống tự tóm tắt
+                    </h2>
+                    <p className="text-xs text-[#64748B] leading-relaxed">
+                      Khi bạn tải lên tài liệu học tập dạng PDF/DOCX, trợ lý AI sẽ tự động phân tích và tạo cấu trúc tóm tắt tổng quan khóa học trực tuyến.
+                    </p>
+                    <div className="pt-2 flex justify-center">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        leftIcon={<Upload className="w-4 h-4" />}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        Tải tài liệu ngay
+                      </Button>
+                    </div>
                   </div>
                 </Card>
               ) : (
-                <Card className="p-10 text-center space-y-4 max-w-lg mx-auto rounded-3xl">
-                  <AlertCircle className="w-10 h-10 text-amber-600 mx-auto" strokeWidth={2} />
-                  <h2 className="text-base font-extrabold text-[#334155]">
-                    Chưa có tóm tắt
-                  </h2>
-                  <p className="text-xs text-[#64748B] leading-relaxed">
-                    Môn học đã có {readyDocs.length} tài liệu sẵn sàng nhưng chưa có bản tóm tắt kiến thức. Bạn có thể bấm nút dưới đây để tạo ngay.
-                  </p>
-                  <div className="pt-2 flex justify-center">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      isLoading={generateSummaryMutation.isPending}
-                      leftIcon={<Sparkles className="w-4 h-4" />}
-                      onClick={() =>
-                        generateSummaryMutation.mutate({
-                          courseId: course.id,
-                          force_refresh: false,
-                        })
-                      }
-                    >
-                      Tạo tóm tắt
-                    </Button>
+                <Card className="w-full p-10 text-center rounded-3xl">
+                  <div className="max-w-md mx-auto space-y-4">
+                    <AlertCircle className="w-10 h-10 text-amber-600 mx-auto" strokeWidth={2} />
+                    <h2 className="text-base font-extrabold text-[#334155]">
+                      Chưa có tóm tắt
+                    </h2>
+                    <p className="text-xs text-[#64748B] leading-relaxed">
+                      Môn học đã có {readyDocs.length} tài liệu sẵn sàng nhưng chưa có bản tóm tắt kiến thức. Bạn có thể bấm nút dưới đây để tạo ngay.
+                    </p>
+                    <div className="pt-2 flex justify-center">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        isLoading={generateSummaryMutation.isPending}
+                        leftIcon={<Sparkles className="w-4 h-4" />}
+                        onClick={() =>
+                          generateSummaryMutation.mutate({
+                            courseId: course.id,
+                            force_refresh: false,
+                          })
+                        }
+                      >
+                        Tạo tóm tắt
+                      </Button>
+                    </div>
                   </div>
                 </Card>
               )}
@@ -734,6 +776,15 @@ export const CourseDetailPage: React.FC = () => {
                         }
                       >
                         Tải về
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 border-rose-200"
+                        leftIcon={<Trash2 className="w-3.5 h-3.5 text-rose-500" />}
+                        onClick={() => setDocToDelete(doc)}
+                      >
+                        Xóa
                       </Button>
                     </div>
                   </div>
@@ -1074,8 +1125,11 @@ export const CourseDetailPage: React.FC = () => {
               <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/50 text-xs text-emerald-800 flex items-center justify-between">
                 <span>Lần làm gần nhất:</span>
                 <span className="font-bold font-mono">
-                  {latestAttempt.total_score !== null
-                    ? `${latestAttempt.total_score}/${latestAttempt.max_score} điểm`
+                  {latestAttempt.total_score != null
+                    ? `${(latestAttempt.max_score && latestAttempt.max_score !== 10
+                        ? (Number(latestAttempt.total_score) / latestAttempt.max_score) * 10
+                        : Number(latestAttempt.total_score)
+                      ).toFixed(1)}/10 điểm`
                     : 'Đang làm dở'}
                 </span>
               </div>
@@ -1102,6 +1156,23 @@ export const CourseDetailPage: React.FC = () => {
           </div>
         </Modal>
       )}
+
+      {/* Modal xác nhận xóa tài liệu học tập */}
+      <ConfirmDialog
+        isOpen={Boolean(docToDelete)}
+        onClose={() => setDocToDelete(null)}
+        onConfirm={() => {
+          if (docToDelete) {
+            deleteDocMutation.mutate(docToDelete.id);
+          }
+        }}
+        title="Xác nhận xóa tài liệu"
+        description={`Bạn có chắc chắn muốn xóa tài liệu "${docToDelete?.title || docToDelete?.original_file_name}" khỏi môn học không? Thao tác này sẽ xóa vĩnh viễn tệp và toàn bộ dữ liệu bóc tách AI liên quan.`}
+        confirmLabel="Xóa tài liệu"
+        cancelLabel="Hủy"
+        isDanger={true}
+        isLoading={deleteDocMutation.isPending}
+      />
     </div>
   );
 };

@@ -56,10 +56,13 @@
   - Xác nhận chat hiện tại không có streaming (REST JSON request/response).
   - Phân tích rủi ro lỗi backslash trong structured JSON output của Gemini.
   - Lưu kết quả vào `QA/bug-reports/ai-format-root-cause.md`.
-- [ ] **PHASE 2 – COMPONENT RENDER DÙNG CHUNG**:
-  - Viết pure function `normalizeAIMarkdown` chuẩn hóa regex, LaTeX delimiters, bảng thiếu dòng trống, code fence wrapper, tiền tệ.
-  - Xây dựng component dùng chung `<AIMarkdown content={...} />` với hỗ trợ GFM, KaTeX, responsive table container, dark/light mode.
-  - Viết Unit Tests đầy đủ cho pure function và component.
+- [x] **PHASE 2 – COMPONENT RENDER DÙNG CHUNG**:
+  - Cài đặt các thư viện `react-markdown`, `remark-gfm`, `remark-math`, `rehype-katex` tương thích React 19.
+  - Viết pure function `normalizeAIMarkdown` chuẩn hóa regex, bảo vệ code blocks, xử lý `ensureTableBlankLines` cho bảng thiếu dòng trống, chuyển đổi `\(` / `\[` sang `$`/`$$`, bảo vệ ký hiệu tiền tệ `$` không bị nhầm lẫn với công thức.
+  - Xây dựng component `<AIMarkdown content={...} />` với đầy đủ tính năng: GFM table bọc trong responsive container có border/zebra/overflow-x, KaTeX math với `throwOnError: false`, code block với language badge & copy button.
+  - Import CSS KaTeX `katex/dist/katex.min.css` vào `frontend/src/main.tsx`.
+  - Cập nhật `FormattedMessage.tsx` dùng chung `<AIMarkdown />`.
+  - Viết 18 unit tests cho `normalizeAIMarkdown` và `AIMarkdown` (tổng cộng 49 tests passed).
 - [ ] **PHASE 3 – HỢP ĐỒNG ĐẦU RA PHÍA LLM**:
   - Tạo hằng số hợp đồng dùng chung `AI_OUTPUT_FORMAT_INSTRUCTIONS` ở backend.
   - Tích hợp vào System Prompt / Prompt Template của Chat, Summary, Course Summary, Question Generation, Grading, Study Plan.
