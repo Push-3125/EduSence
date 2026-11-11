@@ -135,11 +135,16 @@ Các ảnh chụp màn hình bằng chứng thực tế từ Browser Agent đã 
    `mobile_375x667_table.png`
 5. **Chế độ Tối (Dark Mode) sắc nét, tương phản cao:**  
    `dark_mode_table.png`
+6. **Độ tương phản và độ đậm cao sau khi tinh chỉnh (High Contrast & Font Medium/Bold):**  
+   `high_contrast_ai_text.png`, `high_contrast_ai_table.png`
 
 ---
 
 ## 7. Phát hiện Mới & Vấn đề Còn lại
 
+- **Khắc phục xung đột Media Query Dark Mode trên nền trắng:**
+  - Khi hệ điều hành (Windows/macOS) của người dùng bật chế độ tối, Tailwind v4 mặc định kích hoạt media query `@media (prefers-color-scheme: dark)`, khiến các class `dark:text-slate-100/200` kích hoạt ngay cả khi thẻ chat xung quanh có nền trắng (`bg-white`), dẫn tới hiện tượng chữ bị mờ nhạt (washed out).
+  - Đã cấu hình tường minh `@custom-variant dark (&:where(.dark, .dark *));` trong `index.css`, đồng thời nâng cấp toàn bộ chữ đoạn văn AI lên `text-slate-900 font-medium`, tiêu đề `text-slate-950 font-bold`, bảng và công thức KaTeX sang tông đen tuyền `#0f172a` tương phản cao 18:1 trên nền trắng.
 - **Phát hiện mới:**
   - Khi prompt yêu cầu Gemini phân tích toán học quá chi tiết (trên 1500 tokens), request REST có thể mất từ 25-35 giây. Để cải thiện trải nghiệm người dùng trong tương lai, nên cân nhắc bổ sung Server-Sent Events (SSE) streaming để người dùng nhìn thấy từng token xuất hiện ngay lập tức mà không phải chờ đợi toàn bộ payload.
 - **Vấn đề còn lại:** Không còn vấn đề nào tồn đọng. Toàn bộ nội dung AI trên EduSense đã được chuẩn hóa đồng bộ.
