@@ -82,9 +82,15 @@
     * `frontend/src/features/studyPlans/StudyPlansPage.tsx` (mô tả lộ trình học tập, nội dung nhiệm vụ chặng item.description).
     * `frontend/src/features/landing/LandingPage.tsx` (câu trả lời RAG demo).
   - Đảm bảo kiểm tra type check TypeScript (`tsc --noEmit`) và build Vite thành công.
-- [ ] **PHASE 5 – TEST & BROWSER VERIFICATION**:
-  - Chạy unit tests frontend và pytest backend.
-  - Browser verification kiểm tra chat thực tế, bảng, công thức toán học, dark/light mode, mobile 375px.
+- [x] **PHASE 5 – TEST & BROWSER VERIFICATION**:
+  - Chạy 50 unit tests frontend (`npm.cmd test`), kiểm tra toàn bộ các fixtures: Real AVL table, math KaTeX, inline code, syntax error safety (throwOnError: false), currency protection `$100`, unclosed streaming math, table inside list.
+  - Chạy 20 unit tests backend (`pytest`), kiểm tra health, orchestrator, contract formatting constants, và JSON LaTeX escape sanitizer.
+  - Điều phối Browser Subagent kiểm thử trực tiếp trên live app (`http://localhost:5173`):
+    * Kiểm tra hội thoại cũ trong DB: bảng AVL vs Đỏ-Đen và các công thức $1.44 \log n$, $2 \log(n+1)$ được render hoàn hảo sang `<table>` và `.katex`.
+    * Kiểm tra hỏi câu hỏi mới: "So sánh Cây AVL và Cây Đỏ-Đen" và "Phân tích độ phức tạp thời gian QuickSort".
+    * Kiểm tra Responsive mobile (375x667): Bảng có container `overflow-x-auto`, thanh cuộn ngang mượt mà, bubble chat không bị vỡ.
+    * Kiểm tra Dark mode: Màu nền bảng dark slate, công thức KaTeX tương phản cao, rõ nét.
+    * Console không có lỗi Javascript runtime.
 - [ ] **PHASE 6 – BÁO CÁO NGHIỆM THU**:
   - Tạo `QA/bug-reports/ai-format-fix-report.md`.
 

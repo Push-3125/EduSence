@@ -23,11 +23,13 @@ describe('AIMarkdown Component Rendering Tests', () => {
 
     const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: fixture }));
 
-    // 1. Must render a real HTML table
-    assert.ok(html.includes('<table'), 'Must contain <table> tag');
+    // 1. Must render a real HTML table with exactly 3 columns
+    const tableMatches = html.match(/<table\b/g);
+    assert.strictEqual(tableMatches?.length, 1, 'Must render exactly 1 <table> tag');
+    const thMatches = html.match(/<th\b/g);
+    assert.strictEqual(thMatches?.length, 3, 'Must render exactly 3 <th> columns');
     assert.ok(html.includes('<thead'), 'Must contain <thead> tag');
     assert.ok(html.includes('<tbody'), 'Must contain <tbody> tag');
-    assert.ok(html.includes('<th'), 'Must contain <th> headers');
     assert.ok(html.includes('<td'), 'Must contain <td> cells');
 
     // 2. Must not contain raw unparsed table pipes like "| :--- |"
@@ -94,6 +96,21 @@ describe('AIMarkdown Component Rendering Tests', () => {
     assert.ok(html.toLowerCase().includes('typescript'), 'Must show language badge');
     assert.ok(html.includes('Sao chép'), 'Must have copy button');
     assert.ok(html.includes('const add ='), 'Must contain code snippet');
+  });
+
+  it('renders a table inside a bulleted list', () => {
+    const listWithTable = [
+      '* Điểm cần lưu ý:',
+      '',
+      '  | Loại cây | Cân bằng |',
+      '  | :--- | :--- |',
+      '  | AVL | Khắt khe |',
+      '  | Đỏ-Đen | Tương đối |',
+    ].join('\n');
+
+    const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: listWithTable }));
+    assert.ok(html.includes('<table'), 'Must render table inside list');
+    assert.ok(html.includes('AVL'), 'Must render AVL row');
   });
 
   it('safely handles null and empty string content without throwing', () => {
