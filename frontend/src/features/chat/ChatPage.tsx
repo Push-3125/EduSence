@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Send,
@@ -26,17 +26,13 @@ import {
   useSendMessage,
   useReadyDocuments,
   useCourses,
+  useCourseSummary,
 } from './hooks';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/EduSenseVisuals';
 import { FormattedMessage } from './FormattedMessage';
 import type { MessageData } from '../../types';
 import { resolveConversationType } from '../../types/chat';
-
-const SUGGESTED_PROMPTS = [
-  'Tóm tắt sự khác biệt giữa Cây AVL và Cây Đỏ-Đen trong giáo trình',
-  'Độ phức tạp thời gian của thuật toán QuickSort trong trường hợp xấu nhất?',
-  'Trình bày các bước chuẩn hóa cơ sở dữ liệu từ dạng 1NF lên 3NF',
-];
+import { buildSuggestedPrompts } from './suggestedPromptsUtils';
 
 export const ChatPage: React.FC = () => {
   const { conversationId: urlConvId } = useParams<{ conversationId?: string }>();
@@ -84,6 +80,30 @@ export const ChatPage: React.FC = () => {
     selectedCourseId !== 'all' ? selectedCourseId : undefined
   );
   const readyDocuments = (readyDocsData?.items || []).filter((d) => d.status === 'embedded');
+
+  // Tự động đồng bộ môn học khi mở phiên hội thoại đã gắn liền với môn học cụ thể
+  useEffect(() => {
+    if (convDetailData?.course_id && selectedCourseId === 'all') {
+      setSelectedCourseId(convDetailData.course_id);
+    }
+  }, [convDetailData?.course_id]);
+
+  const selectedCourse = useMemo(() => {
+    if (selectedCourseId === 'all') return null;
+    return courses.find((c) => c.id === selectedCourseId) || null;
+  }, [courses, selectedCourseId]);
+
+  const { data: courseSummary } = useCourseSummary(selectedCourse?.id);
+
+  // Sinh câu hỏi gợi ý thông minh từ dữ liệu môn học, tóm tắt giáo trình và tài liệu đối chiếu
+  const suggestedPrompts = useMemo(() => {
+    return buildSuggestedPrompts({
+      selectedCourse,
+      summary: courseSummary,
+      documents: readyDocuments,
+      courses,
+    });
+  }, [selectedCourse, courseSummary, readyDocuments, courses]);
 
   const createConvMutation = useCreateConversation();
   const deleteConvMutation = useDeleteConversation();
@@ -360,11 +380,11 @@ export const ChatPage: React.FC = () => {
 
           {/* Câu hỏi gợi ý */}
           <Card className="p-5 space-y-3 rounded-3xl">
-            <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#64748B] block">
-              Câu hỏi gợi ý từ giáo trình
+            <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#64748B] block truncate">
+              {selectedCourse ? `Gợi ý: ${selectedCourse.name}` : 'Câu hỏi gợi ý từ giáo trình'}
             </span>
             <div className="space-y-2">
-              {SUGGESTED_PROMPTS.map((prompt) => (
+              {suggestedPrompts.map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
@@ -372,8 +392,8 @@ export const ChatPage: React.FC = () => {
                   onClick={() => handleSend(prompt)}
                   className="w-full text-left p-3 rounded-2xl bg-[#F8FAFC] hover:bg-[#EDE9FE]/50 border border-[#E5E7EB] hover:border-[#7C3AED]/40 text-xs font-semibold text-[#334155] hover:text-[#6D28D9] transition-all cursor-pointer disabled:opacity-50"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-[#7C3AED] inline mr-1.5" />
-                  {prompt}
+                  <Sparkles className="w-3.5 h-3.5 text-[#7C3AED] inline mr-1.5 shrink-0" />
+                  <span>{prompt}</span>
                 </button>
               ))}
             </div>
@@ -489,22 +509,26 @@ export const ChatPage: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-base font-extrabold text-[#334155]">
-                    Sẵn sàng giải đáp từ giáo trình của bạn
+                    {selectedCourse
+                      ? `Sẵn sàng giải đáp môn ${selectedCourse.name}`
+                      : 'Sẵn sàng giải đáp từ giáo trình của bạn'}
                   </h3>
                   <p className="text-xs text-[#64748B] mt-1 max-w-md mx-auto leading-relaxed">
-                    Nhập câu hỏi bên dưới hoặc chọn nhanh một chủ đề gợi ý để AI đối chiếu trực tiếp với tài liệu học phần.
+                    {selectedCourse
+                      ? `Nhập câu hỏi bên dưới hoặc chọn chủ đề gợi ý để AI đối chiếu trực tiếp với tài liệu học phần ${selectedCourse.name}.`
+                      : 'Nhập câu hỏi bên dưới hoặc chọn nhanh một chủ đề gợi ý để AI đối chiếu trực tiếp với tài liệu học phần.'}
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-lg pt-1">
-                  {SUGGESTED_PROMPTS.slice(0, 2).map((prompt) => (
+                  {suggestedPrompts.slice(0, 2).map((prompt) => (
                     <button
                       key={prompt}
                       type="button"
                       onClick={() => handleSend(prompt)}
                       className="text-left p-3 rounded-2xl bg-white border border-[#E5E7EB] hover:border-[#7C3AED] shadow-2xs text-xs font-semibold text-[#334155] hover:text-[#6D28D9] transition-all cursor-pointer"
                     >
-                      <Sparkles className="w-3.5 h-3.5 text-[#7C3AED] inline mr-1" />
-                      {prompt}
+                      <Sparkles className="w-3.5 h-3.5 text-[#7C3AED] inline mr-1 shrink-0" />
+                      <span>{prompt}</span>
                     </button>
                   ))}
                 </div>
