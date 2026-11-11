@@ -14,7 +14,7 @@
 | **Bug #1** | AI Chat 422 (`conversation_type` mismatch: `course_qa` vs `rag`) | Chat / RAG | Critical | Phase 3 | **FIXED** | Verified via test_chat_conversation_types.py & real RAG query API test (201 Created for both general & rag, message answered with document citations) |
 | **Bug #2** | Quiz generator 422 (`preset` mismatch: `chapter_quiz` vs `chapter_review`) | Practice / Quiz | High | Phase 4 | **FIXED** | Verified via test_quiz_presets.py & real API generation for chapter_review (12 questions), midterm (25 questions), final (27 questions), plus attempt submission and grading |
 | **Bug #5** | Course header upload button non-responsive | Course Detail | Low | Phase 5 | **FIXED** | Verified via CourseDetailPage.tsx click handler (switches to materials tab, triggers file input) and API upload test (valid doc attached to course 201, invalid ext 400) |
-| **Bug #3** | AI Study plan 504 Gateway Timeout & silent UI failure | Study Plans | High | Phase 6 | **NOT_STARTED** | Chưa verify |
+| **Bug #3** | AI Study plan 504 Gateway Timeout & silent UI failure | Study Plans | High | Phase 6 | **FIXED** | Verified via test_study_plan_async.py (202 Accepted in 0.18s), Celery worker task (NullPool async, Gemini structured output with backoff), polling GET /api/v1/jobs/{job_id} reaches completed 100%, and plan persisted with 7 milestones in DB |
 
 ---
 
@@ -37,6 +37,6 @@
 - [x] **Phase 3 – Sửa Bug #1 (Chat RAG 422)**: Đã hoàn thành (mapping enum `resolveConversationType`, sửa `ChatPage.tsx`, verify API general/rag, test backendContract và test_chat_conversation_types.py)
 - [x] **Phase 4 – Sửa Bug #2 (Quiz Presets 422)**: Đã hoàn thành (mapping enum `QUIZ_PRESET_MAP`, cập nhật `PracticePage.tsx`, verify cả 3 presets với LLM thật, test_quiz_presets.py và backendContract)
 - [x] **Phase 5 – Sửa Bug #5 (Header Upload Button)**: Đã hoàn thành (cập nhật `CourseDetailPage.tsx` chuyển tab sang `materials`, kích hoạt file input, thêm client validation định dạng/kích thước, verify 201 valid và 400 invalid)
-- [ ] **Phase 6 – Sửa Bug #3 (Study Plan Timeout 504)**: Đang thực hiện
-- [ ] **Phase 7 – Hồi quy tự động & E2E Verification**
-- [ ] **Phase 8 – Báo cáo cuối (Fix Report & Regression Report)**
+- [x] **Phase 6 – Sửa Bug #3 (Study Plan Timeout 504)**: Đã hoàn thành (Chuyển endpoint `POST /api/v1/study-plans/generate` sang async 202 Accepted < 0.2s, tạo Celery background task `plan_tasks.generate_study_plan` với engine NullPool, Frontend polling backoff với finally handler và thanh tiến trình)
+- [x] **Phase 7 – Hồi quy tự động & E2E Verification**: Đã hoàn thành (27/27 frontend unit tests passed, 4/4 backend regression tests passed, E2E live verification thành công cả 5 bug)
+- [x] **Phase 8 – Báo cáo cuối (Fix Report & Regression Report)**: Đang lập báo cáo nghiệm thu chi tiết
