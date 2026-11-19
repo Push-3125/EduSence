@@ -1,13 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { AIMarkdown } from '../../components/ui/AIMarkdown';
+import { renderAIMarkdownHtml } from '../../lib/renderAIMarkdown';
 
 describe('AIMarkdown Component Rendering Tests', () => {
   it('renders inline math with KaTeX', () => {
     const raw = 'Công thức: $x = 1$ và $$y = 2$$';
-    const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: raw }));
+    const html = renderAIMarkdownHtml(raw);
     assert.ok(html.includes('katex'), 'Must contain katex in math html');
   });
 
@@ -21,9 +19,8 @@ describe('AIMarkdown Component Rendering Tests', () => {
       '| **Tốc độ Tìm kiếm** | **Nhanh hơn** vì cây cân bằng. | Chậm hơn một chút. |',
     ].join('\n');
 
-    const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: fixture }));
+    const html = renderAIMarkdownHtml(fixture);
 
-    // 1. Must render a real HTML table with exactly 3 columns
     const tableMatches = html.match(/<table\b/g);
     assert.strictEqual(tableMatches?.length, 1, 'Must render exactly 1 <table> tag');
     const thMatches = html.match(/<th\b/g);
@@ -32,10 +29,8 @@ describe('AIMarkdown Component Rendering Tests', () => {
     assert.ok(html.includes('<tbody'), 'Must contain <tbody> tag');
     assert.ok(html.includes('<td'), 'Must contain <td> cells');
 
-    // 2. Must not contain raw unparsed table pipes like "| :--- |"
     assert.ok(!html.includes('| :--- |'), 'Must not contain raw table delimiter pipes');
 
-    // 3. Must render KaTeX elements (.katex) for both formulas
     assert.ok(html.includes('katex'), 'Must contain KaTeX rendered markup');
     assert.ok(html.includes('1.44'), 'Must contain 1.44 formula component');
     assert.ok(html.includes('log'), 'Must contain log formula component');
@@ -43,7 +38,7 @@ describe('AIMarkdown Component Rendering Tests', () => {
 
   it('converts alternative delimiters \\( \\) and \\[ \\] to KaTeX math', () => {
     const raw = 'Nghiệm là \\(x = \\alpha + 1\\) và ma trận:\n\\[A = \\begin{pmatrix} 1 & 0 \\\\ 0 & 1 \\end{pmatrix}\\]';
-    const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: raw }));
+    const html = renderAIMarkdownHtml(raw);
 
     assert.ok(html.includes('katex'), 'Must render KaTeX elements');
     assert.ok(!html.includes('\\('), 'Must not leave raw \\(');
@@ -58,23 +53,22 @@ describe('AIMarkdown Component Rendering Tests', () => {
       '| Mục 1 | $O(1)$ |\n' +
       'Đoạn văn sau';
 
-    const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: tightTable }));
+    const html = renderAIMarkdownHtml(tightTable);
     assert.ok(html.includes('<table'), 'Must render table even when missing blank lines');
     assert.ok(html.includes('katex'), 'Must render math inside table cell');
   });
 
   it('safely handles syntax errors in LaTeX without crashing (throwOnError: false)', () => {
-    // \invalidMacroIsNotDefinedInKatex with mismatched braces
     const brokenMath = 'Công thức hỏng: $\\frac{1}{2$ kết thúc.';
     assert.doesNotThrow(() => {
-      const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: brokenMath }));
+      const html = renderAIMarkdownHtml(brokenMath);
       assert.ok(html.length > 0, 'Must produce output without throwing');
     });
   });
 
   it('renders whole reply wrapped in ```markdown cleanly without raw backticks', () => {
     const wrapped = '```markdown\n# Tiêu đề lớn\n\nNội dung chính với $E = mc^2$\n```';
-    const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: wrapped }));
+    const html = renderAIMarkdownHtml(wrapped);
 
     assert.ok(html.includes('<h1'), 'Must render as h1');
     assert.ok(!html.includes('```markdown'), 'Must not display ```markdown');
@@ -83,7 +77,7 @@ describe('AIMarkdown Component Rendering Tests', () => {
 
   it('distinguishes currency signs ($100) from inline math ($x^2$)', () => {
     const mixed = 'Gói Pro giá $100 mỗi tháng. Công thức tính: $x^2 + y^2 = z^2$.';
-    const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: mixed }));
+    const html = renderAIMarkdownHtml(mixed);
 
     assert.ok(html.includes('$100'), 'Must preserve currency symbol $100');
     assert.ok(html.includes('katex'), 'Must render math formula with KaTeX');
@@ -91,7 +85,7 @@ describe('AIMarkdown Component Rendering Tests', () => {
 
   it('renders code blocks with language indicator and copy button', () => {
     const codeSnippet = '```typescript\nconst add = (a: number, b: number) => a + b;\n```';
-    const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: codeSnippet }));
+    const html = renderAIMarkdownHtml(codeSnippet);
 
     assert.ok(html.toLowerCase().includes('typescript'), 'Must show language badge');
     assert.ok(html.includes('Sao chép'), 'Must have copy button');
@@ -108,16 +102,23 @@ describe('AIMarkdown Component Rendering Tests', () => {
       '  | Đỏ-Đen | Tương đối |',
     ].join('\n');
 
-    const html = renderToStaticMarkup(React.createElement(AIMarkdown, { content: listWithTable }));
+    const html = renderAIMarkdownHtml(listWithTable);
     assert.ok(html.includes('<table'), 'Must render table inside list');
     assert.ok(html.includes('AVL'), 'Must render AVL row');
   });
 
   it('safely handles null and empty string content without throwing', () => {
-    const htmlNull = renderToStaticMarkup(React.createElement(AIMarkdown, { content: null }));
-    const htmlEmpty = renderToStaticMarkup(React.createElement(AIMarkdown, { content: '' }));
+    const htmlNull = renderAIMarkdownHtml(null);
+    const htmlEmpty = renderAIMarkdownHtml('');
 
     assert.strictEqual(htmlNull, '');
     assert.strictEqual(htmlEmpty, '');
+  });
+
+  it('does not render raw HTML tags when allowDangerousHtml is disabled', () => {
+    const xss = 'An toàn <script>alert(1)</script> và <img src=x onerror=alert(1)>';
+    const html = renderAIMarkdownHtml(xss);
+    assert.ok(!html.includes('<script>'), 'Must not render raw <script> tag');
+    assert.ok(!html.includes('<img '), 'Must not render raw <img> tag');
   });
 });
