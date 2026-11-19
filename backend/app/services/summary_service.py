@@ -21,6 +21,7 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict
 
+from app.core.prompts import AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
@@ -37,7 +38,6 @@ from app.services.quota_service import (
     QuotaServiceUnavailableError,
     get_quota_service,
 )
-from app.core.prompts import AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 
 logger = logging.getLogger("edusense.services.summaries")

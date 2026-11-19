@@ -52,7 +52,6 @@ from app.services.quota_service import AIQuotaService, QuotaStatus
 from app.services.sanitizer import PromptSanitizer
 from app.worker.tasks.practice_tasks import grade_essay_attempt_task
 
-
 # ---------------------------------------------------------------------------
 # Test Doubles / Fakes
 # ---------------------------------------------------------------------------
@@ -674,7 +673,7 @@ async def test_nr02_stale_grading_attempt_detected_and_marked_failed() -> None:
     question_repo = InMemoryQuestionRepository()
     notif_repo = FakeNotificationRepository()
 
-    bank, questions = question_repo.add_bank_with_questions(
+    bank, _questions = question_repo.add_bank_with_questions(
         user_id=user_id,
         bank_name="Stale Test Bank",
         questions_data=[{"question_type": "essay", "content": "Stale essay question"}],
@@ -728,14 +727,19 @@ async def test_nr02_dispatch_task_failure_marks_grading_failed_and_notifies() ->
 
     attempt = await practice_repo.create_attempt(user_id=user_id, question_bank_id=bank.id)
 
-    with patch("app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay", side_effect=RuntimeError("Redis connection refused")):
-        with pytest.raises(RuntimeError):
-            await grading_service.grade_attempt(
-                user_id=user_id,
-                attempt_id=attempt.id,
-                answers=[AnswerSubmissionDTO(question_id=questions[0].id, answer_text="My answer")],
-                force_sync=False,
-            )
+    with (
+        patch(
+            "app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay",
+            side_effect=RuntimeError("Redis connection refused"),
+        ),
+        pytest.raises(RuntimeError),
+    ):
+        await grading_service.grade_attempt(
+            user_id=user_id,
+            attempt_id=attempt.id,
+            answers=[AnswerSubmissionDTO(question_id=questions[0].id, answer_text="My answer")],
+            force_sync=False,
+        )
 
     # Verify fail-safe transition
     stored_attempt = practice_repo.attempts[attempt.id]
@@ -752,7 +756,7 @@ async def test_nr02_regrade_failed_attempt_succeeds_202() -> None:
     question_repo = InMemoryQuestionRepository()
     notif_repo = FakeNotificationRepository()
 
-    bank, questions = question_repo.add_bank_with_questions(
+    bank, _questions = question_repo.add_bank_with_questions(
         user_id=user_id,
         bank_name="Regrade Success Bank",
         questions_data=[{"question_type": "essay", "content": "Regrade question"}],
@@ -793,7 +797,7 @@ async def test_nr02_regrade_already_graded_attempt_raises_400() -> None:
     practice_repo = InMemoryPracticeRepository()
     question_repo = InMemoryQuestionRepository()
 
-    bank, questions = question_repo.add_bank_with_questions(
+    bank, _questions = question_repo.add_bank_with_questions(
         user_id=user_id,
         bank_name="Regrade Invalid Bank",
         questions_data=[{"question_type": "essay", "content": "Question"}],
@@ -848,7 +852,7 @@ async def test_nr02_regrade_idempotency_allows_rerun_and_completes_to_graded() -
     practice_repo = InMemoryPracticeRepository()
     question_repo = InMemoryQuestionRepository()
 
-    bank, questions = question_repo.add_bank_with_questions(
+    bank, _questions = question_repo.add_bank_with_questions(
         user_id=user_id,
         bank_name="Regrade Idempotency Bank",
         questions_data=[{"question_type": "essay", "content": "Essay Q1"}],
@@ -904,7 +908,7 @@ async def test_nr02_stale_grading_conditional_update_race_condition() -> None:
     question_repo = InMemoryQuestionRepository()
     notif_repo = FakeNotificationRepository()
 
-    bank, questions = question_repo.add_bank_with_questions(
+    bank, _questions = question_repo.add_bank_with_questions(
         user_id=user_id,
         bank_name="Stale Bank",
         questions_data=[{"question_type": "essay", "content": "Question"}],
@@ -957,7 +961,7 @@ async def test_nr02_delayed_stale_worker_cannot_overwrite_regraded_attempt() -> 
     question_repo = InMemoryQuestionRepository()
     notif_repo = FakeNotificationRepository()
 
-    bank, questions = question_repo.add_bank_with_questions(
+    bank, _questions = question_repo.add_bank_with_questions(
         user_id=user_id,
         bank_name="Obsolete Worker Test Bank",
         questions_data=[{"question_type": "essay", "content": "Essay Question 1"}],

@@ -505,8 +505,11 @@ def test_gemini_adapter_transient_error_retry_with_exponential_backoff() -> None
     assert mock_client.models.generate_content.call_count == 3
 
 
-def test_gemini_adapter_circuit_breaker_triggering_after_repeated_failures() -> None:
+def test_gemini_adapter_circuit_breaker_triggering_after_repeated_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verifies that repeated persistent failures trip the circuit breaker and raise GeminiCircuitOpenError."""
+    monkeypatch.setattr("app.providers.gemini_adapter.settings.deepseek_api_key", "")
     cb = CircuitBreaker(failure_threshold=3, recovery_timeout=2.0)
     mock_client = MagicMock()
 

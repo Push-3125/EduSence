@@ -10,6 +10,7 @@ Covers:
 """
 
 import io
+
 import pytest
 from pptx import Presentation
 from pptx.util import Inches

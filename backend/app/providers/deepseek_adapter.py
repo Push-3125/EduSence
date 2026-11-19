@@ -99,9 +99,9 @@ class DeepSeekAdapter:
         return GeminiResponse(
             text=text,
             model=str(data.get("model") or self._model),
-            prompt_tokens=usage.get("prompt_tokens"),
-            candidates_tokens=usage.get("completion_tokens"),
-            total_tokens=usage.get("total_tokens"),
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+            total_tokens=int(usage.get("total_tokens") or 0),
             finish_reason=str(finish_reason) if finish_reason is not None else None,
         )
 

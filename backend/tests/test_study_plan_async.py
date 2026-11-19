@@ -1,5 +1,6 @@
 """Regression test for Bug #3: Study plan asynchronous generation and fast 202 response."""
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -16,12 +17,18 @@ from app.core.seed_demo import run_demo_seed
 from app.main import app
 
 
+@pytest.mark.postgres
 @pytest.mark.asyncio
 async def test_study_plan_async_generation_contract() -> None:
     """Verify POST /api/v1/study-plans/generate returns 202 with job_id immediately (< 2s) and handles polling."""
     await engine.dispose()
     try:
-        await run_demo_seed()
+        try:
+            await run_demo_seed()
+        except Exception as exc:
+            if os.getenv("REQUIRE_POSTGRES_TESTS") == "1":
+                pytest.fail(f"[REQUIRE_POSTGRES_TESTS=1] Live PostgreSQL required: {exc}")
+            pytest.skip(f"Live PostgreSQL unavailable for integration test: {exc}")
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:

@@ -16,13 +16,15 @@ import re
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
 from app.core.config import settings
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
 from app.providers.jev_adapter import (
     JevAdapter,
@@ -32,7 +34,6 @@ from app.providers.jev_adapter import (
     get_jev_adapter,
 )
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
-from sqlalchemy import select
 from app.repositories.chunk_repo import DocumentChunk
 from app.repositories.document_repo import Document
 from app.repositories.notification_repo import (
@@ -59,7 +60,6 @@ from app.services.quota_service import (
     QuotaServiceUnavailableError,
     get_quota_service,
 )
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.services.retrieval_service import (
     RetrievalService,
     RetrievedChunk,
@@ -244,6 +244,7 @@ class AnswerResultDTO(BaseModel):
         """Create DTO from PracticeAnswerResult ORM entity."""
         q_type = obj.question.question_type if obj.question else None
         q_content = obj.question.content if obj.question else None
+        raw_conf = getattr(obj, "confidence_score", None)
         return cls(
             id=obj.id,
             attempt_id=obj.attempt_id,
@@ -258,11 +259,7 @@ class AnswerResultDTO(BaseModel):
             rubric_breakdown=obj.rubric_breakdown,
             reference_answer=obj.reference_answer,
             grader_model=obj.grader_model,
-            confidence_score=(
-                float(obj.confidence_score)
-                if getattr(obj, "confidence_score", None) is not None
-                else None
-            ),
+            confidence_score=float(raw_conf) if raw_conf is not None else None,
             needs_review=bool(getattr(obj, "needs_review", False)),
             cited_chunk_ids=getattr(obj, "cited_chunk_ids", None),
             graded_at=obj.graded_at,
@@ -327,7 +324,7 @@ class AttemptResultDTO(BaseModel):
             id=obj.id,
             user_id=obj.user_id,
             question_bank_id=obj.question_bank_id,
-            status=obj.status,
+            status=cast(PracticeAttemptStatus, obj.status),
             total_score=tot,
             max_score=mx,
             percentage=pct,
@@ -1659,20 +1656,18 @@ class GradingService:
                 doc_id = getattr(bank, "document_id", None) if bank else None
                 course_id = getattr(bank, "course_id", None) if bank else None
 
-                stmt = select(
-                    Document.original_file_name,
-                    DocumentChunk.page_number,
-                    DocumentChunk.content,
-                ).join(Document, DocumentChunk.document_id == Document.id)
+                if doc_id or course_id:
+                    stmt = select(
+                        Document.original_file_name,
+                        DocumentChunk.page_number,
+                        DocumentChunk.content,
+                    ).join(Document, DocumentChunk.document_id == Document.id)
 
-                if doc_id:
-                    stmt = stmt.where(Document.id == doc_id)
-                elif course_id:
-                    stmt = stmt.where(Document.course_id == course_id)
-                else:
-                    stmt = None
+                    if doc_id:
+                        stmt = stmt.where(Document.id == doc_id)
+                    else:
+                        stmt = stmt.where(Document.course_id == course_id)
 
-                if stmt is not None:
                     stmt = stmt.order_by(DocumentChunk.embedding.cosine_distance(q.question_embedding)).limit(1)
                     res = await session.execute(stmt)
                     row = res.first()

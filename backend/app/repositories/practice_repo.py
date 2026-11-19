@@ -25,10 +25,10 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    text,
     delete,
     func,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -624,7 +624,7 @@ class PracticeRepository:
             )
         )
         res = await self.session.execute(stmt)
-        if res.rowcount == 0:
+        if getattr(res, "rowcount", 0) == 0:
             return False
 
         if error_message:
@@ -811,6 +811,19 @@ class PracticeRepository:
             )
             await self.session.flush()
         return files
+
+    async def delete_attempt(
+        self,
+        user_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+    ) -> None:
+        """Delete a practice attempt strictly scoped to user_id."""
+        stmt = delete(PracticeAttempt).where(
+            PracticeAttempt.id == attempt_id,
+            PracticeAttempt.user_id == user_id,
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
 
 
 # ---------------------------------------------------------------------------

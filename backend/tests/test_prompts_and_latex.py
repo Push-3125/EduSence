@@ -1,10 +1,12 @@
 """Unit tests for centralized prompt formatting contract and JSON LaTeX sanitizer."""
 
 import json
+
 from pydantic import BaseModel
+
 from app.core.prompts import (
-    AI_OUTPUT_FORMAT_INSTRUCTIONS,
     AI_JSON_FORMAT_INSTRUCTIONS,
+    AI_OUTPUT_FORMAT_INSTRUCTIONS,
     sanitize_json_latex_escapes,
 )
 

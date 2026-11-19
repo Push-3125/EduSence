@@ -21,9 +21,9 @@ _BACKEND_ROOT = Path(__file__).resolve().parent.parent
 if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
-from app.core.database import async_session_factory  # noqa: E402
-from app.repositories.practice_repo import PracticeAttempt  # noqa: E402
-from app.repositories.question_repo import (  # noqa: E402
+from app.core.database import async_session_factory
+from app.repositories.practice_repo import PracticeAttempt
+from app.repositories.question_repo import (
     Question,
     QuestionBank,
     QuestionBankItem,

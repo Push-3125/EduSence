@@ -100,18 +100,19 @@ async def seed_demo_accounts(session: AsyncSession) -> dict[str, Any]:
             prof_res = await session.execute(
                 select(UserProfile).where(UserProfile.user_id == user.id)
             )
-            profile = prof_res.scalar_one_or_none()
-            if profile is None:
-                profile = UserProfile(
-                    user_id=user.id,
-                    full_name=full_name,
-                    university="Đại học Quốc gia TP.HCM",
-                    major="Khoa học Máy tính",
-                    academic_year=3,
+            existing_profile = prof_res.scalar_one_or_none()
+            if existing_profile is None:
+                session.add(
+                    UserProfile(
+                        user_id=user.id,
+                        full_name=full_name,
+                        university="Đại học Quốc gia TP.HCM",
+                        major="Khoa học Máy tính",
+                        academic_year=3,
+                    )
                 )
-                session.add(profile)
             else:
-                profile.full_name = full_name
+                existing_profile.full_name = full_name
 
             # Ensure role link exists
             ur_res = await session.execute(

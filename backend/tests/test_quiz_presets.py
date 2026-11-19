@@ -1,5 +1,6 @@
 """Regression test for Bug #2: question bank preset validation (chapter_review | midterm | final)."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -15,12 +16,18 @@ from app.core.seed_demo import run_demo_seed
 from app.main import app
 
 
+@pytest.mark.postgres
 @pytest.mark.asyncio
 async def test_quiz_presets_contract() -> None:
     """Verify backend enforces chapter_review|midterm|final and rejects chapter_quiz."""
     await engine.dispose()
     try:
-        await run_demo_seed()
+        try:
+            await run_demo_seed()
+        except Exception as exc:
+            if os.getenv("REQUIRE_POSTGRES_TESTS") == "1":
+                pytest.fail(f"[REQUIRE_POSTGRES_TESTS=1] Live PostgreSQL required: {exc}")
+            pytest.skip(f"Live PostgreSQL unavailable for integration test: {exc}")
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:

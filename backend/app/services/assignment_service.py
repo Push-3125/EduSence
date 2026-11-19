@@ -22,7 +22,7 @@ from app.providers.gemini_adapter import (
     GeminiTimeoutError,
     get_gemini_adapter,
 )
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger, sanitize_error_message
+from app.providers.usage_logger import AIUsageLogger, sanitize_error_message
 from app.repositories.assignment_repo import (
     Assignment,
     AssignmentFile,

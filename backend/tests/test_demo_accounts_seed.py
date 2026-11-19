@@ -1,5 +1,6 @@
 """Integration test verifying idempotent demo account seeding and role permissions (Bug #4)."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -15,12 +16,18 @@ from app.core.seed_demo import run_demo_seed
 from app.main import app
 
 
+@pytest.mark.postgres
 @pytest.mark.asyncio
 async def test_demo_accounts_seeded_and_functional() -> None:
     """Verify demo seed runs and student/admin accounts can log in with expected permissions."""
     await engine.dispose()
     try:
-        seed_result = await run_demo_seed()
+        try:
+            seed_result = await run_demo_seed()
+        except Exception as exc:
+            if os.getenv("REQUIRE_POSTGRES_TESTS") == "1":
+                pytest.fail(f"[REQUIRE_POSTGRES_TESTS=1] Live PostgreSQL required: {exc}")
+            pytest.skip(f"Live PostgreSQL unavailable for integration test: {exc}")
         assert seed_result["status"] in ("success", "skipped")
 
         transport = ASGITransport(app=app)

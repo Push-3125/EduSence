@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 
 from app.core.database import Base, get_db
-from app.repositories.chapter_repo import CourseChapter  # noqa: F401
+from app.repositories.chapter_repo import CourseChapter
 from app.repositories.course_repo import Course
 from app.repositories.document_repo import Document
 from app.repositories.user_repo import User
@@ -1209,7 +1209,9 @@ class QuestionRepository:
             .limit(limit)
         )
         res = await self.session.execute(stmt)
-        rows = [(row[0], row[1], row[2]) for row in res.all()]
+        rows: list[tuple[Question, str | None, str | None]] = [
+            (row[0], row[1], row[2]) for row in res.all()
+        ]
         return rows, total, counts_by_type
 
     async def soft_hide_personal_question(

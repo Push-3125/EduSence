@@ -60,6 +60,7 @@ def test_config_production_requires_strong_secret_and_sepay_key() -> None:
 
     # 5. Valid production settings succeed, default PAYMENTS_ENABLED is False, and enforce debug=False
     prod = Settings(
+        _env_file=None,
         APP_ENV="production",
         SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
         SEPAY_API_KEY="valid-sepay-key-12345",
@@ -156,6 +157,7 @@ def test_config_dev_environments_permit_insecure_flags() -> None:
     """Verifies that development, dev, test, and local permit dev defaults and insecure flags."""
     for env in ["development", "dev", "test", "local"]:
         s = Settings(
+            _env_file=None,
             APP_ENV=env,
             SECRET_KEY="short",
             SEPAY_API_KEY=None,

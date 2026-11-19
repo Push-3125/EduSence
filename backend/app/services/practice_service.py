@@ -13,7 +13,7 @@ import math
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,6 +33,7 @@ from app.services.grading_service import (
     AnswerResultDTO,
     AnswerSubmissionDTO,
     AttemptAlreadyGradedError,
+    AttemptFileDTO,
     AttemptNotFoundError,
     AttemptResultDTO,
     GradingService,
@@ -49,6 +50,8 @@ logger = logging.getLogger("edusense.services.practice")
 
 __all__ = [
     "ALLOWED_ATTEMPT_EXTENSIONS",
+    "MAX_ATTEMPT_FILE_SIZE_BYTES",
+    "MAX_FILES_PER_QUESTION",
     "AnswerResultDTO",
     "AnswerSubmissionDTO",
     "AttemptAlreadyGradedError",
@@ -64,8 +67,6 @@ __all__ = [
     "FileLimitExceededError",
     "FileTooLargeError",
     "InvalidSubmissionError",
-    "MAX_ATTEMPT_FILE_SIZE_BYTES",
-    "MAX_FILES_PER_QUESTION",
     "PracticeQuestionDTO",
     "PracticeService",
     "QuestionBankNotFoundError",
@@ -202,22 +203,6 @@ def validate_attempt_file_payload(
 # ---------------------------------------------------------------------------
 
 
-class AttemptFileDTO(BaseModel):
-    """DTO representing an uploaded attempt file (NR-04)."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    attempt_id: uuid.UUID
-    question_id: uuid.UUID
-    user_id: uuid.UUID
-    file_name: str
-    file_type: str
-    file_size_bytes: int
-    created_at: datetime
-    download_url: str | None = None
-
-
 class StartAttemptDTO(BaseModel):
     """DTO representing a newly initialized practice attempt."""
 
@@ -338,7 +323,7 @@ class AttemptDetailDTO(BaseModel):
             user_id=obj.user_id,
             bank_id=obj.question_bank_id,
             bank_name=resolved_bank_name,
-            status=obj.status,
+            status=cast(PracticeAttemptStatus, obj.status),
             total_score=tot,
             max_score=mx,
             percentage=pct,

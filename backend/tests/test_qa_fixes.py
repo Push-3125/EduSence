@@ -32,14 +32,16 @@ async def test_generate_course_summary_redis_lock_conflict_409() -> None:
     mock_summary_service = MagicMock()
     mock_summary_service.generate_or_update_summary = AsyncMock()
 
-    with patch("app.api.v1.courses.get_redis_client", return_value=mock_redis):
-        with pytest.raises(HTTPException) as exc_info:
-            await generate_course_summary(
-                course_id=course_id,
-                payload=CourseSummaryRequest(force_refresh=True),
-                current_user=user,  # type: ignore[arg-type]
-                summary_service=mock_summary_service,
-            )
+    with (
+        patch("app.api.v1.courses.get_redis_client", return_value=mock_redis),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await generate_course_summary(
+            course_id=course_id,
+            payload=CourseSummaryRequest(force_refresh=True),
+            current_user=user,  # type: ignore[arg-type]
+            summary_service=mock_summary_service,
+        )
 
     assert exc_info.value.status_code == 409
     mock_summary_service.generate_or_update_summary.assert_not_awaited()

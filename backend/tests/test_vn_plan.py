@@ -1,7 +1,15 @@
-import urllib.request
 import json
+import os
 import time
+import urllib.request
 
+import pytest
+
+
+@pytest.mark.skipif(
+    os.getenv("RUN_LIVE_E2E_TESTS") != "1",
+    reason="Requires live local server at http://localhost:5173",
+)
 def test_plan_vn():
     # 1. Login
     req = urllib.request.Request(

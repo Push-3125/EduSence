@@ -246,11 +246,11 @@ def _is_valid_active_bank(bank: Any) -> bool:
     if (getattr(bank, "status", None) or "ACTIVE") != "ACTIVE":
         return False
     if hasattr(bank, "question_count"):
-        return int(getattr(bank, "question_count") or 0) > 0
+        return int(bank.question_count or 0) > 0
     if hasattr(bank, "effective_questions"):
-        return len(getattr(bank, "effective_questions") or []) > 0
+        return len(bank.effective_questions or []) > 0
     if hasattr(bank, "questions"):
-        return len(getattr(bank, "questions") or []) > 0
+        return len(bank.questions or []) > 0
     return True
 
 
@@ -319,7 +319,7 @@ def _resolve_non_conflicting_exam_at(
         return candidate_at
 
     # Prefer picking a distinct calendar day first (within +14 days)
-    for day_offset in range(0, 15):
+    for day_offset in range(15):
         day_candidate = (candidate_at + timedelta(days=day_offset)).replace(
             hour=candidate_at.hour,
             minute=candidate_at.minute,
@@ -330,7 +330,7 @@ def _resolve_non_conflicting_exam_at(
             return day_candidate
 
     # Fallback: pick a distinct 3-hour slot if all 15 days already have an exam
-    for day_offset in range(0, 15):
+    for day_offset in range(15):
         for hour, minute in ((1, 30), (6, 30), (9, 0)):
             slot = (candidate_at + timedelta(days=day_offset)).replace(
                 hour=hour, minute=minute, second=0, microsecond=0

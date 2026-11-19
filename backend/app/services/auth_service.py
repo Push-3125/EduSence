@@ -22,7 +22,6 @@ from app.core.security import (
     create_refresh_token,
     enforce_password_strength,
     generate_numeric_otp,
-    generate_secure_token,
     hash_password,
     hash_token,
     verify_jwt_token,
@@ -689,7 +688,10 @@ class AuthService:
         if not user.password_hash or not verify_password(current_password, user.password_hash):
             raise InvalidCredentialsError("Mật khẩu hiện tại không chính xác.")
 
-        self._validate_password_strength(new_password)
+        try:
+            enforce_password_strength(new_password)
+        except PasswordStrengthError as exc:
+            raise WeakPasswordError(str(exc), errors=exc.errors) from exc
         new_hash = hash_password(new_password)
         await self.user_repo.update_user_password(user.id, new_hash)
 
@@ -740,7 +742,7 @@ class AuthService:
         await self.user_repo.mark_email_verified(user.id)
         await self.user_repo.consume_verification_token(valid_token.id)
 
-        role_name = user.role.name if user.role else "student"
+        role_name = user.roles[0].name if user.roles else "student"
         profile_name = user.profile.full_name if user.profile else user.email
         return UserDTO(
             id=user.id,

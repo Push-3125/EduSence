@@ -13,15 +13,13 @@ Verifies:
 from __future__ import annotations
 
 import uuid
-from typing import Any
+
 import pytest
 
 from app.services.grading_service import (
     AnswerSubmissionDTO,
     AttemptResultDTO,
-    EssayGradingResult,
     GradingService,
-    RubricCriterionGrade,
 )
 from app.services.sanitizer import PromptSanitizer
 from tests.test_essay_grading import (

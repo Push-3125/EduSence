@@ -216,6 +216,13 @@ class FakeChatRepository(ChatRepository):
         self.messages_map.pop(conversation_id, None)
         return True
 
+    async def delete_empty_conversations(
+        self,
+        user_id: uuid.UUID,
+        min_age_seconds: int = 30,
+    ) -> int:
+        return 0
+
     async def add_message(
         self,
         conversation_id: uuid.UUID,

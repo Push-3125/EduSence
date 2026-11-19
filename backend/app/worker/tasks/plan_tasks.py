@@ -24,7 +24,6 @@ from app.providers.gemini_adapter import get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger
 from app.repositories.ai_usage_repo import AIUsageRepository
 from app.repositories.assignment_repo import AssignmentRepository
-from app.repositories.chat_repo import AIConversation, AIMessage
 from app.repositories.course_repo import CourseRepository
 from app.repositories.exam_repo import ExamRepository
 from app.repositories.job_repo import JobRepository
@@ -157,7 +156,7 @@ def generate_study_plan_task(
                     "plan_id": str(plan_dto.id),
                 }
             except Exception as exc:
-                logger.exception("Error executing generate_study_plan_task for job %s: %s", job_id, exc)
+                logger.exception("Error executing generate_study_plan_task for job %s", job_id)
                 await session.rollback()
                 await job_repo.update_job_status(
                     job_id=job_uuid,

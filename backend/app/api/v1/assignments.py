@@ -25,8 +25,8 @@ from app.services.assignment_service import (
     UnsupportedFileTypeError,
     get_assignment_service,
 )
-from app.services.quota_service import QuotaExceededError, QuotaServiceUnavailableError
 from app.services.auth_service import UserDTO
+from app.services.quota_service import QuotaExceededError, QuotaServiceUnavailableError
 
 router = APIRouter(prefix="/api/v1/assignments", tags=["assignments"])
 

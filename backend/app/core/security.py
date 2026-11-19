@@ -239,13 +239,6 @@ def generate_secure_token(nbytes: int = 32) -> str:
 
 
 def generate_numeric_otp(length: int = 6) -> str:
-    """Generate a cryptographically secure numeric OTP code of fixed digit length."""
-    if length < 1:
-        raise ValueError("OTP length must be at least 1.")
-    return "".join(str(secrets.randbelow(10)) for _ in range(length))
-
-
-def generate_numeric_otp(length: int = 6) -> str:
     """Generate a cryptographically secure numeric one-time verification code.
 
     Args:

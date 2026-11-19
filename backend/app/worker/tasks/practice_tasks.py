@@ -162,7 +162,7 @@ def grade_essay_attempt_task(
                     "error": str(retryable_exc),
                 }
             except Exception as fatal_exc:
-                logger.exception("Fatal error grading attempt %s: %s", attempt_uuid, fatal_exc)
+                logger.exception("Fatal error grading attempt %s", attempt_uuid)
                 await session.rollback()
                 async with async_session_factory() as err_session:
                     err_repo = PracticeRepository(err_session)

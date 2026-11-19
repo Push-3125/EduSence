@@ -165,10 +165,10 @@ class DeleteResponse(BaseModel):
 )
 async def generate_study_plan(
     body: GenerateStudyPlanRequest,
+    response: Response,
     current_user: Annotated[UserDTO, Depends(get_current_active_user)],
     study_plan_service: Annotated[StudyPlanService, Depends(get_study_plan_service)],
     sync: bool = Query(default=False, description="Whether to execute synchronously"),
-    response: Response = Response(),
 ) -> StudyPlanJobResponse | StudyPlanResponse:
     """Generate an AI-driven study and revision plan taking academic schedule and exams into account.
 

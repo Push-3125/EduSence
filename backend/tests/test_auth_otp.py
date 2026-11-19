@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.core.security import hash_token
 from app.main import app
 from app.repositories.audit_repo import AuditRepository
 from app.repositories.user_repo import Role, User, UserProfile, UserRepository, VerificationToken

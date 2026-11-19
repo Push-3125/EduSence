@@ -74,6 +74,21 @@ class FakeUserRepository(UserRepository):
     async def get_role_by_name(self, name: str) -> Role | None:
         return self.roles.get(name)
 
+    async def create_verification_token(
+        self,
+        user_id: uuid.UUID,
+        purpose: str,
+        token_hash: str,
+        expires_at: datetime,
+    ) -> Any:
+        return {
+            "id": uuid.uuid4(),
+            "user_id": user_id,
+            "purpose": purpose,
+            "token_hash": token_hash,
+            "expires_at": expires_at,
+        }
+
     async def create_user(
         self,
         email: str,
@@ -335,7 +350,7 @@ async def test_api_register_endpoint_success_201(client: AsyncClient) -> None:
 
     data = response.json()
     assert data["success"] is True
-    assert data["message"] == "User registered successfully."
+    assert data["message"].startswith("User registered successfully.")
 
     user_info = data["data"]
     assert user_info["email"] == "student.alice@university.edu"

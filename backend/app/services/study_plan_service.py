@@ -21,6 +21,7 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.gemini_adapter import (
     GeminiAdapter,
     get_gemini_adapter,
@@ -42,7 +43,6 @@ from app.services.calendar_service import (
     CalendarServiceError,
     get_calendar_service,
 )
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.services.quota_service import (
     AIQuotaService,
     QuotaExceededError,
