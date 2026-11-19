@@ -184,7 +184,15 @@ const getCourse = (courseId?: string | null) => {
 };
 
 const getCourseDocs = (courseId: string) =>
-  documents.value.filter((d) => d.course_id === courseId);
+  documents.value
+    .filter((d) => d.course_id === courseId)
+    .sort((a, b) =>
+      (a.original_file_name || a.title || '').localeCompare(
+        b.original_file_name || b.title || '',
+        undefined,
+        { numeric: true, sensitivity: 'base' },
+      ),
+    );
 
 const handleRetry = (doc: DocumentData) => {
   retryDocMutation.mutate(doc.id, {
@@ -475,15 +483,14 @@ const handleDownload = (doc: DocumentData) => {
           class="bg-surface rounded-2xl border border-border overflow-hidden shadow-[var(--elevation-card)]"
         >
           <div
-            role="button"
-            tabindex="0"
-            :aria-expanded="Boolean(expandedCourseIds[course.id])"
-            class="flex items-center justify-between gap-3 px-5 py-4 cursor-pointer hover:bg-surface-container-low/60 transition-colors"
-            @click="toggleCourseExpand(course.id)"
-            @keydown.enter.prevent="toggleCourseExpand(course.id)"
-            @keydown.space.prevent="toggleCourseExpand(course.id)"
+            class="flex items-center justify-between gap-3 px-5 py-4 hover:bg-surface-container-low/60 transition-colors"
           >
-            <div class="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              :aria-expanded="Boolean(expandedCourseIds[course.id])"
+              class="flex-1 flex items-center gap-3 min-w-0 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-lg"
+              @click="toggleCourseExpand(course.id)"
+            >
               <ChevronDown
                 v-if="expandedCourseIds[course.id]"
                 class="w-4 h-4 text-text-secondary shrink-0"
@@ -505,12 +512,11 @@ const handleDownload = (doc: DocumentData) => {
                   • {{ getCourseDocs(course.id).length }} tài liệu
                 </span>
               </div>
-            </div>
+            </button>
 
             <RouterLink
               :to="`/courses/${course.id}`"
               class="inline-flex items-center gap-1 text-xs font-semibold text-primary-text hover:underline shrink-0"
-              @click.stop
             >
               <span>Vào khóa học</span>
               <ChevronRight class="w-3.5 h-3.5" aria-hidden="true" />

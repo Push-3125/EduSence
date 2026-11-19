@@ -519,7 +519,7 @@ const getPriorityLabel = (priority?: string | null) =>
               }}
             </Badge>
             <span
-              class="inline-flex items-center gap-1 text-xs font-medium text-[#6D28D9] bg-[#EDE9FE]/70 px-2.5 py-0.5 rounded-lg"
+              class="inline-flex items-center gap-1 text-xs font-semibold text-on-primary-container bg-primary-container border border-primary-border/40 px-2.5 py-0.5 rounded-lg"
             >
               <BookOpen class="w-3.5 h-3.5" />
               <span>{{ getCourseLabel(item.course_id) }}</span>

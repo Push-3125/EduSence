@@ -92,7 +92,7 @@ export function useAttemptDetail(
       return data;
     },
     enabled: computed(() => Boolean(resolvedId.value)),
-    refetchInterval: () => (toValue(options?.shouldPoll) ? 5000 : false),
+    refetchInterval: computed(() => (toValue(options?.shouldPoll) ? 3000 : false)),
   });
 }
 

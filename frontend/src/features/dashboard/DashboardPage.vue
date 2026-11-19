@@ -223,7 +223,7 @@ const formatShortDate = (iso: string) =>
         <div class="lg:col-span-8 max-w-2xl">
           <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 backdrop-blur-xs border border-white/20 text-white text-[11px] font-bold tracking-wider uppercase mb-3">
             <Target class="w-4 h-4" :stroke-width="2.2" />
-            <span>KHÔNG GIAN TỰ HỌC TRỰC TUYẾN</span>
+            <span>KHÔNG GIAN TỰ HỌC THÔNG MINH</span>
           </div>
 
           <h2 class="text-xl sm:text-2xl lg:text-3xl font-extrabold text-white mb-2 leading-tight tracking-tight">
@@ -232,12 +232,12 @@ const formatShortDate = (iso: string) =>
                 ? 'Xuất sắc! Bạn đang duy trì nhịp độ tự học rất tốt'
                 : overallPercent >= 50
                   ? 'Bạn đã hoàn thành hơn một nửa chặng đường!'
-                  : 'Khởi đầu lộ trình tự học trực tuyến với mục tiêu rõ ràng!'
+                  : 'Khởi đầu lộ trình tự học với mục tiêu rõ ràng!'
             }}
           </h2>
 
           <p class="text-xs sm:text-sm text-white/90 mb-5 leading-relaxed max-w-xl">
-            Hệ thống đã tổng hợp từ {{ totalCourses }} khóa học trực tuyến đang theo dõi. Có {{ onTrackCount }} khóa học đang đúng tiến độ{{
+            Hệ thống đã tổng hợp từ {{ totalCourses }} khóa học đang theo dõi. Có {{ onTrackCount }} khóa học đang đúng tiến độ{{
               atRiskCount > 0 ? `, ${atRiskCount} khóa học cần tăng tốc ôn tập` : ''
             }}{{ overdueCount > 0 ? ` và ${overdueCount} việc quá hạn cần xử lý ngay.` : '.' }}
           </p>

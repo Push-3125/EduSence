@@ -35,7 +35,7 @@ export function getProviderBadgeMeta(
   }
   if (modelName && modelName !== 'edusense-degraded') {
     return {
-      label: modelName,
+      label: 'Trợ lý AI',
       className: 'bg-surface-container text-text-secondary border border-border',
     };
   }

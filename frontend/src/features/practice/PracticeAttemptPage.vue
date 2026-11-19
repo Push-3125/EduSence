@@ -406,6 +406,16 @@ const formatDifficultyLabel = (diff?: string | null): string => {
   return diff;
 };
 
+const formatBankDescription = (desc?: string | null): string => {
+  if (!desc) {
+    return 'Hệ thống tự động chấm trắc nghiệm và đánh giá tự luận theo Rubric tiêu chí chuẩn.';
+  }
+  return desc
+    .replace(/mức độ\s+easy\b/gi, 'mức độ Dễ')
+    .replace(/mức độ\s+medium\b/gi, 'mức độ Trung bình')
+    .replace(/mức độ\s+hard\b/gi, 'mức độ Khó');
+};
+
 const questionCards = computed(() =>
   questions.value.map((q, idx) => {
     const resultItem = results.value.find((r) => r.question_id === q.id);
@@ -516,10 +526,7 @@ const questionCards = computed(() =>
           {{ attemptData?.bank_name || bankData?.name || 'Bài Luyện Tập' }}
         </h1>
         <p class="text-xs text-[#64748B] mt-1 break-words">
-          {{
-            bankData?.description ||
-            'Hệ thống tự động chấm trắc nghiệm và đánh giá tự luận theo Rubric tiêu chí chuẩn.'
-          }}
+          {{ formatBankDescription(bankData?.description) }}
         </p>
       </div>
 
@@ -832,10 +839,10 @@ const questionCards = computed(() =>
       </div>
 
       <Button
-        v-else
+        v-else-if="!isWaitingForGrading"
         variant="primary"
         size="lg"
-        :disabled="isWaitingForGrading || submitAttemptMutation.isPending.value"
+        :disabled="submitAttemptMutation.isPending.value"
         :is-loading="submitAttemptMutation.isPending.value"
         @click="handleSubmit"
       >

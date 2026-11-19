@@ -496,8 +496,8 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         :active-id="activeTab"
         :items="[
           { id: 'summary', label: 'Tóm tắt môn học (AI)' },
-          { id: 'materials', label: 'Tài liệu học tập', badgeCount: documents.length },
-          { id: 'assignments', label: 'Bài tập' },
+          { id: 'materials', label: 'Tài liệu học tập', badgeCount: isDocsLoading ? undefined : documents.length },
+          { id: 'assignments', label: 'Bài tập', badgeCount: assignmentsData?.items?.length },
           { id: 'exams', label: 'Lịch thi', badgeCount: examsData?.total },
         ]"
         @change="(tab) => { activeTab = tab as any; }"
