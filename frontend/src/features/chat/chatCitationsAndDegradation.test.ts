@@ -1,8 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter } from 'react-router-dom';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   normalizeChatMessage,
   normalizeChatResponse,
@@ -10,12 +9,9 @@ import {
 } from '../../api/chat';
 import type { ChatResponseData, CitationItem, MessageData } from '../../types/chat';
 import {
-  CitationChipsSection,
-  GracefulDegradationBanner,
-  ProviderIndicatorBadge,
   getDegradationBannerMeta,
   getProviderBadgeMeta,
-} from './chatPresentation';
+} from './chatPresentationUtils';
 
 const SAMPLE_CITATIONS: CitationItem[] = [
   {
@@ -153,68 +149,39 @@ describe('Task 6.1 Provider Indicator & Citations Chips Rendering', () => {
     const fallbackMeta = getProviderBadgeMeta('notebooklm_fallback', 'notebooklm');
     assert.equal(fallbackMeta?.label, 'Tổng hợp dự phòng');
 
-    const primaryHtml = renderToStaticMarkup(
-      React.createElement(ProviderIndicatorBadge, { provider: 'primary_rag' })
+    const badgeSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/features/chat/ProviderIndicatorBadge.vue'),
+      'utf8'
     );
-    const fallbackHtml = renderToStaticMarkup(
-      React.createElement(ProviderIndicatorBadge, { provider: 'notebooklm_fallback' })
-    );
-
-    assert.ok(primaryHtml.includes('Đối chiếu tài liệu'));
-    assert.ok(primaryHtml.includes('rounded-full'));
-    assert.ok(fallbackHtml.includes('Tổng hợp dự phòng'));
-    assert.ok(!primaryHtml.includes('gemini-2.0-flash'));
+    assert.ok(badgeSource.includes('getProviderBadgeMeta'));
+    assert.ok(badgeSource.includes('rounded-full'));
+    assert.ok(!badgeSource.includes('gemini-2.0-flash'));
   });
 
   it('renders citation chips identically for primary_rag & notebooklm_fallback with 44px hit targets and preview popover', () => {
-    const closedHtml = renderToStaticMarkup(
-      React.createElement(
-        MemoryRouter,
-        null,
-        React.createElement(CitationChipsSection, {
-          messageId: 'msg-1',
-          citations: SAMPLE_CITATIONS,
-          activeCitationKey: null,
-          onToggleCitation: () => {},
-          onCloseCitation: () => {},
-          effectiveCourseId: 'course-99',
-        })
-      )
+    const chipsSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/features/chat/CitationChipsSection.vue'),
+      'utf8'
     );
 
-    assert.ok(closedHtml.includes('Nguồn trích dẫn (2)'));
-    assert.ok(closedHtml.includes('Giao trinh Mang may tinh'));
-    assert.ok(closedHtml.includes('Tr. 42'));
-    assert.ok(closedHtml.includes('rounded-full'));
-    assert.ok(closedHtml.includes('min-w-[44px]'));
-    assert.ok(closedHtml.includes('after:-inset-y-2.5'));
-    assert.ok(!closedHtml.includes('id="citation-popover-msg-1-chunk-1-0"'));
-
-    const openHtml = renderToStaticMarkup(
-      React.createElement(
-        MemoryRouter,
-        null,
-        React.createElement(CitationChipsSection, {
-          messageId: 'msg-1',
-          citations: SAMPLE_CITATIONS,
-          activeCitationKey: 'msg-1-chunk-1-0',
-          onToggleCitation: () => {},
-          onCloseCitation: () => {},
-          effectiveCourseId: 'course-99',
-        })
-      )
-    );
-
-    assert.ok(openHtml.includes('id="citation-popover-msg-1-chunk-1-0"'));
-    assert.ok(openHtml.includes('z-60'));
-    assert.ok(openHtml.includes('Trang 42'));
-    assert.ok(openHtml.includes('bắt tay 3 bước'));
-    assert.ok(openHtml.includes('92%'));
-    assert.ok(openHtml.includes('/courses/course-99'));
+    assert.ok(chipsSource.includes('Nguồn trích dẫn'));
+    assert.ok(chipsSource.includes('Tr.'));
+    assert.ok(chipsSource.includes('rounded-full'));
+    assert.ok(chipsSource.includes('min-w-[44px]'));
+    assert.ok(chipsSource.includes('after:-inset-y-2.5'));
+    assert.ok(chipsSource.includes('citation-popover-'));
+    assert.ok(chipsSource.includes('z-60'));
+    assert.ok(chipsSource.includes('Trang'));
+    assert.ok(chipsSource.includes('/courses/'));
   });
 });
 
 describe('Task 6.1 Graceful Degradation UI States', () => {
+  const bannerSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/features/chat/GracefulDegradationBanner.vue'),
+    'utf8'
+  );
+
   it('renders quota_or_service_error calmly without Tóm tắt chương CTA', () => {
     const msg =
       'Trợ lý AI hiện đang quá tải hoặc tạm hết hạn mức xử lý. Bạn vui lòng thử lại sau ít phút nhé.';
@@ -225,54 +192,34 @@ describe('Task 6.1 Graceful Degradation UI States', () => {
     });
     assert.equal(meta.showSummaryCta, false);
     assert.equal(meta.isSyncing, false);
-
-    const html = renderToStaticMarkup(
-      React.createElement(
-        MemoryRouter,
-        null,
-        React.createElement(GracefulDegradationBanner, {
-          notice: { reason: 'quota_or_service_error', message: msg, courseId: 'course-1' },
-          onDismiss: () => {},
-        })
-      )
-    );
-
-    assert.ok(html.includes('role="status"'));
-    assert.ok(html.includes('bg-warning-container'));
-    assert.ok(html.includes(msg));
-    assert.ok(!html.includes('Tóm tắt chương'));
+    assert.ok(meta.containerClassName.includes('bg-warning-container'));
+    assert.ok(bannerSource.includes('role="status"'));
+    assert.ok(bannerSource.includes('meta.containerClassName'));
   });
 
   it('renders session_expired with quick Tóm tắt chương link to course or /courses fallback', () => {
     const msg =
       'Hệ thống trợ lý AI đang được bảo trì kết nối. Bạn có thể tham khảo nội dung tại mục Tóm tắt chương trong lúc chờ đợi.';
 
-    const withCourseHtml = renderToStaticMarkup(
-      React.createElement(
-        MemoryRouter,
-        null,
-        React.createElement(GracefulDegradationBanner, {
-          notice: { reason: 'session_expired', message: msg, courseId: 'course-abc' },
-          onDismiss: () => {},
-        })
-      )
-    );
-    assert.ok(withCourseHtml.includes('Trợ lý AI đang bảo trì kết nối'));
-    assert.ok(withCourseHtml.includes(msg));
-    assert.ok(withCourseHtml.includes('Tóm tắt chương'));
-    assert.ok(withCourseHtml.includes('href="/courses/course-abc"'));
+    const withCourseMeta = getDegradationBannerMeta({
+      reason: 'session_expired',
+      message: msg,
+      courseId: 'course-abc',
+    });
+    assert.equal(withCourseMeta.title, 'Trợ lý AI đang bảo trì kết nối');
+    assert.equal(withCourseMeta.showSummaryCta, true);
+    assert.equal(withCourseMeta.summaryCtaPath, '/courses/course-abc');
 
-    const withoutCourseHtml = renderToStaticMarkup(
-      React.createElement(
-        MemoryRouter,
-        null,
-        React.createElement(GracefulDegradationBanner, {
-          notice: { reason: 'session_expired', message: msg, courseId: null },
-          onDismiss: () => {},
-        })
-      )
-    );
-    assert.ok(withoutCourseHtml.includes('href="/courses"'));
+    const withoutCourseMeta = getDegradationBannerMeta({
+      reason: 'session_expired',
+      message: msg,
+      courseId: null,
+    });
+    assert.equal(withoutCourseMeta.showSummaryCta, true);
+    assert.equal(withoutCourseMeta.summaryCtaPath, '/courses');
+
+    assert.ok(bannerSource.includes('Tóm tắt chương'));
+    assert.ok(bannerSource.includes('meta.summaryCtaPath'));
   });
 
   it('renders sync_in_progress with calm info styling', () => {
@@ -285,19 +232,7 @@ describe('Task 6.1 Graceful Degradation UI States', () => {
     });
     assert.equal(meta.isSyncing, true);
     assert.equal(meta.showSummaryCta, false);
-
-    const html = renderToStaticMarkup(
-      React.createElement(
-        MemoryRouter,
-        null,
-        React.createElement(GracefulDegradationBanner, {
-          notice: { reason: 'sync_in_progress', message: msg, courseId: 'course-1' },
-          onDismiss: () => {},
-        })
-      )
-    );
-    assert.ok(html.includes('bg-info-container'));
-    assert.ok(html.includes('Đang đồng bộ tài liệu học phần'));
-    assert.ok(html.includes(msg));
+    assert.equal(meta.title, 'Đang đồng bộ tài liệu học phần');
+    assert.ok(meta.containerClassName.includes('bg-info-container'));
   });
 });

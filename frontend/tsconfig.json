@@ -28,12 +28,6 @@
     "archive_vue3",
     "legacy_react_src",
     "vitest.config.ts",
-    "eslint.config.ts",
-    "**/*.tsx",
-    "src/main.tsx",
-    "src/features/**/hooks.ts",
-    "src/features/chat/chatCitationsAndDegradation.test.ts",
-    "src/features/courses/chaptersAndBreadcrumb.test.ts",
-    "src/features/practice/questionBankAndModes.test.ts"
+    "eslint.config.ts"
   ]
 }
