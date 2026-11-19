@@ -871,6 +871,26 @@ class QuestionRepository:
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 
+    async def list_existing_question_contents(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        limit: int = 1000,
+    ) -> list[tuple[str, str]]:
+        """Fetch up to `limit` latest (question_type, content) pairs for a user's course."""
+        stmt = (
+            select(Question.question_type, Question.content)
+            .join(QuestionBank, Question.question_bank_id == QuestionBank.id)
+            .where(
+                QuestionBank.user_id == user_id,
+                Question.course_id == course_id,
+            )
+            .order_by(Question.created_at.desc())
+            .limit(limit)
+        )
+        res = await self.session.execute(stmt)
+        return [(str(row[0]), str(row[1])) for row in res.all() if row[1]]
+
     async def get_all_questions_for_course(
         self,
         user_id: uuid.UUID,

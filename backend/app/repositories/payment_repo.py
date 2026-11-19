@@ -335,6 +335,46 @@ class PaymentRepository:
         await self.session.refresh(subscription)
         return transaction, subscription
 
+    async def get_or_create_pending_payment_order(
+        self,
+        user_id: uuid.UUID,
+        plan_id: uuid.UUID,
+        amount_vnd: int,
+        reference_code: str,
+        validity_window: timedelta,
+    ) -> tuple[PaymentTransaction, Subscription]:
+        """Reuse the latest unexpired pending order for (user, plan, amount) or create one atomically."""
+        await self.lock_user_for_update(user_id)
+
+        cutoff = datetime.now(UTC) - validity_window
+        stmt = (
+            select(PaymentTransaction)
+            .join(Subscription, PaymentTransaction.subscription_id == Subscription.id)
+            .options(selectinload(PaymentTransaction.subscription).selectinload(Subscription.plan))
+            .where(
+                PaymentTransaction.user_id == user_id,
+                PaymentTransaction.status == "pending",
+                PaymentTransaction.amount_vnd == amount_vnd,
+                PaymentTransaction.reference_code.isnot(None),
+                PaymentTransaction.created_at >= cutoff,
+                Subscription.plan_id == plan_id,
+                Subscription.status == "pending",
+            )
+            .order_by(PaymentTransaction.created_at.desc())
+            .limit(1)
+        )
+        res = await self.session.execute(stmt)
+        existing_tx = res.scalar_one_or_none()
+        if existing_tx is not None and existing_tx.subscription is not None:
+            return existing_tx, existing_tx.subscription
+
+        return await self.create_payment_order(
+            user_id=user_id,
+            plan_id=plan_id,
+            amount_vnd=amount_vnd,
+            reference_code=reference_code,
+        )
+
     async def rollback(self) -> None:
         """Roll back the active transaction session."""
         await self.session.rollback()

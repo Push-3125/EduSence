@@ -24,6 +24,9 @@ from app.services.email_service import get_email_service
 
 logger = logging.getLogger("edusense.payments")
 
+PAYMENT_ORDER_VALIDITY_HOURS = 24
+PAYMENT_ORDER_VALIDITY = timedelta(hours=PAYMENT_ORDER_VALIDITY_HOURS)
+
 SAFE_HEADER_WHITELIST = frozenset(
     {
         "content-type",
@@ -342,21 +345,23 @@ class PaymentService:
         plan_id = plan.id
 
         # Unique 8-hex uppercase reference code (Rule 2.5)
-        reference_code = f"EDU{secrets.token_hex(4).upper()}"
+        candidate_reference_code = f"EDU{secrets.token_hex(4).upper()}"
 
         account = self.settings.sepay_account_number
         bank = self.settings.sepay_bank_name
 
-        quoted_bank = urllib.parse.quote(bank)
-        quoted_des = urllib.parse.quote(reference_code)
-        qr_url = f"https://qr.sepay.vn/img?acc={account}&bank={quoted_bank}&amount={amount_vnd}&des={quoted_des}"
-
-        transaction, _ = await self.payment_repo.create_payment_order(
+        transaction, _ = await self.payment_repo.get_or_create_pending_payment_order(
             user_id=user_id,
             plan_id=plan_id,
             amount_vnd=amount_vnd,
-            reference_code=reference_code,
+            reference_code=candidate_reference_code,
+            validity_window=PAYMENT_ORDER_VALIDITY,
         )
+
+        reference_code = transaction.reference_code or candidate_reference_code
+        quoted_bank = urllib.parse.quote(bank)
+        quoted_des = urllib.parse.quote(reference_code)
+        qr_url = f"https://qr.sepay.vn/img?acc={account}&bank={quoted_bank}&amount={amount_vnd}&des={quoted_des}"
 
         return PaymentOrderDTO(
             payment_id=transaction.id,
@@ -828,8 +833,8 @@ class PaymentService:
 
             current_plan_price = plan.price_vnd
             tx_created_at = tx.created_at if tx.created_at.tzinfo else tx.created_at.replace(tzinfo=UTC)
-            is_in_validity = (tx_date - tx_created_at) <= timedelta(hours=24)
-            grace_period = timedelta(hours=24) + timedelta(days=self.settings.payment_expired_grace_days)
+            is_in_validity = (tx_date - tx_created_at) <= PAYMENT_ORDER_VALIDITY
+            grace_period = PAYMENT_ORDER_VALIDITY + timedelta(days=self.settings.payment_expired_grace_days)
             is_in_grace = (tx_date - tx_created_at) <= grace_period
 
             overpaid_amount = max(0, total_received - tx.amount_vnd)

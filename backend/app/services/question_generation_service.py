@@ -10,11 +10,13 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
+import difflib
 import inspect
 import logging
 import math
 import re
 import time
+import unicodedata
 import uuid
 from datetime import datetime
 from typing import Annotated, Any
@@ -650,14 +652,69 @@ class QuestionGenerationService:
             payload["chapter_id"] = resolved_chapter_id
         return payload
 
+    @staticmethod
+    def _normalize_question_text(text: str) -> str:
+        """Normalize question content for deduplication while preserving digits and math operators."""
+        cleaned = unicodedata.normalize("NFKC", text or "").strip()
+        # Remove leading numbering prefixes added by LLMs (e.g. "Câu 1:", "Question 2.", "1)")
+        cleaned = re.sub(
+            r"^(?:câu\s*(?:hỏi\s*)?\d+|question\s*\d+|\d+)\s*[:.)\-–—]\s*",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        # Strip markdown emphasis/code delimiters without touching math '*' operator
+        cleaned = re.sub(r"\*\*|__|`|~~", "", cleaned)
+        # Strip non-math punctuation while keeping digits and math operators (+ - * / = < > ^ % ≤ ≥ ≠ ± × ÷ √ π ∑ ∫ ∞ ( ) [ ] { })
+        cleaned = re.sub(r"[.,?!;:\"'“”‘’…—–]+", " ", cleaned)
+        return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+    @staticmethod
+    def _is_lexical_near_duplicate(
+        norm_a: str,
+        norm_b: str,
+        threshold: float = 0.90,
+    ) -> bool:
+        """Detect near-duplicate questions lexically when embeddings are unavailable or as a guard.
+
+        Requires >= 6 words and >= 30 chars on both sides, identical numeric literals, and both
+        token Jaccard and SequenceMatcher ratio >= threshold to avoid false positives.
+        """
+        if not norm_a or not norm_b:
+            return False
+        if norm_a == norm_b:
+            return True
+
+        words_a = norm_a.split()
+        words_b = norm_b.split()
+        if len(words_a) < 6 or len(words_b) < 6 or len(norm_a) < 30 or len(norm_b) < 30:
+            return False
+
+        # Never merge math/CS problems whose numeric parameters differ
+        if re.findall(r"\d+(?:\.\d+)?", norm_a) != re.findall(r"\d+(?:\.\d+)?", norm_b):
+            return False
+
+        set_a = set(words_a)
+        set_b = set(words_b)
+        union_len = len(set_a | set_b)
+        if union_len == 0:
+            return False
+        jaccard = len(set_a & set_b) / union_len
+        if jaccard < threshold:
+            return False
+
+        seq_ratio = difflib.SequenceMatcher(None, norm_a, norm_b).ratio()
+        return seq_ratio >= threshold
+
     async def _prepare_embeddings_and_deduplicate(
         self,
         user_id: uuid.UUID,
         course_id: uuid.UUID | None,
         questions_data: list[dict[str, Any]],
         similarity_threshold: float = 0.90,
+        exclude_questions: list[tuple[str, str]] | None = None,
     ) -> list[dict[str, Any]]:
-        """Compute embeddings and remove near-duplicate questions within batch and course DB."""
+        """Compute embeddings and remove exact & near-duplicate questions within batch and course DB."""
         if not questions_data:
             return []
 
@@ -673,31 +730,70 @@ class QuestionGenerationService:
             except Exception as emb_exc:
                 logger.warning("Failed to compute embeddings for questions: %s", emb_exc)
 
-        can_query_db = (
+        can_query_db_sim = (
             course_id is not None
             and self._can_use_repo_method(
                 self.question_repo, "find_similar_question", QuestionRepository
             )
         )
+        can_query_db_contents = (
+            course_id is not None
+            and self._can_use_repo_method(
+                self.question_repo, "list_existing_question_contents", QuestionRepository
+            )
+        )
+
+        seen_exact: set[tuple[str, str]] = set()
+        batch_norms_by_type: dict[str, list[str]] = {}
+
+        # Seed with reused questions (both O(1) exact and intra-bank lexical guard)
+        for ex_type, ex_content in exclude_questions or []:
+            ex_norm = self._normalize_question_text(ex_content)
+            if ex_norm:
+                seen_exact.add((ex_type, ex_norm))
+                batch_norms_by_type.setdefault(ex_type, []).append(ex_norm)
+
+        # Seed O(1) exact normalized set from up to 1,000 latest existing questions in the same course
+        if can_query_db_contents and course_id is not None:
+            try:
+                existing_pairs = await self._safe_await(
+                    self.question_repo.list_existing_question_contents(
+                        user_id=user_id,
+                        course_id=course_id,
+                        limit=1000,
+                    )
+                )
+                if isinstance(existing_pairs, list):
+                    for db_type, db_content in existing_pairs:
+                        db_norm = self._normalize_question_text(db_content)
+                        if db_norm:
+                            seen_exact.add((db_type, db_norm))
+            except Exception as list_exc:
+                logger.warning("Existing question content lookup failed: %s", list_exc)
 
         unique_items: list[dict[str, Any]] = []
-        seen_contents: set[tuple[str, str]] = set()
         accepted_vecs_by_type: dict[str, list[list[float]]] = {}
 
         for q in questions_data:
             q_type = q["question_type"]
-            norm_key = (q_type, q["content"].strip().lower())
-            if norm_key in seen_contents:
+            norm_text = self._normalize_question_text(q["content"])
+            norm_key = (q_type, norm_text)
+            if norm_key in seen_exact:
                 continue
 
+            # Lexical near-duplicate check strictly scoped to current batch + reused questions
+            is_dup = any(
+                self._is_lexical_near_duplicate(norm_text, prev_norm, threshold=similarity_threshold)
+                for prev_norm in batch_norms_by_type.get(q_type, [])
+            )
+
             q_vec: list[float] | None = q.get("question_embedding")
-            is_dup = False
-            if q_vec is not None:
+            if not is_dup and q_vec is not None:
                 for prev_vec in accepted_vecs_by_type.get(q_type, []):
                     if self._cosine_similarity(q_vec, prev_vec) >= similarity_threshold:
                         is_dup = True
                         break
-                if not is_dup and can_query_db and course_id is not None:
+                if not is_dup and can_query_db_sim and course_id is not None:
                     try:
                         similar = await self._safe_await(
                             self.question_repo.find_similar_question(
@@ -716,7 +812,9 @@ class QuestionGenerationService:
             if is_dup:
                 continue
 
-            seen_contents.add(norm_key)
+            seen_exact.add(norm_key)
+            if norm_text:
+                batch_norms_by_type.setdefault(q_type, []).append(norm_text)
             if q_vec is not None:
                 accepted_vecs_by_type.setdefault(q_type, []).append(q_vec)
             unique_items.append(q)
@@ -1059,7 +1157,11 @@ class QuestionGenerationService:
         ):
             return []
 
-        seen = set(exclude_contents or set())
+        seen = {
+            self._normalize_question_text(c)
+            for c in (exclude_contents or set())
+            if c
+        }
         sampled_dicts: list[dict[str, Any]] = []
 
         for q_type, needed in type_counts.items():
@@ -1081,7 +1183,7 @@ class QuestionGenerationService:
 
             taken = 0
             for q_row in rows:
-                norm_c = (q_row.content or "").strip().lower()
+                norm_c = self._normalize_question_text(q_row.content or "")
                 if not norm_c or norm_c in seen:
                     continue
                 seen.add(norm_c)
@@ -1120,7 +1222,7 @@ class QuestionGenerationService:
                 )
                 if isinstance(fallback_rows, list):
                     for q_row in fallback_rows:
-                        norm_c = (q_row.content or "").strip().lower()
+                        norm_c = self._normalize_question_text(q_row.content or "")
                         if not norm_c or norm_c in seen:
                             continue
                         seen.add(norm_c)
@@ -1330,7 +1432,8 @@ class QuestionGenerationService:
             f"- If 'short_answer': 'options' must be null/empty, and 'correct_answer' must provide a concise 1-3 sentence expected answer. "
             f"- If 'essay': 'options' must be null/empty, and 'correct_answer' must provide a comprehensive model benchmark solution and rubric guidelines. "
             f"- If 'mixed': provide a balanced combination of multiple_choice, short_answer, and essay questions totaling {num_questions} questions. "
-            f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid trivial recall.\n\n"
+            f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid trivial recall. "
+            f"Each question MUST test a distinct concept or angle; NEVER repeat or paraphrase the same question within the set.\n\n"
             f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
@@ -1727,6 +1830,7 @@ class QuestionGenerationService:
             + "\nYêu cầu bắt buộc:\n"
             + "1. Ghi rõ 'taxonomy_level' ('recognition', 'comprehension', 'application', 'advanced_application') và 'chapter_index' nếu xác định được.\n"
             + "2. Viết bằng ngôn ngữ của tài liệu (tiếng Việt nếu tài liệu là tiếng Việt).\n"
+            + "3. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n"
             + f"\n{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         user_query = (
@@ -1803,10 +1907,16 @@ class QuestionGenerationService:
         for q_t in ("multiple_choice", "short_answer", "essay"):
             candidates.extend(normalized_by_type[q_t])
 
+        reused_pairs = [
+            (q.question_type, q.content)
+            for q in reused_questions
+            if getattr(q, "content", None)
+        ]
         unique_questions = await self._prepare_embeddings_and_deduplicate(
             user_id=user_id,
             course_id=course_id,
             questions_data=candidates,
+            exclude_questions=reused_pairs,
         )
         self._attach_citations_and_track_used_chunks(
             questions_data=unique_questions,
@@ -1823,10 +1933,14 @@ class QuestionGenerationService:
             for q_t in ("multiple_choice", "short_answer", "essay")
         }
         if any(v > 0 for v in remaining_deficit.values()):
-            existing_contents = {q["content"].strip().lower() for q in unique_questions}
-            for q in reused_questions:
-                if q.content:
-                    existing_contents.add(q.content.strip().lower())
+            existing_contents = {
+                self._normalize_question_text(q["content"])
+                for q in unique_questions
+                if q.get("content")
+            }
+            for rq in reused_questions:
+                if rq.content:
+                    existing_contents.add(self._normalize_question_text(rq.content))
             supplements = await self._sample_db_questions(
                 user_id=user_id,
                 course_id=course_id,
@@ -1844,11 +1958,13 @@ class QuestionGenerationService:
         bank_name = (generated_set.bank_name or "").strip()
         if not bank_name or bank_name.startswith("mock_"):
             bank_name = f"[{course.name}] Đề luyện tập tùy chỉnh ({total_requested} câu)"
+        diff_labels_vi = {"easy": "Dễ", "medium": "Trung bình", "hard": "Khó"}
+        diff_label_vi = diff_labels_vi.get(clean_diff, clean_diff)
         bank_desc = (generated_set.description or "").strip()
         if not bank_desc or bank_desc.startswith("mock_"):
             bank_desc = (
                 f"Bộ {total_requested} câu hỏi ({num_multiple_choice} TN, "
-                f"{num_short_answer} TL ngắn, {num_essay} Tự luận) - mức độ {clean_diff}"
+                f"{num_short_answer} TL ngắn, {num_essay} Tự luận) - mức độ {diff_label_vi}"
             )
 
         bank = await self._resolve_or_create_bank(
@@ -2048,7 +2164,8 @@ class QuestionGenerationService:
             + "1. Độ khó và phân loại nhận thức (taxonomy_level) phải được ghi rõ: 'recognition', 'comprehension', 'application', hoặc 'advanced_application'.\n"
             + "2. Loại câu hỏi (question_type) phải chính xác: 'multiple_choice', 'short_answer', hoặc 'essay'.\n"
             + "3. Viết hoàn toàn bằng TIẾNG VIỆT (trừ các thuật ngữ kỹ thuật/tiếng Anh chuyên ngành).\n"
-            + "4. Đảm bảo câu hỏi có tính thực tế, kiểm tra tư duy sâu, không hỏi mẹo hoặc câu hỏi sáo rỗng.\n\n"
+            + "4. Đảm bảo câu hỏi có tính thực tế, kiểm tra tư duy sâu, không hỏi mẹo hoặc câu hỏi sáo rỗng.\n"
+            + "5. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n\n"
             + f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             + f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
@@ -2171,7 +2288,11 @@ class QuestionGenerationService:
             for q_t in ("multiple_choice", "short_answer", "essay")
         }
         if any(v > 0 for v in deficit_counts.values()):
-            existing_contents = {q["content"].strip().lower() for q in questions_data}
+            existing_contents = {
+                self._normalize_question_text(q["content"])
+                for q in questions_data
+                if q.get("content")
+            }
             target_ch_ids = [ch.id for ch in target_chapters] if target_chapters else None
             supplements = await self._sample_db_questions(
                 user_id=user_id,

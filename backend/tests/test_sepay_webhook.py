@@ -131,6 +131,46 @@ class FakePaymentRepository:
         tx.subscription = sub
         self.transactions[tx.id] = tx
         return tx, sub
+
+    async def get_or_create_pending_payment_order(
+        self,
+        user_id: uuid.UUID,
+        plan_id: uuid.UUID,
+        amount_vnd: int,
+        reference_code: str,
+        validity_window: timedelta,
+    ) -> tuple[PaymentTransaction, Subscription]:
+        await self.lock_user_for_update(user_id)
+        cutoff = datetime.now(UTC) - validity_window
+        candidates = [
+            tx
+            for tx in self.transactions.values()
+            if tx.user_id == user_id
+            and tx.status == "pending"
+            and tx.amount_vnd == amount_vnd
+            and tx.reference_code is not None
+            and tx.subscription is not None
+            and tx.subscription.plan_id == plan_id
+            and tx.subscription.status == "pending"
+            and (
+                tx.created_at if tx.created_at.tzinfo else tx.created_at.replace(tzinfo=UTC)
+            )
+            >= cutoff
+        ]
+        if candidates:
+            candidates.sort(
+                key=lambda t: t.created_at if t.created_at.tzinfo else t.created_at.replace(tzinfo=UTC),
+                reverse=True,
+            )
+            latest = candidates[0]
+            assert latest.subscription is not None
+            return latest, latest.subscription
+        return await self.create_payment_order(
+            user_id=user_id,
+            plan_id=plan_id,
+            amount_vnd=amount_vnd,
+            reference_code=reference_code,
+        )
     async def get_transaction(
         self, user_id: uuid.UUID, transaction_id: uuid.UUID
     ) -> PaymentTransaction | None:
@@ -2407,11 +2447,24 @@ async def test_concurrent_two_orders_same_user_stack_ends_at_real_postgres() -> 
         now = datetime.now(UTC)
         async with session_factory() as session:
             repo = PaymentRepository(session)
-            srv = PaymentService(payment_repo=repo, settings_obj=test_settings)
-            order1 = await srv.create_payment_qr(user_id=user_id, plan_code="pro")
-            order2 = await srv.create_payment_qr(user_id=user_id, plan_code="pro")
-            ref1 = order1.reference_code
-            ref2 = order2.reference_code
+            pro_plan = await repo.get_plan_by_code("pro")
+            assert pro_plan is not None
+            tx_ord1, _ = await repo.create_payment_order(
+                user_id=user_id,
+                plan_id=pro_plan.id,
+                amount_vnd=int(pro_plan.price_vnd),
+                reference_code=f"EDU{secrets.token_hex(4).upper()}",
+            )
+            tx_ord2, _ = await repo.create_payment_order(
+                user_id=user_id,
+                plan_id=pro_plan.id,
+                amount_vnd=int(pro_plan.price_vnd),
+                reference_code=f"EDU{secrets.token_hex(4).upper()}",
+            )
+            order1_id = tx_ord1.id
+            order2_id = tx_ord2.id
+            ref1 = tx_ord1.reference_code
+            ref2 = tx_ord2.reference_code
 
         barrier = asyncio.Barrier(2)
         id1 = secrets.randbelow(800000) + 100000
@@ -2457,8 +2510,8 @@ async def test_concurrent_two_orders_same_user_stack_ends_at_real_postgres() -> 
 
         async with session_factory() as session:
             repo = PaymentRepository(session)
-            tx1 = await repo.get_transaction(user_id, order1.payment_id)
-            tx2 = await repo.get_transaction(user_id, order2.payment_id)
+            tx1 = await repo.get_transaction(user_id, order1_id)
+            tx2 = await repo.get_transaction(user_id, order2_id)
             assert tx1.status == "completed"
             assert tx2.status == "completed"
 
@@ -2476,3 +2529,81 @@ async def test_concurrent_two_orders_same_user_stack_ends_at_real_postgres() -> 
             assert user_check.current_plan_code == "pro"
     finally:
         await engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Payment QR Pending Order Deduplication Tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_payment_qr_reuses_unexpired_pending_order(
+    payment_service: PaymentService,
+    fake_payment_repo: FakePaymentRepository,
+    sample_user: User,
+) -> None:
+    """Calling create_payment_qr twice within 24h TTL reuses the same pending order."""
+    order1 = await payment_service.create_payment_qr(user_id=sample_user.id, plan_code="pro")
+    order2 = await payment_service.create_payment_qr(user_id=sample_user.id, plan_code="pro")
+
+    assert order2.payment_id == order1.payment_id
+    assert order2.reference_code == order1.reference_code
+    assert order2.qr_url == order1.qr_url
+    assert order2.amount_vnd == order1.amount_vnd
+    assert len(fake_payment_repo.transactions) == 1
+    assert len(fake_payment_repo.subscriptions) == 1
+
+
+@pytest.mark.asyncio
+async def test_create_payment_qr_creates_new_order_after_ttl_expires(
+    payment_service: PaymentService,
+    fake_payment_repo: FakePaymentRepository,
+    sample_user: User,
+) -> None:
+    """When the previous pending order is older than the 24h TTL, a fresh order is created."""
+    order1 = await payment_service.create_payment_qr(user_id=sample_user.id, plan_code="pro")
+    old_tx = fake_payment_repo.transactions[order1.payment_id]
+    old_tx.created_at = datetime.now(UTC) - timedelta(hours=25)
+
+    order2 = await payment_service.create_payment_qr(user_id=sample_user.id, plan_code="pro")
+
+    assert order2.payment_id != order1.payment_id
+    assert order2.reference_code != order1.reference_code
+    assert len(fake_payment_repo.transactions) == 2
+
+
+@pytest.mark.asyncio
+async def test_create_payment_qr_creates_new_order_when_previous_completed(
+    payment_service: PaymentService,
+    fake_payment_repo: FakePaymentRepository,
+    sample_user: User,
+) -> None:
+    """When the previous order is already completed, create_payment_qr creates a new order."""
+    order1 = await payment_service.create_payment_qr(user_id=sample_user.id, plan_code="pro")
+    tx1 = fake_payment_repo.transactions[order1.payment_id]
+    tx1.status = "completed"
+    assert tx1.subscription is not None
+    tx1.subscription.status = "active"
+
+    order2 = await payment_service.create_payment_qr(user_id=sample_user.id, plan_code="pro")
+
+    assert order2.payment_id != order1.payment_id
+    assert order2.reference_code != order1.reference_code
+    assert len(fake_payment_repo.transactions) == 2
+
+
+@pytest.mark.asyncio
+async def test_create_payment_qr_separates_different_plans_and_users(
+    payment_service: PaymentService,
+    fake_payment_repo: FakePaymentRepository,
+    sample_user: User,
+) -> None:
+    """Different plans or different users must never reuse each other's pending order."""
+    other_user_id = uuid.uuid4()
+    pro_order = await payment_service.create_payment_qr(user_id=sample_user.id, plan_code="pro")
+    vip_order = await payment_service.create_payment_qr(user_id=sample_user.id, plan_code="vip")
+    other_user_order = await payment_service.create_payment_qr(user_id=other_user_id, plan_code="pro")
+
+    assert len({pro_order.payment_id, vip_order.payment_id, other_user_order.payment_id}) == 3
+    assert len({pro_order.reference_code, vip_order.reference_code, other_user_order.reference_code}) == 3
+    assert len(fake_payment_repo.transactions) == 3
