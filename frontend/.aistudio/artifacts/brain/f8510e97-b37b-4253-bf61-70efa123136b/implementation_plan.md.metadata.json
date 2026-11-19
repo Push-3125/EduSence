@@ -1,6 +1,0 @@
-{
-  "summary":  "Kế hoạch cập nhật khu vực Đã lưu trữ trong trang Khóa học: chỉ hiển thị các khóa học đã chuyển sang trạng thái lưu trữ, và khi trống chỉ hiển thị biểu tượng cùng thông báo kho lưu trữ trống (không hiển thị nút thêm môn học mới trong khung thông báo trống).",
-  "updatedAt":  "2026-11-09T14:43:16.552477025Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}
