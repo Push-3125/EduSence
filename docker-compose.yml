@@ -1,7 +1,24 @@
 # ==============================================================================
 # EduSense Full-Stack Infrastructure, Backend & Frontend Docker Compose
 # ==============================================================================
-
+x-common-env: &common-env
+  APP_ENV:
+  SECRET_KEY:
+  SEPAY_API_KEY:
+  SEPAY_ACCOUNT_NUMBER:
+  SEPAY_BANK_NAME:
+  ALLOW_INSECURE_WEBHOOK:
+  PAYMENT_EXPIRED_GRACE_DAYS:
+  WEBHOOK_EVENT_LOCK_TIMEOUT_SECONDS:
+  ADMIN_ALERT_EMAIL:
+  PAYMENTS_ENABLED:
+  DEEPSEEK_ENABLED:
+  DEEPSEEK_API_KEY:
+  DEEPSEEK_BASE_URL:
+  DEEPSEEK_MODEL:
+  WEB_CONCURRENCY:
+  FORWARDED_ALLOW_IPS:
+  MAX_PDF_PAGES: ${MAX_PDF_PAGES:-200}
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -21,7 +38,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 10s
-
   redis:
     image: redis:7.4-alpine
     container_name: edusense-redis
@@ -36,7 +52,6 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
-
   minio:
     image: pgsty/silo:latest
     container_name: edusense-minio
@@ -56,7 +71,6 @@ services:
       timeout: 5s
       retries: 5
       start_period: 5s
-
   minio-init:
     image: pgsty/silo:latest
     container_name: edusense-minio-init
@@ -70,7 +84,20 @@ services:
       mc anonymous set none local/${MINIO_BUCKET_NAME:-edusense-documents};
       exit 0;
       "
-
+  migration:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: edusense-migration
+    command: alembic upgrade head
+    restart: "no"
+    environment:
+      <<: *common-env
+      APP_NAME: ${APP_NAME:-EduSense Migration}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:-edusense_dev_password}@postgres:5432/${POSTGRES_DB:-edusense_db}
+    depends_on:
+      postgres:
+        condition: service_healthy
   backend:
     build:
       context: ./backend
@@ -78,8 +105,10 @@ services:
     container_name: edusense-backend
     restart: unless-stopped
     environment:
+      <<: *common-env
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       APP_NAME: ${APP_NAME:-EduSense API}
-      APP_ENV: ${APP_ENV:-development}
       DEBUG: ${DEBUG:-true}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:-edusense_dev_password}@postgres:5432/${POSTGRES_DB:-edusense_db}
       REDIS_URL: redis://redis:6379/0
@@ -89,7 +118,6 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
       MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
       MINIO_SECURE: "false"
-      SECRET_KEY: ${SECRET_KEY:-edusense-dev-secret-key-change-in-production-min32chars}
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -99,10 +127,6 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/auth/google/callback}
-      SEPAY_API_KEY: ${SEPAY_API_KEY:-}
-      ALLOW_INSECURE_WEBHOOK: ${ALLOW_INSECURE_WEBHOOK:-false}
-      SEPAY_ACCOUNT_NUMBER: ${SEPAY_ACCOUNT_NUMBER:-0123456789}
-      SEPAY_BANK_NAME: ${SEPAY_BANK_NAME:-MBBank}
       SMTP_HOST: ${SMTP_HOST:-localhost}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -119,7 +143,8 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
-
+      migration:
+        condition: service_completed_successfully
   worker:
     build:
       context: ./backend
@@ -128,8 +153,8 @@ services:
     restart: unless-stopped
     command: celery -A app.worker.celery_app worker --loglevel=info -Q default,documents,summaries,emails,subscriptions -c 2
     environment:
+      <<: *common-env
       APP_NAME: ${APP_NAME:-EduSense Worker}
-      APP_ENV: ${APP_ENV:-development}
       DEBUG: ${DEBUG:-true}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:-edusense_dev_password}@postgres:5432/${POSTGRES_DB:-edusense_db}
       REDIS_URL: redis://redis:6379/0
@@ -139,15 +164,10 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
       MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
       MINIO_SECURE: "false"
-      SECRET_KEY: ${SECRET_KEY:-edusense-dev-secret-key-change-in-production-min32chars}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
       GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-768}
-      SEPAY_API_KEY: ${SEPAY_API_KEY:-}
-      ALLOW_INSECURE_WEBHOOK: ${ALLOW_INSECURE_WEBHOOK:-false}
-      SEPAY_ACCOUNT_NUMBER: ${SEPAY_ACCOUNT_NUMBER:-0123456789}
-      SEPAY_BANK_NAME: ${SEPAY_BANK_NAME:-MBBank}
       SMTP_HOST: ${SMTP_HOST:-localhost}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -155,6 +175,12 @@ services:
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@edusense.edu.vn}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-EduSense}
       SMTP_TLS: ${SMTP_TLS:-true}
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME"]
+      interval: 20s
+      timeout: 15s
+      retries: 3
+      start_period: 15s
     depends_on:
       postgres:
         condition: service_healthy
@@ -162,13 +188,8 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
-    healthcheck:
-      test: ["CMD-SHELL", "python -c \"import os; exit(0 if any('celery' in open(f'/proc/{p}/cmdline').read() for p in os.listdir('/proc') if p.isdigit()) else 1)\""]
-      interval: 15s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-
+      migration:
+        condition: service_completed_successfully
   beat:
     build:
       context: ./backend
@@ -177,28 +198,27 @@ services:
     restart: unless-stopped
     command: celery -A app.worker.celery_app beat --loglevel=info -s /tmp/celerybeat-schedule
     environment:
+      <<: *common-env
       APP_NAME: ${APP_NAME:-EduSense Beat}
-      APP_ENV: ${APP_ENV:-development}
       DEBUG: ${DEBUG:-true}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:-edusense_dev_password}@postgres:5432/${POSTGRES_DB:-edusense_db}
       REDIS_URL: redis://redis:6379/0
-      SECRET_KEY: ${SECRET_KEY:-edusense-dev-secret-key-change-in-production-min32chars}
     depends_on:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import os; exit(0 if any('celery' in open(f'/proc/{p}/cmdline').read() for p in os.listdir('/proc') if p.isdigit()) else 1)\""]
-      interval: 15s
+      test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/celerybeat-schedule'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p) < 660) else 1)"]
+      interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 10s
-
+      start_period: 660s
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+        VITE_USE_MOCK: ${VITE_USE_MOCK:-false}
     container_name: edusense-frontend
     restart: unless-stopped
     ports:
@@ -206,7 +226,6 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-
   ngrok:
     image: ngrok/ngrok:latest
     container_name: edusense-ngrok
@@ -222,7 +241,6 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-
 volumes:
   pgdata:
     name: edusense_pgdata
