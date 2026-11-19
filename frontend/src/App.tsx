@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from './lib/queryClient';
 import { useAuthStore } from './stores/auth';
 
 // Guards
@@ -25,6 +26,7 @@ import { GoogleCallbackPage } from './features/auth/GoogleCallbackPage';
 import { DashboardPage } from './features/dashboard/DashboardPage';
 import { CoursesPage } from './features/courses/CoursesPage';
 import { CourseDetailPage } from './features/courses/CourseDetailPage';
+import { ChapterDetailPage } from './features/courses/ChapterDetailPage';
 import { AssignmentsPage } from './features/assignments/AssignmentsPage';
 import { ExamsPage } from './features/exams/ExamsPage';
 import { CalendarPage } from './features/calendar/CalendarPage';
@@ -32,6 +34,7 @@ import { DocumentsPage } from './features/documents/DocumentsPage';
 import { ChatPage } from './features/chat/ChatPage';
 import { PracticePage } from './features/practice/PracticePage';
 import { PracticeAttemptPage } from './features/practice/PracticeAttemptPage';
+import { QuestionBankPage } from './features/practice/QuestionBankPage';
 import { StudyPlansPage } from './features/studyPlans/StudyPlansPage';
 import { PricingPage } from './features/pricing/PricingPage';
 import { ProfilePage } from './features/profile/ProfilePage';
@@ -45,15 +48,6 @@ import { AdminQuotasPage } from './features/admin/AdminQuotasPage';
 
 // Common
 import { NotFoundPage } from './features/common/NotFoundPage';
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      refetchOnWindowFocus: false,
-      retry: 1,
-    },
-  },
-});
 
 export default function App() {
   const restoreSession = useAuthStore((state) => state.restoreSession);
@@ -132,6 +126,7 @@ export default function App() {
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/courses" element={<CoursesPage />} />
             <Route path="/courses/:id" element={<CourseDetailPage />} />
+            <Route path="/courses/:courseId/chapters/:chapterId" element={<ChapterDetailPage />} />
             <Route path="/assignments" element={<AssignmentsPage />} />
             <Route path="/exams" element={<ExamsPage />} />
             <Route path="/calendar" element={<CalendarPage />} />
@@ -140,6 +135,7 @@ export default function App() {
             <Route path="/chat/:conversationId" element={<ChatPage />} />
             <Route path="/practice" element={<PracticePage />} />
             <Route path="/practice/:bankId/attempt" element={<PracticeAttemptPage />} />
+            <Route path="/question-bank" element={<QuestionBankPage />} />
             <Route path="/study-plans" element={<StudyPlansPage />} />
             <Route path="/pricing" element={<PricingPage />} />
             <Route path="/profile" element={<ProfilePage />} />

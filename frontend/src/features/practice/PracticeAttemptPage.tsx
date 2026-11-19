@@ -25,7 +25,7 @@ import {
   useSubmitAttempt,
 } from './hooks';
 import { buildAnswerText } from './answerUtils';
-import type { RubricCriterionGrade } from '../../types';
+import type { PracticeQuestionDTO, RubricCriterionGrade } from '../../types';
 
 export const PracticeAttemptPage: React.FC = () => {
   const { bankId } = useParams<{ bankId: string }>();
@@ -107,12 +107,113 @@ export const PracticeAttemptPage: React.FC = () => {
   }, [isWaitingForGrading, attemptData, addToast]);
 
   // Danh sách câu hỏi: ưu tiên từ attemptData, nếu chưa có thì lấy từ bankData
-  const questions =
+  // Sắp xếp cố định theo thứ tự: Trắc nghiệm -> Câu hỏi ngắn -> Tự luận
+  const rawQuestions =
     (attemptData?.questions && attemptData.questions.length > 0
       ? attemptData.questions
       : bankData?.questions) || [];
+  const questionTypeOrder: Record<string, number> = {
+    multiple_choice: 0,
+    short_answer: 1,
+    essay: 2,
+  };
+  const questions = [...rawQuestions].sort(
+    (a, b) =>
+      (questionTypeOrder[a.question_type] ?? 99) - (questionTypeOrder[b.question_type] ?? 99)
+  );
 
   const results = attemptData?.results || [];
+
+  // Helper chuẩn hóa xuống dòng cho nhận xét của AI (không dính liền trên 1 dòng)
+  const getDisplayFeedback = (fb: string | null | undefined): string => {
+    if (!fb) return '';
+    let text = fb.trim();
+    // Tách riêng "Chưa chính xác !" và nội dung đáp án đúng sang 2 dòng riêng biệt
+    text = text.replace(/^(Chưa chính xác\s*[!.]?)\s+(Đáp án đúng là)/i, '$1\n\n$2');
+    return text;
+  };
+
+  const getQuestionCitation = (currentQ: (typeof questions)[0]) => {
+    const doc = (bankData as unknown as { document?: { original_file_name?: string; title?: string } })?.document;
+    const bankQ = (bankData?.questions as PracticeQuestionDTO[] | undefined)?.find(
+      (bq) => bq.id === currentQ.id
+    );
+    const citationMeta =
+      currentQ.citation ??
+      currentQ.source_metadata ??
+      bankQ?.citation ??
+      bankQ?.source_metadata;
+    const rawMeta = (currentQ.metadata ?? bankQ?.metadata) as Record<string, unknown> | null | undefined;
+
+    const documentName =
+      currentQ.document_name ||
+      citationMeta?.document_name ||
+      (typeof rawMeta?.document_name === 'string' ? rawMeta.document_name : null) ||
+      bankQ?.document_name ||
+      (doc && (doc.original_file_name || doc.title)) ||
+      null;
+
+    const rawPage =
+      currentQ.page_number ??
+      citationMeta?.page_number ??
+      rawMeta?.page_number ??
+      bankQ?.page_number ??
+      null;
+    const pageNumber: string | number | null =
+      (typeof rawPage === 'string' && rawPage.trim() !== '') || typeof rawPage === 'number'
+        ? rawPage
+        : null;
+
+    const quoteSnippet =
+      currentQ.quote_snippet ||
+      citationMeta?.quote_snippet ||
+      (typeof rawMeta?.quote_snippet === 'string' ? rawMeta.quote_snippet : null) ||
+      bankQ?.quote_snippet ||
+      null;
+
+    return {
+      documentName,
+      pageNumber,
+      quoteSnippet,
+      bankQ,
+    };
+  };
+
+  // Helper trích dẫn nguồn tài liệu và căn cứ lý thuyết
+  const getDisplayRationale = (
+    rItem: (typeof results)[0] | undefined,
+    currentQ: (typeof questions)[0]
+  ): string => {
+    const rawRationale = rItem?.rationale?.trim() || '';
+    const isOldPlaceholder =
+      !rawRationale ||
+      rawRationale.includes('Chấm điểm tự động cho câu hỏi trắc nghiệm khách quan') ||
+      rawRationale === 'Chấm điểm tự động cho câu hỏi trắc nghiệm khách quan.';
+
+    if (!isOldPlaceholder && rawRationale.includes('Nguồn tài liệu')) {
+      return rawRationale;
+    }
+
+    const { documentName, bankQ } = getQuestionCitation(currentQ);
+    const chapterName =
+      currentQ.chapter_name ||
+      bankData?.chapter_name ||
+      (currentQ.chapter_index ? `Chương ${currentQ.chapter_index}` : '') ||
+      (bankData?.chapter_index ? `Chương ${bankData.chapter_index}` : '');
+
+    const sourceParts = [documentName, chapterName].filter(Boolean);
+    const sourceStr = sourceParts.join(' — ');
+
+    const explanation =
+      currentQ.explanation?.trim() ||
+      bankQ?.explanation?.trim() ||
+      (!isOldPlaceholder ? rawRationale : '') ||
+      'Đối chiếu trực tiếp theo nội dung kiến thức được trích xuất từ tài liệu học tập và đáp án chuẩn của bộ câu hỏi.';
+
+    return sourceStr
+      ? `**Nguồn tài liệu:** ${sourceStr}\n\n**Căn cứ lý thuyết:**\n${explanation}`
+      : `**Căn cứ lý thuyết:**\n${explanation}`;
+  };
 
   // Xử lý chọn đáp án
   const handleAnswerChange = (questionId: string, val: string) => {
@@ -214,10 +315,12 @@ export const PracticeAttemptPage: React.FC = () => {
     }
   };
 
-  const isLoading = (isLoadingBank || isLoadingAttempt) && !attemptData && !bankData;
+  const isLoading =
+    (Boolean(attemptId) && isLoadingAttempt && !attemptData) ||
+    (!attemptId && isLoadingBank && !bankData);
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto pb-12">
+    <div className="space-y-6 max-w-4xl mx-auto pb-12 min-w-0 overflow-x-hidden">
       {/* Top Navigation */}
       <div className="flex items-center justify-between">
         <Link
@@ -259,8 +362,8 @@ export const PracticeAttemptPage: React.FC = () => {
 
       {/* Header Card */}
       {!isLoading && (
-        <div className="bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
+        <div className="bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0 overflow-hidden">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 mb-2">
               {currentStatus === 'graded' ? (
                 <Badge variant="success">Đã hoàn thành & Chấm điểm</Badge>
@@ -280,10 +383,10 @@ export const PracticeAttemptPage: React.FC = () => {
               </span>
             </div>
 
-            <h1 className="text-xl font-extrabold text-[#334155] tracking-tight">
+            <h1 className="text-xl font-extrabold text-[#334155] tracking-tight break-words">
               {attemptData?.bank_name || bankData?.name || 'Bài Luyện Tập'}
             </h1>
-            <p className="text-xs text-[#64748B] mt-1">
+            <p className="text-xs text-[#64748B] mt-1 break-words">
               {bankData?.description || 'Hệ thống tự động chấm trắc nghiệm và đánh giá tự luận theo Rubric tiêu chí chuẩn.'}
             </p>
           </div>
@@ -363,17 +466,21 @@ export const PracticeAttemptPage: React.FC = () => {
             const userAns = userAnswers[q.id] || resultItem?.answer_text || '';
             const options = Array.isArray(q.options) ? q.options : null;
             const isEssay = q.question_type === 'essay';
+            const isShortAnswer = q.question_type === 'short_answer';
+            const isMultipleChoice = q.question_type === 'multiple_choice' || (!isEssay && !isShortAnswer);
+
+            const citation = getQuestionCitation(q);
 
             return (
-              <Card key={q.id} className="space-y-4">
+              <Card key={q.id} className="space-y-4 min-w-0 overflow-hidden">
                 {/* Header câu hỏi */}
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-xs font-mono font-bold text-[#7C3AED] uppercase">
                     Câu 0{idx + 1} • {q.difficulty ? `Mức độ: ${q.difficulty}` : ''}
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0">
                     <Badge variant="neutral">
-                      {isEssay ? 'TỰ LUẬN' : 'TRẮC NGHIỆM'}
+                      {isEssay ? 'TỰ LUẬN' : isShortAnswer ? 'CÂU HỎI NGẮN' : 'TRẮC NGHIỆM'}
                     </Badge>
                     {isGraded && resultItem && (
                       <span className="text-xs font-mono font-bold text-[#7C3AED]">
@@ -384,16 +491,19 @@ export const PracticeAttemptPage: React.FC = () => {
                 </div>
 
                 {/* Nội dung câu hỏi */}
-                <div className="text-sm sm:text-base font-bold text-[#334155] leading-relaxed">
+                <div className="text-sm sm:text-base font-bold text-[#334155] leading-relaxed min-w-0 overflow-hidden break-words">
                   <AIMarkdown content={q.content} />
                 </div>
 
                 {/* Khu vực lựa chọn trắc nghiệm */}
-                {options && options.length > 0 && (
-                  <div className="space-y-2 pt-1">
+                {isMultipleChoice && options && options.length > 0 && (
+                  <div className="space-y-2.5 pt-1 min-w-0">
                     {options.map((opt, oIdx) => {
                       const optStr = String(opt);
                       const isChosen = userAns === optStr;
+                      const letterLabel = String.fromCharCode(65 + oIdx);
+                      const hasPrefix = /^[A-Da-d][\.\)\:\-]\s*/.test(optStr);
+                      const displayText = hasPrefix ? optStr : `${letterLabel}. ${optStr}`;
 
                       return (
                         <button
@@ -401,68 +511,102 @@ export const PracticeAttemptPage: React.FC = () => {
                           type="button"
                           disabled={isGraded || isWaitingForGrading}
                           onClick={() => handleAnswerChange(q.id, optStr)}
-                          className={`w-full text-left p-3.5 rounded-xl border text-xs sm:text-sm transition-all cursor-pointer disabled:cursor-default ${
+                          className={`w-full min-w-0 text-left p-3.5 rounded-xl border text-sm transition-all flex items-center gap-3.5 cursor-pointer disabled:cursor-default ${
                             isChosen
-                              ? 'border-[#7C3AED] bg-[#EDE9FE] text-[#6D28D9] font-bold shadow-xs'
-                              : 'border-[#E5E7EB] hover:bg-[#F8FAFC] text-[#334155]'
+                              ? 'border-primary bg-primary-container/60 text-text-primary font-medium shadow-2xs ring-1 ring-primary/30'
+                              : 'border-border bg-surface/60 hover:bg-surface-container hover:border-primary/50 text-text-primary'
                           }`}
                         >
-                          <AIMarkdown content={optStr} className="text-inherit" />
+                          <div
+                            className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                              isChosen ? 'border-primary bg-surface' : 'border-border bg-surface'
+                            }`}
+                          >
+                            {isChosen && <div className="w-2.5 h-2.5 rounded-full bg-primary" />}
+                          </div>
+                          <div className="flex-1 min-w-0 break-words text-sm font-medium leading-relaxed">
+                            <AIMarkdown content={displayText} className="text-inherit" />
+                          </div>
                         </button>
                       );
                     })}
                   </div>
                 )}
 
-                {/* Ô nhập văn bản trả lời (cho cả câu tự luận hoặc câu trả lời bằng chữ) */}
-                <div className="pt-1">
-                  <textarea
-                    rows={isEssay ? 4 : 2}
-                    disabled={isGraded || isWaitingForGrading}
-                    value={userAns}
-                    onChange={(e) => handleAnswerChange(q.id, e.target.value)}
-                    placeholder={
-                      isEssay
-                        ? 'Nhập bài làm tự luận của bạn để AI chấm theo rubric...'
-                        : 'Hoặc nhập câu trả lời trực tiếp...'
-                    }
-                    className="w-full p-3.5 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] focus:bg-white text-xs sm:text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED] disabled:bg-gray-50 disabled:text-gray-600"
-                  />
-                </div>
+                {/* Ô nhập văn bản trả lời (chỉ hiển thị cho câu tự luận hoặc câu hỏi ngắn) */}
+                {!isMultipleChoice && (
+                  <div className="pt-1">
+                    <textarea
+                      rows={isEssay ? 4 : 2}
+                      disabled={isGraded || isWaitingForGrading}
+                      value={userAns}
+                      onChange={(e) => handleAnswerChange(q.id, e.target.value)}
+                      placeholder={
+                        isEssay
+                          ? 'Nhập bài làm tự luận của bạn để AI chấm theo rubric...'
+                          : 'Nhập câu trả lời ngắn của bạn (từ khóa, định nghĩa, giải thích ngắn)...'
+                      }
+                      className="w-full p-3.5 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] focus:bg-white text-xs sm:text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED] disabled:bg-gray-50 disabled:text-gray-600"
+                    />
+                  </div>
+                )}
 
                 {/* Khối hiển thị kết quả sau khi chấm */}
                 {isGraded && resultItem && (
-                  <div className="pt-3 border-t border-[#E5E7EB] space-y-3">
+                  <div className="pt-3 border-t border-[#E5E7EB] space-y-3 min-w-0">
                     {/* Nhận xét & Phản hồi */}
                     {resultItem.feedback && (
-                      <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs text-emerald-900 space-y-1">
+                      <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs sm:text-sm text-emerald-900 space-y-1.5 min-w-0 overflow-hidden break-words">
                         <div className="font-bold flex items-center gap-1.5 text-emerald-800">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                           <span>Nhận xét từ AI:</span>
                         </div>
-                        <AIMarkdown content={resultItem.feedback} className="text-emerald-950" />
+                        <div className="text-emerald-950 leading-relaxed font-normal min-w-0 break-words">
+                          <AIMarkdown content={getDisplayFeedback(resultItem.feedback)} className="text-inherit" />
+                        </div>
                       </div>
                     )}
 
-                    {/* Căn cứ đối chiếu / Rationale */}
-                    {resultItem.rationale && (
-                      <div className="p-3 rounded-xl bg-violet-50/70 border border-violet-200 text-xs text-violet-900 space-y-1">
-                        <div className="font-bold flex items-center gap-1.5 text-violet-800">
-                          <HelpCircle className="w-3.5 h-3.5" />
-                          <span>Căn cứ lý thuyết:</span>
-                        </div>
-                        <AIMarkdown content={resultItem.rationale} className="text-violet-950" />
+                    {/* Căn cứ đối chiếu / Rationale & Trích dẫn tài liệu */}
+                    <div className="p-3.5 rounded-xl bg-violet-50/70 border border-violet-200 text-xs sm:text-sm text-violet-900 space-y-2 min-w-0 overflow-hidden break-words">
+                      <div className="font-bold flex items-center gap-1.5 text-violet-800">
+                        <HelpCircle className="w-4 h-4 text-violet-600 shrink-0" />
+                        <span>Căn cứ lý thuyết:</span>
                       </div>
-                    )}
+                      {(citation.documentName || citation.pageNumber || citation.quoteSnippet) && (
+                        <div className="p-2.5 rounded-lg bg-white/80 border border-violet-200/80 space-y-1 text-xs text-violet-950 min-w-0 break-words">
+                          {(citation.documentName || citation.pageNumber) && (
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-semibold text-violet-900">
+                              {citation.documentName && <span>Tài liệu: {citation.documentName}</span>}
+                              {citation.pageNumber !== null && (
+                                <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">
+                                  Trang {citation.pageNumber}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {citation.quoteSnippet && (
+                            <blockquote className="border-l-2 border-violet-300 pl-2.5 italic text-violet-900/90 break-words">
+                              &ldquo;{citation.quoteSnippet}&rdquo;
+                            </blockquote>
+                          )}
+                        </div>
+                      )}
+                      <div className="text-violet-950 leading-relaxed font-normal min-w-0 break-words">
+                        <AIMarkdown content={getDisplayRationale(resultItem, q)} className="text-inherit" />
+                      </div>
+                    </div>
 
                     {/* Đáp án tham khảo */}
                     {resultItem.reference_answer && (
-                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 space-y-1">
+                      <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-800 space-y-1.5 min-w-0 overflow-hidden break-words">
                         <div className="font-bold flex items-center gap-1.5 text-slate-700">
-                          <FileCheck className="w-3.5 h-3.5" />
+                          <FileCheck className="w-4 h-4 text-slate-600 shrink-0" />
                           <span>Đáp án chuẩn tham khảo:</span>
                         </div>
-                        <AIMarkdown content={resultItem.reference_answer} />
+                        <div className="text-slate-900 leading-relaxed font-medium min-w-0 break-words">
+                          <AIMarkdown content={resultItem.reference_answer} />
+                        </div>
                       </div>
                     )}
 
@@ -470,11 +614,11 @@ export const PracticeAttemptPage: React.FC = () => {
                     {resultItem.rubric_breakdown &&
                       Array.isArray(resultItem.rubric_breakdown) &&
                       resultItem.rubric_breakdown.length > 0 && (
-                        <div className="space-y-1.5 pt-1">
+                        <div className="space-y-1.5 pt-1 min-w-0">
                           <span className="text-[11px] font-mono font-bold uppercase text-[#64748B] block">
                             Đánh giá chi tiết theo Rubric:
                           </span>
-                          <div className="border border-[#E5E7EB] rounded-xl overflow-hidden">
+                          <div className="border border-[#E5E7EB] rounded-xl overflow-x-auto">
                             <table className="w-full text-left text-xs">
                               <thead className="bg-[#F8FAFC] border-b border-[#E5E7EB] text-[#64748B] font-bold">
                                 <tr>

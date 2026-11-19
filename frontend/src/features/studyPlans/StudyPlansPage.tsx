@@ -39,7 +39,31 @@ import {
   useUpdateStudyPlanItemStatus,
   useBulkStudyPlanItemsAction,
 } from './hooks';
+import { formatDeadlineDateVN, getGoalDeadlineInfo } from './deadlineUtils';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/EduSenseVisuals';
+
+function getLocalDateOffsetISO(daysOffset = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function formatPlanDescriptionMarkdown(raw?: string | null): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('\n')) return trimmed;
+
+  return trimmed
+    .replace(/\s*(Lộ trình chia làm\s+\d+\s+giai đoạn\s*:)/gi, '\n\n**$1**')
+    .replace(/\s*\((\d+)\)\s+/g, '\n- **Giai đoạn $1:** ')
+    .replace(/\s+(Mỗi ngày\s+)/g, '\n\n$1')
+    .replace(/\s+(Các phiên ôn tập\s+)/g, '\n\n$1')
+    .trim();
+}
 
 export const StudyPlansPage: React.FC = () => {
   const { data: plans = [], isLoading, isError, refetch } = useStudyPlans();
@@ -68,8 +92,8 @@ export const StudyPlansPage: React.FC = () => {
   // Modal tạo kế hoạch mới bằng AI (POST /study-plans/generate: name, start_date, end_date, target_goals)
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formName, setFormName] = useState('');
-  const [formStartDate, setFormStartDate] = useState('2026-11-10');
-  const [formEndDate, setFormEndDate] = useState('2026-11-20');
+  const [formStartDate, setFormStartDate] = useState(() => getLocalDateOffsetISO(0));
+  const [formEndDate, setFormEndDate] = useState(() => getLocalDateOffsetISO(10));
   const [formGoals, setFormGoals] = useState('');
 
   const addToast = useUIStore((state) => state.addToast);
@@ -109,6 +133,7 @@ export const StudyPlansPage: React.FC = () => {
         percent: 0,
         totalHours: 0,
         daysLeft: 0,
+        deadlineLabel: 'Chưa đặt hạn',
       };
     }
     const total = activePlan.items.length;
@@ -130,16 +155,18 @@ export const StudyPlansPage: React.FC = () => {
     });
     const totalHours = Math.round((totalMinutes / 60) * 10) / 10;
 
-    const targetDate = activePlan.end_date
-      ? new Date(activePlan.end_date)
-      : new Date('2026-11-20T08:00:00Z');
-    const now = new Date('2026-11-09T08:00:00Z');
-    const diffDays = Math.max(
-      0,
-      Math.ceil((targetDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
-    );
+    const deadlineInfo = getGoalDeadlineInfo(activePlan.end_date);
 
-    return { total, completed, accepted, pending, percent, totalHours, daysLeft: diffDays };
+    return {
+      total,
+      completed,
+      accepted,
+      pending,
+      percent,
+      totalHours,
+      daysLeft: deadlineInfo.daysLeft,
+      deadlineLabel: deadlineInfo.formattedDate,
+    };
   }, [activePlan]);
 
   // Chấp nhận chặng (POST /study-plans/{plan_id}/items/{item_id}/accept)
@@ -528,10 +555,7 @@ export const StudyPlansPage: React.FC = () => {
               <span className="text-xs font-bold text-[#64748B]">ngày còn lại</span>
             </div>
             <p className="text-[11px] text-[#94A3B8] truncate mt-0.5">
-              Hạn chót:{' '}
-              {activePlan?.end_date
-                ? new Date(activePlan.end_date).toLocaleDateString('vi-VN')
-                : '20/11/2026'}
+              Hạn chót: {stats.deadlineLabel}
             </p>
           </div>
         </Card>
@@ -651,7 +675,7 @@ export const StudyPlansPage: React.FC = () => {
                       }}
                       className={`w-full text-left p-3.5 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-2.5 ${
                         isSelected
-                          ? 'border-[#7C3AED] bg-[#EDE9FE]/40 shadow-xs'
+                          ? 'border-[#7C3AED] bg-[#EDE9FE]/40 dark:bg-primary-container/50 dark:border-primary shadow-xs'
                           : 'border-[#E5E7EB] bg-white hover:border-[#7C3AED]/50 hover:bg-[#F8FAFC]'
                       }`}
                     >
@@ -692,10 +716,7 @@ export const StudyPlansPage: React.FC = () => {
 
                       <div className="pt-2 border-t border-[#E5E7EB]/70 flex items-center justify-between text-[11px] text-[#94A3B8]">
                         <span>
-                          Hạn:{' '}
-                          {p.end_date
-                            ? new Date(p.end_date).toLocaleDateString('vi-VN')
-                            : '2026-11-20'}
+                          Hạn: {formatDeadlineDateVN(p.end_date, 'Chưa đặt hạn')}
                         </span>
                         <ChevronRight
                           className={`w-3.5 h-3.5 transition-transform ${
@@ -738,8 +759,8 @@ export const StudyPlansPage: React.FC = () => {
                   <h2 className="text-base sm:text-lg font-extrabold text-[#334155]">
                     {activePlan?.name}
                   </h2>
-                  <div className="text-xs text-[#64748B] mt-0.5 leading-relaxed">
-                    <AIMarkdown content={activePlan?.description} />
+                  <div className="text-xs sm:text-sm text-[#64748B] mt-2 leading-relaxed">
+                    <AIMarkdown content={formatPlanDescriptionMarkdown(activePlan?.description)} />
                   </div>
                 </div>
 
@@ -785,7 +806,7 @@ export const StudyPlansPage: React.FC = () => {
                       key={item.id}
                       className={`p-4 sm:p-5 rounded-xl border transition-all flex flex-col justify-between gap-4 ${
                         isCompleted
-                          ? 'bg-emerald-50/40 border-emerald-200'
+                          ? 'bg-emerald-50/40 border-emerald-200 dark:bg-emerald-950/30 dark:border-emerald-800/60'
                           : isAccepted
                           ? 'bg-white border-[#E5E7EB] hover:border-[#7C3AED]/40 shadow-xs'
                           : isDismissed
@@ -853,7 +874,7 @@ export const StudyPlansPage: React.FC = () => {
                       <div className="space-y-1">
                         <h3
                           className={`text-sm sm:text-base font-extrabold ${
-                            isCompleted ? 'text-emerald-950 line-through' : 'text-[#334155]'
+                            isCompleted ? 'text-emerald-950 dark:text-emerald-300 line-through' : 'text-[#334155]'
                           }`}
                         >
                           {item.title}

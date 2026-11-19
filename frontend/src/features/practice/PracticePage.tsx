@@ -1,16 +1,15 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Play,
   Sparkles,
   Layers,
-  FileText,
-  BookOpen,
   Award,
-  Calendar,
   CheckCircle2,
-  Clock,
-  ArrowRight,
+  Info,
+  AlertCircle,
+  Check,
+  Lock,
 } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -21,76 +20,134 @@ import { useUIStore } from '../../stores/ui';
 import {
   useQuestionBanks,
   usePracticeAttempts,
-  useGenerateDocQuestions,
+  useGenerateCustomQuestions,
   useGenerateCourseQuestions,
-  useReadyDocuments,
   useCourses,
-  useCourseSummary,
+  useCourseChapters,
   useStartAttempt,
 } from './hooks';
+import { getCompletedBankIds, getExamUnlockStatus } from './examUnlockUtils';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/EduSenseVisuals';
-import type { PracticeQuestionBankDTO, CourseChapterItem } from '../../types';
-import { mapQuizPresetToBackend, formatQuizPresetLabel } from '../../types/questionBanks';
+import {
+  DEFAULT_QUESTION_BANK_FALLBACK_MESSAGE,
+  SYSTEM_PRESET_MATRICES,
+  formatQuizPresetLabel,
+  shouldShowMode2ChapterScope,
+  validateCustomQuestionConfig,
+  type BackendQuizPreset,
+  type DifficultyLevel,
+  type PracticeQuestionBankDTO,
+} from '../../types';
+
+type GeneratorMode = 'custom' | 'preset';
 
 export const PracticePage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const addToast = useUIStore((state) => state.addToast);
 
-  // Modal tạo đề mới
-  const [isGenerateModalOpen, setIsGenerateModalOpen] = useState(false);
-  const [genMethod, setGenMethod] = useState<'document' | 'course'>('document');
+  const initialCourseParam = searchParams.get('course_id') || '';
+  const initialModeParam = searchParams.get('mode') === 'preset' ? 'preset' : 'custom';
 
-  // Form state cho sinh từ tài liệu
-  const [selectedDocId, setSelectedDocId] = useState<string>('');
-  const [numQuestions, setNumQuestions] = useState<number>(5);
-  const [questionType, setQuestionType] = useState<'multiple_choice' | 'essay' | 'mixed'>(
-    'multiple_choice'
-  );
-  const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
+  // 2 independent generator modes
+  const [generatorMode, setGeneratorMode] = useState<GeneratorMode>(initialModeParam);
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(initialCourseParam);
 
-  // Form state cho sinh từ môn học
-  const [selectedCourseId, setSelectedCourseId] = useState<string>('');
-  const [preset, setPreset] = useState<string>('chapter_quiz');
-  const [selectedChapterIdx, setSelectedChapterIdx] = useState<string>('');
+  // Mode 1 (Custom) state
+  const [selectedChapterIds, setSelectedChapterIds] = useState<string[]>([]);
+  const [numMultipleChoice, setNumMultipleChoice] = useState<number>(10);
+  const [numShortAnswer, setNumShortAnswer] = useState<number>(2);
+  const [numEssay, setNumEssay] = useState<number>(0);
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>('medium');
 
-  // Modal hiển thị đề vừa tạo
+  // Mode 2 (Preset 4-step) state
+  const [preset, setPreset] = useState<BackendQuizPreset>('chapter_review');
+  const [presetChapterId, setPresetChapterId] = useState<string>('');
+
+  // Fallback status, created bank modal & bank list filter
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [createdBank, setCreatedBank] = useState<PracticeQuestionBankDTO | null>(null);
+  const [regeneratingBankId, setRegeneratingBankId] = useState<string | null>(null);
+  const [bankFilter, setBankFilter] = useState<
+    'all' | 'chapter_review' | 'midterm' | 'final' | 'custom'
+  >('all');
 
-  // API Queries & Mutations
+  // Queries & Mutations
   const {
     data: banksData,
     isLoading: isLoadingBanks,
     isError: isBanksError,
     refetch: refetchBanks,
   } = useQuestionBanks();
-  const banks = banksData?.data || [];
+  const banks = useMemo(
+    () =>
+      (banksData?.data || []).filter((b) => {
+        const isActive = !b.status || b.status.toUpperCase() === 'ACTIVE';
+        const qCount = b.question_count ?? b.questions?.length ?? 0;
+        return isActive && qCount > 0;
+      }),
+    [banksData]
+  );
 
-  const {
-    data: attemptsData,
-    isLoading: isLoadingAttempts,
-  } = usePracticeAttempts();
+  const { data: attemptsData, isLoading: isLoadingAttempts } = usePracticeAttempts();
   const attempts = attemptsData?.data || [];
-
-  const { data: readyDocsData } = useReadyDocuments();
-  const readyDocuments = (readyDocsData?.items || []).filter((d) => d.status === 'embedded');
 
   const { data: coursesData } = useCourses();
   const courses = coursesData?.items || [];
 
-  const { data: summaryData } = useCourseSummary(selectedCourseId || undefined);
-  const chapters = (summaryData?.chapters || []) as CourseChapterItem[];
+  // Default selectedCourseId when courses load
+  useEffect(() => {
+    if (!selectedCourseId && courses.length > 0) {
+      setSelectedCourseId(courses[0].id);
+    }
+  }, [courses, selectedCourseId]);
 
-  const generateDocMutation = useGenerateDocQuestions();
+  const { data: courseChaptersData, isLoading: isLoadingCourseChapters } =
+    useCourseChapters(selectedCourseId || undefined);
+  const courseChapters = useMemo(
+    () => courseChaptersData?.items || [],
+    [courseChaptersData]
+  );
+
+  // Reset selected chapters and preset chapter when switching courses
+  useEffect(() => {
+    setSelectedChapterIds([]);
+    setPresetChapterId('');
+  }, [selectedCourseId]);
+
+  const handleToggleChapter = (chapterId: string) => {
+    setSelectedChapterIds((prev) =>
+      prev.includes(chapterId)
+        ? prev.filter((id) => id !== chapterId)
+        : [...prev, chapterId]
+    );
+  };
+
+  const generateCustomMutation = useGenerateCustomQuestions();
   const generateCourseMutation = useGenerateCourseQuestions();
   const startAttemptMutation = useStartAttempt();
 
-  // Bắt đầu làm bài thi
+  const totalCustomQuestions =
+    (Number.isFinite(numMultipleChoice) ? numMultipleChoice : 0) +
+    (Number.isFinite(numShortAnswer) ? numShortAnswer : 0) +
+    (Number.isFinite(numEssay) ? numEssay : 0);
+
+  const isCustomValid = validateCustomQuestionConfig({
+    courseId: selectedCourseId,
+    selectedChapterIds,
+    numMultipleChoice,
+    numShortAnswer,
+    numEssay,
+  });
+
+  const activePresetMatrix = SYSTEM_PRESET_MATRICES[preset];
+
   const handleStartPractice = async (bankId: string) => {
     try {
       const res = await startAttemptMutation.mutateAsync(bankId);
       addToast({
         title: 'Bắt đầu làm bài thi',
-        description: `Lượt làm bài đã được khởi tạo. Chúc bạn làm bài tốt!`,
+        description: 'Lượt làm bài đã được khởi tạo. Chúc bạn làm bài tốt!',
         variant: 'success',
       });
       navigate(`/practice/${bankId}/attempt?attempt_id=${res.attempt_id}`);
@@ -103,489 +160,300 @@ export const PracticePage: React.FC = () => {
     }
   };
 
-  // Submit form sinh đề
-  const handleGenerate = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (genMethod === 'document') {
-      if (!selectedDocId) {
-        addToast({
-          title: 'Chưa chọn tài liệu',
-          description: 'Vui lòng chọn một tài liệu sẵn sàng để sinh câu hỏi.',
-          variant: 'error',
-        });
-        return;
-      }
-
-      try {
-        const newBank = await generateDocMutation.mutateAsync({
-          document_id: selectedDocId,
-          num_questions: Number(numQuestions),
-          question_type: questionType,
-          difficulty: difficulty,
-        });
-
-        setIsGenerateModalOpen(false);
-        setCreatedBank(newBank);
-        addToast({
-          title: 'Sinh đề thi thành công',
-          description: `Đã tạo bộ đề "${newBank.name}".`,
-          variant: 'success',
-        });
-      } catch (err) {
-        addToast({
-          title: 'Lỗi sinh đề thi',
-          description: err instanceof Error ? err.message : 'Không thể sinh đề thi.',
-          variant: 'error',
-        });
-      }
+  const handleBankCreated = (newBank: PracticeQuestionBankDTO) => {
+    setCreatedBank(newBank);
+    if (newBank.is_fallback) {
+      const msg =
+        newBank.fallback_message || DEFAULT_QUESTION_BANK_FALLBACK_MESSAGE;
+      setFallbackNotice(msg);
     } else {
-      // Sinh từ môn học
-      if (!selectedCourseId) {
-        addToast({
-          title: 'Chưa chọn môn học',
-          description: 'Vui lòng chọn môn học cần sinh đề thi.',
-          variant: 'error',
-        });
-        return;
-      }
-
-      let chapterIdx: number | null = null;
-      let chapterName: string | null = null;
-      if (selectedChapterIdx !== '') {
-        const found = chapters.find(
-          (c) => String(c.chapter_index) === selectedChapterIdx
-        );
-        chapterIdx = found?.chapter_index ?? Number(selectedChapterIdx);
-        chapterName = found?.title || found?.chapter_name || `Chương ${chapterIdx}`;
-      }
-
-      try {
-        const newBank = await generateCourseMutation.mutateAsync({
-          courseId: selectedCourseId,
-          payload: {
-            preset: mapQuizPresetToBackend(preset),
-            chapter_index: chapterIdx,
-            chapter_name: chapterName,
-          },
-        });
-
-        setIsGenerateModalOpen(false);
-        setCreatedBank(newBank);
-        addToast({
-          title: 'Sinh đề thi thành công',
-          description: `Đã tạo bộ đề "${newBank.name}".`,
-          variant: 'success',
-        });
-      } catch (err) {
-        addToast({
-          title: 'Lỗi sinh đề thi',
-          description: err instanceof Error ? err.message : 'Không thể sinh đề thi.',
-          variant: 'error',
-        });
-      }
+      setFallbackNotice(null);
+      addToast({
+        title: 'Sinh đề thi thành công',
+        description: `Đã tạo bộ đề "${newBank.name}".`,
+        variant: 'success',
+      });
     }
   };
 
-  // Tính toán thống kê tổng quát
+  const handleGenerateCustom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCourseId) {
+      addToast({
+        title: 'Chưa chọn môn học',
+        description: 'Vui lòng chọn môn học trước khi sinh đề.',
+        variant: 'warning',
+      });
+      return;
+    }
+    if (selectedChapterIds.length === 0) {
+      addToast({
+        title: 'Chưa chọn chương học',
+        description: 'Vui lòng chọn ít nhất 1 chương học.',
+        variant: 'warning',
+      });
+      return;
+    }
+    if (!isCustomValid) {
+      addToast({
+        title: 'Cấu hình câu hỏi không hợp lệ',
+        description: 'Tổng số câu hỏi phải từ 1 trở lên và không vượt quá giới hạn từng dạng.',
+        variant: 'warning',
+      });
+      return;
+    }
+
+    try {
+      const newBank = await generateCustomMutation.mutateAsync({
+        course_id: selectedCourseId,
+        chapter_ids: selectedChapterIds,
+        num_multiple_choice: numMultipleChoice,
+        num_short_answer: numShortAnswer,
+        num_essay: numEssay,
+        difficulty,
+        ...(regeneratingBankId ? { quiz_set_id: regeneratingBankId } : {}),
+      });
+      setRegeneratingBankId(null);
+      handleBankCreated(newBank);
+    } catch (err) {
+      addToast({
+        title: 'Không thể tạo bộ đề',
+        description: err instanceof Error ? err.message : 'Vui lòng thử lại sau.',
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleGeneratePreset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCourseId) {
+      addToast({
+        title: 'Chưa chọn môn học',
+        description: 'Vui lòng chọn môn học.',
+        variant: 'warning',
+      });
+      return;
+    }
+
+    const chosenChapter =
+      preset === 'chapter_review' && presetChapterId
+        ? courseChapters.find((c) => c.id === presetChapterId)
+        : undefined;
+
+    try {
+      const newBank = await generateCourseMutation.mutateAsync({
+        courseId: selectedCourseId,
+        payload: {
+          preset,
+          chapter_id: chosenChapter?.id ?? null,
+          chapter_index: chosenChapter?.chapter_index ?? null,
+          chapter_name: chosenChapter?.title ?? null,
+          ...(regeneratingBankId ? { quiz_set_id: regeneratingBankId } : {}),
+        },
+      });
+      setRegeneratingBankId(null);
+      handleBankCreated(newBank);
+    } catch (err) {
+      addToast({
+        title: 'Không thể tạo bộ đề',
+        description: err instanceof Error ? err.message : 'Vui lòng thử lại sau.',
+        variant: 'error',
+      });
+    }
+  };
+
   const totalAttempts = attempts.length;
   const completedAttempts = attempts.filter((a) => a.graded_at || a.status === 'graded');
   const avgScore =
     completedAttempts.length > 0
       ? (
-          completedAttempts.reduce((acc, a) => acc + (a.total_score || 0), 0) /
-          completedAttempts.length
+          completedAttempts.reduce((acc, a) => {
+            const raw = a.total_score || 0;
+            const max = a.max_score || 10;
+            const normalized = max > 0 && max !== 10 ? (raw / max) * 10 : raw;
+            return acc + normalized;
+          }, 0) / completedAttempts.length
         ).toFixed(1)
       : '0.0';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       {/* Top Asymmetric Bento Header */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <div className="lg:col-span-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white p-6 rounded-3xl border border-[#E5E7EB] shadow-2xs">
-          <div className="flex items-center gap-4">
+        <div className="lg:col-span-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-surface p-6 rounded-2xl border border-border shadow-[var(--elevation-card)] min-w-0">
+          <div className="flex items-center gap-4 min-w-0">
             <img
               src={EDUSENSE_3D_ASSETS.quiz}
               alt="Minh họa 3D Luyện thi & Ngân hàng Đề"
-              className="hidden sm:block w-16 h-16 rounded-2xl object-cover border border-[#7C3AED]/20 shadow-2xs shrink-0"
+              className="hidden sm:block w-16 h-16 rounded-2xl object-cover border border-primary-border shadow-2xs shrink-0"
             />
-            <div>
+            <div className="min-w-0">
               <div className="flex items-center gap-2.5 flex-wrap">
-                <h1 className="text-xl sm:text-2xl font-extrabold text-[#334155] tracking-tight">
-                  Luyện thi & Ngân hàng Đề
+                <h1 className="text-xl sm:text-2xl font-extrabold text-text-primary tracking-tight">
+                  Luyện thi &amp; Ngân hàng Đề
                 </h1>
-                <Badge variant="lavender">{banks.length} bộ đề</Badge>
+                {isLoadingBanks ? (
+                  <Skeleton className="h-5 w-16 rounded-full" />
+                ) : (
+                  <Badge variant="lavender">{banks.length} bộ đề</Badge>
+                )}
               </div>
-              <p className="text-xs sm:text-sm text-[#64748B] mt-1">
-                Tạo bộ đề trắc nghiệm và tự luận bằng AI từ tài liệu môn học, chấm điểm tự động theo Rubric.
+              <p className="text-xs sm:text-sm text-text-secondary mt-1">
+                Sinh đề luyện tập theo 2 chế độ độc lập (Tự định nghĩa hoặc Theo Barem hệ thống) và quản lý ngân hàng câu hỏi 3 dạng.
               </p>
             </div>
           </div>
-
-          <Button
-            variant="primary"
-            size="sm"
-            leftIcon={<Sparkles className="w-4 h-4" />}
-            onClick={() => {
-              if (readyDocuments.length > 0 && !selectedDocId) {
-                setSelectedDocId(readyDocuments[0].id);
-              }
-              if (courses.length > 0 && !selectedCourseId) {
-                setSelectedCourseId(courses[0].id);
-              }
-              setIsGenerateModalOpen(true);
-            }}
-            className="shrink-0"
-          >
-            Tạo đề mới
-          </Button>
         </div>
 
         {/* Right 4 Cols: Active Recall Highlight Bento */}
-        <div className="lg:col-span-4 rounded-3xl bg-gradient-to-br from-[#6D28D9] via-[#7C3AED] to-[#5B21B6] p-5 text-white shadow-xs flex items-center justify-between gap-4">
+        <div className="lg:col-span-4 rounded-2xl bg-[image:var(--gradient-brand)] p-5 text-on-primary shadow-[var(--elevation-card)] flex items-center justify-between gap-4">
           <div className="space-y-1">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-[#EDE9FE] font-bold">
-              Active Recall & Rubric AI
+            <span className="text-[10px] font-mono uppercase tracking-wider text-purple-100 font-bold">
+              Active Recall &amp; Rubric AI
             </span>
             <p className="text-sm font-extrabold leading-snug">
-              Phân tích chi tiết từng câu trả lời & chỉ rõ lỗ hổng kiến thức
+              Phân tích chi tiết từng câu trả lời &amp; chỉ rõ lỗ hổng kiến thức
             </p>
-            <p className="text-[11px] text-[#EDE9FE]/90">
-              Trắc nghiệm khách quan & Tự luận chuyên sâu
+            <p className="text-[11px] text-purple-100">
+              Trắc nghiệm · Câu hỏi ngắn · Tự luận
             </p>
           </div>
-          <Award className="w-9 h-9 text-[#EDE9FE] shrink-0 opacity-90" strokeWidth={2} />
+          <Award className="w-9 h-9 text-purple-100 shrink-0 opacity-90" strokeWidth={2} aria-hidden="true" />
         </div>
       </div>
+
+      {/* Fallback Banner (soft warning/info — NOT red error) */}
+      {fallbackNotice && (
+        <div
+          role="status"
+          className="rounded-2xl bg-warning-container border border-warning-border px-4 py-3 text-xs sm:text-sm text-on-warning-container flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <Info className="w-4.5 h-4.5 text-warning shrink-0 mt-0.5" aria-hidden="true" />
+            <p className="font-medium leading-relaxed">{fallbackNotice}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFallbackNotice(null)}
+            className="text-xs font-semibold underline shrink-0 cursor-pointer"
+          >
+            Ẩn
+          </button>
+        </div>
+      )}
 
       {/* Stats Bento Overview */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card className="p-5 flex items-center gap-3.5 rounded-3xl">
-          <Layers className="w-7 h-7 text-[#7C3AED] shrink-0" strokeWidth={2.2} />
+        <Card className="p-5 flex items-center gap-3.5 rounded-2xl">
+          <Layers className="w-7 h-7 text-primary-text shrink-0" strokeWidth={2.2} aria-hidden="true" />
           <div>
-            <span className="text-[11px] font-bold text-[#64748B] uppercase">Số bộ đề</span>
-            <p className="text-xl font-extrabold text-[#334155] tabular-nums">{banks.length}</p>
+            <span className="text-[11px] font-bold text-text-secondary uppercase">Số bộ đề</span>
+            {isLoadingBanks ? (
+              <Skeleton className="h-7 w-12 mt-1 rounded-lg" />
+            ) : (
+              <p className="text-xl font-extrabold text-text-primary tabular-nums">{banks.length}</p>
+            )}
           </div>
         </Card>
 
-        <Card className="p-5 flex items-center gap-3.5 rounded-3xl">
-          <CheckCircle2 className="w-7 h-7 text-emerald-600 shrink-0" strokeWidth={2.2} />
+        <Card className="p-5 flex items-center gap-3.5 rounded-2xl">
+          <CheckCircle2 className="w-7 h-7 text-success shrink-0" strokeWidth={2.2} aria-hidden="true" />
           <div>
-            <span className="text-[11px] font-bold text-[#64748B] uppercase">Lượt làm bài</span>
-            <p className="text-xl font-extrabold text-[#334155] tabular-nums">{totalAttempts}</p>
+            <span className="text-[11px] font-bold text-text-secondary uppercase">Lượt làm bài</span>
+            {isLoadingAttempts ? (
+              <Skeleton className="h-7 w-12 mt-1 rounded-lg" />
+            ) : (
+              <p className="text-xl font-extrabold text-text-primary tabular-nums">{totalAttempts}</p>
+            )}
           </div>
         </Card>
 
-        <Card className="p-5 flex items-center gap-3.5 rounded-3xl">
-          <Award className="w-7 h-7 text-amber-600 shrink-0" strokeWidth={2.2} />
+        <Card className="p-5 flex items-center gap-3.5 rounded-2xl">
+          <Award className="w-7 h-7 text-warning shrink-0" strokeWidth={2.2} aria-hidden="true" />
           <div>
-            <span className="text-[11px] font-bold text-[#64748B] uppercase">Điểm trung bình</span>
-            <p className="text-xl font-extrabold text-[#334155] tabular-nums">{avgScore} / 10</p>
+            <span className="text-[11px] font-bold text-text-secondary uppercase">Điểm trung bình</span>
+            {isLoadingAttempts ? (
+              <Skeleton className="h-7 w-20 mt-1 rounded-lg" />
+            ) : (
+              <p className="text-xl font-extrabold text-text-primary tabular-nums">{avgScore} / 10</p>
+            )}
           </div>
         </Card>
       </div>
 
-      {/* Loading Skeletons */}
-      {isLoadingBanks && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <Skeleton className="h-44 rounded-3xl" />
-          <Skeleton className="h-44 rounded-3xl" />
-        </div>
-      )}
-
-      {/* Error State */}
-      {isBanksError && !isLoadingBanks && (
-        <Card className="p-8 text-center space-y-3 rounded-3xl">
-          <p className="text-sm font-semibold text-rose-600">
-            Không thể tải ngân hàng đề thi từ máy chủ.
-          </p>
-          <Button variant="outline" size="sm" onClick={() => refetchBanks()}>
-            Thử tải lại
-          </Button>
-        </Card>
-      )}
-
-      {/* Danh sách ngân hàng đề thi */}
-      {!isLoadingBanks && !isBanksError && (
-        <div className="space-y-4">
-          <h2 className="text-base font-extrabold text-[#334155]">Danh sách Bộ đề Ôn tập</h2>
-
-          {banks.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {banks.map((bank) => (
-                <Card key={bank.id} hoverable className="space-y-4 flex flex-col justify-between rounded-3xl">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-3">
-                      <Badge variant="lavender" className="uppercase font-mono text-[10px]">
-                        {bank.bank_type === 'document_based'
-                          ? 'Từ tài liệu'
-                          : formatQuizPresetLabel(bank.preset_type)}
-                      </Badge>
-                      <span className="text-xs font-mono font-bold text-[#6D28D9] tabular-nums">
-                        {bank.questions?.length || 0} câu hỏi
-                      </span>
-                    </div>
-
-                    <h3 className="text-base font-extrabold text-[#334155] mb-2 leading-snug">
-                      {bank.name}
-                    </h3>
-                    <p className="text-xs text-[#64748B] leading-relaxed line-clamp-2">
-                      {bank.description || 'Bộ đề luyện tập tự động theo cấu trúc kiến thức giáo trình.'}
-                    </p>
-                  </div>
-
-                  <div className="pt-4 border-t border-[#E5E7EB] flex items-center justify-between">
-                    <div className="flex items-center gap-1.5 text-xs text-[#334155] font-semibold">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" strokeWidth={2.2} />
-                      <span>Trắc nghiệm + Tự luận</span>
-                    </div>
-
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      isLoading={startAttemptMutation.isPending}
-                      leftIcon={<Play className="w-3.5 h-3.5" />}
-                      onClick={() => handleStartPractice(bank.id)}
-                    >
-                      Làm bài
-                    </Button>
-                  </div>
-                </Card>
-              ))}
-            </div>
-          ) : (
-            <Card className="p-8 text-center space-y-3 rounded-3xl">
-              <img
-                src={EDUSENSE_3D_ASSETS.quiz}
-                alt="Chưa có bộ đề nào"
-                className="w-20 h-20 rounded-2xl object-cover mx-auto border border-[#7C3AED]/20"
-              />
-              <p className="text-sm font-bold text-[#334155]">Chưa có bộ đề nào</p>
-              <p className="text-xs text-[#64748B]">
-                Bấm nút &ldquo;Tạo đề mới&rdquo; để AI tự động trích xuất câu hỏi từ tài liệu hoặc giáo trình của bạn.
-              </p>
-              <Button
-                variant="primary"
-                size="sm"
-                leftIcon={<Sparkles className="w-4 h-4" />}
-                onClick={() => setIsGenerateModalOpen(true)}
-              >
-                Tạo đề thi đầu tiên
-              </Button>
-            </Card>
-          )}
-        </div>
-      )}
-
-      {/* Lịch sử các lượt làm bài gần đây */}
-      <div className="space-y-4 pt-4">
-        <h2 className="text-base font-extrabold text-[#334155]">Lịch sử làm bài gần đây</h2>
-
-        {isLoadingAttempts && <Skeleton className="h-32 rounded-2xl" />}
-
-        {!isLoadingAttempts && attempts.length > 0 ? (
-          <div className="bg-white rounded-2xl border border-[#E5E7EB] overflow-hidden shadow-xs">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#F8FAFC] border-b border-[#E5E7EB] text-[#64748B] font-bold uppercase tracking-wider">
-                  <tr>
-                    <th className="px-4 py-3">Tên bộ đề</th>
-                    <th className="px-4 py-3">Thời gian</th>
-                    <th className="px-4 py-3">Trạng thái</th>
-                    <th className="px-4 py-3">Điểm số</th>
-                    <th className="px-4 py-3 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E5E7EB]">
-                  {attempts.map((att) => {
-                    const isGraded = att.status === 'graded' || Boolean(att.graded_at);
-                    return (
-                      <tr key={att.id} className="hover:bg-[#F8FAFC]/60 transition-colors">
-                        <td className="px-4 py-3 font-bold text-[#334155]">
-                          {att.bank_name || 'Bài luyện tập trắc nghiệm'}
-                        </td>
-                        <td className="px-4 py-3 text-[#64748B] font-mono">
-                          {new Date(att.started_at).toLocaleDateString('vi-VN')}
-                        </td>
-                        <td className="px-4 py-3">
-                          {isGraded ? (
-                            <Badge variant="success">Đã chấm</Badge>
-                          ) : (
-                            <Badge variant="lavender">Đang làm dở</Badge>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 font-bold font-mono text-[#7C3AED]">
-                          {att.total_score !== null && att.total_score !== undefined
-                            ? `${att.total_score} / ${att.max_score || 10}`
-                            : '—'}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              navigate(`/practice/${att.bank_id}/attempt?attempt_id=${att.id}`)
-                            }
-                            className="inline-flex items-center gap-1 text-xs font-bold text-[#7C3AED] hover:underline cursor-pointer"
-                          >
-                            <span>{isGraded ? 'Xem kết quả' : 'Tiếp tục làm'}</span>
-                            <ArrowRight className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ) : (
-          !isLoadingAttempts && (
-            <div className="p-4 bg-white rounded-2xl border border-dashed border-[#E5E7EB] text-center text-xs text-[#94A3B8]">
-              Bạn chưa có lượt làm bài nào. Hãy chọn một bộ đề ở trên để bắt đầu!
-            </div>
-          )
-        )}
-      </div>
-
-      {/* Modal Tạo đề mới */}
-      <Modal
-        isOpen={isGenerateModalOpen}
-        onClose={() => setIsGenerateModalOpen(false)}
-        title="Tạo bộ đề thi mới bằng AI"
-      >
-        <form onSubmit={handleGenerate} className="space-y-4">
-          {/* Phương thức sinh */}
-          <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-[#334155]">Phương thức sinh đề</label>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setGenMethod('document')}
-                className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                  genMethod === 'document'
-                    ? 'bg-[#EDE9FE] text-[#6D28D9] border-[#7C3AED]'
-                    : 'bg-[#F8FAFC] text-[#334155] border-[#E5E7EB]'
-                }`}
-              >
-                <FileText className="w-4 h-4" />
-                <span>Từ tài liệu học tập</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setGenMethod('course')}
-                className={`p-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-all ${
-                  genMethod === 'course'
-                    ? 'bg-[#EDE9FE] text-[#6D28D9] border-[#7C3AED]'
-                    : 'bg-[#F8FAFC] text-[#334155] border-[#E5E7EB]'
-                }`}
-              >
-                <BookOpen className="w-4 h-4" />
-                <span>Từ môn học</span>
-              </button>
-            </div>
+      {/* 2-MODE QUESTION GENERATOR WORKSPACE */}
+      <Card className="rounded-2xl space-y-6">
+        {/* Page Header */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-border">
+          <div>
+            <h2 className="text-lg sm:text-xl font-extrabold text-text-primary">
+              Sinh bộ đề luyện tập AI
+            </h2>
+            <p className="text-xs sm:text-sm text-text-secondary mt-0.5">
+              Chọn 1 trong 2 chế độ dưới đây để cấu hình đề luyện tập theo nhu cầu hoặc theo barem chuẩn
+            </p>
           </div>
 
-          {/* Nhánh 1: Từ tài liệu */}
-          {genMethod === 'document' && (
-            <div className="space-y-3 pt-1">
-              <div>
-                <label className="block text-xs font-bold text-[#334155] mb-1">
-                  Chọn tài liệu (Đã nhúng AI)
+          {/* Mode Switcher */}
+          <div
+            role="tablist"
+            aria-label="Chọn chế độ sinh đề"
+            className="grid grid-cols-2 gap-2 shrink-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={generatorMode === 'custom'}
+              onClick={() => setGeneratorMode('custom')}
+              className={`min-h-[40px] max-sm:min-h-[44px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                generatorMode === 'custom'
+                  ? 'bg-primary text-on-primary shadow-xs'
+                  : 'bg-surface border border-outline text-text-primary hover:bg-surface-container-low'
+              }`}
+            >
+              Tự định nghĩa
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={generatorMode === 'preset'}
+              onClick={() => setGeneratorMode('preset')}
+              className={`min-h-[40px] max-sm:min-h-[44px] px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                generatorMode === 'preset'
+                  ? 'bg-primary text-on-primary shadow-xs'
+                  : 'bg-surface border border-outline text-text-primary hover:bg-surface-container-low'
+              }`}
+            >
+              Theo Barem
+            </button>
+          </div>
+        </div>
+
+        {/* MODE 1: CUSTOM 2-COLUMN ASYMMETRIC LAYOUT (65% Left - 35% Right) */}
+        {generatorMode === 'custom' && (
+          <form
+            onSubmit={handleGenerateCustom}
+            className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start"
+          >
+            {/* Left Column (~65%): Course & Chapters Selection */}
+            <div className="lg:col-span-8 space-y-5">
+              {/* 1. Select Course */}
+              <div className="space-y-2">
+                <label
+                  htmlFor="custom-course-select"
+                  className="flex items-center gap-2 text-sm font-bold text-text-primary"
+                >
+                  <span className="w-5 h-5 rounded-full bg-primary text-on-primary text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                    1
+                  </span>
+                  <span>Môn học</span>
                 </label>
                 <select
-                  aria-label="Chọn tài liệu nguồn"
-                  value={selectedDocId}
-                  onChange={(e) => setSelectedDocId(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-xs font-bold text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
-                  required
-                >
-                  <option value="">-- Chọn tài liệu --</option>
-                  {readyDocuments.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.title}
-                    </option>
-                  ))}
-                </select>
-                {readyDocuments.length === 0 && (
-                  <p className="text-[11px] text-amber-600 mt-1">
-                    Chưa có tài liệu nào ở trạng thái sẵn sàng. Hãy tải tài liệu lên trước.
-                  </p>
-                )}
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-[#334155] mb-1">
-                    Số câu hỏi (1 - 20)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={numQuestions}
-                    onChange={(e) => setNumQuestions(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-xs font-bold text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-[#334155] mb-1">
-                    Loại câu hỏi
-                  </label>
-                  <select
-                    aria-label="Chọn loại câu hỏi"
-                    value={questionType}
-                    onChange={(e) =>
-                      setQuestionType(
-                        e.target.value as 'multiple_choice' | 'essay' | 'mixed'
-                      )
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-xs font-bold text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
-                  >
-                    <option value="multiple_choice">Trắc nghiệm</option>
-                    <option value="essay">Tự luận</option>
-                    <option value="mixed">Hỗn hợp</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#334155] mb-1">Độ khó</label>
-                <div className="grid grid-cols-3 gap-2">
-                  {(['easy', 'medium', 'hard'] as const).map((lvl) => (
-                    <button
-                      key={lvl}
-                      type="button"
-                      onClick={() => setDifficulty(lvl)}
-                      className={`py-2 px-3 rounded-xl border text-xs font-bold uppercase cursor-pointer transition-all ${
-                        difficulty === lvl
-                          ? 'bg-[#7C3AED] text-white border-[#7C3AED]'
-                          : 'bg-[#F8FAFC] text-[#334155] border-[#E5E7EB]'
-                      }`}
-                    >
-                      {lvl === 'easy' ? 'Dễ' : lvl === 'medium' ? 'Vừa' : 'Khó'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Nhánh 2: Từ môn học */}
-          {genMethod === 'course' && (
-            <div className="space-y-3 pt-1">
-              <div>
-                <label className="block text-xs font-bold text-[#334155] mb-1">Chọn môn học</label>
-                <select
-                  aria-label="Chọn môn học nguồn"
+                  id="custom-course-select"
                   value={selectedCourseId}
-                  onChange={(e) => {
-                    setSelectedCourseId(e.target.value);
-                    setSelectedChapterIdx('');
-                  }}
-                  className="w-full px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-xs font-bold text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
-                  required
+                  onChange={(e) => setSelectedCourseId(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-surface border border-border text-sm font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary"
                 >
                   <option value="">-- Chọn môn học --</option>
                   {courses.map((c) => (
@@ -596,73 +464,828 @@ export const PracticePage: React.FC = () => {
                 </select>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-[#334155] mb-1">Preset cấu trúc</label>
-                <select
-                  aria-label="Chọn preset đề thi"
-                  value={preset}
-                  onChange={(e) => setPreset(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-xs font-bold text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
-                >
-                  <option value="chapter_quiz">Bài tập theo chương (Chapter Quiz)</option>
-                  <option value="midterm_exam">Đề ôn tập Giữa kỳ (Midterm Exam)</option>
-                  <option value="final_exam">Đề thi Cuối kỳ (Final Exam)</option>
-                </select>
-              </div>
+              {/* 2. Select Chapters */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold text-text-primary">
+                    <span className="w-5 h-5 rounded-full bg-primary text-on-primary text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                      2
+                    </span>
+                    <span>
+                      Chọn chương học (Đã chọn {selectedChapterIds.length}/{courseChapters.length} chương)
+                    </span>
+                  </div>
+                  {courseChapters.length > 0 && (
+                    <div className="flex items-center gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedChapterIds(courseChapters.map((c) => c.id))}
+                        className="font-semibold text-primary-text hover:underline cursor-pointer"
+                      >
+                        Chọn tất cả
+                      </button>
+                      <span className="text-text-muted" aria-hidden="true">•</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedChapterIds([])}
+                        className="font-semibold text-text-secondary hover:text-text-primary hover:underline cursor-pointer"
+                      >
+                        Bỏ chọn
+                      </button>
+                    </div>
+                  )}
+                </div>
 
-              {preset === 'chapter_quiz' && (
-                <div>
-                  <label className="block text-xs font-bold text-[#334155] mb-1">
-                    Chọn chương học (Tùy chọn)
-                  </label>
-                  <select
-                    aria-label="Chọn chương học"
-                    value={selectedChapterIdx}
-                    onChange={(e) => setSelectedChapterIdx(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-xs font-bold text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
-                  >
-                    <option value="">Toàn bộ các chương</option>
-                    {chapters.map((ch, idx) => {
-                      const cIdx = ch.chapter_index ?? idx + 1;
-                      const cName = ch.title || ch.chapter_name || `Chương ${cIdx}`;
+                {/* Chapter List Scrollbox */}
+                {isLoadingCourseChapters ? (
+                  <div className="border border-border rounded-xl p-2.5 space-y-2 bg-surface">
+                    <Skeleton className="h-11 rounded-lg" />
+                    <Skeleton className="h-11 rounded-lg" />
+                    <Skeleton className="h-11 rounded-lg" />
+                  </div>
+                ) : courseChapters.length === 0 ? (
+                  <div className="p-4 rounded-xl border border-dashed border-border-strong bg-surface-container-low/40 flex items-start gap-2.5 text-xs text-text-secondary leading-relaxed">
+                    <Info className="w-4 h-4 text-primary-text shrink-0 mt-0.5" aria-hidden="true" />
+                    <p>
+                      Môn học này chưa có danh sách chương tách sẵn. Hãy tải tài liệu lên và chạy tóm tắt môn học trước khi chọn chương.{' '}
+                      {selectedCourseId && (
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/courses/${selectedCourseId}`)}
+                          className="font-semibold text-primary-text underline underline-offset-2 hover:opacity-80 cursor-pointer"
+                        >
+                          Đi tới môn học để tải tài liệu
+                        </button>
+                      )}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="border border-border rounded-xl p-2.5 max-h-[380px] overflow-y-auto space-y-2 bg-surface">
+                    {courseChapters.map((chap) => {
+                      const checked = selectedChapterIds.includes(chap.id);
                       return (
-                        <option key={idx} value={String(cIdx)}>
-                          Chương {cIdx}: {cName}
-                        </option>
+                        <button
+                          key={chap.id}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          onClick={() => handleToggleChapter(chap.id)}
+                          className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border flex items-center gap-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                            checked
+                              ? 'bg-primary text-on-primary border-primary'
+                              : 'bg-surface-container-low/60 border-border text-text-primary hover:bg-surface-container'
+                          }`}
+                        >
+                          {checked ? (
+                            <Check
+                              className="w-4 h-4 text-on-primary shrink-0"
+                              strokeWidth={2.5}
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <span
+                              className="w-4 h-4 rounded border border-border-strong bg-surface shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="text-xs sm:text-sm font-medium truncate">
+                            Chương {chap.chapter_index}: {chap.title}
+                          </span>
+                        </button>
                       );
                     })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right Column (~35%): Custom Matrix & Difficulty Card */}
+            <div className="lg:col-span-4 rounded-2xl border border-border bg-surface p-5 shadow-[var(--elevation-card)] space-y-4">
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
+                  CẤU HÌNH ĐỀ TỰ ĐỊNH NGHĨA
+                </p>
+                <div className="flex items-baseline gap-2">
+                  <span className="text-3xl font-extrabold text-text-primary tabular-nums">
+                    {Math.max(0, totalCustomQuestions)}
+                  </span>
+                  <span className="text-xs font-semibold text-text-secondary">
+                    câu · Tự định nghĩa
+                  </span>
+                </div>
+              </div>
+
+              {/* Stacked Bar */}
+              <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-surface-container">
+                {totalCustomQuestions > 0 && (
+                  <>
+                    {numMultipleChoice > 0 && (
+                      <div
+                        className="bg-primary h-full transition-all"
+                        style={{
+                          width: `${(numMultipleChoice / totalCustomQuestions) * 100}%`,
+                        }}
+                      />
+                    )}
+                    {numShortAnswer > 0 && (
+                      <div
+                        className="bg-emerald-500 h-full transition-all"
+                        style={{
+                          width: `${(numShortAnswer / totalCustomQuestions) * 100}%`,
+                        }}
+                      />
+                    )}
+                    {numEssay > 0 && (
+                      <div
+                        className="bg-slate-400 h-full transition-all"
+                        style={{
+                          width: `${(numEssay / totalCustomQuestions) * 100}%`,
+                        }}
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* 3 Numeric Inputs Aligned with Color Dots */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="custom-mc-count"
+                    className="inline-flex items-center gap-2 text-xs font-semibold text-text-secondary"
+                  >
+                    <span className="w-2.5 h-2.5 rounded-sm bg-primary shrink-0" />
+                    <span>Trắc nghiệm (0–50)</span>
+                  </label>
+                  <input
+                    id="custom-mc-count"
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={numMultipleChoice}
+                    onChange={(e) => {
+                      const val = e.target.value === '' ? 0 : Number(e.target.value);
+                      setNumMultipleChoice(Number.isNaN(val) ? 0 : val);
+                    }}
+                    className="w-20 min-h-[36px] px-2.5 py-1 rounded-lg bg-surface border border-border text-sm font-bold text-right text-text-primary tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="custom-sa-count"
+                    className="inline-flex items-center gap-2 text-xs font-semibold text-text-secondary"
+                  >
+                    <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 shrink-0" />
+                    <span>Câu hỏi ngắn (0–20)</span>
+                  </label>
+                  <input
+                    id="custom-sa-count"
+                    type="number"
+                    min={0}
+                    max={20}
+                    value={numShortAnswer}
+                    onChange={(e) => {
+                      const val = e.target.value === '' ? 0 : Number(e.target.value);
+                      setNumShortAnswer(Number.isNaN(val) ? 0 : val);
+                    }}
+                    className="w-20 min-h-[36px] px-2.5 py-1 rounded-lg bg-surface border border-border text-sm font-bold text-right text-text-primary tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <label
+                    htmlFor="custom-essay-count"
+                    className="inline-flex items-center gap-2 text-xs font-semibold text-text-secondary"
+                  >
+                    <span className="w-2.5 h-2.5 rounded-sm bg-slate-400 shrink-0" />
+                    <span>Tự luận (0–10)</span>
+                  </label>
+                  <input
+                    id="custom-essay-count"
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={numEssay}
+                    onChange={(e) => {
+                      const val = e.target.value === '' ? 0 : Number(e.target.value);
+                      setNumEssay(Number.isNaN(val) ? 0 : val);
+                    }}
+                    className="w-20 min-h-[36px] px-2.5 py-1 rounded-lg bg-surface border border-border text-sm font-bold text-right text-text-primary tabular-nums focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary"
+                  />
+                </div>
+              </div>
+
+              {(totalCustomQuestions < 1 ||
+                numMultipleChoice < 0 ||
+                numMultipleChoice > 50 ||
+                numShortAnswer < 0 ||
+                numShortAnswer > 20 ||
+                numEssay < 0 ||
+                numEssay > 10) && (
+                <p className="text-xs font-medium text-error flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {totalCustomQuestions < 1
+                      ? 'Tổng số câu hỏi của 3 dạng phải đạt tối thiểu 1 câu.'
+                      : 'Số lượng câu hỏi vượt quá giới hạn cho phép (0–50, 0–20, 0–10).'}
+                  </span>
+                </p>
+              )}
+
+              {/* Difficulty & Scope */}
+              <div className="border-t border-border pt-3 space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-text-primary">Độ khó đề</span>
+                  <span className="text-text-muted tabular-nums">
+                    Phạm vi: {selectedChapterIds.length}/{courseChapters.length} chương
+                  </span>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="Chọn độ khó"
+                  className="grid grid-cols-3 gap-2"
+                >
+                  {(
+                    [
+                      { value: 'easy', label: 'Dễ' },
+                      { value: 'medium', label: 'Trung bình' },
+                      { value: 'hard', label: 'Khó' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = difficulty === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => setDifficulty(opt.value)}
+                        className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-primary text-on-primary border-primary'
+                            : 'bg-surface text-text-primary border-border hover:bg-surface-container-low'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Generate Button */}
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={!isCustomValid}
+                isLoading={generateCustomMutation.isPending}
+                className="w-full"
+              >
+                Sinh đề
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {/* MODE 2: SYSTEM PRESET MATRIX FLOW */}
+        {generatorMode === 'preset' && (
+          <form onSubmit={handleGeneratePreset}>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              {/* Left Column (~65%): Course, Exam Structure, Chapter Scope */}
+              <div className="lg:col-span-8 space-y-5">
+                {/* 1. Course Scope */}
+                <div className="space-y-2">
+                  <label
+                    htmlFor="preset-course-select"
+                    className="flex items-center gap-2 text-sm font-bold text-text-primary"
+                  >
+                    <span className="w-5 h-5 rounded-full bg-primary text-on-primary text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                      1
+                    </span>
+                    <span>Môn học</span>
+                  </label>
+                  <select
+                    id="preset-course-select"
+                    value={selectedCourseId}
+                    onChange={(e) => setSelectedCourseId(e.target.value)}
+                    className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-surface border border-border text-sm font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary/25 focus:border-primary"
+                  >
+                    <option value="">-- Chọn môn học --</option>
+                    {courses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.course_code ? `${c.course_code} - ` : ''}
+                        {c.name}
+                      </option>
+                    ))}
                   </select>
                 </div>
-              )}
-            </div>
-          )}
 
-          <div className="pt-2 flex justify-end gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setIsGenerateModalOpen(false)}
-            >
-              Hủy
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              disabled={
-                (genMethod === 'document' && (!selectedDocId || readyDocuments.length === 0)) ||
-                (genMethod === 'course' && !selectedCourseId)
-              }
-              isLoading={
-                generateDocMutation.isPending || generateCourseMutation.isPending
-              }
-              leftIcon={<Sparkles className="w-4 h-4" />}
-            >
-              Bắt đầu sinh đề
-            </Button>
+                {/* 2. System Exam Structure */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2 text-sm font-bold text-text-primary">
+                    <span className="w-5 h-5 rounded-full bg-primary text-on-primary text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                      2
+                    </span>
+                    <span>Cấu trúc bài kiểm tra</span>
+                  </div>
+
+                  <div
+                    role="radiogroup"
+                    aria-label="Chọn cấu trúc bài kiểm tra"
+                    className="grid grid-cols-1 md:grid-cols-3 gap-3"
+                  >
+                    {(['chapter_review', 'midterm', 'final'] as const).map((presetKey) => {
+                      const cfg = SYSTEM_PRESET_MATRICES[presetKey];
+                      const active = preset === presetKey;
+                      return (
+                        <button
+                          key={presetKey}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setPreset(presetKey);
+                            if (presetKey !== 'chapter_review') {
+                              setPresetChapterId('');
+                            }
+                          }}
+                          className={`p-4 rounded-xl border text-left space-y-2 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                            active
+                              ? 'bg-primary-container/50 text-text-primary border-primary ring-1 ring-primary'
+                              : 'bg-surface text-text-primary border-border hover:border-primary-border'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-bold">{cfg.label}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums shrink-0 ${
+                                active
+                                  ? 'bg-primary text-on-primary'
+                                  : 'bg-surface-container text-text-secondary'
+                              }`}
+                            >
+                              {cfg.totalQuestions} câu
+                            </span>
+                          </div>
+                          <p className="text-xs text-text-secondary leading-relaxed">
+                            {cfg.subtitle}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 3. Chapter Scope */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2 text-sm font-bold text-text-primary">
+                    <span className="w-5 h-5 rounded-full bg-primary text-on-primary text-[11px] font-bold inline-flex items-center justify-center shrink-0">
+                      3
+                    </span>
+                    <span>Phạm vi chương</span>
+                  </div>
+
+                  {!shouldShowMode2ChapterScope(preset) ? (
+                    <div className="p-4 rounded-xl border border-dashed border-border-strong bg-surface-container-low/40 flex items-start gap-2.5 text-xs text-text-secondary leading-relaxed">
+                      <Info className="w-4 h-4 text-primary-text shrink-0 mt-0.5" aria-hidden="true" />
+                      <p>
+                        Cấu trúc <strong className="text-text-primary">{activePresetMatrix.label}</strong>{' '}
+                        tự động tổng hợp theo barem chuẩn trên phạm vi:{' '}
+                        <strong className="text-text-primary">{activePresetMatrix.chapterWeighting}</strong>.
+                      </p>
+                    </div>
+                  ) : courseChapters.length === 0 ? (
+                    <div className="p-4 rounded-xl border border-dashed border-border-strong bg-surface-container-low/40 flex items-start gap-2.5 text-xs text-text-secondary leading-relaxed">
+                      <Info className="w-4 h-4 text-primary-text shrink-0 mt-0.5" aria-hidden="true" />
+                      <p>
+                        Môn học chưa có danh sách chương tách sẵn, nên đề sẽ ôn tập trên{' '}
+                        <strong className="text-text-primary">toàn bộ tài liệu</strong> của môn.{' '}
+                        {selectedCourseId && (
+                          <button
+                            type="button"
+                            onClick={() => navigate(`/courses/${selectedCourseId}`)}
+                            className="font-semibold text-primary-text underline underline-offset-2 hover:opacity-80 cursor-pointer"
+                          >
+                            Tải thêm tài liệu để tách chương
+                          </button>
+                        )}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[260px] overflow-y-auto pr-1">
+                      <button
+                        type="button"
+                        onClick={() => setPresetChapterId('')}
+                        className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-left text-xs font-semibold transition-colors cursor-pointer ${
+                          presetChapterId === ''
+                            ? 'bg-primary text-on-primary border-primary'
+                            : 'bg-surface text-text-primary border-border hover:bg-surface-container-low'
+                        }`}
+                      >
+                        Tất cả các chương trọng tâm
+                      </button>
+                      {courseChapters.map((chap) => {
+                        const active = presetChapterId === chap.id;
+                        return (
+                          <button
+                            key={chap.id}
+                            type="button"
+                            onClick={() => setPresetChapterId(chap.id)}
+                            className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-left text-xs font-semibold transition-colors cursor-pointer truncate ${
+                              active
+                                ? 'bg-primary text-on-primary border-primary'
+                                : 'bg-surface text-text-primary border-border hover:bg-surface-container-low'
+                            }`}
+                          >
+                            Chương {chap.chapter_index}: {chap.title}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Right Column (~35%): Standard Matrix Summary Card */}
+              <div className="lg:col-span-4 rounded-2xl border border-border bg-surface p-5 shadow-[var(--elevation-card)] space-y-4">
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-text-muted">
+                    MA TRẬN ĐỀ CHUẨN
+                  </p>
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-3xl font-extrabold text-text-primary tabular-nums">
+                      {activePresetMatrix.totalQuestions}
+                    </span>
+                    <span className="text-xs font-semibold text-text-secondary">
+                      câu · {activePresetMatrix.label}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Stacked Bar */}
+                {activePresetMatrix.totalQuestions > 0 && (
+                  <div className="h-2.5 w-full rounded-full overflow-hidden flex bg-surface-container">
+                    {activePresetMatrix.multipleChoice > 0 && (
+                      <div
+                        className="bg-primary h-full transition-all"
+                        style={{
+                          width: `${
+                            (activePresetMatrix.multipleChoice / activePresetMatrix.totalQuestions) * 100
+                          }%`,
+                        }}
+                      />
+                    )}
+                    {activePresetMatrix.shortAnswer > 0 && (
+                      <div
+                        className="bg-emerald-500 h-full transition-all"
+                        style={{
+                          width: `${
+                            (activePresetMatrix.shortAnswer / activePresetMatrix.totalQuestions) * 100
+                          }%`,
+                        }}
+                      />
+                    )}
+                    {activePresetMatrix.essay > 0 && (
+                      <div
+                        className="bg-slate-400 h-full transition-all"
+                        style={{
+                          width: `${
+                            (activePresetMatrix.essay / activePresetMatrix.totalQuestions) * 100
+                          }%`,
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {/* Question Type Breakdown */}
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-2 text-text-secondary font-medium">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-primary shrink-0" />
+                      Trắc nghiệm
+                    </span>
+                    <span className="font-bold text-text-primary tabular-nums">
+                      {activePresetMatrix.multipleChoice}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-2 text-text-secondary font-medium">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 shrink-0" />
+                      Câu hỏi ngắn
+                    </span>
+                    <span className="font-bold text-text-primary tabular-nums">
+                      {activePresetMatrix.shortAnswer}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-2 text-text-secondary font-medium">
+                      <span className="w-2.5 h-2.5 rounded-sm bg-slate-400 shrink-0" />
+                      Tự luận
+                    </span>
+                    <span className="font-bold text-text-primary tabular-nums">
+                      {activePresetMatrix.essay}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Difficulty & Scope Metadata */}
+                <div className="border-t border-border pt-3 space-y-1.5 text-xs text-text-secondary leading-relaxed">
+                  <p>
+                    <strong className="text-text-primary">Độ khó:</strong>{' '}
+                    {activePresetMatrix.difficultySummary}
+                  </p>
+                  <p>
+                    <strong className="text-text-primary">Phạm vi:</strong>{' '}
+                    {activePresetMatrix.chapterWeighting}
+                  </p>
+                </div>
+
+                {/* Submit Button */}
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  disabled={!selectedCourseId}
+                  isLoading={generateCourseMutation.isPending}
+                  className="w-full"
+                >
+                  Sinh đề theo Barem
+                </Button>
+              </div>
+            </div>
+          </form>
+        )}
+      </Card>
+
+      {/* Loading Skeletons */}
+      {isLoadingBanks && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <Skeleton className="h-44 rounded-2xl" />
+          <Skeleton className="h-44 rounded-2xl" />
+        </div>
+      )}
+
+      {/* Error State */}
+      {isBanksError && !isLoadingBanks && (
+        <Card className="p-8 text-center space-y-3 rounded-2xl border-error-border">
+          <p className="text-sm font-semibold text-error">
+            Không thể tải danh sách bộ đề luyện tập từ máy chủ.
+          </p>
+          <Button variant="outline" size="md" onClick={() => refetchBanks()}>
+            Thử tải lại
+          </Button>
+        </Card>
+      )}
+
+      {/* Danh sách bộ đề của bạn */}
+      {!isLoadingBanks && !isBanksError && (() => {
+        const courseNameById = new Map(courses.map((c) => [c.id, c.name]));
+        const getBankCategory = (bank: PracticeQuestionBankDTO) => {
+          if (bank.preset_type === 'chapter_review') return 'chapter_review';
+          if (bank.preset_type === 'midterm') return 'midterm';
+          if (bank.preset_type === 'final' && bank.bank_type !== 'consolidated') return 'final';
+          return 'custom';
+        };
+        const counts = {
+          all: banks.length,
+          chapter_review: banks.filter((b) => getBankCategory(b) === 'chapter_review').length,
+          midterm: banks.filter((b) => getBankCategory(b) === 'midterm').length,
+          final: banks.filter((b) => getBankCategory(b) === 'final').length,
+          custom: banks.filter((b) => getBankCategory(b) === 'custom').length,
+        };
+        const filteredBanks =
+          bankFilter === 'all'
+            ? banks
+            : banks.filter((b) => getBankCategory(b) === bankFilter);
+
+        const filterPills: Array<{
+          key: 'all' | 'chapter_review' | 'midterm' | 'final' | 'custom';
+          label: string;
+          count: number;
+          hideIfZero?: boolean;
+        }> = [
+          { key: 'all', label: 'Tất cả', count: counts.all },
+          { key: 'chapter_review', label: 'Ôn tập chương', count: counts.chapter_review },
+          { key: 'midterm', label: 'Giữa kỳ', count: counts.midterm },
+          { key: 'final', label: 'Cuối kỳ', count: counts.final },
+          { key: 'custom', label: 'Tự định nghĩa', count: counts.custom, hideIfZero: true },
+        ];
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <h2 className="text-base sm:text-lg font-extrabold text-text-primary">
+                Bộ đề của bạn
+              </h2>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {filterPills
+                  .filter((p) => !p.hideIfZero || p.count > 0)
+                  .map((pill) => {
+                    const active = bankFilter === pill.key;
+                    return (
+                      <button
+                        key={pill.key}
+                        type="button"
+                        onClick={() => setBankFilter(pill.key)}
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-primary text-on-primary shadow-sm'
+                            : 'bg-surface border border-border text-text-secondary hover:bg-surface-container-low hover:text-text-primary'
+                        }`}
+                      >
+                        <span>{pill.label}</span>
+                        <span className="tabular-nums opacity-90">{pill.count}</span>
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+
+            {filteredBanks.length > 0 ? (
+              <div className="bg-surface rounded-2xl border border-border overflow-hidden divide-y divide-border shadow-[var(--elevation-card)]">
+                {filteredBanks.map((bank) => {
+                  const category = getBankCategory(bank);
+                  const questions = bank.questions || [];
+                  const qCount = bank.question_count ?? questions.length;
+                  const mcCount = questions.filter((q) => q.question_type === 'multiple_choice').length;
+                  const saCount = questions.filter((q) => q.question_type === 'short_answer').length;
+                  const essayCount = questions.filter((q) => q.question_type === 'essay').length;
+                  const breakdownParts: string[] = [];
+                  if (mcCount > 0) breakdownParts.push('Trắc nghiệm');
+                  if (saCount > 0) breakdownParts.push('Câu hỏi ngắn');
+                  if (essayCount > 0) breakdownParts.push('Tự luận');
+                  const breakdownText =
+                    breakdownParts.join(' · ') ||
+                    bank.description ||
+                    'Bộ đề luyện tập theo cấu trúc EduSense';
+
+                  const courseTitle =
+                    (bank.course_id ? courseNameById.get(bank.course_id) : undefined) ||
+                    bank.chapter_name ||
+                    'Ôn tập tổng hợp';
+
+                  const badgeMeta =
+                    category === 'midterm'
+                      ? {
+                          label: 'Giữa kỳ',
+                          cls: 'bg-warning-container text-on-warning-container border border-warning-border',
+                        }
+                      : category === 'final'
+                      ? {
+                          label: 'Cuối kỳ',
+                          cls: 'bg-success-container text-success border border-success-border',
+                        }
+                      : category === 'chapter_review'
+                      ? {
+                          label: 'Ôn tập chương',
+                          cls: 'bg-primary-container text-primary-text border border-primary-border',
+                        }
+                      : {
+                          label: 'Tự định nghĩa',
+                          cls: 'bg-surface-container text-text-secondary border border-border',
+                        };
+
+                  const unlock = getExamUnlockStatus(
+                    bank,
+                    banks,
+                    getCompletedBankIds(attempts)
+                  );
+
+                  return (
+                    <div
+                      key={bank.id}
+                      className={`flex flex-col md:flex-row md:items-center gap-3 md:gap-4 px-5 py-3.5 transition-colors min-w-0 ${
+                        qCount === 0
+                          ? 'bg-error-container/25 hover:bg-error-container/35'
+                          : unlock.isLocked
+                            ? 'bg-surface-container-low/30 opacity-85'
+                            : 'hover:bg-surface-container-low/60'
+                      }`}
+                    >
+                      {/* Badge */}
+                      <div className="md:w-[116px] shrink-0">
+                        <span
+                          className={`inline-flex items-center justify-center px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap ${badgeMeta.cls}`}
+                        >
+                          {badgeMeta.label}
+                        </span>
+                      </div>
+
+                      {/* Title & Course Name */}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {unlock.isLocked && (
+                            <Lock className="w-3.5 h-3.5 text-warning shrink-0" aria-hidden="true" />
+                          )}
+                          <p className="text-sm font-bold text-text-primary truncate">
+                            {(category === 'chapter_review' || bank.bank_type === 'chapter') &&
+                            bank.chapter_index
+                              ? `Chương ${bank.chapter_index}`
+                              : bank.name}
+                          </p>
+                        </div>
+                        <p className="text-xs text-text-secondary truncate mt-0.5">{courseTitle}</p>
+                        {unlock.isLocked && unlock.lockReason && (
+                          <p className="text-[11px] text-warning truncate mt-0.5">
+                            {unlock.lockReason}
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Question Count */}
+                      <div className="md:w-16 shrink-0">
+                        <span
+                          className={`text-xs font-extrabold tabular-nums whitespace-nowrap ${
+                            qCount === 0 ? 'text-error' : 'text-text-primary'
+                          }`}
+                        >
+                          {qCount} câu
+                        </span>
+                      </div>
+
+                      {/* Breakdown or Warning */}
+                      <div className="md:w-56 shrink-0 min-w-0">
+                        <p
+                          className={`text-xs truncate ${
+                            qCount === 0 ? 'text-error font-medium' : 'text-text-secondary'
+                          }`}
+                        >
+                          {qCount === 0 ? 'Chưa có câu hỏi, cần sinh lại' : breakdownText}
+                        </p>
+                      </div>
+
+                      {/* Action Button */}
+                      <div className="shrink-0 flex md:justify-end">
+                        {qCount === 0 ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setRegeneratingBankId(bank.id);
+                              if (bank.course_id) setSelectedCourseId(bank.course_id);
+                              if (
+                                category === 'chapter_review' ||
+                                category === 'midterm' ||
+                                category === 'final'
+                              ) {
+                                setGeneratorMode('preset');
+                                setPreset(category);
+                              } else {
+                                setGeneratorMode('custom');
+                              }
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="min-w-[96px]"
+                          >
+                            Sinh lại
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant={unlock.isLocked ? 'ghost' : 'primary'}
+                            size="sm"
+                            disabled={unlock.isLocked}
+                            title={unlock.lockReason || undefined}
+                            leftIcon={unlock.isLocked ? <Lock className="w-3.5 h-3.5" /> : undefined}
+                            isLoading={startAttemptMutation.isPending}
+                            onClick={() => handleStartPractice(bank.id)}
+                            className="min-w-[96px]"
+                          >
+                            {unlock.isLocked ? 'Khóa' : 'Làm bài'}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <Card className="p-8 text-center space-y-3 rounded-2xl">
+                <img
+                  src={EDUSENSE_3D_ASSETS.quiz}
+                  alt="Chưa có bộ đề nào"
+                  className="w-20 h-20 rounded-2xl object-cover mx-auto border border-primary-border"
+                />
+                <p className="text-sm font-bold text-text-primary">
+                  {banks.length === 0
+                    ? 'Chưa có bộ đề nào'
+                    : 'Không có bộ đề nào thuộc nhóm đã chọn'}
+                </p>
+                <p className="text-xs text-text-secondary">
+                  {banks.length === 0
+                    ? 'Hãy dùng trình sinh đề phía trên để tạo bộ đề luyện tập đầu tiên cho môn học của bạn.'
+                    : 'Hãy chọn tab khác hoặc sinh thêm bộ đề mới ở phía trên.'}
+                </p>
+              </Card>
+            )}
           </div>
-        </form>
-      </Modal>
+        );
+      })()}
 
       {/* Modal xem đề vừa tạo kèm nút Làm bài */}
       <Modal
@@ -672,22 +1295,37 @@ export const PracticePage: React.FC = () => {
       >
         {createdBank && (
           <div className="space-y-4">
-            <div className="p-4 rounded-xl bg-[#EDE9FE]/50 border border-[#DDD6FE] space-y-2">
-              <Badge variant="lavender">Bộ đề AI mới</Badge>
-              <h3 className="text-base font-extrabold text-[#334155]">{createdBank.name}</h3>
-              <p className="text-xs text-[#64748B]">{createdBank.description}</p>
-              <div className="pt-2 text-xs font-bold text-[#6D28D9]">
+            {createdBank.is_fallback && (
+              <div
+                role="status"
+                className="rounded-xl bg-warning-container border border-warning-border p-3 text-xs text-on-warning-container flex items-start gap-2"
+              >
+                <Info className="w-4 h-4 text-warning shrink-0 mt-0.5" aria-hidden="true" />
+                <p className="leading-relaxed font-medium">
+                  {createdBank.fallback_message ||
+                    'Hệ thống AI đang chạm hạn mức xử lý. Đề luyện tập đã được tổng hợp tự động từ Ngân hàng câu hỏi của môn học.'}
+                </p>
+              </div>
+            )}
+
+            <div className="p-4 rounded-xl bg-primary-container/60 border border-primary-border space-y-2">
+              <Badge variant={createdBank.is_fallback ? 'warning' : 'lavender'}>
+                {createdBank.is_fallback ? 'Tổng hợp từ Ngân hàng đề' : 'Bộ đề AI mới'}
+              </Badge>
+              <h3 className="text-base font-extrabold text-text-primary">{createdBank.name}</h3>
+              <p className="text-xs text-text-secondary">{createdBank.description}</p>
+              <div className="pt-2 text-xs font-bold text-on-primary-container tabular-nums">
                 Tổng số câu hỏi: {createdBank.questions?.length || 0} câu
               </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-2">
-              <Button variant="outline" size="sm" onClick={() => setCreatedBank(null)}>
+              <Button variant="outline" size="md" onClick={() => setCreatedBank(null)}>
                 Để sau
               </Button>
               <Button
                 variant="primary"
-                size="sm"
+                size="md"
                 leftIcon={<Play className="w-4 h-4" />}
                 onClick={() => {
                   const bId = createdBank.id;

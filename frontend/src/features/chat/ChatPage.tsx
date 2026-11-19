@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Send,
   Bot,
@@ -12,6 +12,9 @@ import {
   Check,
   ChevronDown,
   Info,
+  PanelLeftOpen,
+  PanelLeftClose,
+  X,
 } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -30,24 +33,67 @@ import {
 } from './hooks';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/EduSenseVisuals';
 import { FormattedMessage } from './FormattedMessage';
-import type { MessageData } from '../../types';
+import { ApiError, type MessageData } from '../../types';
 import { resolveConversationType } from '../../types/chat';
 import { buildSuggestedPrompts } from './suggestedPromptsUtils';
+import {
+  CitationChipsSection,
+  GracefulDegradationBanner,
+  ProviderIndicatorBadge,
+  getProviderBadgeMeta,
+  type DegradationNoticeState,
+} from './chatPresentation';
 
 export const ChatPage: React.FC = () => {
   const { conversationId: urlConvId } = useParams<{ conversationId?: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const addToast = useUIStore((state) => state.addToast);
 
-  // Môn học được chọn
-  const [selectedCourseId, setSelectedCourseId] = useState<string>('all');
+  const urlCourseId = searchParams.get('course_id') || searchParams.get('courseId');
+  const urlChapterId = searchParams.get('chapter_id');
+  const urlChapterIndex = searchParams.get('chapter_index');
+  const urlChapterTitle = searchParams.get('chapter_title');
+
+  // Môn học được chọn (tự động chọn theo query ?course_id=... nếu có)
+  const [selectedCourseId, setSelectedCourseId] = useState<string>(urlCourseId || 'all');
+  const [selectedChapter, setSelectedChapter] = useState<{
+    id: string;
+    index?: string | null;
+    title?: string | null;
+  } | null>(
+    urlChapterId
+      ? { id: urlChapterId, index: urlChapterIndex, title: urlChapterTitle }
+      : null
+  );
+
+  useEffect(() => {
+    if (urlCourseId) {
+      setSelectedCourseId(urlCourseId);
+      setSelectedDocIds([]);
+    }
+  }, [urlCourseId]);
+
+  useEffect(() => {
+    if (urlChapterId) {
+      setSelectedChapter({
+        id: urlChapterId,
+        index: urlChapterIndex,
+        title: urlChapterTitle,
+      });
+    }
+  }, [urlChapterId, urlChapterIndex, urlChapterTitle]);
   // Tài liệu được chọn đối chiếu RAG
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [isDocDropdownOpen, setIsDocDropdownOpen] = useState(false);
+  // Collapsible sidebar on < lg (390px mobile / 820px tablet)
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
-  // Input chat
+  // Input chat & trạng thái phản hồi
   const [input, setInput] = useState('');
   const [lastDisclaimer, setLastDisclaimer] = useState<string | null>(null);
+  const [degradationNotice, setDegradationNotice] = useState<DegradationNoticeState | null>(null);
+  const [activeCitationKey, setActiveCitationKey] = useState<string | null>(null);
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const docDropdownRef = useRef<HTMLDivElement>(null);
@@ -66,8 +112,8 @@ export const ChatPage: React.FC = () => {
   });
   const conversations = convListData?.items || [];
 
-  // Active conversation ID: lấy từ URL param, nếu không có lấy hội thoại đầu tiên
-  const activeConvId = urlConvId || (conversations.length > 0 ? conversations[0].id : null);
+  // Active conversation ID: chỉ mở hội thoại khi có URL param convId (không tự động mở hội thoại cũ)
+  const activeConvId = urlConvId || null;
 
   const {
     data: convDetailData,
@@ -81,12 +127,32 @@ export const ChatPage: React.FC = () => {
   );
   const readyDocuments = (readyDocsData?.items || []).filter((d) => d.status === 'embedded');
 
-  // Tự động đồng bộ môn học khi mở phiên hội thoại đã gắn liền với môn học cụ thể
+  const detailCourseId = convDetailData?.conversation?.course_id ?? null;
+
+  // Khi vào /chat từ menu (không có convId và không có course_id), mặc định chọn "Tất cả môn học"
   useEffect(() => {
-    if (convDetailData?.course_id && selectedCourseId === 'all') {
-      setSelectedCourseId(convDetailData.course_id);
+    if (!urlConvId && !urlCourseId) {
+      setSelectedCourseId('all');
+      setSelectedDocIds([]);
+      setSelectedChapter(null);
     }
-  }, [convDetailData?.course_id]);
+  }, [urlConvId, urlCourseId]);
+
+  // Chỉ đồng bộ môn học khi người dùng chủ động mở một phiên hội thoại cụ thể
+  useEffect(() => {
+    if (urlConvId && detailCourseId && selectedCourseId === 'all') {
+      setSelectedCourseId(detailCourseId);
+    }
+  }, [urlConvId, convDetailData?.conversation?.id, detailCourseId]);
+
+  // Reset transient notices when switching conversation
+  useEffect(() => {
+    setDegradationNotice(null);
+    setActiveCitationKey(null);
+  }, [activeConvId]);
+
+  const effectiveCourseId =
+    detailCourseId || (selectedCourseId !== 'all' ? selectedCourseId : null);
 
   const selectedCourse = useMemo(() => {
     if (selectedCourseId === 'all') return null;
@@ -111,45 +177,64 @@ export const ChatPage: React.FC = () => {
 
   const messages: MessageData[] = convDetailData?.messages || [];
 
+  // Determine active provider from latest non-degraded assistant message
+  const latestAssistantProvider = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const msg = messages[i];
+      if (msg.role === 'assistant' && msg.model_name !== 'edusense-degraded' && !msg.degraded) {
+        if (msg.provider || msg.model_name) {
+          return { provider: msg.provider ?? null, modelName: msg.model_name ?? null };
+        }
+      }
+    }
+    return null;
+  }, [messages]);
+
+  const headerProviderBadge = useMemo(() => {
+    if (!latestAssistantProvider) return null;
+    return getProviderBadgeMeta(latestAssistantProvider.provider, latestAssistantProvider.modelName);
+  }, [latestAssistantProvider]);
+
   // Cuộn khung tin nhắn xuống cuối khi có tin nhắn mới (không làm trôi thanh điều hướng trang)
   useEffect(() => {
     if (messagesContainerRef.current) {
       messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
     }
-  }, [messages, sendMessageMutation.isPending]);
+  }, [messages, sendMessageMutation.isPending, degradationNotice]);
 
-  // Click outside to close doc dropdown
+  // Click outside to close doc dropdown & Escape to close dropdown / citation popover
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
       if (docDropdownRef.current && !docDropdownRef.current.contains(e.target as Node)) {
         setIsDocDropdownOpen(false);
       }
     };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsDocDropdownOpen(false);
+        setActiveCitationKey(null);
+      }
+    };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
   }, []);
 
-  // Xử lý tạo cuộc hội thoại mới
-  const handleCreateNewConversation = async () => {
-    try {
-      const hasCourse = selectedCourseId !== 'all' && Boolean(selectedCourseId);
-      const newConv = await createConvMutation.mutateAsync({
-        title: 'Hội thoại học tập mới',
-        course_id: hasCourse ? selectedCourseId : null,
-        conversation_type: resolveConversationType(selectedCourseId),
-      });
-      addToast({
-        title: 'Đã tạo phiên hội thoại mới',
-        description: 'Bắt đầu đặt câu hỏi cho trợ lý AI.',
-        variant: 'success',
-      });
-      navigate(`/chat/${newConv.id}`);
-    } catch (err) {
-      addToast({
-        title: 'Lỗi tạo hội thoại',
-        description: err instanceof Error ? err.message : 'Không thể tạo hội thoại.',
-        variant: 'error',
-      });
+  // Xử lý tạo cuộc hội thoại mới (chuyển về khung chat trống, chỉ lưu DB khi gửi tin nhắn đầu tiên)
+  const handleCreateNewConversation = () => {
+    setIsMobileSidebarOpen(false);
+    setDegradationNotice(null);
+    setActiveCitationKey(null);
+    if (urlConvId) {
+      const params = new URLSearchParams();
+      if (selectedCourseId !== 'all') {
+        params.set('course_id', selectedCourseId);
+      }
+      const query = params.toString();
+      navigate(query ? `/chat?${query}` : '/chat');
     }
   };
 
@@ -211,6 +296,8 @@ export const ChatPage: React.FC = () => {
     }
 
     setInput('');
+    setDegradationNotice(null);
+    setActiveCitationKey(null);
 
     try {
       const res = await sendMessageMutation.mutateAsync({
@@ -218,18 +305,43 @@ export const ChatPage: React.FC = () => {
         payload: {
           content: text,
           document_ids: selectedDocIds.length > 0 ? selectedDocIds : undefined,
+          chapter_id: selectedChapter?.id || undefined,
         },
       });
 
-      if (res?.disclaimer) {
-        setLastDisclaimer(res.disclaimer);
+      if (res?.degraded) {
+        setDegradationNotice({
+          reason: res.reason ?? null,
+          message:
+            res.degraded_message ||
+            res.message?.content ||
+            res.disclaimer ||
+            'Trợ lý AI hiện tạm thời gián đoạn. Bạn vui lòng thử lại sau ít phút nhé.',
+          courseId: effectiveCourseId,
+        });
+        setLastDisclaimer(null);
+      } else {
+        setDegradationNotice(null);
+        if (res?.disclaimer) {
+          setLastDisclaimer(res.disclaimer);
+        }
       }
     } catch (err) {
-      addToast({
-        title: 'Lỗi gửi tin nhắn',
-        description: err instanceof Error ? err.message : 'Không thể gửi câu hỏi đến AI.',
-        variant: 'error',
-      });
+      if (err instanceof ApiError && [429, 502, 503, 504].includes(err.status)) {
+        setDegradationNotice({
+          reason: err.status === 429 ? 'quota_or_service_error' : null,
+          message:
+            err.message ||
+            'Trợ lý AI hiện đang quá tải hoặc tạm thời gián đoạn. Bạn vui lòng thử lại sau ít phút nhé.',
+          courseId: effectiveCourseId,
+        });
+      } else {
+        addToast({
+          title: 'Lỗi gửi tin nhắn',
+          description: err instanceof Error ? err.message : 'Không thể gửi câu hỏi đến AI.',
+          variant: 'error',
+        });
+      }
     }
   };
 
@@ -239,25 +351,35 @@ export const ChatPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 lg:space-y-6">
       {/* Bento Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-6 rounded-3xl border border-[#E5E7EB] shadow-2xs">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-surface p-5 sm:p-6 rounded-3xl border border-border shadow-[var(--elevation-card)]">
         <div className="flex items-center gap-4">
           <img
             src={EDUSENSE_3D_ASSETS.rag}
             alt="Trợ lý AI RAG"
-            className="hidden sm:block w-16 h-16 rounded-2xl object-cover border border-[#7C3AED]/20 shadow-2xs shrink-0"
+            className="hidden sm:block w-16 h-16 rounded-2xl object-cover border border-primary-border shadow-2xs shrink-0"
           />
           <div>
             <div className="flex items-center gap-2 mb-1 flex-wrap">
               <Badge variant="lavender">Trợ lý Hỏi đáp Giáo trình RAG</Badge>
-              <span className="text-xs font-mono text-[#64748B]">Mô hình: gemini-2.0-flash</span>
+              {headerProviderBadge ? (
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-tight ${headerProviderBadge.className}`}
+                >
+                  {headerProviderBadge.label}
+                </span>
+              ) : (
+                <span className="text-xs font-medium text-text-muted">
+                  {selectedCourse ? 'Ngữ cảnh học phần' : 'Hỏi đáp đa môn'}
+                </span>
+              )}
             </div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-[#334155] tracking-tight">
+            <h1 className="text-xl sm:text-2xl font-extrabold text-text-primary tracking-tight">
               Hỏi đáp Giáo trình Thông minh
             </h1>
-            <p className="text-xs text-[#64748B] mt-1">
-              Đặt câu hỏi trực tiếp trên tài liệu học phần. Trợ lý AI sẽ tổng hợp và giải đáp chuẩn xác.
+            <p className="text-xs text-text-secondary mt-1">
+              Đặt câu hỏi trực tiếp trên tài liệu học phần. Trợ lý AI sẽ tổng hợp và kèm nguồn trích dẫn đối chiếu.
             </p>
           </div>
         </div>
@@ -269,27 +391,57 @@ export const ChatPage: React.FC = () => {
             onChange={(e) => {
               setSelectedCourseId(e.target.value);
               setSelectedDocIds([]);
+              setSelectedChapter(null);
             }}
-            className="px-3.5 py-2 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-xs font-bold text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+            className="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline text-xs font-bold text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <option value="all">Tất cả môn học</option>
             {courses.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.course_code ? `${c.course_code} — ` : ''}{c.name}
+                {c.course_code ? `${c.course_code} — ` : ''}
+                {c.name}
               </option>
             ))}
           </select>
         </div>
       </div>
 
+      {/* Mobile Sidebar Toggle Bar (< 1024px) */}
+      <div className="lg:hidden flex items-center justify-between gap-2">
+        <Button
+          variant="outline"
+          size="md"
+          className="w-full justify-between"
+          onClick={() => setIsMobileSidebarOpen((prev) => !prev)}
+          aria-expanded={isMobileSidebarOpen}
+          leftIcon={
+            isMobileSidebarOpen ? (
+              <PanelLeftClose className="w-4 h-4" />
+            ) : (
+              <PanelLeftOpen className="w-4 h-4" />
+            )
+          }
+        >
+          <span>
+            {isMobileSidebarOpen
+              ? 'Ẩn danh sách hội thoại'
+              : `Phiên hội thoại (${conversations.length})`}
+          </span>
+        </Button>
+      </div>
+
       {/* Main Studio Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Sidebar: Conversations & Suggested Prompts */}
-        <div className="lg:col-span-4 space-y-4">
-          <Card className="p-5 space-y-3 rounded-3xl">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#64748B]">
-                Các phiên hội thoại
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+        {/* Left Sidebar: Conversations (collapsible on <lg) */}
+        <div
+          className={`${
+            isMobileSidebarOpen ? 'block' : 'hidden'
+          } lg:block lg:col-span-3`}
+        >
+          <Card className="p-4 flex flex-col gap-3 rounded-3xl bg-surface border-border lg:h-[calc(100vh-225px)] lg:min-h-[500px] lg:max-h-[680px]">
+            <div className="flex items-center justify-between gap-2 shrink-0">
+              <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-text-secondary whitespace-nowrap">
+                Phiên hội thoại
               </span>
               <Button
                 variant="outline"
@@ -297,6 +449,7 @@ export const ChatPage: React.FC = () => {
                 isLoading={createConvMutation.isPending}
                 leftIcon={<Plus className="w-3.5 h-3.5" />}
                 onClick={handleCreateNewConversation}
+                className="whitespace-nowrap shrink-0"
               >
                 Tạo mới
               </Button>
@@ -310,12 +463,12 @@ export const ChatPage: React.FC = () => {
             )}
 
             {isConvsError && !isLoadingConvs && (
-              <p className="text-xs text-rose-600 text-center py-2">
+              <p className="text-xs text-error text-center py-2">
                 Lỗi tải danh sách hội thoại.{' '}
                 <button
                   type="button"
                   onClick={() => refetchConvs()}
-                  className="underline font-bold"
+                  className="underline font-bold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded"
                 >
                   Thử lại
                 </button>
@@ -323,47 +476,59 @@ export const ChatPage: React.FC = () => {
             )}
 
             {!isLoadingConvs && !isConvsError && conversations.length > 0 && (
-              <div className="space-y-2 max-h-[280px] overflow-y-auto pr-1">
+              <div className="flex-1 min-h-0 space-y-2 overflow-y-auto pr-1">
                 {conversations.map((conv) => {
                   const isActive = conv.id === activeConvId;
                   return (
                     <div
                       key={conv.id}
-                      onClick={() => navigate(`/chat/${conv.id}`)}
-                      className={`group p-3 rounded-2xl border flex items-start justify-between gap-2.5 transition-all cursor-pointer ${
+                      className={`group p-2.5 sm:p-3 rounded-2xl border flex items-center justify-between gap-2 transition-all ${
                         isActive
-                          ? 'bg-[#EDE9FE]/70 border-[#C4B5FD] shadow-2xs'
-                          : 'bg-[#F8FAFC] hover:bg-[#EDE9FE]/30 border-[#E5E7EB]'
+                          ? 'bg-primary-container border-primary-border shadow-2xs'
+                          : 'bg-surface-container-low hover:bg-primary-container/40 border-border'
                       }`}
                     >
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigate(`/chat/${conv.id}`);
+                          setIsMobileSidebarOpen(false);
+                        }}
+                        className="flex items-start gap-2.5 min-w-0 flex-1 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-xl p-0.5"
+                      >
                         <MessageSquare
                           className={`w-4 h-4 shrink-0 mt-0.5 ${
-                            isActive ? 'text-[#7C3AED]' : 'text-[#64748B]'
+                            isActive ? 'text-primary-text' : 'text-text-secondary'
                           }`}
                           strokeWidth={2.2}
+                          aria-hidden="true"
                         />
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p
                             className={`text-xs font-bold truncate ${
-                              isActive ? 'text-[#6D28D9]' : 'text-[#334155]'
+                              isActive ? 'text-on-primary-container' : 'text-text-primary'
                             }`}
                           >
                             {conv.title || 'Hội thoại không tên'}
                           </p>
-                          <p className="text-[11px] text-[#94A3B8] truncate mt-0.5">
+                          <p
+                            className={`text-[11px] truncate mt-0.5 ${
+                              isActive ? 'text-on-primary-container/80' : 'text-text-muted'
+                            }`}
+                          >
                             {conv.last_message_preview || 'Chưa có tin nhắn'}
                           </p>
                         </div>
-                      </div>
+                      </button>
 
                       <button
                         type="button"
                         onClick={(e) => handleDeleteConversation(conv.id, e)}
-                        className="opacity-0 group-hover:opacity-100 p-1 text-[#94A3B8] hover:text-rose-600 rounded-md transition-opacity cursor-pointer"
+                        aria-label={`Xóa hội thoại ${conv.title || 'không tên'}`}
                         title="Xóa hội thoại"
+                        className="relative opacity-100 lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100 focus-visible:opacity-100 min-w-[36px] min-h-[36px] max-lg:min-w-[44px] max-lg:min-h-[44px] flex items-center justify-center text-text-muted hover:text-error focus-visible:text-error rounded-lg transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary shrink-0"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   );
@@ -372,46 +537,25 @@ export const ChatPage: React.FC = () => {
             )}
 
             {!isLoadingConvs && conversations.length === 0 && (
-              <div className="p-4 bg-[#F8FAFC] rounded-2xl border border-dashed border-[#E5E7EB] text-center text-xs text-[#94A3B8]">
+              <div className="p-4 bg-surface-container-low rounded-2xl border border-dashed border-border text-center text-xs text-text-muted">
                 Chưa có phiên hội thoại nào. Nhấn &ldquo;Tạo mới&rdquo; để bắt đầu.
               </div>
             )}
           </Card>
-
-          {/* Câu hỏi gợi ý */}
-          <Card className="p-5 space-y-3 rounded-3xl">
-            <span className="text-xs font-mono font-bold uppercase tracking-wider text-[#64748B] block truncate">
-              {selectedCourse ? `Gợi ý: ${selectedCourse.name}` : 'Câu hỏi gợi ý từ giáo trình'}
-            </span>
-            <div className="space-y-2">
-              {suggestedPrompts.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  disabled={sendMessageMutation.isPending}
-                  onClick={() => handleSend(prompt)}
-                  className="w-full text-left p-3 rounded-2xl bg-[#F8FAFC] hover:bg-[#EDE9FE]/50 border border-[#E5E7EB] hover:border-[#7C3AED]/40 text-xs font-semibold text-[#334155] hover:text-[#6D28D9] transition-all cursor-pointer disabled:opacity-50"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#7C3AED] inline mr-1.5 shrink-0" />
-                  <span>{prompt}</span>
-                </button>
-              ))}
-            </div>
-          </Card>
         </div>
 
         {/* Right Chat Canvas */}
-        <Card className="lg:col-span-8 flex flex-col h-[620px] p-0 overflow-hidden rounded-3xl">
+        <Card className="lg:col-span-9 flex flex-col h-[calc(100vh-210px)] min-h-[480px] lg:h-[calc(100vh-225px)] lg:min-h-[500px] lg:max-h-[680px] p-0 overflow-hidden rounded-3xl bg-surface border-border">
           {/* Top Bar: Multi-document selector */}
-          <div className="p-4 bg-white border-b border-[#E5E7EB] flex items-center justify-between gap-3 relative">
+          <div className="p-3.5 sm:p-4 bg-surface border-b border-border flex items-center justify-between gap-3 relative">
             <div className="flex items-center gap-2 flex-wrap min-w-0">
-              <span className="text-xs font-bold text-[#334155] flex items-center gap-1.5 shrink-0">
-                <FileCheck2 className="w-4 h-4 text-[#7C3AED]" />
+              <span className="text-xs font-bold text-text-primary flex items-center gap-1.5 shrink-0">
+                <FileCheck2 className="w-4 h-4 text-primary-text" aria-hidden="true" />
                 Tài liệu đối chiếu:
               </span>
 
               {selectedDocIds.length === 0 ? (
-                <span className="text-xs text-[#94A3B8] italic">Tất cả tài liệu môn học</span>
+                <span className="text-xs text-text-muted italic">Tất cả tài liệu môn học</span>
               ) : (
                 <div className="flex items-center gap-1 flex-wrap">
                   <Badge variant="lavender">{selectedDocIds.length} tài liệu đã chọn</Badge>
@@ -426,6 +570,8 @@ export const ChatPage: React.FC = () => {
                 disabled={readyDocuments.length === 0}
                 rightIcon={<ChevronDown className="w-3.5 h-3.5" />}
                 onClick={() => setIsDocDropdownOpen(!isDocDropdownOpen)}
+                aria-expanded={isDocDropdownOpen}
+                className="max-sm:min-h-[44px]"
               >
                 {readyDocuments.length > 0
                   ? `Chọn tài liệu (${readyDocuments.length})`
@@ -433,14 +579,14 @@ export const ChatPage: React.FC = () => {
               </Button>
 
               {isDocDropdownOpen && (
-                <div className="absolute right-0 top-full mt-1.5 w-72 bg-white rounded-2xl shadow-lg border border-[#E5E7EB] p-2 z-30 space-y-1 max-h-64 overflow-y-auto">
-                  <div className="flex items-center justify-between px-2 py-1 text-[11px] font-bold text-[#64748B] border-b border-[#E5E7EB]">
+                <div className="absolute right-0 top-full mt-1.5 w-72 max-w-[calc(100vw-2rem)] bg-surface-elevated rounded-2xl shadow-[var(--elevation-popover)] border border-border p-2 z-50 space-y-1 max-h-64 overflow-y-auto">
+                  <div className="flex items-center justify-between px-2 py-1 text-[11px] font-bold text-text-secondary border-b border-border">
                     <span>Tài liệu sẵn sàng ({readyDocuments.length})</span>
                     {selectedDocIds.length > 0 && (
                       <button
                         type="button"
                         onClick={() => setSelectedDocIds([])}
-                        className="text-[#7C3AED] hover:underline cursor-pointer"
+                        className="text-primary-text hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded px-1"
                       >
                         Bỏ chọn hết
                       </button>
@@ -451,24 +597,25 @@ export const ChatPage: React.FC = () => {
                     readyDocuments.map((doc) => {
                       const isSelected = selectedDocIds.includes(doc.id);
                       return (
-                        <div
+                        <button
                           key={doc.id}
+                          type="button"
                           onClick={() => toggleSelectDoc(doc.id)}
-                          className={`flex items-center justify-between p-2 rounded-lg text-xs cursor-pointer transition-colors ${
+                          className={`w-full min-h-[40px] max-lg:min-h-[44px] flex items-center justify-between p-2 rounded-lg text-xs text-left cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                             isSelected
-                              ? 'bg-[#EDE9FE] text-[#6D28D9] font-bold'
-                              : 'hover:bg-[#F8FAFC] text-[#334155]'
+                              ? 'bg-primary-container text-on-primary-container font-bold'
+                              : 'hover:bg-surface-container-low text-text-primary'
                           }`}
                         >
                           <span className="truncate pr-2">{doc.title}</span>
-                          {isSelected && <Check className="w-3.5 h-3.5 shrink-0 text-[#7C3AED]" />}
-                        </div>
+                          {isSelected && (
+                            <Check className="w-3.5 h-3.5 shrink-0 text-primary-text" aria-hidden="true" />
+                          )}
+                        </button>
                       );
                     })
                   ) : (
-                    <p className="p-3 text-xs text-[#94A3B8] text-center">
-                      Chưa có tài liệu
-                    </p>
+                    <p className="p-3 text-xs text-text-muted text-center">Chưa có tài liệu</p>
                   )}
                 </div>
               )}
@@ -478,7 +625,7 @@ export const ChatPage: React.FC = () => {
           {/* Messages scroll area */}
           <div
             ref={messagesContainerRef}
-            className="flex-1 p-6 overflow-y-auto space-y-4 bg-[#F8FAFC]/40"
+            className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4 bg-surface-container-low/60"
           >
             {isLoadingDetail && (
               <div className="space-y-4">
@@ -489,7 +636,7 @@ export const ChatPage: React.FC = () => {
 
             {isDetailError && !isLoadingDetail && (
               <div className="p-8 text-center space-y-2">
-                <p className="text-sm font-semibold text-rose-600">
+                <p className="text-sm font-semibold text-error">
                   Không thể tải nội dung hội thoại.
                 </p>
                 <Button variant="outline" size="sm" onClick={() => refetchDetail()}>
@@ -499,8 +646,8 @@ export const ChatPage: React.FC = () => {
             )}
 
             {!isLoadingDetail && !isDetailError && messages.length === 0 && (
-              <div className="h-full flex flex-col items-center justify-center text-center p-6 space-y-4">
-                <div className="w-24 h-24 rounded-2xl overflow-hidden border border-[#7C3AED]/20 shadow-xs">
+              <div className="h-full flex flex-col items-center justify-center text-center p-4 sm:p-6 space-y-4">
+                <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden border border-primary-border shadow-xs">
                   <img
                     src={EDUSENSE_3D_ASSETS.rag}
                     alt="Bắt đầu hỏi đáp với AI RAG"
@@ -508,26 +655,26 @@ export const ChatPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <h3 className="text-base font-extrabold text-[#334155]">
+                  <h3 className="text-base font-extrabold text-text-primary">
                     {selectedCourse
                       ? `Sẵn sàng giải đáp môn ${selectedCourse.name}`
                       : 'Sẵn sàng giải đáp từ giáo trình của bạn'}
                   </h3>
-                  <p className="text-xs text-[#64748B] mt-1 max-w-md mx-auto leading-relaxed">
+                  <p className="text-xs text-text-secondary mt-1 max-w-md mx-auto leading-relaxed">
                     {selectedCourse
                       ? `Nhập câu hỏi bên dưới hoặc chọn chủ đề gợi ý để AI đối chiếu trực tiếp với tài liệu học phần ${selectedCourse.name}.`
                       : 'Nhập câu hỏi bên dưới hoặc chọn nhanh một chủ đề gợi ý để AI đối chiếu trực tiếp với tài liệu học phần.'}
                   </p>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-lg pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-2xl pt-1">
                   {suggestedPrompts.slice(0, 2).map((prompt) => (
                     <button
                       key={prompt}
                       type="button"
                       onClick={() => handleSend(prompt)}
-                      className="text-left p-3 rounded-2xl bg-white border border-[#E5E7EB] hover:border-[#7C3AED] shadow-2xs text-xs font-semibold text-[#334155] hover:text-[#6D28D9] transition-all cursor-pointer"
+                      className="min-h-[44px] text-left p-3 rounded-2xl bg-surface border border-border hover:border-primary shadow-2xs text-xs font-semibold text-text-primary hover:text-primary-text transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     >
-                      <Sparkles className="w-3.5 h-3.5 text-[#7C3AED] inline mr-1 shrink-0" />
+                      <Sparkles className="w-3.5 h-3.5 text-primary-text inline mr-1 shrink-0" aria-hidden="true" />
                       <span>{prompt}</span>
                     </button>
                   ))}
@@ -536,57 +683,132 @@ export const ChatPage: React.FC = () => {
             )}
 
             {!isLoadingDetail &&
-              messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`flex items-start gap-3 ${
-                    m.role === 'user' ? 'justify-end' : 'justify-start'
-                  }`}
-                >
-                  {m.role === 'assistant' && (
-                    <Bot className="w-6 h-6 text-[#6D28D9] shrink-0 mt-1" strokeWidth={2.2} />
-                  )}
+              messages.map((m) => {
+                const isUser = m.role === 'user';
+                const isDegradedMessage = Boolean(
+                  m.degraded || m.model_name === 'edusense-degraded'
+                );
+                const citations = Array.isArray(m.citations) ? m.citations : [];
+                const providerBadge = !isDegradedMessage
+                  ? getProviderBadgeMeta(m.provider, m.model_name)
+                  : null;
 
+                return (
                   <div
-                    className={`max-w-xl p-4 rounded-2xl text-sm leading-relaxed ${
-                      m.role === 'user'
-                        ? 'bg-[#7C3AED] text-white rounded-tr-xs shadow-xs'
-                        : 'bg-white text-slate-900 border border-slate-200/90 rounded-tl-xs shadow-xs'
+                    key={m.id}
+                    className={`flex items-start gap-2.5 sm:gap-3 ${
+                      isUser ? 'justify-end' : 'justify-start'
                     }`}
                   >
-                    <FormattedMessage content={m.content} isUser={m.role === 'user'} />
+                    {!isUser && (
+                      <Bot
+                        className={`w-6 h-6 shrink-0 mt-1 ${
+                          isDegradedMessage ? 'text-warning' : 'text-primary-text'
+                        }`}
+                        strokeWidth={2.2}
+                        aria-hidden="true"
+                      />
+                    )}
 
-                    {/* Hiển thị model_name và thông tin phản hồi (KHÔNG citations) */}
-                    {m.role === 'assistant' && (
-                      <div className="mt-2.5 pt-2 border-t border-slate-200 flex items-center justify-between text-[11px] font-mono text-slate-500 font-semibold">
-                        <span>{m.model_name || 'gemini-2.0-flash'}</span>
-                        {m.latency_ms ? <span>{m.latency_ms}ms</span> : null}
-                      </div>
+                    <div
+                      className={`max-w-[92%] sm:max-w-3xl p-4 rounded-2xl text-sm leading-relaxed ${
+                        isUser
+                          ? 'bg-primary text-on-primary rounded-tr-xs shadow-xs'
+                          : isDegradedMessage
+                          ? 'bg-warning-container text-on-warning-container border border-warning-border rounded-tl-xs shadow-xs'
+                          : 'bg-surface text-text-primary border border-border border-l-[3px] border-l-primary rounded-tl-xs shadow-xs'
+                      }`}
+                    >
+                      {isDegradedMessage ? (
+                        <div className="space-y-2">
+                          <div className="flex items-center gap-1.5 text-xs font-bold">
+                            <Info className="w-4 h-4 shrink-0" aria-hidden="true" />
+                            <span>Thông báo trạng thái hệ thống</span>
+                          </div>
+                          <p className="text-sm leading-relaxed">{m.content}</p>
+                        </div>
+                      ) : (
+                        <FormattedMessage content={m.content} isUser={isUser} />
+                      )}
+
+                      {/* Citations chips for assistant messages (both primary_rag & notebooklm_fallback) */}
+                      {!isUser && !isDegradedMessage && (
+                        <CitationChipsSection
+                          messageId={m.id}
+                          citations={citations}
+                          activeCitationKey={activeCitationKey}
+                          onToggleCitation={(citationKey) =>
+                            setActiveCitationKey((prev) =>
+                              prev === citationKey ? null : citationKey
+                            )
+                          }
+                          onCloseCitation={() => setActiveCitationKey(null)}
+                          effectiveCourseId={effectiveCourseId}
+                        />
+                      )}
+
+                      {/* Provider indicator badge & latency telemetry */}
+                      {!isUser && !isDegradedMessage && (providerBadge || m.latency_ms) && (
+                        <div className="mt-2.5 pt-2 border-t border-border flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <ProviderIndicatorBadge
+                              provider={m.provider}
+                              modelName={m.model_name}
+                            />
+                            {m.model_name &&
+                              m.provider &&
+                              m.model_name !== 'edusense-degraded' && (
+                                <span className="font-mono text-text-muted">{m.model_name}</span>
+                              )}
+                          </div>
+                          {m.latency_ms ? (
+                            <span className="font-mono text-text-muted tabular-nums">
+                              {m.latency_ms}ms
+                            </span>
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+
+                    {isUser && (
+                      <UserIcon
+                        className="w-6 h-6 text-text-secondary shrink-0 mt-1"
+                        strokeWidth={2.2}
+                        aria-hidden="true"
+                      />
                     )}
                   </div>
-
-                  {m.role === 'user' && (
-                    <UserIcon className="w-6 h-6 text-[#334155] shrink-0 mt-1" strokeWidth={2.2} />
-                  )}
-                </div>
-              ))}
+                );
+              })}
 
             {/* Trạng thái đang suy nghĩ khi gửi câu hỏi */}
             {sendMessageMutation.isPending && (
               <div className="flex items-start gap-3 justify-start">
-                <Bot className="w-6 h-6 text-[#6D28D9] shrink-0 mt-1 animate-pulse" strokeWidth={2.2} />
-                <div className="p-4 rounded-2xl bg-white border border-[#E5E7EB] rounded-tl-xs shadow-2xs text-xs font-semibold text-[#7C3AED] flex items-center gap-2">
-                  <span className="inline-block w-2 h-2 rounded-full bg-[#7C3AED] animate-ping" />
+                <Bot
+                  className="w-6 h-6 text-primary-text shrink-0 mt-1 animate-pulse motion-reduce:animate-none"
+                  strokeWidth={2.2}
+                  aria-hidden="true"
+                />
+                <div className="p-4 rounded-2xl bg-surface border border-border rounded-tl-xs shadow-2xs text-xs font-semibold text-primary-text flex items-center gap-2">
+                  <span className="inline-block w-2 h-2 rounded-full bg-primary animate-ping motion-reduce:animate-none" />
                   <span>Đang suy nghĩ...</span>
                 </div>
               </div>
             )}
           </div>
 
+          {/* Calm Inline Graceful Degradation Callout Banner */}
+          {degradationNotice && (
+            <GracefulDegradationBanner
+              notice={degradationNotice}
+              onDismiss={() => setDegradationNotice(null)}
+            />
+          )}
+
           {/* Disclaimer nếu có */}
-          {lastDisclaimer && (
-            <div className="px-4 py-1.5 bg-[#F8FAFC] border-t border-[#E5E7EB] flex items-center gap-1.5 text-[11px] text-[#64748B]">
-              <Info className="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+          {lastDisclaimer && !degradationNotice && (
+            <div className="px-4 py-1.5 bg-surface-container-low border-t border-border flex items-center gap-1.5 text-[11px] text-text-secondary">
+              <Info className="w-3.5 h-3.5 text-primary-text shrink-0" aria-hidden="true" />
               <span className="truncate">{lastDisclaimer}</span>
             </div>
           )}
@@ -594,25 +816,54 @@ export const ChatPage: React.FC = () => {
           {/* Chat input form */}
           <form
             onSubmit={onSubmitForm}
-            className="p-4 bg-white border-t border-[#E5E7EB] flex items-center gap-2.5"
+            className="p-3.5 sm:p-4 bg-surface border-t border-border flex flex-col gap-2"
           >
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              disabled={sendMessageMutation.isPending}
-              placeholder="Hỏi bất kỳ điều gì về môn học hoặc tài liệu đã chọn..."
-              className="flex-1 px-4 py-2.5 rounded-xl bg-[#F8FAFC] focus:bg-white border border-[#E5E7EB] text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED] disabled:opacity-50"
-            />
-            <Button
-              type="submit"
-              variant="primary"
-              size="md"
-              isLoading={sendMessageMutation.isPending}
-              rightIcon={<Send className="w-4 h-4" />}
-            >
-              Gửi
-            </Button>
+            {selectedChapter && (
+              <div className="flex items-center justify-start">
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary-container text-on-primary-container border border-primary-border text-xs font-bold max-w-full"
+                  title={
+                    selectedChapter.title
+                      ? `Đang hỏi trọng tâm Chương ${selectedChapter.index || ''}: ${selectedChapter.title}`
+                      : 'Đang hỏi theo chương'
+                  }
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate max-w-[280px] sm:max-w-[420px]">
+                    {selectedChapter.index ? `Chương ${selectedChapter.index}` : selectedChapter.title || 'Chương đang chọn'}
+                    {selectedCourse ? ` · ${selectedCourse.name}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedChapter(null)}
+                    aria-label="Bỏ lọc theo chương"
+                    className="p-0.5 rounded-md hover:bg-surface/40 transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </span>
+              </div>
+            )}
+            <div className="flex items-center gap-2.5">
+              <input
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                disabled={sendMessageMutation.isPending}
+                aria-label="Nhập câu hỏi cho trợ lý AI"
+                placeholder="Hỏi bất kỳ điều gì về môn học hoặc tài liệu đã chọn..."
+                className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-surface-container-low focus:bg-surface border border-outline text-sm text-text-primary placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                isLoading={sendMessageMutation.isPending}
+                rightIcon={<Send className="w-4 h-4" />}
+              >
+                Gửi
+              </Button>
+            </div>
           </form>
         </Card>
       </div>

@@ -1,5 +1,5 @@
 # ==============================================================================
-# Multi-stage Dockerfile for EduSense Vue 3 Frontend (Node 22 + Nginx Unprivileged)
+# Multi-stage Dockerfile for EduSense React Frontend (Node 22 + Nginx Unprivileged)
 # ==============================================================================
 
 # Stage 1: Install dependencies and build production bundle
@@ -8,14 +8,16 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN npm ci --legacy-peer-deps
 
 COPY . .
 
 ARG VITE_API_BASE_URL=http://localhost:8000
+ARG VITE_USE_MOCK=false
 ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
+ENV VITE_USE_MOCK=${VITE_USE_MOCK}
 
-RUN npm run build-only
+RUN npm run build
 
 # Stage 2: Serve static assets with unprivileged Nginx
 FROM nginxinc/nginx-unprivileged:1.27-alpine AS runner

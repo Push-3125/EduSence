@@ -4,6 +4,7 @@ import {
   normalizeAIMarkdown,
   ensureTableBlankLines,
   protectCurrencySymbols,
+  normalizeLineBreaksAndLists,
 } from './normalizeAIMarkdown';
 
 describe('normalizeAIMarkdown utility tests', () => {
@@ -107,5 +108,40 @@ describe('normalizeAIMarkdown utility tests', () => {
     assert.ok(normalized.includes('| Đặc điểm | Cây AVL | Cây Đỏ-Đen |'));
     assert.ok(normalized.includes('$1.44 \\log n$'));
     assert.ok(normalized.includes('$2 \\log(n+1)$'));
+  });
+
+  it('splits inline bullets inside blockquotes into distinct list items', () => {
+    const rawQuote =
+      '> Change Advocate • To sell senior management, you need to appeal to their reason. • Typically you have to build an economic case for process improvement. • How much have similar process improvement efforts cost in similar organizations?';
+    const normalized = normalizeAIMarkdown(rawQuote);
+
+    assert.ok(normalized.includes('> Change Advocate\n>\n> - To sell senior management'));
+    assert.ok(normalized.includes('> - Typically you have to build'));
+    assert.ok(normalized.includes('> - How much have similar process'));
+    assert.ok(!normalized.includes('•'));
+  });
+
+  it('converts non-standard bullet glyphs (•, ▪, ) and strips copyright footers in citations', () => {
+    const rawSlideCitation =
+      '> Key Points\n' +
+      '> • First point of interest\n' +
+      '> ▪ Second point of interest\n' +
+      '> © 2014 CMU-ISR\n' +
+      '> 11';
+    const normalized = normalizeLineBreaksAndLists(rawSlideCitation);
+
+    assert.ok(normalized.includes('> - First point of interest'));
+    assert.ok(normalized.includes('> - Second point of interest'));
+    assert.ok(!normalized.includes('© 2014 CMU-ISR'));
+    assert.ok(!normalized.includes('11'));
+  });
+
+  it('splits inline numbered lists into distinct numbered lines', () => {
+    const rawNumbered = 'Các bước: 1. Đọc tài liệu 2. Viết mã nguồn 3. Kiểm thử';
+    const normalized = normalizeAIMarkdown(rawNumbered);
+
+    assert.ok(normalized.includes('1. Đọc tài liệu'));
+    assert.ok(normalized.includes('\n2. Viết mã nguồn'));
+    assert.ok(normalized.includes('\n3. Kiểm thử'));
   });
 });

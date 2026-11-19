@@ -9,3 +9,8 @@ dist
 *.log
 coverage
 src/**/__tests__
+legacy_react_src
+archive_vue3
+package-lock.react.json
+.aistudio
+docs

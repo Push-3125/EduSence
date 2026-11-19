@@ -122,6 +122,94 @@ export function protectCurrencySymbols(text: string): string {
 }
 
 /**
+ * Normalizes list items, bullet points, and prevents run-on text in AI outputs.
+ * Handles:
+ * - Converting non-standard bullet glyphs (•, ▪, , ▫, ⁃, ‣, ·) to standard Markdown list markers (- )
+ * - Splitting inline bullet runs (e.g., "Change Advocate • Point 1 • Point 2") into multi-line lists
+ * - Splitting inline numbered lists (e.g., "1. Bước một 2. Bước hai") into multi-line lists
+ * - Ensuring empty line/blockquote separators between intro titles and list items
+ * - Removing slide artifacts / dirty text like copyright footers and isolated page numbers in citations
+ */
+export function normalizeLineBreaksAndLists(text: string): string {
+  if (!text || typeof text !== 'string') return '';
+
+  const lines = text.split('\n');
+  const processedLines: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const isBQ = line.startsWith('>');
+    const prefix = isBQ ? '> ' : '';
+    const content = isBQ ? line.replace(/^>[ \t]*/, '') : line;
+
+    // 1. Skip copyright footers or isolated slide page numbers in citations
+    if (/^(?:©|\(c\)|copyright|\d+\s*$)/i.test(content.trim())) {
+      continue;
+    }
+
+    // 2. Check if content has inline bullets: e.g. "Title • Point 1 • Point 2"
+    const bulletParts = content.split(/[ \t]+[•▪▫⁃‣·][ \t]+/);
+    if (bulletParts.length > 1) {
+      for (let j = 0; j < bulletParts.length; j++) {
+        let part = bulletParts[j].trim();
+        part = part.replace(/^[•▪▫⁃‣·][ \t]*/, '').trim();
+        if (!part) continue;
+        if (
+          j === 0 &&
+          !content.trim().startsWith('•') &&
+          !content.trim().startsWith('▪') &&
+          !content.trim().startsWith('')
+        ) {
+          processedLines.push(`${prefix}${part}`);
+          processedLines.push(isBQ ? '>' : '');
+        } else {
+          processedLines.push(`${prefix}- ${part}`);
+        }
+      }
+      continue;
+    }
+
+    // 3. Line starting with a bullet marker (•, ▪, , ▫, ⁃, ‣, ·)
+    if (/^[•▪▫⁃‣·][ \t]*/.test(content)) {
+      const cleanContent = content.replace(/^[•▪▫⁃‣·][ \t]*/, '').trim();
+      if (processedLines.length > 0) {
+        const prev = processedLines[processedLines.length - 1];
+        const prevContent = isBQ ? prev.replace(/^>[ \t]*/, '') : prev;
+        if (
+          prevContent.trim() !== '' &&
+          !prevContent.startsWith('- ') &&
+          !prevContent.startsWith('* ')
+        ) {
+          processedLines.push(isBQ ? '>' : '');
+        }
+      }
+      processedLines.push(`${prefix}- ${cleanContent}`);
+      continue;
+    }
+
+    // 4. Inline numbered points concatenated on a single line (e.g. "1. Bước một 2. Bước hai")
+    if (/(?:^|\s)1\.\s+.*?\s+2\.\s+/.test(content)) {
+      const parts = content.split(/(?=\s+\d+\.\s+)/);
+      for (let k = 0; k < parts.length; k++) {
+        const p = parts[k].trim();
+        if (!p) continue;
+        if (k === 0 && !p.startsWith('1.')) {
+          processedLines.push(`${prefix}${p}`);
+          processedLines.push(isBQ ? '>' : '');
+        } else {
+          processedLines.push(`${prefix}${p}`);
+        }
+      }
+      continue;
+    }
+
+    processedLines.push(line);
+  }
+
+  return processedLines.join('\n');
+}
+
+/**
  * Main normalization function for AI Markdown content.
  * Pure function with zero DOM side effects.
  */
@@ -180,7 +268,10 @@ export function normalizeAIMarkdown(
   // 7. Ensure GFM tables have blank lines before and after
   text = ensureTableBlankLines(text);
 
-  // 8. Handle active streaming: close unclosed $$ or table if mid-stream
+  // 8. Normalize list items, bullet points, and prevent run-on text
+  text = normalizeLineBreaksAndLists(text);
+
+  // 9. Handle active streaming: close unclosed $$ or table if mid-stream
   if (options.isStreaming) {
     // Count unescaped $$
     const displayMathCount = (text.match(/(?<!\\)\$\$/g) || []).length;
@@ -189,7 +280,7 @@ export function normalizeAIMarkdown(
     }
   }
 
-  // 9. Restore protected code blocks
+  // 10. Restore protected code blocks
   text = text.replace(
     new RegExp(`${placeholderPrefix}(\\d+)${placeholderSuffix}`, 'g'),
     (_match, idStr) => {

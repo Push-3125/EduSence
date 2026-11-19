@@ -1,5 +1,12 @@
 export type ConversationType = 'general' | 'rag';
 
+export type ChatProvider = 'primary_rag' | 'notebooklm_fallback';
+
+export type ChatDegradationReason =
+  | 'quota_or_service_error'
+  | 'session_expired'
+  | 'sync_in_progress';
+
 export const CONVERSATION_TYPES = {
   GENERAL: 'general' as ConversationType,
   RAG: 'rag' as ConversationType,
@@ -8,6 +15,18 @@ export const CONVERSATION_TYPES = {
 export function resolveConversationType(courseId?: string | null): ConversationType {
   return courseId && courseId !== 'all' ? CONVERSATION_TYPES.RAG : CONVERSATION_TYPES.GENERAL;
 }
+
+export interface CitationItem {
+  chunk_id: string;
+  document_id: string;
+  document_title: string;
+  page_number?: number | null;
+  excerpt?: string | null;
+  relevance_score?: number;
+  citation_order?: number;
+}
+
+export type CitationData = CitationItem;
 
 export interface ConversationCreateRequest {
   title?: string | null;
@@ -48,6 +67,11 @@ export interface MessageData {
   completion_tokens?: number;
   latency_ms?: number | null;
   created_at: string;
+  citations?: CitationItem[];
+  provider?: ChatProvider | string | null;
+  degraded?: boolean;
+  reason?: ChatDegradationReason | string | null;
+  degraded_message?: string | null;
 }
 
 export interface ConversationWithMessagesData {
@@ -58,12 +82,18 @@ export interface ConversationWithMessagesData {
 export interface SendMessageRequest {
   content: string;
   document_ids?: string[] | null;
+  chapter_id?: string | null;
 }
 
 export interface ChatResponseData {
-  message: MessageData;
+  message: MessageData | null;
   is_ai_generated?: boolean;
   disclaimer?: string;
+  provider?: ChatProvider | string | null;
+  citations?: CitationItem[];
+  degraded?: boolean;
+  reason?: ChatDegradationReason | string | null;
+  degraded_message?: string | null;
 }
 
 export interface ChatActionResponse {
