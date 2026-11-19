@@ -141,6 +141,7 @@ const getCategoryLabel = (cat?: string | null) => {
   if (cat === 'practice') return 'Luyện đề';
   if (cat === 'study_plan') return 'Lộ trình';
   if (cat === 'academic') return 'Học tập';
+  if (cat === 'ai') return 'Trợ lý AI';
   if (cat === 'system') return 'Hệ thống';
   return cat || 'Chung';
 };
@@ -162,6 +163,7 @@ const getCategoryLabel = (cat?: string | null) => {
       <Button
         variant="outline"
         size="sm"
+        class="whitespace-nowrap shrink-0"
         :is-loading="markAllReadMutation.isPending.value"
         :disabled="allRead"
         @click="handleMarkAllRead"
@@ -187,7 +189,11 @@ const getCategoryLabel = (cat?: string | null) => {
         class="px-3.5 py-2 rounded-xl border border-[#E5E7EB] bg-white text-xs font-medium text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
       >
         <option value="all">Tất cả danh mục</option>
+        <option value="practice">Luyện đề</option>
+        <option value="ai">Trợ lý AI</option>
         <option value="assignments">Bài tập &amp; Hạn nộp</option>
+        <option value="exam">Kiểm tra</option>
+        <option value="study_plan">Lộ trình học</option>
         <option value="academic">Kết quả học tập</option>
         <option value="system">Hệ thống</option>
       </select>

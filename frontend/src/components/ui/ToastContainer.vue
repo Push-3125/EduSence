@@ -27,13 +27,13 @@ const iconColorMap: Record<ToastVariant, string> = {
   <Teleport to="body">
     <div
       v-if="currentToast"
-      class="fixed bottom-4 right-4 z-70 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-4 sm:px-0"
+      class="fixed top-20 right-4 z-70 flex flex-col gap-2.5 max-w-sm w-full pointer-events-none px-4 sm:px-0"
       aria-live="polite"
     >
       <div
         :key="currentToast.id"
         :role="currentToast.variant === 'error' ? 'alert' : 'status'"
-        class="pointer-events-auto flex items-start justify-between gap-3 p-4 bg-surface-elevated rounded-2xl border border-border shadow-[var(--elevation-popover)] transition-all animate-in fade-in slide-in-from-bottom-2 motion-reduce:animate-none motion-reduce:transition-none"
+        class="pointer-events-auto flex items-start justify-between gap-3 p-4 bg-surface-elevated rounded-2xl border border-border shadow-[var(--elevation-popover)] transition-all animate-in fade-in slide-in-from-top-2 motion-reduce:animate-none motion-reduce:transition-none"
       >
         <div class="flex items-start gap-3">
           <component

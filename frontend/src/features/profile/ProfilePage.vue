@@ -103,7 +103,7 @@ const handleSavePut = () => {
       </div>
 
       <Badge :variant="isProSubscribed ? 'primary' : 'lavender'">
-        {{ isProSubscribed ? 'Gói Pro' : 'Gói Miễn phí' }}
+        {{ isProSubscribed ? 'Gói Pro' : 'Gói Miễn Phí' }}
       </Badge>
     </div>
 

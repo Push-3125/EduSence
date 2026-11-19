@@ -531,7 +531,7 @@ const closeModalIfIdle = () => {
             <h1 class="text-xl sm:text-2xl font-extrabold text-[#334155] tracking-tight">
               Lộ trình học tập thông minh
             </h1>
-            <Badge variant="lavender">AI Roadmap</Badge>
+            <Badge variant="lavender">Lộ trình AI</Badge>
           </div>
           <p class="text-xs sm:text-sm text-[#64748B] mt-1">
             Hệ thống tự động phân bổ khối lượng kiến thức theo từng chặng, bám sát hạn nộp và mục tiêu kỳ thi.
@@ -558,17 +558,17 @@ const closeModalIfIdle = () => {
       <Card
         class="p-5 flex flex-col justify-between space-y-3 bg-white border border-[#E5E7EB] rounded-3xl shadow-2xs"
       >
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-3 min-w-0">
             <Target class="w-7 h-7 text-[#7C3AED] shrink-0" :stroke-width="2.2" />
-            <div>
+            <div class="min-w-0">
               <p class="text-xs font-semibold text-[#64748B]">Tiến độ lộ trình</p>
-              <p class="text-lg font-extrabold text-[#334155] tabular-nums">
-                {{ stats.completed }} / {{ stats.total }} chặng hoàn thành
+              <p class="text-base xl:text-lg font-extrabold text-[#334155] tabular-nums whitespace-nowrap">
+                {{ stats.completed }} / {{ stats.total }} chặng xong
               </p>
             </div>
           </div>
-          <span class="text-xl font-mono font-extrabold text-[#7C3AED] tabular-nums">
+          <span class="text-xl font-mono font-extrabold text-[#7C3AED] tabular-nums shrink-0">
             {{ stats.percent }}%
           </span>
         </div>
@@ -619,7 +619,7 @@ const closeModalIfIdle = () => {
             </span>
             <span class="text-xs font-bold text-[#64748B]">giờ ôn luyện</span>
           </div>
-          <p class="text-[11px] text-[#94A3B8] truncate mt-0.5">
+          <p class="text-[11px] text-[#94A3B8] mt-0.5 leading-snug">
             Phân bổ đều qua các khung giờ học trực tuyến
           </p>
         </div>

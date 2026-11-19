@@ -95,6 +95,7 @@ const isDocDropdownOpen = ref(false);
 const isMobileSidebarOpen = ref(false);
 
 const input = ref('');
+const pendingUserMessage = ref<string | null>(null);
 const lastDisclaimer = ref<string | null>(null);
 const degradationNotice = ref<DegradationNoticeState | null>(null);
 const activeCitationKey = ref<string | null>(null);
@@ -130,9 +131,35 @@ const readyDocsCourseId = computed(() =>
   selectedCourseId.value !== 'all' ? selectedCourseId.value : undefined,
 );
 const { data: readyDocsData } = useReadyDocuments(readyDocsCourseId);
-const readyDocuments = computed(() =>
-  (readyDocsData.value?.items || []).filter((d) => d.status === 'embedded'),
-);
+const readyDocuments = computed(() => {
+  const embedded = (readyDocsData.value?.items || []).filter((d) => d.status === 'embedded');
+  let filtered = embedded;
+  if (selectedCourseId.value === 'all') {
+    const activeCourseIds = new Set(courses.value.map((c) => c.id));
+    if (activeCourseIds.size > 0) {
+      filtered = embedded.filter((d) => Boolean(d.course_id) && activeCourseIds.has(d.course_id as string));
+    }
+  }
+  return [...filtered].sort((a, b) =>
+    (a.original_file_name || a.title || '').localeCompare(
+      b.original_file_name || b.title || '',
+      undefined,
+      { numeric: true, sensitivity: 'base' },
+    ),
+  );
+});
+
+const stripPreviewMarkdown = (text?: string | null): string => {
+  if (!text) return 'Chưa có tin nhắn';
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/[*#_~>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || 'Chưa có tin nhắn';
+};
 
 const detailCourseId = computed(() => convDetailData.value?.conversation?.course_id ?? null);
 
@@ -144,15 +171,12 @@ watch([urlConvId, urlCourseId], ([convId, cId]) => {
   }
 });
 
-watch([urlConvId, detailCourseId], ([convId, dCourseId]) => {
-  if (convId && dCourseId && selectedCourseId.value === 'all') {
-    selectedCourseId.value = dCourseId;
-  }
-});
-
 watch(activeConvId, () => {
   degradationNotice.value = null;
   activeCitationKey.value = null;
+  if (!sendMessageMutation.isPending.value && !createConvMutation.isPending.value) {
+    pendingUserMessage.value = null;
+  }
 });
 
 const effectiveCourseId = computed(
@@ -179,6 +203,17 @@ const suggestedPrompts = computed(() =>
 const createConvMutation = useCreateConversation();
 const deleteConvMutation = useDeleteConversation();
 const sendMessageMutation = useSendMessage();
+const isSending = computed(
+  () => createConvMutation.isPending.value || sendMessageMutation.isPending.value,
+);
+
+const localizeDisclaimer = (raw?: string | null): string | null => {
+  if (!raw) return null;
+  if (/ai-generated response grounded in study documents/i.test(raw)) {
+    return 'Câu trả lời do AI tổng hợp dựa trên tài liệu học tập của bạn.';
+  }
+  return raw;
+};
 
 const messages = computed<MessageData[]>(() => convDetailData.value?.messages || []);
 
@@ -210,7 +245,7 @@ const scrollToBottom = async () => {
   }
 };
 
-watch([messages, () => sendMessageMutation.isPending.value, degradationNotice], () => {
+watch([messages, isSending, pendingUserMessage, degradationNotice], () => {
   void scrollToBottom();
 });
 
@@ -279,35 +314,36 @@ const toggleSelectDoc = (docId: string) => {
 
 const handleSend = async (questionText: string) => {
   const text = questionText.trim();
-  if (!text || sendMessageMutation.isPending.value) return;
+  if (!text || isSending.value) return;
 
-  let targetConvId = activeConvId.value;
-
-  if (!targetConvId) {
-    try {
-      const hasCourse = selectedCourseId.value !== 'all' && Boolean(selectedCourseId.value);
-      const newConv = await createConvMutation.mutateAsync({
-        title: text.slice(0, 40),
-        course_id: hasCourse ? selectedCourseId.value : null,
-        conversation_type: resolveConversationType(selectedCourseId.value),
-      });
-      targetConvId = newConv.id;
-      void router.push(`/chat/${newConv.id}`);
-    } catch (err) {
-      uiStore.addToast({
-        title: 'Lỗi tạo hội thoại',
-        description: err instanceof Error ? err.message : 'Không thể khởi tạo phiên trò chuyện.',
-        variant: 'error',
-      });
-      return;
-    }
-  }
-
+  pendingUserMessage.value = text;
   input.value = '';
   degradationNotice.value = null;
   activeCitationKey.value = null;
 
+  let targetConvId = activeConvId.value;
+
   try {
+    if (!targetConvId) {
+      try {
+        const hasCourse = selectedCourseId.value !== 'all' && Boolean(selectedCourseId.value);
+        const newConv = await createConvMutation.mutateAsync({
+          title: text.slice(0, 40),
+          course_id: hasCourse ? selectedCourseId.value : null,
+          conversation_type: resolveConversationType(selectedCourseId.value),
+        });
+        targetConvId = newConv.id;
+        void router.push(`/chat/${newConv.id}`);
+      } catch (err) {
+        uiStore.addToast({
+          title: 'Lỗi tạo hội thoại',
+          description: err instanceof Error ? err.message : 'Không thể khởi tạo phiên trò chuyện.',
+          variant: 'error',
+        });
+        return;
+      }
+    }
+
     const res = await sendMessageMutation.mutateAsync({
       conversationId: targetConvId,
       payload: {
@@ -331,7 +367,7 @@ const handleSend = async (questionText: string) => {
     } else {
       degradationNotice.value = null;
       if (res?.disclaimer) {
-        lastDisclaimer.value = res.disclaimer;
+        lastDisclaimer.value = localizeDisclaimer(res.disclaimer);
       }
     }
   } catch (err) {
@@ -350,6 +386,8 @@ const handleSend = async (questionText: string) => {
         variant: 'error',
       });
     }
+  } finally {
+    pendingUserMessage.value = null;
   }
 };
 
@@ -512,7 +550,7 @@ const toggleCitation = (citationKey: string) => {
                       conv.id === activeConvId ? 'text-on-primary-container/80' : 'text-text-muted'
                     }`"
                   >
-                    {{ conv.last_message_preview || 'Chưa có tin nhắn' }}
+                    {{ stripPreviewMarkdown(conv.last_message_preview) }}
                   </p>
                 </div>
               </button>
@@ -635,7 +673,7 @@ const toggleCitation = (citationKey: string) => {
           </div>
 
           <div
-            v-else-if="messages.length === 0"
+            v-else-if="messages.length === 0 && !pendingUserMessage"
             class="h-full flex flex-col items-center justify-center text-center p-4 sm:p-6 space-y-4"
           >
             <div class="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden border border-primary-border shadow-xs">
@@ -722,22 +760,13 @@ const toggleCitation = (citationKey: string) => {
                   v-if="
                     m.role !== 'user' &&
                     !(m.degraded || m.model_name === 'edusense-degraded') &&
-                    (getProviderBadgeMeta(m.provider, m.model_name) || m.latency_ms)
+                    getProviderBadgeMeta(m.provider, m.model_name)
                   "
                   class="mt-2.5 pt-2 border-t border-border flex items-center justify-between gap-2 flex-wrap text-[11px]"
                 >
                   <div class="flex items-center gap-1.5 flex-wrap">
                     <ProviderIndicatorBadge :provider="m.provider" :model-name="m.model_name" />
-                    <span
-                      v-if="m.model_name && m.provider && m.model_name !== 'edusense-degraded'"
-                      class="font-mono text-text-muted"
-                    >
-                      {{ m.model_name }}
-                    </span>
                   </div>
-                  <span v-if="m.latency_ms" class="font-mono text-text-muted tabular-nums">
-                    {{ m.latency_ms }}ms
-                  </span>
                 </div>
               </div>
 
@@ -748,9 +777,23 @@ const toggleCitation = (citationKey: string) => {
                 aria-hidden="true"
               />
             </div>
+
+            <div
+              v-if="pendingUserMessage"
+              class="flex items-start gap-2.5 sm:gap-3 justify-end"
+            >
+              <div class="max-w-[92%] sm:max-w-3xl p-4 rounded-2xl text-sm leading-relaxed bg-primary text-on-primary rounded-tr-xs shadow-xs">
+                <FormattedMessage :content="pendingUserMessage" :is-user="true" />
+              </div>
+              <UserIcon
+                class="w-6 h-6 text-text-secondary shrink-0 mt-1"
+                :stroke-width="2.2"
+                aria-hidden="true"
+              />
+            </div>
           </template>
 
-          <div v-if="sendMessageMutation.isPending.value" class="flex items-start gap-3 justify-start">
+          <div v-if="isSending" class="flex items-start gap-3 justify-start">
             <Bot
               class="w-6 h-6 text-primary-text shrink-0 mt-1 animate-pulse motion-reduce:animate-none"
               :stroke-width="2.2"
@@ -813,7 +856,7 @@ const toggleCitation = (citationKey: string) => {
             <input
               v-model="input"
               type="text"
-              :disabled="sendMessageMutation.isPending.value"
+              :disabled="isSending"
               aria-label="Nhập câu hỏi cho trợ lý AI"
               placeholder="Hỏi bất kỳ điều gì về môn học hoặc tài liệu đã chọn..."
               class="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-surface-container-low focus:bg-surface border border-outline text-sm text-text-primary placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50"
@@ -823,7 +866,7 @@ const toggleCitation = (citationKey: string) => {
               type="submit"
               variant="primary"
               size="md"
-              :is-loading="sendMessageMutation.isPending.value"
+              :is-loading="isSending"
             >
               Gửi
               <template #rightIcon>

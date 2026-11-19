@@ -124,6 +124,12 @@ const {
   isError: isDocsError,
   refetch: refetchDocs,
 } = useDocuments(documentsQueryParams);
+const { data: allDocumentsData } = useDocuments({
+  sort_by: 'created_at',
+  sort_order: 'desc',
+  skip: 0,
+  limit: 100,
+});
 
 const deleteMutation = useDeleteDocument();
 const retryDocMutation = useRetryDocument();
@@ -136,7 +142,16 @@ const documents = computed(() => {
   return raw.filter((doc) => Boolean(doc.course_id) && activeCourseIds.has(doc.course_id as string));
 });
 
-const readyCount = computed(() => documents.value.filter((d) => d.status === 'embedded').length);
+const allActiveDocuments = computed(() => {
+  const raw = allDocumentsData.value?.items || [];
+  const activeCourseIds = new Set(courses.value.map((c) => c.id));
+  return raw.filter((doc) => Boolean(doc.course_id) && activeCourseIds.has(doc.course_id as string));
+});
+
+const totalDocsForStats = computed(() => allActiveDocuments.value.length);
+const readyCount = computed(
+  () => allActiveDocuments.value.filter((d) => d.status === 'embedded').length,
+);
 
 const isDefaultFolderView = computed(
   () =>
@@ -333,7 +348,7 @@ const handleDownload = (doc: DocumentData) => {
             Trạng thái Vector RAG
           </span>
           <p class="text-lg font-extrabold text-text-primary tabular-nums">
-            {{ readyCount }} / {{ documents.length }} tệp sẵn sàng
+            {{ readyCount }} / {{ totalDocsForStats }} tệp sẵn sàng
           </p>
           <p class="text-xs text-text-secondary">
             Đã phân rã đoạn văn &amp; sẵn sàng đối chiếu AI

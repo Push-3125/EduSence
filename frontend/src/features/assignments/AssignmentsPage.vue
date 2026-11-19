@@ -245,6 +245,14 @@ const handleSubmitForm = () => {
   }
 };
 
+const isDueSoonOrOverdue = (dueAt?: string | null): boolean => {
+  if (!dueAt) return false;
+  const dueMs = new Date(dueAt).getTime();
+  if (Number.isNaN(dueMs)) return false;
+  const diffDays = (dueMs - Date.now()) / (1000 * 60 * 60 * 24);
+  return diffDays <= 5;
+};
+
 const handleStatusChange = (
   item: AssignmentData,
   nextStatus: 'pending' | 'in_progress' | 'completed'
@@ -565,6 +573,7 @@ const getPriorityLabel = (priority?: string | null) =>
 
             <div class="flex flex-wrap items-center gap-2">
               <Button
+                v-if="item.status !== 'completed'"
                 type="button"
                 variant="outline"
                 size="sm"
@@ -635,7 +644,16 @@ const getPriorityLabel = (priority?: string | null) =>
               <Clock class="w-3.5 h-3.5 text-[#7C3AED]" />
               Hạn nộp:
             </span>
-            <span class="font-mono font-bold text-[#EF4444] tabular-nums block">
+            <span
+              :class="[
+                'font-mono font-bold tabular-nums block',
+                item.status === 'completed'
+                  ? 'text-emerald-600'
+                  : isDueSoonOrOverdue(item.due_at)
+                    ? 'text-[#EF4444]'
+                    : 'text-[#334155]',
+              ]"
+            >
               {{
                 item.due_at
                   ? new Date(item.due_at).toLocaleDateString('vi-VN')

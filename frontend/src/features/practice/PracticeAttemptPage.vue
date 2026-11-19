@@ -397,6 +397,15 @@ const isLoading = computed(
     (!attemptId.value && isLoadingBank.value && !bankData.value)
 );
 
+const formatDifficultyLabel = (diff?: string | null): string => {
+  if (!diff) return '';
+  const lower = diff.toLowerCase();
+  if (lower === 'easy') return 'Dễ';
+  if (lower === 'medium') return 'Trung bình';
+  if (lower === 'hard') return 'Khó';
+  return diff;
+};
+
 const questionCards = computed(() =>
   questions.value.map((q, idx) => {
     const resultItem = results.value.find((r) => r.question_id === q.id);
@@ -536,7 +545,7 @@ const questionCards = computed(() =>
       <div class="flex items-start gap-3">
         <AlertCircle class="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
         <div class="text-xs space-y-1">
-          <p class="font-bold">Chấm bài tự luận không thành công</p>
+          <p class="font-bold">Chấm bài bằng AI không thành công</p>
           <p class="text-rose-800">
             Hệ thống AI gặp sự cố hoặc quá thời gian chờ khi đánh giá bài làm. Toàn bộ câu trả lời của bạn đã được bảo toàn an toàn, bạn có thể bấm "Chấm lại" để hệ thống chấm lại ngay.
           </p>
@@ -590,7 +599,7 @@ const questionCards = computed(() =>
         <!-- Header câu hỏi -->
         <div class="flex items-center justify-between gap-2 flex-wrap">
           <span class="text-xs font-mono font-bold text-[#7C3AED] uppercase">
-            Câu 0{{ item.idx + 1 }} • {{ item.q.difficulty ? `Mức độ: ${item.q.difficulty}` : '' }}
+            Câu 0{{ item.idx + 1 }}{{ item.q.difficulty ? ` • Mức độ: ${formatDifficultyLabel(item.q.difficulty)}` : '' }}
           </span>
           <div class="flex items-center gap-2 shrink-0">
             <Badge variant="neutral">

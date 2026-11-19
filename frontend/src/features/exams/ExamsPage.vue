@@ -109,9 +109,12 @@ const examCards = computed(() =>
     const unlock = matchedBank
       ? getExamUnlockStatus(matchedBank, banks.value, completedBankIds.value)
       : null;
+    const examMs = new Date(exam.exam_at).getTime();
+    const isUrgent = !Number.isNaN(examMs) && (examMs - Date.now()) / (1000 * 60 * 60 * 24) <= 5;
     return {
       exam,
       unlock,
+      isUrgent,
       isStarting: startingExamId.value === exam.id,
       formattedExamAt: new Date(exam.exam_at).toLocaleString('vi-VN', {
         day: '2-digit',
@@ -375,7 +378,9 @@ const handleSubmitExam = () => {
               <Calendar class="w-4 h-4 text-[#7C3AED]" :stroke-width="2.2" />
               <span class="font-mono tabular-nums">
                 Ngày giờ thi:{{ ' ' }}
-                <strong class="text-[#EF4444]">{{ item.formattedExamAt }}</strong>
+                <strong :class="item.isUrgent ? 'text-[#EF4444]' : 'text-[#334155]'">
+                  {{ item.formattedExamAt }}
+                </strong>
               </span>
             </div>
             <div class="flex items-center gap-2">

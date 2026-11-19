@@ -56,6 +56,10 @@ export function buildLearnerBreadcrumbItems(
   else if (pathname.startsWith('/settings')) currentLabel = 'Cài đặt';
   else if (pathname.startsWith('/notifications')) currentLabel = 'Thông báo';
 
+  if (pathname === '/' || pathname === '/dashboard') {
+    return [{ label: 'Trang chủ', isCurrent: true }];
+  }
+
   return [
     { label: 'Trang chủ', to: '/dashboard' },
     { label: currentLabel, isCurrent: true },

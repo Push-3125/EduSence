@@ -129,7 +129,7 @@ const toggleMaterialFolder = (roleKey: DocumentRole) => {
 
 const { data: course, isLoading: isCourseLoading, isError: isCourseError } = useCourse(id);
 const { data: chapterListData, isLoading: isChaptersLoading } = useCourseChapters(id);
-const { data: documentsData } = useCourseDocuments(id);
+const { data: documentsData, isLoading: isDocsLoading } = useCourseDocuments(id);
 const { data: assignmentsData } = useCourseAssignments(id);
 const { data: examsData } = useCourseExams(id);
 
@@ -137,7 +137,7 @@ const documents = computed(() => documentsData.value?.items ?? []);
 const readyDocs = computed(() => documents.value.filter((d) => d.status === 'embedded'));
 const hasReadyDocs = computed(() => readyDocs.value.length > 0);
 
-const { data: summary } = useCourseSummary(id, {
+const { data: summary, isLoading: isSummaryLoading } = useCourseSummary(id, {
   enabled: computed(() => Boolean(id.value)),
   refetchInterval: (query) => {
     const status = query.state.data?.status;
@@ -251,7 +251,7 @@ watch([isGenerating, isCompleted], ([gen, comp]) => {
   }
 });
 
-const { data: questionBanksData } = useCourseQuestionBanks(id);
+const { data: questionBanksData, isLoading: isBanksLoading } = useCourseQuestionBanks(id);
 const questionBanks = computed(() =>
   (questionBanksData.value?.data ?? []).filter((b) => {
     const isActive = !b.status || b.status.toUpperCase() === 'ACTIVE';
@@ -434,14 +434,18 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         <div class="pt-2 flex flex-wrap items-center gap-3 text-xs font-semibold text-text-primary">
           <span class="px-3 py-1 rounded-xl bg-surface-container-low border border-border">
             Tài liệu sẵn sàng:
-            <strong class="text-primary-text">{{ readyDocs.length }}/{{ documents.length }}</strong>
+            <Skeleton v-if="isDocsLoading" class-name="inline-block h-3.5 w-8 align-middle ml-1 rounded" />
+            <strong v-else class="text-primary-text">{{ readyDocs.length }}/{{ documents.length }}</strong>
           </span>
           <span class="px-3 py-1 rounded-xl bg-surface-container-low border border-border">
             Chương trọng tâm:
-            <strong class="text-primary-text">{{ displayChapters.length }}</strong>
+            <Skeleton v-if="isChaptersLoading && isSummaryLoading" class-name="inline-block h-3.5 w-6 align-middle ml-1 rounded" />
+            <strong v-else class="text-primary-text">{{ displayChapters.length }}</strong>
           </span>
           <span class="px-3 py-1 rounded-xl bg-surface-container-low border border-border">
-            Bộ đề AI: <strong class="text-primary-text">{{ questionBanks.length }}</strong>
+            Bộ đề AI:
+            <Skeleton v-if="isBanksLoading" class-name="inline-block h-3.5 w-6 align-middle ml-1 rounded" />
+            <strong v-else class="text-primary-text">{{ questionBanks.length }}</strong>
           </span>
         </div>
       </div>
@@ -451,7 +455,7 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
           <img
             :src="EDUSENSE_3D_ASSETS.rag"
             alt="Minh họa RAG AI"
-            class="w-12 h-12 rounded-xl object-cover border border-primary-border shrink-0"
+            class="w-12 h-12 rounded-xl object-cover border border-primary-border bg-surface-container dark:brightness-95 shrink-0"
           />
           <div class="text-left">
             <span class="text-[10px] font-mono font-bold uppercase text-on-primary-container block">
@@ -476,7 +480,7 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
 
     <!-- Syllabus Fallback Banner -->
     <div
-      v-if="!hasSyllabus"
+      v-if="!hasSyllabus && !isChaptersLoading && !isSummaryLoading && !isDocsLoading"
       role="status"
       class="rounded-2xl bg-warning-container border border-warning-border px-4 py-3 text-xs sm:text-sm text-on-warning-container flex items-start sm:items-center gap-2.5"
     >
@@ -515,7 +519,13 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
 
     <!-- TAB 1: TÓM TẮT MÔN HỌC (AI) -->
     <div v-if="activeTab === 'summary'" class="space-y-6">
-      <Card v-if="isGenerating && !pollTimedOut" class="w-full p-10 text-center rounded-2xl">
+      <Card v-if="isSummaryLoading || isDocsLoading" class="w-full p-6 rounded-2xl space-y-4">
+        <Skeleton class-name="h-6 w-1/3 rounded-lg" />
+        <Skeleton class-name="h-20 w-full rounded-xl" />
+        <Skeleton class-name="h-16 w-full rounded-xl" />
+      </Card>
+
+      <Card v-else-if="isGenerating && !pollTimedOut" class="w-full p-10 text-center rounded-2xl">
         <div class="max-w-md mx-auto space-y-4">
           <RotateCw
             class="w-10 h-10 text-primary-text mx-auto animate-spin motion-reduce:animate-none"
@@ -625,7 +635,7 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
               </p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
-              <Badge variant="lavender">AI Summary</Badge>
+              <Badge variant="lavender">Tóm tắt AI</Badge>
               <button
                 type="button"
                 :disabled="isSubmitting || generateSummaryMutation.isPending.value"
@@ -694,7 +704,7 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         <Card class="lg:col-span-4 space-y-4 h-fit rounded-2xl">
           <div class="border-b border-border pb-3">
             <h3 class="text-base font-extrabold text-text-primary">
-              Khái niệm cốt lõi (Key Concepts)
+              Khái niệm cốt lõi
             </h3>
             <p class="text-xs text-text-secondary mt-0.5">Các khái niệm chính của môn học</p>
           </div>

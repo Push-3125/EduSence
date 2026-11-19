@@ -375,8 +375,18 @@ const handleCancelSubscription = () => {
                 }}
               </td>
               <td class="py-3 px-3">
-                <Badge :variant="item.is_active ? 'success' : 'neutral'">
-                  {{ item.status === 'active' ? 'Hoạt động' : item.status }}
+                <Badge :variant="item.is_active ? 'success' : item.status === 'pending' ? 'warning' : 'neutral'">
+                  {{
+                    item.status === 'active'
+                      ? 'Hoạt động'
+                      : item.status === 'pending'
+                        ? 'Đang chờ'
+                        : item.status === 'cancelled'
+                          ? 'Đã hủy'
+                          : item.status === 'expired'
+                            ? 'Hết hạn'
+                            : item.status
+                  }}
                 </Badge>
               </td>
             </tr>

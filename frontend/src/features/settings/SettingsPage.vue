@@ -342,7 +342,7 @@ const fontSizeOptions = [
           Quản lý bảo mật tài khoản, tùy chỉnh thông báo nhắc học và giao diện cá nhân hóa.
         </p>
       </div>
-      <Badge variant="lavender">Tài khoản Học viên</Badge>
+      <Badge variant="lavender" class="w-fit self-start sm:self-center shrink-0">Tài khoản Học viên</Badge>
     </div>
 
     <!-- Main Content Layout: Left Sidebar Navigation + Right Panel -->

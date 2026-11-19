@@ -408,13 +408,12 @@ const handleConfirmDelete = () => {
               </button>
             </div>
 
-            <RouterLink :to="`/courses/${course.id}`">
-              <Button variant="outline" size="sm">
-                Chi tiết
-                <template #rightIcon>
-                  <ExternalLink class="w-3.5 h-3.5" />
-                </template>
-              </Button>
+            <RouterLink
+              :to="`/courses/${course.id}`"
+              class="inline-flex items-center justify-center gap-1.5 rounded-xl font-semibold text-xs px-3 py-1.5 bg-white text-[#334155] border border-[#E5E7EB] hover:bg-[#F3F4F6] hover:border-[#7C3AED]/40 transition-all"
+            >
+              <span>Chi tiết</span>
+              <ExternalLink class="w-3.5 h-3.5" aria-hidden="true" />
             </RouterLink>
           </div>
         </div>

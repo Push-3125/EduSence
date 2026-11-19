@@ -53,8 +53,7 @@ export function getExamUnlockStatus(
       b.course_id === bank.course_id &&
       (b.preset_type === 'chapter_review' || b.bank_type === 'chapter')
   );
-  const totalChapters = chapterBanks.length;
-  if (totalChapters === 0) {
+  if (chapterBanks.length === 0) {
     return {
       isLocked: false,
       completedCount: 0,
@@ -64,7 +63,32 @@ export function getExamUnlockStatus(
     };
   }
 
-  const completedCount = chapterBanks.filter((b) => completedBankIds.has(b.id)).length;
+  // Group chapter banks by unique chapter (avoid double-counting when a chapter has multiple banks
+  // or when a whole-course chapter_review bank has no chapter_index/chapter_id)
+  const indexedBanks = chapterBanks.filter(
+    (b) => b.chapter_index != null || Boolean(b.chapter_name)
+  );
+  const effectiveBanks = indexedBanks.length > 0 ? indexedBanks : chapterBanks;
+  const chapterGroups = new Map<string, PracticeQuestionBankDTO[]>();
+  for (const cb of effectiveBanks) {
+    const key =
+      cb.chapter_index != null
+        ? `idx:${cb.chapter_index}`
+        : cb.chapter_name
+          ? `name:${cb.chapter_name.trim().toLowerCase()}`
+          : `id:${cb.id}`;
+    const list = chapterGroups.get(key) || [];
+    list.push(cb);
+    chapterGroups.set(key, list);
+  }
+
+  const totalChapters = chapterGroups.size;
+  let completedCount = 0;
+  for (const group of chapterGroups.values()) {
+    if (group.some((b) => completedBankIds.has(b.id))) {
+      completedCount += 1;
+    }
+  }
   const requiredCount = isMidterm ? Math.ceil(totalChapters / 2) : totalChapters;
   const isLocked = completedCount < requiredCount;
 
