@@ -1,115 +1,108 @@
-import { create } from 'zustand';
+import { defineStore } from 'pinia';
+import { ref } from 'vue';
 import * as authApi from '../api/auth';
 import { tokenStorage } from '../api/tokenStorage';
 import { queryClient } from '../lib/queryClient';
-import { isMockEnabled } from '../lib/env';
 import type { LoginRequest, UserData } from '../types';
 
-export interface AuthState {
-  user: UserData | null;
-  isAuthenticated: boolean;
-  isInitialized: boolean;
-  isLoading: boolean;
-  setSession: (user: UserData, tokens?: { access_token: string; refresh_token?: string | null }) => void;
-  updateUser: (patch: Partial<UserData>) => void;
-  clearSession: () => void;
-  restoreSession: () => Promise<UserData | null>;
-  loginWithCredentials: (payload: LoginRequest) => Promise<UserData>;
-  logoutSession: () => Promise<void>;
-  switchMockRole: (role: 'student' | 'admin') => Promise<void>;
-}
+export const useAuthStore = defineStore('auth', () => {
+  const user = ref<UserData | null>(null);
+  const isAuthenticated = ref(false);
+  const isInitialized = ref(false);
+  const isLoading = ref(false);
 
-export const useAuthStore = create<AuthState>((set, get) => ({
-  user: null,
-  isAuthenticated: false,
-  isInitialized: false,
-  isLoading: false,
+  let pendingRestore: Promise<UserData | null> | null = null;
 
-  setSession: (user, tokens) => {
+  const setSession = (
+    nextUser: UserData,
+    tokens?: { access_token: string; refresh_token?: string | null },
+  ) => {
     if (tokens) {
       tokenStorage.setTokens(tokens);
     }
     queryClient.clear();
-    set({
-      user,
-      isAuthenticated: true,
-      isInitialized: true,
-      isLoading: false,
-    });
-  },
+    user.value = nextUser;
+    isAuthenticated.value = true;
+    isInitialized.value = true;
+    isLoading.value = false;
+  };
 
-  updateUser: (patch) => {
-    const current = get().user;
-    if (!current) return;
-    set({ user: { ...current, ...patch } });
-  },
+  const updateUser = (patch: Partial<UserData>) => {
+    if (!user.value) return;
+    user.value = { ...user.value, ...patch };
+  };
 
-  clearSession: () => {
+  const clearSession = () => {
     tokenStorage.clearTokens();
     queryClient.clear();
-    set({
-      user: null,
-      isAuthenticated: false,
-      isInitialized: true,
-      isLoading: false,
-    });
-  },
+    user.value = null;
+    isAuthenticated.value = false;
+    isInitialized.value = true;
+    isLoading.value = false;
+  };
 
-  restoreSession: async () => {
+  const restoreSession = async (): Promise<UserData | null> => {
+    if (pendingRestore) {
+      return pendingRestore;
+    }
+
     const hasAccessToken = Boolean(tokenStorage.getAccessToken());
     const savedRefreshToken = tokenStorage.getRefreshToken();
 
     if (!hasAccessToken && !savedRefreshToken) {
-      set({ user: null, isAuthenticated: false, isInitialized: true, isLoading: false });
+      user.value = null;
+      isAuthenticated.value = false;
+      isInitialized.value = true;
+      isLoading.value = false;
       return null;
     }
 
-    set({ isLoading: true });
-    try {
-      const currentToken = tokenStorage.getAccessToken();
-      const currentRefresh = tokenStorage.getRefreshToken();
-      if (!currentToken && currentRefresh) {
-        await authApi.refreshToken({ refresh_token: currentRefresh });
+    isLoading.value = true;
+    pendingRestore = (async () => {
+      try {
+        const currentToken = tokenStorage.getAccessToken();
+        const currentRefresh = tokenStorage.getRefreshToken();
+        if (!currentToken && currentRefresh) {
+          await authApi.refreshToken({ refresh_token: currentRefresh });
+        }
+        const me = await authApi.getMe();
+        user.value = me;
+        isAuthenticated.value = true;
+        isInitialized.value = true;
+        isLoading.value = false;
+        return me;
+      } catch {
+        tokenStorage.clearTokens();
+        user.value = null;
+        isAuthenticated.value = false;
+        isInitialized.value = true;
+        isLoading.value = false;
+        return null;
+      } finally {
+        pendingRestore = null;
       }
-      const me = await authApi.getMe();
-      set({
-        user: me,
-        isAuthenticated: true,
-        isInitialized: true,
-        isLoading: false,
-      });
-      return me;
-    } catch {
-      tokenStorage.clearTokens();
-      set({
-        user: null,
-        isAuthenticated: false,
-        isInitialized: true,
-        isLoading: false,
-      });
-      return null;
-    }
-  },
+    })();
 
-  loginWithCredentials: async (payload) => {
-    set({ isLoading: true });
+    return pendingRestore;
+  };
+
+  const loginWithCredentials = async (payload: LoginRequest): Promise<UserData> => {
+    isLoading.value = true;
     try {
       const result = await authApi.login(payload);
       queryClient.clear();
-      set({
-        user: result.user,
-        isAuthenticated: true,
-        isInitialized: true,
-        isLoading: false,
-      });
+      user.value = result.user;
+      isAuthenticated.value = true;
+      isInitialized.value = true;
+      isLoading.value = false;
       return result.user;
     } catch (error) {
-      set({ isLoading: false });
+      isLoading.value = false;
       throw error;
     }
-  },
+  };
 
-  logoutSession: async () => {
+  const logoutSession = async (): Promise<void> => {
     const refresh = tokenStorage.getRefreshToken();
     try {
       if (refresh) {
@@ -118,21 +111,33 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     } finally {
       tokenStorage.clearTokens();
       queryClient.clear();
-      set({
-        user: null,
-        isAuthenticated: false,
-        isInitialized: true,
-        isLoading: false,
-      });
+      user.value = null;
+      isAuthenticated.value = false;
+      isInitialized.value = true;
+      isLoading.value = false;
     }
-  },
+  };
 
-  switchMockRole: async (role: 'student' | 'admin') => {
+  const switchMockRole = async (role: 'student' | 'admin'): Promise<void> => {
     queryClient.clear();
     tokenStorage.setTokens({
       access_token: `mock_access_token_${role}_${Date.now()}`,
       refresh_token: `mock_refresh_token_${role}_${Date.now()}`,
     });
-    await get().restoreSession();
-  },
-}));
+    await restoreSession();
+  };
+
+  return {
+    user,
+    isAuthenticated,
+    isInitialized,
+    isLoading,
+    setSession,
+    updateUser,
+    clearSession,
+    restoreSession,
+    loginWithCredentials,
+    logoutSession,
+    switchMockRole,
+  };
+});

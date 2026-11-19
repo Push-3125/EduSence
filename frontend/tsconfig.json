@@ -15,7 +15,6 @@
     "isolatedModules": true,
     "moduleDetection": "force",
     "allowJs": true,
-    "jsx": "react-jsx",
     "paths": {
       "@/*": [
         "./*"
@@ -24,5 +23,11 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist", "archive_vue3", "legacy_react_src", "vitest.config.ts", "eslint.config.ts"]
+  "exclude": [
+    "dist",
+    "archive_vue3",
+    "legacy_react_src",
+    "vitest.config.ts",
+    "eslint.config.ts"
+  ]
 }

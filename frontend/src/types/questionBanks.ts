@@ -55,7 +55,7 @@ export const SYSTEM_PRESET_MATRICES: Record<BackendQuizPreset, SystemPresetMatri
     shortAnswer: 2,
     essay: 0,
     difficultySummary: '4 Nhận biết · 4 Thông hiểu · 3 Vận dụng · 1 Vận dụng cao',
-    chapterWeighting: '100% nội dung thuộc chương được chọn (toàn bộ chunk chương)',
+    chapterWeighting: '100% nội dung thuộc chương được chọn',
   },
   midterm: {
     preset: 'midterm',

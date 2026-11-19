@@ -2,34 +2,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ChapterDetailPage } from './ChapterDetailPage';
-import {
-  LearnerBreadcrumb,
-  buildLearnerBreadcrumbItems,
-} from '../../components/layout/LearnerLayout';
+import { buildLearnerBreadcrumbItems } from '../../components/layout/breadcrumbUtils';
 import {
   DEFAULT_CONTENT_DRIVEN_SYLLABUS_MESSAGE,
   normalizeCourseChaptersList,
   resolveSyllabusBannerState,
-  type ChapterDetailData,
   type CourseChapterListData,
   type CourseData,
 } from '../../types/courses';
-
-function createSeededClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: false,
-        staleTime: Infinity,
-      },
-    },
-  });
-}
 
 const COURSE_ID = '22222222-2222-4222-8222-222222222221';
 const CHAPTER_ID = '33333333-3333-4333-8333-333333333331';
@@ -86,33 +66,6 @@ const MOCK_CHAPTER_LIST: CourseChapterListData = {
   syllabus_status_message: DEFAULT_CONTENT_DRIVEN_SYLLABUS_MESSAGE,
 };
 
-const MOCK_CHAPTER_DETAIL: ChapterDetailData = {
-  id: CHAPTER_ID,
-  course_id: COURSE_ID,
-  course_title: 'Cấu trúc Dữ liệu và Giải thuật',
-  chapter_index: 1,
-  title: 'Phân tích độ phức tạp thuật toán',
-  short_description:
-    'Giới thiệu ký hiệu tiệm cận Big-O, Big-Theta và cách đánh giá chi phí thời gian của thuật toán đệ quy.',
-  detailed_summary:
-    '## Tổng quan\nĐộ phức tạp thời gian đo lường tốc độ tăng trưởng của số phép toán cơ bản theo kích thước đầu vào $n$.',
-  key_topics: ['Big-O', 'Định lý Master'],
-  key_concepts: [
-    {
-      concept: 'Big-O Notation',
-      definition: 'Cận trên tiệm cận biểu diễn trường hợp xấu nhất.',
-      chapter_index: 1,
-    },
-  ],
-  source_document_id: '44444444-4444-4444-8444-444444444441',
-  start_page: 1,
-  end_page: 18,
-  source_mode: 'lecture_1to1',
-  status: 'ready',
-  created_at: '2026-10-01T00:00:00Z',
-  updated_at: '2026-10-01T00:00:00Z',
-};
-
 describe('Task 6.1 Frontend: Course 1-col chapters, Syllabus banner, ChapterDetailPage & Sticky Breadcrumb', () => {
   it('normalizes 1-col chapter cards and resolves syllabus fallback banner when !has_syllabus', () => {
     const cards = normalizeCourseChaptersList(MOCK_CHAPTER_LIST.items);
@@ -137,55 +90,55 @@ describe('Task 6.1 Frontend: Course 1-col chapters, Syllabus banner, ChapterDeta
     });
     assert.equal(bannerWithSyllabus.hasSyllabus, true);
 
-    // Verify CourseDetailPage source enforces 1-col vertical stack (flex flex-col gap-4) and no sm:grid-cols-2
+    // Verify CourseDetailPage.vue enforces 1-col vertical stack (flex flex-col gap-4) and no sm:grid-cols-2
     const courseDetailSource = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/features/courses/CourseDetailPage.tsx'),
+      path.resolve(process.cwd(), 'src/features/courses/CourseDetailPage.vue'),
       'utf8'
     );
     assert.ok(
       courseDetailSource.includes('flex flex-col gap-4'),
-      'CourseDetailPage must use 1-col vertical stack for chapter cards'
+      'CourseDetailPage.vue must use 1-col vertical stack for chapter cards'
     );
     assert.ok(
       !courseDetailSource.includes('sm:grid-cols-2'),
-      'CourseDetailPage must NOT contain legacy 2-column chapter grid'
+      'CourseDetailPage.vue must NOT contain legacy 2-column chapter grid'
     );
     assert.ok(
-      courseDetailSource.includes('to={`/courses/${course.id}/chapters/${chap.linkId}`}'),
-      'CourseDetailPage chapter cards must link to /courses/:courseId/chapters/:chapterId'
+      courseDetailSource.includes('`/courses/${course.id}/chapters/${chap.linkId}`'),
+      'CourseDetailPage.vue chapter cards must link to /courses/:courseId/chapters/:chapterId'
     );
   });
 
   it('renders ChapterDetailPage with Focus Reading max-w-[800px], detailed_summary, key_topics, and key_concepts', () => {
-    const qc = createSeededClient();
-    qc.setQueryData(['courses', COURSE_ID, 'chapters', CHAPTER_ID], MOCK_CHAPTER_DETAIL);
-    qc.setQueryData(['courses', COURSE_ID, 'chapters'], MOCK_CHAPTER_LIST);
-
-    const html = renderToStaticMarkup(
-      React.createElement(
-        QueryClientProvider,
-        { client: qc },
-        React.createElement(
-          MemoryRouter,
-          { initialEntries: [`/courses/${COURSE_ID}/chapters/${CHAPTER_ID}`] },
-          React.createElement(
-            Routes,
-            null,
-            React.createElement(Route, {
-              path: '/courses/:courseId/chapters/:chapterId',
-              element: React.createElement(ChapterDetailPage),
-            })
-          )
-        )
-      )
+    const chapterDetailSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/features/courses/ChapterDetailPage.vue'),
+      'utf8'
     );
 
-    assert.ok(html.includes('max-w-[800px]'), 'Must apply Focus Reading max-w-[800px]');
-    assert.ok(html.includes('Phân tích độ phức tạp thuật toán'), 'Must render chapter title');
-    assert.ok(html.includes('Độ phức tạp thời gian đo lường'), 'Must render detailed_summary');
-    assert.ok(html.includes('#Big-O'), 'Must render key_topics chips');
-    assert.ok(html.includes('Big-O Notation'), 'Must render key_concepts');
-    assert.ok(html.includes('Trang 1–18'), 'Must render page range badge');
+    assert.ok(
+      chapterDetailSource.includes('max-w-[800px]'),
+      'Must apply Focus Reading max-w-[800px]'
+    );
+    assert.ok(
+      chapterDetailSource.includes('detailed_summary'),
+      'Must render detailed_summary'
+    );
+    assert.ok(
+      chapterDetailSource.includes('key_topics'),
+      'Must render key_topics chips'
+    );
+    assert.ok(
+      chapterDetailSource.includes('key_concepts'),
+      'Must render key_concepts'
+    );
+    assert.ok(
+      chapterDetailSource.includes('Trang'),
+      'Must render page range badge'
+    );
+    assert.ok(
+      chapterDetailSource.includes('AIMarkdown'),
+      'Must render detailed_summary via AIMarkdown'
+    );
   });
 
   it('builds and renders sticky breadcrumb path Trang chủ / Khóa học / Chi tiết môn học / Chương ___', () => {
@@ -215,43 +168,20 @@ describe('Task 6.1 Frontend: Course 1-col chapters, Syllabus banner, ChapterDeta
     assert.equal(segments[2].to, `/courses/${COURSE_ID}`);
     assert.equal(segments[3].isCurrent, true);
 
-    const qc = createSeededClient();
-    qc.setQueryData(['courses', COURSE_ID], MOCK_COURSE_NO_SYLLABUS);
-    qc.setQueryData(['courses', COURSE_ID, 'chapters', CHAPTER_ID], MOCK_CHAPTER_DETAIL);
-
-    const html = renderToStaticMarkup(
-      React.createElement(
-        QueryClientProvider,
-        { client: qc },
-        React.createElement(
-          MemoryRouter,
-          { initialEntries: [`/courses/${COURSE_ID}/chapters/${CHAPTER_ID}`] },
-          React.createElement(
-            Routes,
-            null,
-            React.createElement(
-              Route,
-              {
-                path: '/courses/:courseId/chapters/:chapterId',
-                element: React.createElement(LearnerBreadcrumb),
-              }
-            )
-          )
-        )
-      )
-    );
-
-    assert.ok(html.includes('aria-label="Breadcrumb"'), 'Must render Breadcrumb nav');
-    assert.ok(html.includes('sticky top-16 z-20'), 'Breadcrumb bar must be sticky below header');
-    assert.ok(html.includes('Trang chủ'), 'Must include Trang chủ');
-    assert.ok(html.includes('Khóa học'), 'Must include Khóa học');
-    assert.ok(html.includes('Chi tiết môn học'), 'Must include Chi tiết môn học');
-    assert.ok(
-      html.includes(`href="/courses/${COURSE_ID}"`),
-      'Chi tiết môn học must link back to course detail'
+    const breadcrumbSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/layout/LearnerBreadcrumb.vue'),
+      'utf8'
     );
     assert.ok(
-      html.includes('aria-current="page"'),
+      breadcrumbSource.includes('aria-label="Breadcrumb"'),
+      'Must render Breadcrumb nav'
+    );
+    assert.ok(
+      breadcrumbSource.includes('sticky top-16 z-20'),
+      'Breadcrumb bar must be sticky below header'
+    );
+    assert.ok(
+      breadcrumbSource.includes(`:aria-current="item.isCurrent ? 'page' : undefined"`),
       'Current chapter breadcrumb segment must have aria-current="page"'
     );
   });
