@@ -17,6 +17,10 @@ const CoursesPage = () => import('../features/courses/CoursesPage.vue');
 const CourseDetailPage = () => import('../features/courses/CourseDetailPage.vue');
 const ChapterDetailPage = () => import('../features/courses/ChapterDetailPage.vue');
 const DocumentsPage = () => import('../features/documents/DocumentsPage.vue');
+const ChatPage = () => import('../features/chat/ChatPage.vue');
+const PracticePage = () => import('../features/practice/PracticePage.vue');
+const PracticeAttemptPage = () => import('../features/practice/PracticeAttemptPage.vue');
+const QuestionBankPage = () => import('../features/practice/QuestionBankPage.vue');
 
 const RouteStubPage = () => import('../features/common/RouteStubPage.vue');
 const ForbiddenPage = () => import('../features/common/ForbiddenPage.vue');
@@ -94,21 +98,21 @@ const routes: RouteRecordRaw[] = [
       { path: 'exams', name: 'exams', component: RouteStubPage, meta: { title: 'ExamsPage' } },
       { path: 'calendar', name: 'calendar', component: RouteStubPage, meta: { title: 'CalendarPage' } },
       { path: 'documents', name: 'documents', component: DocumentsPage, meta: { title: 'DocumentsPage' } },
-      { path: 'chat', name: 'chat', component: RouteStubPage, meta: { title: 'ChatPage' } },
+      { path: 'chat', name: 'chat', component: ChatPage, meta: { title: 'ChatPage' } },
       {
         path: 'chat/:conversationId',
         name: 'chat-conversation',
-        component: RouteStubPage,
+        component: ChatPage,
         meta: { title: 'ChatPage' },
       },
-      { path: 'practice', name: 'practice', component: RouteStubPage, meta: { title: 'PracticePage' } },
+      { path: 'practice', name: 'practice', component: PracticePage, meta: { title: 'PracticePage' } },
       {
         path: 'practice/:bankId/attempt',
         name: 'practice-attempt',
-        component: RouteStubPage,
+        component: PracticeAttemptPage,
         meta: { title: 'PracticeAttemptPage' },
       },
-      { path: 'question-bank', name: 'question-bank', component: RouteStubPage, meta: { title: 'QuestionBankPage' } },
+      { path: 'question-bank', name: 'question-bank', component: QuestionBankPage, meta: { title: 'QuestionBankPage' } },
       { path: 'study-plans', name: 'study-plans', component: RouteStubPage, meta: { title: 'StudyPlansPage' } },
       { path: 'pricing', name: 'pricing', component: RouteStubPage, meta: { title: 'PricingPage' } },
       { path: 'profile', name: 'profile', component: RouteStubPage, meta: { title: 'ProfilePage' } },
