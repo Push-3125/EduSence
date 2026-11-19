@@ -21,6 +21,7 @@ from app.core.security import (
     create_access_token,
     create_refresh_token,
     enforce_password_strength,
+    generate_numeric_otp,
     generate_secure_token,
     hash_password,
     hash_token,
@@ -99,6 +100,7 @@ class UserDTO:
     is_active: bool
     is_email_verified: bool
     created_at: datetime
+    display_name: str | None = None
     avatar_url: str | None = None
 
 
@@ -209,6 +211,7 @@ class AuthService:
             is_active=user.is_active,
             is_email_verified=user.is_email_verified,
             created_at=user.created_at,
+            display_name=user.profile.display_name if user.profile else None,
             avatar_url=user.profile.avatar_url if user.profile else None,
         )
 
@@ -327,6 +330,7 @@ class AuthService:
             is_active=user.is_active,
             is_email_verified=user.is_email_verified,
             created_at=user.created_at,
+            display_name=user.profile.display_name if user.profile else None,
             avatar_url=user.profile.avatar_url if user.profile else None,
         )
 
@@ -428,6 +432,7 @@ class AuthService:
             is_active=user.is_active,
             is_email_verified=user.is_email_verified,
             created_at=user.created_at,
+            display_name=user.profile.display_name if user.profile else None,
             avatar_url=user.profile.avatar_url if user.profile else None,
         )
 
@@ -615,6 +620,7 @@ class AuthService:
             is_active=user.is_active,
             is_email_verified=user.is_email_verified,
             created_at=user.created_at,
+            display_name=user.profile.display_name if user.profile else None,
             avatar_url=avatar_url,
         )
 
@@ -650,7 +656,11 @@ class AuthService:
         if user is None or not user.is_active:
             return False, None
 
-        raw_token = generate_secure_token(32)
+        consume_old = getattr(self.user_repo, "consume_active_tokens_for_user", None)
+        if consume_old is not None:
+            await consume_old(user.id, "password_reset")
+
+        raw_token = generate_numeric_otp(6)
         token_h = hash_token(raw_token)
         expires_at = datetime.now(UTC) + timedelta(
             hours=settings.password_reset_token_expire_hours
@@ -664,6 +674,99 @@ class AuthService:
         )
 
         return True, raw_token
+
+    async def change_password(
+        self,
+        user_id: uuid.UUID,
+        current_password: str,
+        new_password: str,
+    ) -> None:
+        """Verify current password and update user's password hash."""
+        user = await self.user_repo.get_by_id(user_id)
+        if user is None or not user.is_active:
+            raise InactiveUserError("Tài khoản không tồn tại hoặc đã bị vô hiệu hóa.")
+
+        if not user.password_hash or not verify_password(current_password, user.password_hash):
+            raise InvalidCredentialsError("Mật khẩu hiện tại không chính xác.")
+
+        self._validate_password_strength(new_password)
+        new_hash = hash_password(new_password)
+        await self.user_repo.update_user_password(user.id, new_hash)
+
+    async def create_email_verification_otp(self, user_id: uuid.UUID) -> str:
+        """Create a single-use 6-digit numeric OTP for email verification (10-minute TTL)."""
+        consume_old = getattr(self.user_repo, "consume_active_tokens_for_user", None)
+        if consume_old is not None:
+            await consume_old(user_id, "email_verification")
+
+        otp = generate_numeric_otp(6)
+        token_h = hash_token(otp)
+        expires_at = datetime.now(UTC) + timedelta(minutes=10)
+        await self.user_repo.create_verification_token(
+            user_id=user_id,
+            purpose="email_verification",
+            token_hash=token_h,
+            expires_at=expires_at,
+        )
+        return otp
+
+    async def verify_registration_otp(self, email: str, otp: str) -> UserDTO:
+        """Verify 6-digit registration OTP and mark user email as verified."""
+        clean_email = email.lower().strip() if email else ""
+        clean_otp = otp.strip() if otp else ""
+        if not clean_email or len(clean_otp) != 6 or not clean_otp.isdigit():
+            raise InvalidTokenError("Mã OTP không hợp lệ. Vui lòng nhập đủ 6 chữ số.")
+
+        user = await self.user_repo.get_by_email(clean_email)
+        if user is None or not user.is_active:
+            raise InvalidTokenError("Mã OTP không hợp lệ hoặc đã hết hạn.")
+
+        token_h = hash_token(clean_otp)
+        valid_token = await self.user_repo.get_valid_verification_token(
+            token_hash=token_h,
+            purpose="email_verification",
+            user_id=user.id,
+        )
+        if not valid_token:
+            latest_fn = getattr(
+                self.user_repo, "get_latest_active_verification_token_for_user", None
+            )
+            if latest_fn is not None:
+                latest_token = await latest_fn(user.id, "email_verification")
+                if latest_token is not None:
+                    await self.user_repo.increment_token_attempts(latest_token.id)
+            raise InvalidTokenError("Mã OTP không hợp lệ hoặc đã hết hạn.")
+
+        await self.user_repo.mark_email_verified(user.id)
+        await self.user_repo.consume_verification_token(valid_token.id)
+
+        role_name = user.role.name if user.role else "student"
+        profile_name = user.profile.full_name if user.profile else user.email
+        return UserDTO(
+            id=user.id,
+            email=user.email,
+            full_name=profile_name,
+            role=role_name,
+            current_plan_code=user.current_plan_code,
+            is_active=user.is_active,
+            is_email_verified=True,
+            created_at=user.created_at,
+            display_name=user.profile.display_name if user.profile else None,
+            avatar_url=user.profile.avatar_url if user.profile else None,
+        )
+
+    async def resend_registration_otp(self, email: str) -> tuple[bool, str | None]:
+        """Issue a new 6-digit registration OTP for an unverified active account."""
+        clean_email = email.lower().strip() if email else ""
+        if not clean_email:
+            raise ValueError("Email cannot be empty.")
+
+        user = await self.user_repo.get_by_email(clean_email)
+        if user is None or not user.is_active or user.is_email_verified:
+            return False, None
+
+        otp = await self.create_email_verification_otp(user.id)
+        return True, otp
 
     async def reset_password(
         self,

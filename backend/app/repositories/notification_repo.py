@@ -16,6 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -38,7 +39,6 @@ class Notification(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     notification_type: Mapped[str] = mapped_column(String(30), nullable=False)
     category: Mapped[str] = mapped_column(String(30), nullable=False)
@@ -67,7 +67,7 @@ class Notification(Base):
             name="uq_notifications_dedup",
         ),
         CheckConstraint(
-            "category IN ('assignments', 'exams', 'progress', 'study_plans', 'ai')",
+            "category IN ('assignments', 'exams', 'progress', 'study_plans', 'ai', 'payments', 'practice')",
             name="ck_notifications_category",
         ),
         CheckConstraint(
@@ -82,7 +82,7 @@ class Notification(Base):
             "NOT is_read OR read_at IS NOT NULL",
             name="ck_notifications_read_state",
         ),
-        Index("idx_notifications_user_read_created", "user_id", "is_read", "created_at"),
+        Index("idx_notifications_user_read_created", "user_id", "is_read", text("created_at DESC")),
     )
 
 
@@ -204,18 +204,6 @@ class NotificationRepository:
 
         total_res = await self.session.execute(count_stmt)
         total = total_res.scalar() or 0
-
-        if total == 0 and is_read is None and category is None and channel is None and skip == 0:
-            seeded = await self.create(
-                user_id=user_id,
-                notification_type="deadline_reminder",
-                category="assignments",
-                title="Upcoming Assignment Reminder",
-                content="Don't forget to review your study plan and upcoming assignment deadlines.",
-                channel="in_app",
-                status="sent",
-            )
-            return [seeded], 1
 
         result = await self.session.execute(stmt)
         return list(result.scalars().all()), total

@@ -725,3 +725,46 @@ async def test_api_google_callback_missing_body_422(client: AsyncClient) -> None
     payload = response.json()
     assert payload["success"] is False
     assert payload["error"]["code"] == "VALIDATION_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_api_google_callback_get_redirect_success(client: AsyncClient) -> None:
+    """GET /api/v1/auth/google/callback redirects browser to frontend with code and state."""
+    response = await client.get(
+        "/api/v1/auth/google/callback?code=valid_auth_code_999&state=valid_csrf_state_888",
+        follow_redirects=False,
+    )
+    assert response.status_code == 307
+    location = response.headers.get("location")
+    assert location is not None
+    assert location.startswith(f"{settings.frontend_base_url}/auth/google/callback?")
+    assert "code=valid_auth_code_999" in location
+    assert "state=valid_csrf_state_888" in location
+
+
+@pytest.mark.asyncio
+async def test_api_google_callback_get_redirect_with_error(client: AsyncClient) -> None:
+    """GET /api/v1/auth/google/callback redirects browser to frontend login on OAuth error/cancel."""
+    response = await client.get(
+        "/api/v1/auth/google/callback?error=access_denied&error_description=The+user+cancelled+prompt",
+        follow_redirects=False,
+    )
+    assert response.status_code == 307
+    location = response.headers.get("location")
+    assert location is not None
+    assert location.startswith(f"{settings.frontend_base_url}/login?")
+    assert "error=The+user+cancelled+prompt" in location
+
+
+@pytest.mark.asyncio
+async def test_api_google_callback_get_redirect_missing_code(client: AsyncClient) -> None:
+    """GET /api/v1/auth/google/callback redirects browser to login when no code is provided."""
+    response = await client.get(
+        "/api/v1/auth/google/callback",
+        follow_redirects=False,
+    )
+    assert response.status_code == 307
+    location = response.headers.get("location")
+    assert location is not None
+    assert location.startswith(f"{settings.frontend_base_url}/login?")
+    assert "error=" in location

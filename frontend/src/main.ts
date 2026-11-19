@@ -1,14 +1,20 @@
-import './assets/main.css'
+import { createApp } from 'vue';
+import { createPinia } from 'pinia';
+import { VueQueryPlugin } from '@tanstack/vue-query';
+import App from './App.vue';
+import router from './router';
+import { queryClient } from './lib/queryClient';
+import { initAppearance } from './lib/appearance';
+import './index.css';
+import 'katex/dist/katex.min.css';
 
-import { createApp } from 'vue'
-import { createPinia } from 'pinia'
+initAppearance();
 
-import App from './App.vue'
-import router from './router'
+const app = createApp(App);
+const pinia = createPinia();
 
-const app = createApp(App)
+app.use(pinia);
+app.use(router);
+app.use(VueQueryPlugin, { queryClient });
 
-app.use(createPinia())
-app.use(router)
-
-app.mount('#app')
+app.mount('#root');

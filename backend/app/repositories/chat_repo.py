@@ -9,7 +9,7 @@ Enforces:
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import Depends
@@ -21,8 +21,10 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    delete,
     func,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import UUID
@@ -47,13 +49,11 @@ class AIConversation(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     course_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("courses.id", ondelete="SET NULL"),
         nullable=True,
-        index=True,
     )
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     conversation_type: Mapped[str] = mapped_column(
@@ -81,7 +81,8 @@ class AIConversation(Base):
             "conversation_type IN ('general', 'rag')",
             name="ck_ai_conversations_type",
         ),
-        Index("idx_ai_conversations_user_created", "user_id", "created_at"),
+        Index("idx_ai_conversations_user_created", "user_id", text("created_at DESC")),
+        Index("idx_ai_conversations_user_updated", "user_id", text("updated_at DESC")),
     )
 
 
@@ -97,7 +98,6 @@ class AIMessage(Base):
         UUID(as_uuid=True),
         ForeignKey("ai_conversations.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -117,6 +117,7 @@ class AIMessage(Base):
     )
 
     __table_args__ = (
+        Index("idx_ai_messages_conversation_created", "conversation_id", "created_at"),
         CheckConstraint("role IN ('user', 'assistant')", name="ck_ai_messages_role"),
         CheckConstraint("prompt_tokens >= 0", name="ck_ai_messages_prompt_tokens"),
         CheckConstraint("completion_tokens >= 0", name="ck_ai_messages_completion_tokens"),
@@ -277,6 +278,23 @@ class ChatRepository:
         await self.session.delete(conversation)
         await self.session.commit()
         return True
+
+    async def delete_empty_conversations(
+        self,
+        user_id: uuid.UUID,
+        min_age_seconds: int = 30,
+    ) -> int:
+        """Delete empty conversations (0 messages) owned by user."""
+        stmt = delete(AIConversation).where(
+            AIConversation.user_id == user_id,
+            ~AIConversation.messages.any(),
+        )
+        if min_age_seconds > 0:
+            cutoff = datetime.now(UTC) - timedelta(seconds=min_age_seconds)
+            stmt = stmt.where(AIConversation.created_at < cutoff)
+        res = await self.session.execute(stmt)
+        await self.session.commit()
+        return int(getattr(res, "rowcount", 0) or 0)
 
     async def add_message(
         self,

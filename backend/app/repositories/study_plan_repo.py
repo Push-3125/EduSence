@@ -50,7 +50,6 @@ class StudyPlan(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -107,13 +106,11 @@ class StudyPlanItem(Base):
         UUID(as_uuid=True),
         ForeignKey("study_plans.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     course_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("courses.id", ondelete="SET NULL"),
         nullable=True,
-        index=True,
     )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -171,6 +168,7 @@ class StudyPlanItem(Base):
         ),
         CheckConstraint("display_order >= 0", name="ck_study_plan_items_order"),
         Index("idx_study_plan_items_plan_status_start", "study_plan_id", "status", "scheduled_start"),
+        Index("idx_study_plan_items_course_status", "course_id", "status"),
     )
 
 

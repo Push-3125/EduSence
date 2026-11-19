@@ -10,6 +10,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     func,
     or_,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,13 +42,11 @@ class Document(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     course_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("courses.id", ondelete="SET NULL"),
         nullable=True,
-        index=True,
     )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     original_file_name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -58,6 +58,13 @@ class Document(Base):
     total_chunks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     chunks_processed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     processing_error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    document_role: Mapped[str] = mapped_column(
+        String(30), default="lecture", server_default="lecture", nullable=False
+    )
+    notebook_source_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    notebook_sync_status: Mapped[str] = mapped_column(
+        String(20), default="PENDING", server_default="PENDING", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -70,13 +77,17 @@ class Document(Base):
 
     __table_args__ = (
         UniqueConstraint("id", "user_id", name="uq_documents_id_user"),
+        Index("idx_documents_course_id", "course_id"),
+        Index("idx_documents_user_created", "user_id", text("created_at DESC")),
+        Index("idx_documents_user_status_created", "user_id", "status", text("created_at DESC")),
+        Index("idx_documents_status_updated_at", "status", "updated_at"),
         CheckConstraint(
             "status IN ('pending', 'processing', 'embedded', 'failed')",
             name="ck_documents_status",
         ),
         CheckConstraint("file_size_bytes >= 0", name="ck_documents_file_size"),
         CheckConstraint(
-            "file_type IN ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') OR file_type LIKE 'image/%'",
+            "file_type IN ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation') OR file_type LIKE 'image/%'",
             name="ck_documents_file_type",
         ),
         CheckConstraint("page_count IS NULL OR page_count > 0", name="ck_documents_page_count"),
@@ -87,6 +98,14 @@ class Document(Base):
         CheckConstraint(
             "status <> 'embedded' OR (total_chunks > 0 AND chunks_processed = total_chunks)",
             name="ck_documents_embedded_complete",
+        ),
+        CheckConstraint(
+            "document_role IN ('lecture', 'textbook', 'syllabus', 'other')",
+            name="ck_documents_document_role",
+        ),
+        CheckConstraint(
+            "notebook_sync_status IN ('PENDING', 'SYNCED', 'FAILED')",
+            name="ck_documents_notebook_sync_status",
         ),
     )
 
@@ -109,6 +128,9 @@ class DocumentRepository:
         page_count: int | None = None,
         status: str = "pending",
         id: uuid.UUID | None = None,
+        document_role: str = "lecture",
+        notebook_source_id: str | None = None,
+        notebook_sync_status: str = "PENDING",
     ) -> Document:
         """Create and persist a new document metadata record.
 
@@ -123,6 +145,9 @@ class DocumentRepository:
             page_count: Optional extracted page count.
             status: Document processing status ('pending', 'processing', 'embedded', 'failed').
             id: Optional pre-generated Document UUID.
+            document_role: Classification role ('lecture', 'textbook', 'syllabus', 'other').
+            notebook_source_id: Optional NotebookLM source identifier.
+            notebook_sync_status: NotebookLM sync status ('PENDING', 'SYNCED', 'FAILED').
 
         Returns:
             The created Document instance.
@@ -141,6 +166,9 @@ class DocumentRepository:
             total_chunks=0,
             chunks_processed=0,
             processing_error_code=None,
+            document_role=document_role,
+            notebook_source_id=notebook_source_id,
+            notebook_sync_status=notebook_sync_status,
         )
         self.session.add(doc)
         await self.session.flush()
@@ -179,6 +207,7 @@ class DocumentRepository:
         sort_order: str = "desc",
         skip: int = 0,
         limit: int = 50,
+        document_role: str | None = None,
     ) -> tuple[list[Document], int]:
         """List documents owned by a student with optional search, tag, course, and status filters.
 
@@ -207,6 +236,10 @@ class DocumentRepository:
         if status is not None:
             stmt = stmt.where(Document.status == status)
             count_stmt = count_stmt.where(Document.status == status)
+
+        if document_role is not None:
+            stmt = stmt.where(Document.document_role == document_role)
+            count_stmt = count_stmt.where(Document.document_role == document_role)
 
         if search_query and search_query.strip():
             term = f"%{search_query.strip()}%"
@@ -278,6 +311,73 @@ class DocumentRepository:
         documents = list(result.scalars().all())
         return documents, total
 
+    async def list_documents(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None = None,
+        status: str | None = None,
+        search_query: str | None = None,
+        file_type: str | None = None,
+        tag: str | None = None,
+        sort_by: str = "created_at",
+        sort_order: str = "desc",
+        skip: int = 0,
+        limit: int = 50,
+        document_role: str | None = None,
+    ) -> tuple[list[Document], int]:
+        """Alias for list_by_user supporting filter-based retrieval."""
+        return await self.list_by_user(
+            user_id=user_id,
+            course_id=course_id,
+            status=status,
+            search_query=search_query,
+            file_type=file_type,
+            tag=tag,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            skip=skip,
+            limit=limit,
+            document_role=document_role,
+        )
+
+    async def list_by_course_and_role(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        document_role: str | None = None,
+        status: str | None = None,
+    ) -> list[Document]:
+        """Fetch all documents for a course owned by user, optionally filtered by role and status."""
+        stmt = select(Document).where(
+            Document.user_id == user_id,
+            Document.course_id == course_id,
+        )
+        if document_role is not None:
+            stmt = stmt.where(Document.document_role == document_role)
+        if status is not None:
+            stmt = stmt.where(Document.status == status)
+        stmt = stmt.order_by(Document.created_at.asc())
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def update_notebook_sync_status(
+        self,
+        document_id: uuid.UUID,
+        user_id: uuid.UUID,
+        sync_status: str,
+        notebook_source_id: str | None = None,
+    ) -> Document | None:
+        """Update NotebookLM source id and sync status for a document owned by user."""
+        doc = await self.get_by_id_and_user(document_id=document_id, user_id=user_id)
+        if doc is None:
+            return None
+        doc.notebook_sync_status = sync_status
+        if notebook_source_id is not None:
+            doc.notebook_source_id = notebook_source_id
+        doc.updated_at = datetime.now(UTC)
+        await self.session.flush()
+        return doc
+
     async def update(self, document: Document, **kwargs: Any) -> Document:
         """Update fields on a document instance and flush changes.
 
@@ -296,6 +396,9 @@ class DocumentRepository:
             "total_chunks",
             "chunks_processed",
             "processing_error_code",
+            "document_role",
+            "notebook_source_id",
+            "notebook_sync_status",
         }
         for key, value in kwargs.items():
             if key in allowed_fields:

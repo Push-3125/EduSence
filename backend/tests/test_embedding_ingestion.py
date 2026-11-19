@@ -995,3 +995,117 @@ def test_celery_ingest_document_task_execution() -> None:
         result = ingest_document_task(doc_id, user_id)
         assert result["document_id"] == doc_id
         assert result["status"] == "embedded"
+
+
+@pytest.mark.asyncio
+async def test_process_document_ingestion_replaces_stale_chunks_on_shorter_reingest(
+    document_service: DocumentService,
+    fake_doc_repo: FakeDocumentRepository,
+    fake_chunk_repo: FakeDocumentChunkRepository,
+    fake_storage: FakeStorageClient,
+) -> None:
+    """Re-ingesting a document with fewer chunks must delete stale higher-index chunks."""
+    user_id = uuid.uuid4()
+    long_pdf = _create_pdf_bytes("Detailed university lecture content per page.", num_pages=12)
+    object_key = "documents/reingest.pdf"
+    fake_storage.upload_file(object_key, long_pdf)
+
+    doc = await fake_doc_repo.create(
+        user_id=user_id,
+        title="Reingest PDF",
+        original_file_name="reingest.pdf",
+        storage_object_key=object_key,
+        file_type="application/pdf",
+        file_size_bytes=len(long_pdf),
+        status="pending",
+    )
+
+    first_doc = await document_service.process_document_ingestion(doc.id, user_id)
+    first_chunks = await fake_chunk_repo.get_chunks_by_document(doc.id)
+    assert first_doc.status == "embedded"
+    assert len(first_chunks) >= 2
+
+    # Inject a guaranteed extra stale chunk at high index to simulate longer previous run
+    await fake_chunk_repo.create_chunks(
+        doc.id,
+        [
+            {
+                "chunk_index": 99,
+                "content": "Obsolete trailing chunk",
+                "page_number": 99,
+                "token_count": 5,
+                "embedding": [0.1] * 768,
+            }
+        ],
+    )
+    assert any(c.chunk_index == 99 for c in await fake_chunk_repo.get_chunks_by_document(doc.id))
+
+    short_pdf = _create_pdf_bytes("Short summary page.", num_pages=1)
+    fake_storage.upload_file(object_key, short_pdf)
+    second_doc = await document_service.process_document_ingestion(doc.id, user_id)
+    remaining = await fake_chunk_repo.get_chunks_by_document(doc.id)
+
+    assert second_doc.status == "embedded"
+    assert second_doc.total_chunks == 1
+    assert len(remaining) == 1
+    assert all(c.chunk_index != 99 for c in remaining)
+
+
+@pytest.mark.asyncio
+async def test_chunk_repo_search_filters_embedded_documents_only() -> None:
+    """Verify SQL vector search filters Document.status == 'embedded'."""
+    captured_stmts: list[Any] = []
+    mock_session = AsyncMock()
+
+    async def _capture_execute(stmt: Any, *args: Any, **kwargs: Any) -> MagicMock:
+        captured_stmts.append(stmt)
+        res = MagicMock()
+        res.all.return_value = []
+        return res
+
+    mock_session.execute.side_effect = _capture_execute
+
+    repo = DocumentChunkRepository(mock_session)
+    await repo.search_similar_chunks(user_id=uuid.uuid4(), query_embedding=[0.01] * 768)
+
+    assert len(captured_stmts) == 1
+    sql_text = str(captured_stmts[0])
+    assert "documents.status" in sql_text
+    compiled = captured_stmts[0].compile()
+    assert "embedded" in compiled.params.values()
+
+
+def test_get_embedding_adapter_test_mode_respects_debug_and_api_key() -> None:
+    """Verify get_embedding_adapter only uses deterministic test_mode when appropriate."""
+    from app.providers.embedding_adapter import get_embedding_adapter
+
+    try:
+        get_embedding_adapter.cache_clear()
+        with (
+            patch("app.providers.embedding_adapter.settings.app_env", "development"),
+            patch("app.providers.embedding_adapter.settings.debug", True),
+            patch("app.providers.embedding_adapter.settings.gemini_api_key", "AIza-fake-key-for-test"),
+        ):
+            adapter_real = get_embedding_adapter()
+            assert adapter_real.test_mode is False
+
+        get_embedding_adapter.cache_clear()
+        with (
+            patch("app.providers.embedding_adapter.settings.app_env", "development"),
+            patch("app.providers.embedding_adapter.settings.debug", True),
+            patch("app.providers.embedding_adapter.settings.gemini_api_key", None),
+        ):
+            adapter_dev_nokey = get_embedding_adapter()
+            assert adapter_dev_nokey.test_mode is True
+
+        get_embedding_adapter.cache_clear()
+        with (
+            patch("app.providers.embedding_adapter.settings.app_env", "test"),
+            patch("app.providers.embedding_adapter.settings.debug", True),
+            patch("app.providers.embedding_adapter.settings.gemini_api_key", "AIza-fake-key-for-test"),
+        ):
+            adapter_test = get_embedding_adapter()
+            assert adapter_test.test_mode is True
+    finally:
+        get_embedding_adapter.cache_clear()
+

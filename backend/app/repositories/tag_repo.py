@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     PrimaryKeyConstraint,
     String,
     UniqueConstraint,
@@ -35,7 +36,6 @@ class Tag(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     normalized_name: Mapped[str] = mapped_column(String(100), nullable=False)
@@ -53,6 +53,7 @@ class Tag(Base):
         UniqueConstraint("user_id", "normalized_name", name="uq_tags_user_normalized_name"),
         UniqueConstraint("id", "user_id", name="uq_tags_id_user"),
         CheckConstraint("length(btrim(name)) > 0", name="ck_tags_name"),
+        Index("idx_tags_user_id", "user_id"),
     )
 
 
@@ -71,7 +72,6 @@ class DocumentTag(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -79,6 +79,8 @@ class DocumentTag(Base):
 
     __table_args__ = (
         PrimaryKeyConstraint("document_id", "tag_id", name="pk_document_tags"),
+        Index("idx_document_tags_tag_id", "tag_id"),
+        Index("idx_document_tags_user_tag", "user_id", "tag_id"),
         ForeignKeyConstraint(
             ["document_id", "user_id"],
             ["documents.id", "documents.user_id"],

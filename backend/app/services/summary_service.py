@@ -11,6 +11,7 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import time
 import uuid
@@ -36,6 +37,7 @@ from app.services.quota_service import (
     QuotaServiceUnavailableError,
     get_quota_service,
 )
+from app.core.prompts import AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 
 logger = logging.getLogger("edusense.services.summaries")
@@ -63,19 +65,22 @@ SUMMARY_SYSTEM_INSTRUCTIONS: dict[str, str] = {
         "You are an expert academic tutor for EduSense. Produce a concise, high-yield summary "
         "of the provided academic material. Structure your response into 1-2 focused summary "
         "paragraphs explaining the main subject matter, followed by a bulleted list of 3-5 crucial "
-        "key takeaways."
+        "key takeaways.\n\n"
+        f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
     ),
     "general": (
         "You are an expert academic tutor for EduSense. Produce a comprehensive, clear, and "
         "well-balanced general summary of the provided academic material. Structure your response "
         "with an Executive Overview, Major Conceptual Sections with clear explanations, and a "
-        "Synthesis Conclusion summarizing key implications."
+        "Synthesis Conclusion summarizing key implications.\n\n"
+        f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
     ),
     "detailed": (
         "You are an expert academic tutor for EduSense. Produce an in-depth, rigorous, section-by-section "
         "academic breakdown of the provided material. Systematically analyze each topic, explain "
         "definitions, formulas/theories, mechanisms, examples, and highlight nuances, edge cases, "
-        "and examination-critical details."
+        "and examination-critical details.\n\n"
+        f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
     ),
 }
 
@@ -336,6 +341,13 @@ class SummaryService:
             user_id=user_id,
             job_type="document_summarization",
         )
+
+        # Commit job row before Celery dispatch so the worker sees it immediately.
+        db_session = getattr(self.job_repo, "session", None)
+        if db_session is not None and hasattr(db_session, "commit"):
+            commit_res = db_session.commit()
+            if inspect.isawaitable(commit_res):
+                await commit_res
 
         # Dispatch Celery worker task
         try:

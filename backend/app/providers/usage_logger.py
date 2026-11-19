@@ -45,6 +45,9 @@ class ModelPricing:
 # Upstream Google Gemini pricing reference table (USD per 1M tokens)
 # Source: Google Cloud Vertex AI & Google AI Studio official pricing (Gemini 2.5/2.0/1.5)
 MODEL_PRICING_TABLE: dict[str, ModelPricing] = {
+    # Gemini 3.8 / 3.6 Flash models
+    "gemini-3.8-flash": ModelPricing(input_cost_per_million=0.75, output_cost_per_million=3.75),
+    "gemini-3.6-flash": ModelPricing(input_cost_per_million=1.50, output_cost_per_million=7.50),
     # Gemini Flash models ($0.075 / 1M prompt, $0.30 / 1M completion)
     "gemini-2.5-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
     "gemini-2.0-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
@@ -130,8 +133,27 @@ def calculate_cost(
 # Error Sanitizer (Invariant 4 & 7)
 # ---------------------------------------------------------------------------
 
-# Patterns for sensitive tokens, API keys, and credentials
+# Cookie names commonly used in Google / NotebookLM session payloads
+_COOKIE_NAMES = (
+    r"__Secure-3PSIDTS|__Secure-1PSIDTS|__Secure-3PSIDCC|__Secure-1PSIDCC|"
+    r"__Secure-3PAPISID|__Secure-1PAPISID|__Secure-3PSID|__Secure-1PSID|"
+    r"SAPISID|APISID|HSID|SSID|SIDCC|OSID|SID|NID|LSID"
+)
+
+# Patterns for sensitive tokens, API keys, cookies, and credentials
 _CREDENTIAL_PATTERNS = [
+    (re.compile(r"(?i)(?:set-)?cookie\s*[:=]\s*[^\r\n]+"), "Cookie: [REDACTED]"),
+    (
+        re.compile(
+            rf"(?<![A-Za-z0-9_])(?:{_COOKIE_NAMES})\s*=\s*['\"]?[^\s;,'\"\]\}}]+['\"]?"
+        ),
+        "[REDACTED_COOKIE]",
+    ),
+    (
+        re.compile(rf"['\"](?:{_COOKIE_NAMES})['\"]\s*:\s*['\"][^'\"]+['\"]"),
+        '"[REDACTED_COOKIE]": "[REDACTED]"',
+    ),
+    (re.compile(r"gAAAAA[A-Za-z0-9_\-=]{20,}"), "[REDACTED_ENCRYPTED_SESSION]"),
     (re.compile(r"(?i)api[_-]?key['\":\s=]+([a-zA-Z0-9_\-]{8,})"), "api_key=[REDACTED]"),
     (re.compile(r"(?i)bearer\s+([a-zA-Z0-9_\-\.]{15,})"), "Bearer [REDACTED]"),
     (re.compile(r"(?i)AIza[0-9A-Za-z\-_]{35}"), "[REDACTED_GEMINI_KEY]"),

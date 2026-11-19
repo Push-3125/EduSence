@@ -25,12 +25,14 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
     Text,
     func,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,21 +55,18 @@ class AIUsageLog(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("ai_conversations.id", ondelete="SET NULL"),
         nullable=True,
-        index=True,
     )
     message_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("ai_messages.id", ondelete="SET NULL"),
         nullable=True,
-        index=True,
     )
-    feature: Mapped[str] = mapped_column(String(30), nullable=False, index=True)
+    feature: Mapped[str] = mapped_column(String(30), nullable=False)
     provider: Mapped[str] = mapped_column(String(50), nullable=False, default="google")
     model_name: Mapped[str] = mapped_column(String(100), nullable=False)
     prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -86,6 +85,12 @@ class AIUsageLog(Base):
     )
 
     __table_args__ = (
+        Index("idx_ai_usage_logs_user_created", "user_id", text("created_at DESC")),
+        Index("idx_ai_usage_logs_conversation_id", "conversation_id"),
+        Index("idx_ai_usage_logs_message_id", "message_id"),
+        Index("idx_ai_usage_logs_feature_created", "feature", text("created_at DESC")),
+        Index("idx_ai_usage_logs_created_status", text("created_at DESC"), "request_status"),
+        Index("idx_ai_usage_logs_status_created", "request_status", text("created_at DESC")),
         CheckConstraint(
             "prompt_tokens >= 0 AND completion_tokens >= 0 AND total_tokens >= 0 "
             "AND total_tokens = prompt_tokens + completion_tokens",

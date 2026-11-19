@@ -7,9 +7,13 @@ Routers and worker tasks never call the Gemini SDK directly."
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import inspect
 import logging
+import os
+import re
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -20,7 +24,7 @@ from app.core.config import settings
 
 logger = logging.getLogger("edusense.providers.embedding")
 
-# Default batch size for Gemini embedding requests
+# Default batch size for Gemini embedding requests (up to 100 per Google Gemini API limits)
 DEFAULT_EMBED_BATCH_SIZE: int = 100
 
 
@@ -183,24 +187,57 @@ class EmbeddingAdapter:
 
         for i in range(0, len(texts), self.batch_size):
             batch = texts[i : i + self.batch_size]
-            try:
-                config = (
-                    types.EmbedContentConfig(output_dimensionality=self.dimension)
-                    if self.dimension
-                    else None
-                )
-                response = self._client.models.embed_content(
-                    model=self.model,
-                    contents=batch,
-                    config=config,
-                )
-                vectors = self._extract_embeddings(response)
-                all_vectors.extend(vectors)
-            except EmbeddingAdapterError:
-                raise
-            except Exception as exc:
-                logger.error("Gemini sync embedding generation failed for batch %d: %s", i, exc)
-                raise EmbeddingProviderError(f"Gemini embedding call failed: {exc}") from exc
+            contents_payload = [
+                types.Content(parts=[types.Part.from_text(text=t)])
+                for t in batch
+            ]
+            max_retries = 5
+            attempt = 0
+            while True:
+                attempt += 1
+                try:
+                    config = (
+                        types.EmbedContentConfig(output_dimensionality=self.dimension)
+                        if self.dimension
+                        else None
+                    )
+                    response = self._client.models.embed_content(
+                        model=self.model,
+                        contents=contents_payload,
+                        config=config,
+                    )
+                    vectors = self._extract_embeddings(response)
+                    all_vectors.extend(vectors)
+                    break
+                except EmbeddingAdapterError:
+                    raise
+                except Exception as exc:
+                    err_str = str(exc)
+                    is_rate_limit = (
+                        "429" in err_str
+                        or "RESOURCE_EXHAUSTED" in err_str
+                        or "quota" in err_str.lower()
+                    )
+                    if is_rate_limit and attempt <= max_retries:
+                        match = re.search(r"retry in ([\d\.]+)s", err_str, re.IGNORECASE)
+                        wait_seconds = float(match.group(1)) + 2.0 if match else min(65.0, 15.0 * (2 ** (attempt - 1)))
+                        if "PYTEST_CURRENT_TEST" in os.environ:
+                            wait_seconds = 0.01
+                        logger.warning(
+                            "Gemini sync embedding rate limit hit (attempt %d/%d). Backing off for %.1fs before retrying batch %d...",
+                            attempt,
+                            max_retries,
+                            wait_seconds,
+                            i,
+                        )
+                        time.sleep(wait_seconds)
+                        continue
+
+                    logger.error("Gemini sync embedding generation failed for batch %d: %s", i, exc)
+                    raise EmbeddingProviderError(f"Gemini embedding call failed: {exc}") from exc
+
+            if i + self.batch_size < len(texts) and "PYTEST_CURRENT_TEST" not in os.environ:
+                time.sleep(0.1)
 
         return all_vectors
 
@@ -245,37 +282,71 @@ class EmbeddingAdapter:
 
         for i in range(0, len(texts), self.batch_size):
             batch = texts[i : i + self.batch_size]
-            try:
-                config = (
-                    types.EmbedContentConfig(output_dimensionality=self.dimension)
-                    if self.dimension
-                    else None
-                )
-
-                # Use aio if available on client
-                if hasattr(self._client, "aio") and hasattr(self._client.aio, "models"):
-                    res = self._client.aio.models.embed_content(
-                        model=self.model,
-                        contents=batch,
-                        config=config,
+            contents_payload = [
+                types.Content(parts=[types.Part.from_text(text=t)])
+                for t in batch
+            ]
+            max_retries = 5
+            attempt = 0
+            while True:
+                attempt += 1
+                try:
+                    config = (
+                        types.EmbedContentConfig(output_dimensionality=self.dimension)
+                        if self.dimension
+                        else None
                     )
-                    response = await res if inspect.isawaitable(res) else res
-                else:
-                    # Sync client or mock fallback
-                    res = self._client.models.embed_content(
-                        model=self.model,
-                        contents=batch,
-                        config=config,
-                    )
-                    response = await res if inspect.isawaitable(res) else res
 
-                vectors = self._extract_embeddings(response)
-                all_vectors.extend(vectors)
-            except EmbeddingAdapterError:
-                raise
-            except Exception as exc:
-                logger.error("Gemini async embedding generation failed for batch %d: %s", i, exc)
-                raise EmbeddingProviderError(f"Gemini async embedding call failed: {exc}") from exc
+                    # Use aio if available on client
+                    if hasattr(self._client, "aio") and hasattr(self._client.aio, "models"):
+                        res = self._client.aio.models.embed_content(
+                            model=self.model,
+                            contents=contents_payload,
+                            config=config,
+                        )
+                        response = await res if inspect.isawaitable(res) else res
+                    else:
+                        # Sync client or mock fallback
+                        res = self._client.models.embed_content(
+                            model=self.model,
+                            contents=contents_payload,
+                            config=config,
+                        )
+                        response = await res if inspect.isawaitable(res) else res
+
+                    vectors = self._extract_embeddings(response)
+                    all_vectors.extend(vectors)
+                    break
+                except EmbeddingAdapterError:
+                    raise
+                except Exception as exc:
+                    err_str = str(exc)
+                    is_rate_limit = (
+                        "429" in err_str
+                        or "RESOURCE_EXHAUSTED" in err_str
+                        or "quota" in err_str.lower()
+                    )
+                    if is_rate_limit and attempt <= max_retries:
+                        match = re.search(r"retry in ([\d\.]+)s", err_str, re.IGNORECASE)
+                        wait_seconds = float(match.group(1)) + 2.0 if match else min(65.0, 15.0 * (2 ** (attempt - 1)))
+                        if "PYTEST_CURRENT_TEST" in os.environ:
+                            wait_seconds = 0.01
+                        logger.warning(
+                            "Gemini embedding quota/rate limit hit (attempt %d/%d). Backing off for %.1fs before retrying batch %d...",
+                            attempt,
+                            max_retries,
+                            wait_seconds,
+                            i,
+                        )
+                        await asyncio.sleep(wait_seconds)
+                        continue
+
+                    logger.error("Gemini async embedding generation failed for batch %d: %s", i, exc)
+                    raise EmbeddingProviderError(f"Gemini async embedding call failed: {exc}") from exc
+
+            # Gentle throttle between batches to avoid burst rate limit
+            if i + self.batch_size < len(texts) and "PYTEST_CURRENT_TEST" not in os.environ:
+                await asyncio.sleep(0.1)
 
         return all_vectors
 
@@ -301,5 +372,5 @@ class EmbeddingAdapter:
 def get_embedding_adapter() -> EmbeddingAdapter:
     """FastAPI and dependency injection provider returning cached EmbeddingAdapter instance."""
     return EmbeddingAdapter(
-        test_mode=settings.app_env == "test" or settings.debug,
+        test_mode=settings.app_env == "test" or (settings.debug and not settings.gemini_api_key),
     )

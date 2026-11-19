@@ -252,6 +252,8 @@ class ExamService:
             if exam_at is None:
                 raise ExamValidationError("Exam schedule date/time cannot be null.")
             updates["exam_at"] = exam_at
+            if exam_at != exam.exam_at:
+                updates["is_manual_schedule"] = True
 
         if duration_minutes is not _UNSET:
             if duration_minutes is not None and duration_minutes <= 0:

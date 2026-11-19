@@ -13,7 +13,7 @@ import uuid
 from datetime import date
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 
 from app.core.security import get_current_active_user
@@ -100,6 +100,22 @@ class BulkItemActionResponse(BaseModel):
     message: str = "Study plan items updated successfully."
 
 
+class StudyPlanJobData(BaseModel):
+    """Data payload for asynchronous study plan generation job."""
+
+    job_id: uuid.UUID
+    status: str = "pending"
+    plan_id: uuid.UUID | None = None
+
+
+class StudyPlanJobResponse(BaseModel):
+    """Standardized asynchronous study plan job response envelope."""
+
+    success: bool = True
+    data: StudyPlanJobData
+    message: str = "Study plan generation queued successfully."
+
+
 class StudyPlanResponse(BaseModel):
     """Standardized single study plan response envelope."""
 
@@ -140,30 +156,59 @@ class DeleteResponse(BaseModel):
 
 @router.post(
     "/study-plans/generate",
-    response_model=StudyPlanResponse,
-    status_code=status.HTTP_201_CREATED,
+    status_code=status.HTTP_202_ACCEPTED,
     summary="Generate AI study & revision plan",
+    responses={
+        202: {"model": StudyPlanJobResponse, "description": "AI plan generation queued in background."},
+        201: {"model": StudyPlanResponse, "description": "Synchronous AI plan generation completed."},
+    },
 )
 async def generate_study_plan(
     body: GenerateStudyPlanRequest,
     current_user: Annotated[UserDTO, Depends(get_current_active_user)],
     study_plan_service: Annotated[StudyPlanService, Depends(get_study_plan_service)],
-) -> StudyPlanResponse:
-    """Generate an AI-driven study and revision plan taking academic schedule and exams into account."""
+    sync: bool = Query(default=False, description="Whether to execute synchronously"),
+    response: Response = Response(),
+) -> StudyPlanJobResponse | StudyPlanResponse:
+    """Generate an AI-driven study and revision plan taking academic schedule and exams into account.
+
+    Default is asynchronous: returns 202 Accepted with a job_id immediately (< 2s).
+    Clients poll GET /api/v1/jobs/{job_id} until status is 'completed'.
+    """
     try:
-        plan = await study_plan_service.generate_ai_study_plan(
-            user_id=current_user.id,
-            name=body.name,
-            start_date=body.start_date,
-            end_date=body.end_date,
-            target_goals=body.target_goals,
-            plan_code=current_user.current_plan_code,
-        )
-        return StudyPlanResponse(
-            success=True,
-            data=plan,
-            message="Study plan generated successfully.",
-        )
+        if sync:
+            plan = await study_plan_service.generate_ai_study_plan(
+                user_id=current_user.id,
+                name=body.name,
+                start_date=body.start_date,
+                end_date=body.end_date,
+                target_goals=body.target_goals,
+                plan_code=current_user.current_plan_code,
+            )
+            response.status_code = status.HTTP_201_CREATED
+            return StudyPlanResponse(
+                success=True,
+                data=plan,
+                message="Study plan generated successfully.",
+            )
+        else:
+            job_id = await study_plan_service.enqueue_ai_study_plan(
+                user_id=current_user.id,
+                name=body.name,
+                start_date=body.start_date,
+                end_date=body.end_date,
+                target_goals=body.target_goals,
+                plan_code=current_user.current_plan_code,
+            )
+            response.status_code = status.HTTP_202_ACCEPTED
+            return StudyPlanJobResponse(
+                success=True,
+                data=StudyPlanJobData(
+                    job_id=job_id,
+                    status="pending",
+                ),
+                message="Study plan generation queued successfully.",
+            )
     except InvalidPlanDateError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)

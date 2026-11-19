@@ -11,6 +11,11 @@ from pydantic import BaseModel
 
 from app.core.security import get_current_active_user
 from app.services.auth_service import UserDTO
+from app.services.quota_service import (
+    AIQuotaService,
+    QuotaServiceUnavailableError,
+    get_quota_service,
+)
 from app.services.subscription_service import (
     NoActiveSubscriptionError,
     SubscriptionService,
@@ -52,6 +57,40 @@ class SubscriptionHistoryResponse(BaseModel):
     success: bool = True
     data: list[SubscriptionData]
     message: str = "Subscription history retrieved successfully."
+
+
+class FeatureQuotaData(BaseModel):
+    """Quota usage snapshot for a specific AI feature."""
+
+    feature: str
+    limit: int
+    used: int
+    remaining: int
+    reset_at: datetime
+    is_warning: bool
+    can_proceed: bool
+
+
+class QuotaStatusData(BaseModel):
+    """Combined global and per-feature AI quota status payload."""
+
+    plan_code: str
+    limit: int
+    used: int
+    remaining: int
+    reset_at: datetime
+    is_warning: bool
+    can_proceed: bool
+    question_gen: FeatureQuotaData
+    features: dict[str, FeatureQuotaData]
+
+
+class QuotaStatusResponse(BaseModel):
+    """Standardized response envelope for student AI quota status."""
+
+    success: bool = True
+    data: QuotaStatusData
+    message: str = "AI quota status retrieved successfully."
 
 
 # ---------------------------------------------------------------------------
@@ -147,4 +186,58 @@ async def cancel_subscription(
             days_remaining=dto.days_remaining,
         ),
         message="Subscription cancelled successfully. Plan downgraded to free.",
+    )
+
+
+@router.get(
+    "/quota",
+    response_model=QuotaStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get daily AI quota and feature limits status",
+)
+async def get_quota_status(
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
+) -> QuotaStatusResponse:
+    """Retrieve student's global daily AI quota and per-feature question generation quota."""
+    plan_code = current_user.current_plan_code or "free"
+    try:
+        global_status = await quota_service.check_quota(
+            user_id=current_user.id,
+            plan_code=plan_code,
+        )
+        question_gen_status = await quota_service.check_quota(
+            user_id=current_user.id,
+            plan_code=plan_code,
+            feature="question_gen",
+        )
+    except QuotaServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Quota service temporarily unavailable (fail-closed).",
+        ) from exc
+
+    qgen_data = FeatureQuotaData(
+        feature="question_gen",
+        limit=question_gen_status.limit,
+        used=question_gen_status.used,
+        remaining=question_gen_status.remaining,
+        reset_at=question_gen_status.reset_at,
+        is_warning=question_gen_status.is_warning,
+        can_proceed=question_gen_status.can_proceed,
+    )
+
+    return QuotaStatusResponse(
+        data=QuotaStatusData(
+            plan_code=global_status.plan_code,
+            limit=global_status.limit,
+            used=global_status.used,
+            remaining=global_status.remaining,
+            reset_at=global_status.reset_at,
+            is_warning=global_status.is_warning,
+            can_proceed=global_status.can_proceed,
+            question_gen=qgen_data,
+            features={"question_gen": qgen_data},
+        ),
+        message="AI quota status retrieved successfully.",
     )

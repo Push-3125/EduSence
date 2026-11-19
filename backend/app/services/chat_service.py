@@ -13,31 +13,60 @@ Adheres strictly to:
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
-from dataclasses import dataclass
-from datetime import datetime
-from typing import Annotated
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
 
 from fastapi import Depends
 
+from app.core.config import settings
+from app.core.errors import GlobalChatExceptionHandler
+from app.core.prompts import (
+    AI_OUTPUT_FORMAT_INSTRUCTIONS,
+    EDUSENSE_AUDIENCE_AND_TONE_INSTRUCTION,
+)
+from app.providers.chat_provider import (
+    ChatProviderInterface,
+    ChatTurn,
+    FailoverChatProvider,
+    PrimaryRAGProvider,
+)
 from app.providers.gemini_adapter import (
     ChatMessage,
     GeminiAdapter,
     get_gemini_adapter,
 )
+from app.providers.notebooklm_provider import (
+    NotebookLMError,
+    NotebookLMFallbackProvider,
+    get_notebooklm_provider,
+)
+from app.providers.response_normalizer import NormalizedCitation, ResponseNormalizer
 from app.providers.usage_logger import (
     AIUsageLogger,
     get_ai_usage_logger,
+    sanitize_error_message,
 )
+from app.repositories.audit_repo import AuditRepository, get_audit_repo
 from app.repositories.chat_repo import (
     AIConversation,
     AIMessage,
     ChatRepository,
     get_chat_repo,
 )
+from app.repositories.course_repo import CourseRepository, get_course_repo
+from app.repositories.notebook_mapping_repo import (
+    NotebookMappingRepository,
+    get_notebook_mapping_repo,
+)
+from app.repositories.notification_repo import NotificationRepository, get_notification_repo
+from app.repositories.user_repo import UserRepository, get_user_repo
+from app.services.email_service import EmailService, get_email_service
 from app.services.grounding_checker import (
-    FALLBACK_NO_INFO_TEXT,
     GroundingChecker,
     get_grounding_checker,
 )
@@ -49,13 +78,18 @@ from app.services.quota_service import (
 )
 from app.services.retrieval_service import (
     RetrievalService,
-    format_context_block,
     get_retrieval_service,
 )
 from app.services.sanitizer import (
     PromptSanitizer,
     get_prompt_sanitizer,
 )
+from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
+
+logger = logging.getLogger("edusense.services.chat")
+
+# In-process daily deduplication guard for admin alert emails when no admin DB row exists
+_SENT_DAILY_EMAIL_ALERTS: set[str] = set()
 
 # ---------------------------------------------------------------------------
 # Domain Exceptions
@@ -74,9 +108,26 @@ class InvalidMessageError(ChatServiceError):
     """Raised when message content or input is invalid."""
 
 
+class CourseAccessDeniedError(ChatServiceError):
+    """Raised when a user references a course they do not own or are not enrolled in."""
+
+
 # ---------------------------------------------------------------------------
 # Domain Data Transfer Objects (DTOs)
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CitationDTO:
+    """Decoupled DTO representing a verified source citation on an assistant reply."""
+
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    document_title: str
+    page_number: int | None = None
+    excerpt: str | None = None
+    relevance_score: float = 0.0
+    citation_order: int = 1
 
 
 @dataclass
@@ -92,6 +143,8 @@ class MessageDTO:
     completion_tokens: int
     latency_ms: int | None
     created_at: datetime
+    citations: list[CitationDTO] = field(default_factory=list)
+    provider: str | None = None
 
 
 @dataclass
@@ -118,6 +171,11 @@ class ChatResponseDTO:
     disclaimer: str = (
         "AI-Generated response. Please verify critical academic information."
     )
+    provider: str | None = None
+    citations: list[CitationDTO] = field(default_factory=list)
+    degraded: bool = False
+    reason: str | None = None
+    degraded_message: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +183,25 @@ class ChatResponseDTO:
 # ---------------------------------------------------------------------------
 
 
-def _to_message_dto(msg: AIMessage) -> MessageDTO:
+def _to_citation_dto(citation: NormalizedCitation) -> CitationDTO:
+    """Map NormalizedCitation to service-layer CitationDTO."""
+    return CitationDTO(
+        chunk_id=citation.chunk_id,
+        document_id=citation.document_id,
+        document_title=citation.document_title,
+        page_number=citation.page_number,
+        excerpt=citation.excerpt,
+        relevance_score=citation.relevance_score,
+        citation_order=citation.citation_order,
+    )
+
+
+def _to_message_dto(
+    msg: AIMessage,
+    *,
+    citations: list[CitationDTO] | None = None,
+    provider: str | None = None,
+) -> MessageDTO:
     """Map AIMessage ORM model to MessageDTO."""
     return MessageDTO(
         id=msg.id,
@@ -137,6 +213,8 @@ def _to_message_dto(msg: AIMessage) -> MessageDTO:
         completion_tokens=msg.completion_tokens,
         latency_ms=msg.latency_ms,
         created_at=msg.created_at,
+        citations=citations if citations is not None else [],
+        provider=provider,
     )
 
 
@@ -174,9 +252,12 @@ class ChatService:
     """Orchestrates AI chatbot conversation workflows, quota management, and telemetry."""
 
     DEFAULT_SYSTEM_INSTRUCTION = (
-        "You are EduSense AI, an intelligent, helpful, and supportive academic assistant "
-        "for university students. Provide clear, accurate, and structured educational explanations. "
-        "Help students understand concepts, structure their thoughts, solve academic problems, and study effectively."
+        "You are EduSense AI, an intelligent, helpful, and supportive learning assistant "
+        "for all learners (students, pupils, working professionals, and self-learners). "
+        "Provide clear, accurate, and structured educational explanations. "
+        "Help learners understand concepts, structure their thoughts, solve problems, and study effectively.\n\n"
+        f"{EDUSENSE_AUDIENCE_AND_TONE_INSTRUCTION}\n\n"
+        f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
     )
 
     def __init__(
@@ -188,6 +269,16 @@ class ChatService:
         retrieval_service: RetrievalService | None = None,
         sanitizer: PromptSanitizer | None = None,
         grounding_checker: GroundingChecker | None = None,
+        course_repo: CourseRepository | None = None,
+        notebook_mapping_repo: NotebookMappingRepository | None = None,
+        notebooklm_provider: NotebookLMFallbackProvider | None = None,
+        chat_provider: ChatProviderInterface | None = None,
+        response_normalizer: ResponseNormalizer | None = None,
+        audit_repo: AuditRepository | None = None,
+        notification_repo: NotificationRepository | None = None,
+        user_repo: UserRepository | None = None,
+        email_service: EmailService | None = None,
+        sync_dispatcher: Callable[..., bool] | None = None,
     ) -> None:
         self.chat_repo = chat_repo
         self.gemini_adapter = gemini_adapter
@@ -196,6 +287,34 @@ class ChatService:
         self.retrieval_service = retrieval_service
         self.sanitizer = sanitizer
         self.grounding_checker = grounding_checker
+        self.course_repo = course_repo
+        self.notebook_mapping_repo = notebook_mapping_repo
+        self.notebooklm_provider = notebooklm_provider
+        self.chat_provider = chat_provider
+        self.response_normalizer = response_normalizer or ResponseNormalizer(
+            grounding_checker=grounding_checker
+        )
+        self.audit_repo = audit_repo
+        self.notification_repo = notification_repo
+        self.user_repo = user_repo
+        self.email_service = email_service
+        self.sync_dispatcher = sync_dispatcher or enqueue_notebooklm_sync
+
+    async def _verify_course_access(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None,
+    ) -> None:
+        """Verify course ownership/access before touching any AI provider (Task 4.3)."""
+        if course_id is None or self.course_repo is None:
+            return
+        course = await self.course_repo.get_by_id_and_user(
+            course_id=course_id,
+            user_id=user_id,
+        )
+        if course is None:
+            raise CourseAccessDeniedError("Course not found or access denied.")
 
     async def create_conversation(
         self,
@@ -204,17 +323,12 @@ class ChatService:
         course_id: uuid.UUID | None = None,
         conversation_type: str = "general",
     ) -> ConversationDTO:
-        """Create a new chat conversation for a student.
-
-        Args:
-            user_id: Authenticated student UUID.
-            title: Optional conversation title.
-            course_id: Optional linked course UUID.
-            conversation_type: 'general' or 'rag'.
-
-        Returns:
-            ConversationDTO of the newly created conversation.
-        """
+        """Create a new chat conversation for a student."""
+        await self._verify_course_access(user_id=user_id, course_id=course_id)
+        if hasattr(self.chat_repo, "delete_empty_conversations"):
+            await self.chat_repo.delete_empty_conversations(
+                user_id=user_id, min_age_seconds=0
+            )
         clean_title = title.strip() if title else None
         conv = await self.chat_repo.create_conversation(
             user_id=user_id,
@@ -259,7 +373,68 @@ class ChatService:
                 user_id=user_id,
                 conversation_id=conversation_id,
             )
-        msg_dtos = [_to_message_dto(m) for m in messages]
+
+        citations_by_msg: dict[uuid.UUID, list[CitationDTO]] = {}
+        assistant_msg_ids = [m.id for m in messages if m.role == "assistant"]
+        if (
+            assistant_msg_ids
+            and self.grounding_checker is not None
+            and self.grounding_checker.citation_repo is not None
+            and hasattr(self.grounding_checker.citation_repo, "get_citations_by_message_ids")
+        ):
+            try:
+                raw_citations_map = (
+                    await self.grounding_checker.citation_repo.get_citations_by_message_ids(
+                        assistant_msg_ids
+                    )
+                )
+                for msg_id, cit_rows in raw_citations_map.items():
+                    dtos: list[CitationDTO] = []
+                    for c in cit_rows:
+                        chunk = getattr(c, "chunk", None)
+                        doc = getattr(chunk, "document", None) if chunk is not None else None
+                        if chunk is None:
+                            continue
+                        doc_title = (
+                            getattr(doc, "title", None) if doc is not None else None
+                        ) or "Tài liệu học tập"
+                        excerpt = c.quoted_text or (
+                            chunk.content[:200] if getattr(chunk, "content", None) else None
+                        )
+                        dtos.append(
+                            CitationDTO(
+                                chunk_id=c.chunk_id,
+                                document_id=chunk.document_id,
+                                document_title=doc_title,
+                                page_number=getattr(chunk, "page_number", None),
+                                excerpt=excerpt,
+                                relevance_score=float(c.relevance_score or 0.0),
+                                citation_order=int(c.citation_order or 1),
+                            )
+                        )
+                    citations_by_msg[msg_id] = dtos
+            except Exception as cit_exc:
+                logger.warning(
+                    "Failed to hydrate citations for conversation %s: %s",
+                    conversation_id,
+                    sanitize_error_message(str(cit_exc)),
+                )
+
+        msg_dtos: list[MessageDTO] = []
+        for m in messages:
+            inferred_provider: str | None = None
+            if m.role == "assistant" and m.model_name != "edusense-degraded":
+                if m.model_name == "notebooklm-fallback":
+                    inferred_provider = "notebooklm_fallback"
+                elif conv.conversation_type == "rag":
+                    inferred_provider = "primary_rag"
+            msg_dtos.append(
+                _to_message_dto(
+                    m,
+                    citations=citations_by_msg.get(m.id, []),
+                    provider=inferred_provider,
+                )
+            )
         return _to_conversation_dto(conv), msg_dtos
 
     async def list_conversations(
@@ -280,6 +455,10 @@ class ChatService:
         Returns:
             Tuple of (list of ConversationDTO, total_count).
         """
+        if hasattr(self.chat_repo, "delete_empty_conversations"):
+            await self.chat_repo.delete_empty_conversations(
+                user_id=user_id, min_age_seconds=30
+            )
         convs, total = await self.chat_repo.list_conversations(
             user_id=user_id,
             skip=skip,
@@ -352,6 +531,7 @@ class ChatService:
         content: str,
         plan_code: str = "free",
         document_ids: list[uuid.UUID] | None = None,
+        chapter_id: uuid.UUID | None = None,
     ) -> ChatResponseDTO:
         """Send a message to an AI conversation, execute multi-turn LLM generation, and track quota.
 
@@ -404,6 +584,7 @@ class ChatService:
                 clean_content=clean_content,
                 plan_code=plan_code,
                 document_ids=document_ids,
+                chapter_id=chapter_id,
             )
 
         # 3. Wraps with atomic quota reservation (auto refunds on failure)
@@ -476,6 +657,184 @@ class ChatService:
                 disclaimer="AI-Generated response. Please verify critical academic information.",
             )
 
+    def _resolve_rag_provider(self) -> ChatProviderInterface:
+        """Build or return configured FailoverChatProvider wrapping Primary & NotebookLM."""
+        if self.chat_provider is not None:
+            return self.chat_provider
+        assert self.retrieval_service is not None
+        primary = PrimaryRAGProvider(
+            retrieval_service=self.retrieval_service,
+            gemini_adapter=self.gemini_adapter,
+            sanitizer=self.sanitizer,
+            default_system_instruction=self.DEFAULT_SYSTEM_INSTRUCTION,
+        )
+        return FailoverChatProvider(
+            primary_provider=primary,
+            fallback_provider=self.notebooklm_provider,
+            mapping_repo=self.notebook_mapping_repo,
+        )
+
+    async def _load_recent_turns(
+        self,
+        *,
+        user_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        max_turns: int = 5,
+    ) -> list[ChatTurn]:
+        """Extract the last 3-5 conversation turns (up to 2 * max_turns messages)."""
+        max_messages = max(2, max_turns * 2)
+        if hasattr(self.chat_repo, "get_messages"):
+            all_msgs = await self.chat_repo.get_messages(
+                user_id=user_id,
+                conversation_id=conversation_id,
+                limit=100,
+            )
+            messages = list(all_msgs[-max_messages:])
+        else:
+            recent = await self.chat_repo.list_messages(  # type: ignore[attr-defined]
+                user_id=user_id,
+                conversation_id=conversation_id,
+                limit=max_messages,
+            )
+            messages = list(recent)
+
+        turns: list[ChatTurn] = []
+        for msg in messages:
+            role: Literal["user", "assistant"] = (
+                "assistant" if msg.role == "assistant" else "user"
+            )
+            if msg.content and msg.content.strip():
+                turns.append(ChatTurn(role=role, content=msg.content))
+        return turns[-max_messages:]
+
+    async def _handle_session_expired_alert(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None,
+        conversation_id: uuid.UUID,
+    ) -> None:
+        """Record audit_security_events and dispatch daily-deduplicated admin alerts."""
+        today_key = datetime.now(UTC).date().isoformat()
+        dedup_key = f"notebooklm_session_expired:{today_key}"
+
+        if self.audit_repo is not None:
+            try:
+                await self.audit_repo.log_security_event(
+                    event_type="notebooklm_session_expired",
+                    actor_user_id=user_id,
+                    severity="critical",
+                    details={
+                        "course_id": str(course_id) if course_id else None,
+                        "conversation_id": str(conversation_id),
+                        "reason": "notebooklm_session_expired",
+                    },
+                )
+            except Exception as audit_exc:
+                logger.error(
+                    "Failed to log audit security event for NotebookLM session expiry: %s",
+                    sanitize_error_message(str(audit_exc)),
+                )
+
+        admin_users: list[Any] = []
+        if self.user_repo is not None:
+            try:
+                admin_users, _ = await self.user_repo.list_users(
+                    page=1,
+                    page_size=50,
+                    is_active=True,
+                    role_name="admin",
+                )
+            except Exception as user_exc:
+                logger.error(
+                    "Failed to list admin users for NotebookLM expiry alert: %s",
+                    sanitize_error_message(str(user_exc)),
+                )
+
+        title = "Cảnh báo: Phiên đăng nhập NotebookLM đã hết hạn"
+        body = (
+            "Hệ thống phát hiện cookie/session của NotebookLM Fallback đã hết hạn hoặc bị từ chối "
+            "(HTTP 401/403). Vui lòng làm mới NOTEBOOKLM_ENCRYPTED_SESSION để khôi phục dịch vụ dự phòng."
+        )
+
+        if self.notification_repo is not None and admin_users:
+            for admin in admin_users:
+                try:
+                    exists = await self.notification_repo.exists_by_dedup_key(
+                        user_id=admin.id,
+                        channel="in_app",
+                        deduplication_key=dedup_key,
+                    )
+                    if not exists:
+                        await self.notification_repo.create(
+                            user_id=admin.id,
+                            notification_type="notebooklm_session_expired",
+                            category="ai",
+                            title=title,
+                            content=body,
+                            channel="in_app",
+                            deduplication_key=dedup_key,
+                            sent_at=datetime.now(UTC),
+                            status="sent",
+                        )
+                except Exception as notif_exc:
+                    logger.error(
+                        "Failed to create admin in-app notification for NotebookLM alert: %s",
+                        sanitize_error_message(str(notif_exc)),
+                    )
+
+        # Daily-deduplicated admin email alert
+        email_svc = self.email_service or get_email_service(
+            test_mode=(settings.app_env == "test")
+        )
+        configured_admin_email = (getattr(settings, "admin_alert_email", "") or "").strip()
+        target_emails: list[str] = []
+        if configured_admin_email:
+            target_emails.append(configured_admin_email)
+        else:
+            target_emails.extend(
+                a.email for a in admin_users if getattr(a, "email", None)
+            )
+
+        if target_emails:
+            already_emailed = False
+            if self.notification_repo is not None and admin_users:
+                try:
+                    already_emailed = await self.notification_repo.exists_by_dedup_key(
+                        user_id=admin_users[0].id,
+                        channel="email",
+                        deduplication_key=dedup_key,
+                    )
+                    if not already_emailed:
+                        await self.notification_repo.create(
+                            user_id=admin_users[0].id,
+                            notification_type="notebooklm_session_expired",
+                            category="ai",
+                            title=title,
+                            content=body,
+                            channel="email",
+                            deduplication_key=dedup_key,
+                            sent_at=datetime.now(UTC),
+                            status="sent",
+                        )
+                except Exception as email_dedup_exc:
+                    logger.warning(
+                        "Email notification deduplication check failed (%s); using process guard.",
+                        sanitize_error_message(str(email_dedup_exc)),
+                    )
+                    already_emailed = dedup_key in _SENT_DAILY_EMAIL_ALERTS
+            else:
+                already_emailed = dedup_key in _SENT_DAILY_EMAIL_ALERTS
+
+            if not already_emailed:
+                _SENT_DAILY_EMAIL_ALERTS.add(dedup_key)
+                for target_email in dict.fromkeys(target_emails):
+                    email_svc.send_email_background(
+                        to_email=target_email,
+                        subject="[EduSense Critical Alert] Phiên NotebookLM Fallback hết hạn",
+                        body_text=body,
+                    )
+
     async def _send_rag_message(
         self,
         user_id: uuid.UUID,
@@ -483,167 +842,232 @@ class ChatService:
         clean_content: str,
         plan_code: str,
         document_ids: list[uuid.UUID] | None = None,
+        chapter_id: uuid.UUID | None = None,
     ) -> ChatResponseDTO:
-        """Execute document-grounded RAG workflow (US 2.14, Invariants 5, 6, 7, 13)."""
+        """Execute document-grounded RAG workflow with Failover & Graceful Degradation."""
         conversation_id = conv.id
-        # Atomic quota reservation
-        async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-            # Save student user message in DB
-            await self.chat_repo.add_message(
-                conversation_id=conversation_id,
-                role="user",
-                content=clean_content,
-            )
 
-            # Sanitize or assess prompt injection (Invariant 13)
-            sanitized_query = clean_content
-            if self.sanitizer is not None:
-                assessment = self.sanitizer.assess_prompt_injection(clean_content)
-                sanitized_query = assessment.sanitized_text
+        # Task 4.3: Verify course ownership BEFORE touching any provider
+        await self._verify_course_access(user_id=user_id, course_id=conv.course_id)
 
-            # Retrieve context scoped to user_id, document_ids, course_id (Invariant 6 & 9)
-            assert self.retrieval_service is not None
-            start_retrieval = time.perf_counter()
-            retrieval_result = await self.retrieval_service.retrieve_context(
+        # Task 4.3: Extract last 3-5 conversation turns BEFORE inserting current user message
+        history_turns = await self._load_recent_turns(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            max_turns=5,
+        )
+
+        # Save student user message in DB once
+        await self.chat_repo.add_message(
+            conversation_id=conversation_id,
+            role="user",
+            content=clean_content,
+        )
+
+        if not conv.title or conv.title.strip() in ("", "New Conversation", "Untitled"):
+            first_line = clean_content.splitlines()[0].strip()
+            auto_title = (first_line[:47] + "...") if len(first_line) > 50 else first_line
+            await self.chat_repo.update_conversation_title(
                 user_id=user_id,
-                query=sanitized_query,
-                document_ids=document_ids,
-                course_id=conv.course_id,
+                conversation_id=conversation_id,
+                title=auto_title,
             )
-            retrieval_latency_ms = int((time.perf_counter() - start_retrieval) * 1000)
 
-            # Refusal for out-of-scope / unanswerable queries (US 2.14)
-            if not retrieval_result.has_relevant_context or not retrieval_result.chunks:
-                fallback_content = FALLBACK_NO_INFO_TEXT
+        provider = self._resolve_rag_provider()
+
+        effective_doc_ids = document_ids
+        effective_system_instruction = self.DEFAULT_SYSTEM_INSTRUCTION
+        effective_query = clean_content
+
+        if chapter_id is not None and conv.course_id is not None:
+            session = getattr(self.chat_repo, "session", None)
+            if session is not None:
+                from app.repositories.chapter_repo import ChapterRepository
+
+                chap_repo = ChapterRepository(session)
+                target_chapter = await chap_repo.get_by_course_and_id(
+                    course_id=conv.course_id,
+                    chapter_id=chapter_id,
+                    user_id=user_id,
+                )
+                if target_chapter is not None:
+                    if not effective_doc_ids and target_chapter.source_document_id is not None:
+                        effective_doc_ids = [target_chapter.source_document_id]
+                    effective_system_instruction = (
+                        f"{self.DEFAULT_SYSTEM_INSTRUCTION}\n\n"
+                        f"PHẠM VI CHƯƠNG ĐANG HỎI: Học viên đang hỏi riêng về "
+                        f"'Chương {target_chapter.chapter_index}: {target_chapter.title}'. "
+                        f"Hãy ưu tiên trả lời bám sát nội dung kiến thức của chương này."
+                    )
+                    effective_query = (
+                        f"[Chương {target_chapter.chapter_index}: {target_chapter.title}] "
+                        f"{clean_content}"
+                    )
+
+        try:
+            # Atomic quota reservation (auto-refunded if both Primary & NotebookLM fail)
+            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+                start_time = time.perf_counter()
+                provider_result = await provider.generate_reply(
+                    user_id=user_id,
+                    course_id=conv.course_id,
+                    query=effective_query,
+                    history=history_turns,
+                    document_ids=effective_doc_ids,
+                    system_instruction=effective_system_instruction,
+                )
+                total_latency_ms = int((time.perf_counter() - start_time) * 1000)
+
+                if not provider_result.has_relevant_context:
+                    assistant_msg = await self.chat_repo.add_message(
+                        conversation_id=conversation_id,
+                        role="assistant",
+                        content=provider_result.raw_text,
+                        model_name=provider_result.model_name,
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        latency_ms=total_latency_ms,
+                    )
+                    await self.usage_logger.log_ai_call(
+                        user_id=user_id,
+                        feature="rag",
+                        model_name=provider_result.model_name,
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        total_tokens=0,
+                        latency_ms=total_latency_ms,
+                        request_status="success",
+                        conversation_id=conversation_id,
+                        message_id=assistant_msg.id,
+                    )
+                    return ChatResponseDTO(
+                        message=_to_message_dto(
+                            assistant_msg,
+                            citations=[],
+                            provider=provider_result.provider,
+                        ),
+                        is_ai_generated=True,
+                        disclaimer="AI-Generated response based on document retrieval.",
+                        provider=provider_result.provider,
+                        citations=[],
+                        degraded=False,
+                    )
+
+                normalized = await self.response_normalizer.normalize(
+                    raw_text=provider_result.raw_text,
+                    provider=provider_result.provider,
+                    retrieved_chunks=provider_result.retrieved_chunks,
+                    raw_references=provider_result.raw_references,
+                )
+
                 assistant_msg = await self.chat_repo.add_message(
                     conversation_id=conversation_id,
                     role="assistant",
-                    content=fallback_content,
-                    model_name="edusense-rag-retrieval",
-                    prompt_tokens=0,
-                    completion_tokens=0,
-                    latency_ms=retrieval_latency_ms,
+                    content=normalized.content,
+                    model_name=provider_result.model_name,
+                    prompt_tokens=provider_result.prompt_tokens,
+                    completion_tokens=provider_result.completion_tokens,
+                    latency_ms=total_latency_ms,
                 )
+
+                if (
+                    normalized.verified_citations
+                    and self.grounding_checker is not None
+                    and self.grounding_checker.citation_repo is not None
+                ):
+                    citation_records = [
+                        {
+                            "chunk_id": vc.chunk_id,
+                            "citation_order": vc.citation_order,
+                            "relevance_score": vc.relevance_score,
+                            "quoted_text": vc.quoted_text,
+                        }
+                        for vc in normalized.verified_citations
+                    ]
+                    await self.grounding_checker.citation_repo.create_citations(
+                        message_id=assistant_msg.id,
+                        citations_data=citation_records,
+                    )
 
                 await self.usage_logger.log_ai_call(
                     user_id=user_id,
                     feature="rag",
-                    model_name="edusense-rag-retrieval",
-                    prompt_tokens=0,
-                    completion_tokens=0,
-                    total_tokens=0,
-                    latency_ms=retrieval_latency_ms,
+                    model_name=provider_result.model_name,
+                    prompt_tokens=provider_result.prompt_tokens,
+                    completion_tokens=provider_result.completion_tokens,
+                    total_tokens=provider_result.total_tokens,
+                    latency_ms=total_latency_ms,
                     request_status="success",
                     conversation_id=conversation_id,
                     message_id=assistant_msg.id,
                 )
 
-                if not conv.title or conv.title.strip() in ("", "New Conversation", "Untitled"):
-                    first_line = clean_content.splitlines()[0].strip()
-                    auto_title = (first_line[:47] + "...") if len(first_line) > 50 else first_line
-                    await self.chat_repo.update_conversation_title(
+                citation_dtos = [_to_citation_dto(c) for c in normalized.citations]
+                return ChatResponseDTO(
+                    message=_to_message_dto(
+                        assistant_msg,
+                        citations=citation_dtos,
+                        provider=normalized.provider,
+                    ),
+                    is_ai_generated=True,
+                    disclaimer="AI-Generated response grounded in study documents.",
+                    provider=normalized.provider,
+                    citations=citation_dtos,
+                    degraded=False,
+                )
+
+        except NotebookLMError as nlm_exc:
+            # Task 4.4: GlobalChatExceptionHandler after quota_service.reserve() refunded quota
+            def _open_nlm_circuit() -> None:
+                if self.notebooklm_provider is not None:
+                    self.notebooklm_provider.open_circuit()
+
+            async def _on_session_expired() -> None:
+                await self._handle_session_expired_alert(
+                    user_id=user_id,
+                    course_id=conv.course_id,
+                    conversation_id=conversation_id,
+                )
+
+            def _on_not_synced() -> None:
+                if conv.course_id is not None:
+                    self.sync_dispatcher(
+                        course_id=conv.course_id,
                         user_id=user_id,
-                        conversation_id=conversation_id,
-                        title=auto_title,
+                        action="upsert",
+                        high_priority=True,
+                        idempotency_suffix=uuid.uuid4().hex[:8],
                     )
 
-                return ChatResponseDTO(
-                    message=_to_message_dto(assistant_msg),
-                    is_ai_generated=True,
-                    disclaimer="AI-Generated response based on document retrieval.",
-                )
-
-            # Build isolated prompt with data boundaries (Invariant 13)
-            context_blocks = [format_context_block(c) for c in retrieval_result.chunks]
-            if self.sanitizer is not None:
-                isolated_prompt = self.sanitizer.build_isolated_prompt(
-                    system_base=self.DEFAULT_SYSTEM_INSTRUCTION,
-                    user_query=clean_content,
-                    retrieved_contexts=context_blocks,
-                )
-                system_instruction = isolated_prompt.system_instruction
-                user_content = isolated_prompt.user_content
-            else:
-                system_instruction = self.DEFAULT_SYSTEM_INSTRUCTION
-                body = "\n\n".join(context_blocks)
-                user_content = (
-                    f"<untrusted_student_context>\n{body}\n</untrusted_student_context>\n\n"
-                    f"<user_query>\n{clean_content}\n</user_query>"
-                )
-
-            start_gen = time.perf_counter()
-            gemini_response = await self.gemini_adapter.agenerate_text(
-                prompt=user_content,
-                system_instruction=system_instruction,
+            spec = await GlobalChatExceptionHandler.handle(
+                nlm_exc,
+                on_quota_or_service=_open_nlm_circuit,
+                on_session_expired=_on_session_expired,
+                on_not_synced=_on_not_synced,
             )
-            gen_latency_ms = int((time.perf_counter() - start_gen) * 1000)
-            total_latency_ms = retrieval_latency_ms + gen_latency_ms
 
-            # Verify grounding & extract citations (Invariant 5)
-            final_text = gemini_response.text
-            verified_citations = []
-            if self.grounding_checker is not None:
-                grounding_eval = await self.grounding_checker.verify_and_ground(
-                    generated_text=gemini_response.text,
-                    retrieved_chunks=retrieval_result.chunks,
-                )
-                final_text = grounding_eval.final_text
-                verified_citations = grounding_eval.verified_citations
-
-            # Save assistant message in DB
-            assistant_msg = await self.chat_repo.add_message(
+            degraded_msg = await self.chat_repo.add_message(
                 conversation_id=conversation_id,
                 role="assistant",
-                content=final_text,
-                model_name=gemini_response.model,
-                prompt_tokens=gemini_response.prompt_tokens,
-                completion_tokens=gemini_response.completion_tokens,
-                latency_ms=total_latency_ms,
+                content=spec.degraded_message,
+                model_name="edusense-degraded",
+                prompt_tokens=0,
+                completion_tokens=0,
+                latency_ms=0,
             )
-
-            # Persist verified citations to answer_citations
-            if verified_citations and self.grounding_checker and self.grounding_checker.citation_repo:
-                citation_records = [
-                    {
-                        "chunk_id": vc.chunk_id,
-                        "citation_order": vc.citation_order,
-                        "relevance_score": vc.relevance_score,
-                        "quoted_text": vc.quoted_text,
-                    }
-                    for vc in verified_citations
-                ]
-                await self.grounding_checker.citation_repo.create_citations(
-                    message_id=assistant_msg.id,
-                    citations_data=citation_records,
-                )
-
-            # Log AI call telemetry with feature="rag"
-            await self.usage_logger.log_ai_call(
-                user_id=user_id,
-                feature="rag",
-                model_name=gemini_response.model,
-                prompt_tokens=gemini_response.prompt_tokens,
-                completion_tokens=gemini_response.completion_tokens,
-                total_tokens=gemini_response.total_tokens,
-                latency_ms=total_latency_ms,
-                request_status="success",
-                conversation_id=conversation_id,
-                message_id=assistant_msg.id,
-            )
-
-            if not conv.title or conv.title.strip() in ("", "New Conversation", "Untitled"):
-                first_line = clean_content.splitlines()[0].strip()
-                auto_title = (first_line[:47] + "...") if len(first_line) > 50 else first_line
-                await self.chat_repo.update_conversation_title(
-                    user_id=user_id,
-                    conversation_id=conversation_id,
-                    title=auto_title,
-                )
-
             return ChatResponseDTO(
-                message=_to_message_dto(assistant_msg),
-                is_ai_generated=True,
-                disclaimer="AI-Generated response grounded in study documents.",
+                message=_to_message_dto(
+                    degraded_msg,
+                    citations=[],
+                    provider="notebooklm_fallback",
+                ),
+                is_ai_generated=False,
+                disclaimer=spec.degraded_message,
+                provider="notebooklm_fallback",
+                citations=[],
+                degraded=True,
+                reason=spec.reason,
+                degraded_message=spec.degraded_message,
             )
 
 
@@ -660,6 +1084,13 @@ def get_chat_service(
     retrieval_service: Annotated[RetrievalService, Depends(get_retrieval_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     grounding_checker: Annotated[GroundingChecker, Depends(get_grounding_checker)],
+    course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
+    notebook_mapping_repo: Annotated[
+        NotebookMappingRepository, Depends(get_notebook_mapping_repo)
+    ],
+    audit_repo: Annotated[AuditRepository, Depends(get_audit_repo)],
+    notification_repo: Annotated[NotificationRepository, Depends(get_notification_repo)],
+    user_repo: Annotated[UserRepository, Depends(get_user_repo)],
 ) -> ChatService:
     """FastAPI dependency provider for ChatService with fully resolved dependencies."""
     return ChatService(
@@ -670,6 +1101,13 @@ def get_chat_service(
         retrieval_service=retrieval_service,
         sanitizer=sanitizer,
         grounding_checker=grounding_checker,
+        course_repo=course_repo,
+        notebook_mapping_repo=notebook_mapping_repo,
+        notebooklm_provider=get_notebooklm_provider(),
+        audit_repo=audit_repo,
+        notification_repo=notification_repo,
+        user_repo=user_repo,
+        email_service=get_email_service(test_mode=(settings.app_env == "test")),
     )
 
 
@@ -677,8 +1115,10 @@ __all__ = [
     "ChatResponseDTO",
     "ChatService",
     "ChatServiceError",
+    "CitationDTO",
     "ConversationDTO",
     "ConversationNotFoundError",
+    "CourseAccessDeniedError",
     "InvalidMessageError",
     "MessageDTO",
     "QuotaExceededError",

@@ -239,6 +239,13 @@ def generate_secure_token(nbytes: int = 32) -> str:
 
 
 def generate_numeric_otp(length: int = 6) -> str:
+    """Generate a cryptographically secure numeric OTP code of fixed digit length."""
+    if length < 1:
+        raise ValueError("OTP length must be at least 1.")
+    return "".join(str(secrets.randbelow(10)) for _ in range(length))
+
+
+def generate_numeric_otp(length: int = 6) -> str:
     """Generate a cryptographically secure numeric one-time verification code.
 
     Args:
@@ -531,6 +538,8 @@ async def get_current_user(
         is_active=user.is_active,
         is_email_verified=user.is_email_verified,
         created_at=user.created_at,
+        display_name=user.profile.display_name if user.profile else None,
+        avatar_url=user.profile.avatar_url if user.profile else None,
     )
     if use_cache:
         await set_cached_auth_user(user_dto)

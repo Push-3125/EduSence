@@ -1,0 +1,6 @@
+{
+  "name": "EduSense",
+  "description": "Nền tảng tự học thông minh cho mọi người muốn học với giao diện Bento và trợ lý AI",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

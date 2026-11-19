@@ -1102,3 +1102,52 @@ async def test_empty_document_raises_400(
     assert response.status_code == 400
     assert response.json()["success"] is False
     assert "no text content" in response.json()["error"]["message"].lower()
+
+
+@pytest.mark.asyncio
+async def test_api_question_banks_do_not_expose_correct_answer_be06(
+    client: AsyncClient,
+    fake_user_repo: FakeUserRepository,
+    fake_doc_repo: FakeDocumentRepository,
+    fake_chunk_repo: FakeDocumentChunkRepository,
+) -> None:
+    """BE-06 regression test: Question Bank API endpoints must not leak correct_answer."""
+    user = await fake_user_repo.create_user("student_be06@example.com")
+    doc = await fake_doc_repo.create_doc(user.id, title="Discrete Mathematics")
+    fake_chunk_repo.add_chunk(doc.id, "Graph theory, trees, and combinatorics.", 0)
+    auth = make_auth_header(user.id)
+
+    # 1. Generate bank -> response questions must not expose correct_answer
+    res_gen = await client.post(
+        "/api/v1/question-banks/generate",
+        json={
+            "document_id": str(doc.id),
+            "num_questions": 2,
+            "question_type": "multiple_choice",
+            "difficulty": "medium",
+        },
+        headers=auth,
+    )
+    assert res_gen.status_code == 201
+    bank_data = res_gen.json()["data"]
+    bank_id = bank_data["id"]
+    assert len(bank_data["questions"]) == 2
+    for q in bank_data["questions"]:
+        assert "correct_answer" not in q
+        assert "explanation" not in q
+
+    # 2. Get bank detail -> questions must not expose correct_answer
+    res_get = await client.get(f"/api/v1/question-banks/{bank_id}", headers=auth)
+    assert res_get.status_code == 200
+    for q in res_get.json()["data"]["questions"]:
+        assert "correct_answer" not in q
+        assert "explanation" not in q
+
+    # 3. List banks -> questions must not expose correct_answer
+    res_list = await client.get("/api/v1/question-banks", headers=auth)
+    assert res_list.status_code == 200
+    for b in res_list.json()["data"]:
+        for q in b["questions"]:
+            assert "correct_answer" not in q
+            assert "explanation" not in q
+

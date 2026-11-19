@@ -1,5 +1,6 @@
 """Course service handling course lifecycle, validations, and ownership isolation (US 2.5)."""
 
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -7,7 +8,18 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 
+from app.core.config import settings
+from app.providers.usage_logger import sanitize_error_message
+from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
+from app.repositories.document_repo import DocumentRepository, get_document_repo
+from app.repositories.notebook_mapping_repo import (
+    NotebookMappingRepository,
+    get_notebook_mapping_repo,
+)
+from app.services.notebook_sync_service import NotebookSyncService
+
+logger = logging.getLogger("edusense.services.courses")
 
 _UNSET: Any = object()
 
@@ -48,8 +60,19 @@ class CourseDTO:
 class CourseService:
     """Service encapsulating course management business rules and ownership isolation."""
 
-    def __init__(self, course_repo: CourseRepository) -> None:
+    def __init__(
+        self,
+        course_repo: CourseRepository,
+        notebook_mapping_repo: NotebookMappingRepository | None = None,
+        document_repo: DocumentRepository | None = None,
+        chunk_repo: DocumentChunkRepository | None = None,
+        notebook_sync_service: NotebookSyncService | None = None,
+    ) -> None:
         self.course_repo = course_repo
+        self.notebook_mapping_repo = notebook_mapping_repo
+        self.document_repo = document_repo
+        self.chunk_repo = chunk_repo
+        self.notebook_sync_service = notebook_sync_service
 
     async def create_course(
         self,
@@ -297,14 +320,14 @@ class CourseService:
         course_id: uuid.UUID,
         user_id: uuid.UUID,
     ) -> CourseDTO:
-        """Mark a course as archived.
+        """Toggle a course between archived and active status.
 
         Args:
             course_id: Target course UUID.
             user_id: Authenticated user UUID.
 
         Returns:
-            Updated CourseDTO with status='archived'.
+            Updated CourseDTO with toggled status ('archived' or 'active').
 
         Raises:
             CourseNotFoundError: If course is not found or owned by user.
@@ -313,7 +336,8 @@ class CourseService:
         if not course:
             raise CourseNotFoundError(f"Course {course_id} not found.")
 
-        updated_course = await self.course_repo.update(course, status="archived")
+        next_status = "active" if course.status == "archived" else "archived"
+        updated_course = await self.course_repo.update(course, status=next_status)
         return self._to_dto(updated_course)
 
     async def delete_course(
@@ -333,6 +357,33 @@ class CourseService:
         course = await self.course_repo.get_by_id_and_user(course_id, user_id)
         if not course:
             raise CourseNotFoundError(f"Course {course_id} not found.")
+
+        if settings.notebooklm_fallback_enabled:
+            sync_svc = self.notebook_sync_service
+            if (
+                sync_svc is None
+                and self.notebook_mapping_repo is not None
+                and self.document_repo is not None
+                and self.chunk_repo is not None
+            ):
+                sync_svc = NotebookSyncService(
+                    course_repo=self.course_repo,
+                    document_repo=self.document_repo,
+                    chunk_repo=self.chunk_repo,
+                    mapping_repo=self.notebook_mapping_repo,
+                )
+            if sync_svc is not None:
+                try:
+                    await sync_svc.delete_course_notebook(
+                        course_id=course_id,
+                        user_id=user_id,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Best-effort NotebookLM notebook cleanup failed for course '%s': %s",
+                        course_id,
+                        sanitize_error_message(str(exc)),
+                    )
 
         await self.course_repo.delete(course)
 
@@ -356,9 +407,19 @@ class CourseService:
 
 def get_course_service(
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
+    notebook_mapping_repo: Annotated[
+        NotebookMappingRepository, Depends(get_notebook_mapping_repo)
+    ],
+    document_repo: Annotated[DocumentRepository, Depends(get_document_repo)],
+    chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
 ) -> CourseService:
     """FastAPI dependency provider for CourseService."""
-    return CourseService(course_repo)
+    return CourseService(
+        course_repo=course_repo,
+        notebook_mapping_repo=notebook_mapping_repo,
+        document_repo=document_repo,
+        chunk_repo=chunk_repo,
+    )
 
 
 __all__ = [

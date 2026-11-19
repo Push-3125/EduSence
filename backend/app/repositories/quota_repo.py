@@ -12,17 +12,20 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated
 
 from fastapi import Depends
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     SmallInteger,
+    UniqueConstraint,
     func,
     select,
 )
@@ -98,6 +101,51 @@ class QuotaPolicy(Base):
             f"requests/day={self.request_limit_per_day} tokens/day={self.token_limit_per_day} "
             f"warning={self.warning_threshold_percent}%>"
         )
+
+class AIQuota(Base):
+    """Per-user / per-period AI quota allocation and usage records representing ai_quotas table."""
+
+    __tablename__ = "ai_quotas"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    request_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    token_limit: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    requests_used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tokens_used: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    user: Mapped[User] = relationship("User", lazy="select")
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "period_start", "period_end", name="uq_ai_quotas_user_period"
+        ),
+        CheckConstraint("period_end >= period_start", name="ck_ai_quotas_period"),
+        CheckConstraint(
+            "(request_limit IS NULL OR request_limit >= 0) AND (token_limit IS NULL OR token_limit >= 0)",
+            name="ck_ai_quotas_limits",
+        ),
+        CheckConstraint("requests_used >= 0 AND tokens_used >= 0", name="ck_ai_quotas_usage"),
+        Index("idx_ai_quotas_period", "period_start", "period_end"),
+    )
+
 
 
 class QuotaPolicyRepository:

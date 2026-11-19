@@ -30,9 +30,11 @@ from app.services.extraction_service import (
     ExtractedDocument,
     ExtractedPage,
     ExtractionService,
+    GeminiOCRDisabledError,
     ImageExtractor,
     PageLimitExceededError,
     UnsupportedFileTypeError,
+    gemini_ocr_engine,
     get_extraction_service,
 )
 
@@ -151,15 +153,15 @@ def test_pdf_multi_page_extraction() -> None:
 
 
 def test_pdf_page_limit_exceeded_error() -> None:
-    """PDF exceeding MAX_PDF_PAGES (100 per DECISION-PROP-03) raises PageLimitExceededError."""
-    # Create 101 pages PDF
+    """PDF exceeding MAX_PDF_PAGES raises PageLimitExceededError."""
+    # Create MAX_PDF_PAGES + 1 pages PDF
     pdf_bytes = _create_pdf_bytes("Page limit check", num_pages=MAX_PDF_PAGES + 1)
     service = get_extraction_service()
 
     with pytest.raises(PageLimitExceededError) as exc_info:
         service.extract(pdf_bytes, file_type="application/pdf")
 
-    assert "exceeds maximum page limit of 100 pages" in str(exc_info.value)
+    assert f"exceeds maximum page limit of {MAX_PDF_PAGES} pages" in str(exc_info.value)
     assert f"found {MAX_PDF_PAGES + 1} pages" in str(exc_info.value)
 
 
@@ -566,3 +568,55 @@ def test_chunk_service_invalid_parameters_handling() -> None:
     # When overlap >= target, it should clamp gracefully without raising or looping infinitely
     chunks = service.chunk_text("Sample text " * 50, target_tokens=100, overlap_tokens=150)
     assert len(chunks) > 0
+
+
+# ---------------------------------------------------------------------------
+# Gemini OCR Flag & Disablement Tests
+# ---------------------------------------------------------------------------
+
+
+def test_gemini_ocr_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When ENABLE_GEMINI_OCR is False, calling gemini_ocr_engine raises GeminiOCRDisabledError."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "enable_gemini_ocr", False)
+    img = Image.new("RGB", (100, 100), color="white")
+
+    with pytest.raises(GeminiOCRDisabledError) as exc_info:
+        gemini_ocr_engine(img)
+
+    assert "Gemini OCR is disabled" in str(exc_info.value)
+
+
+def test_image_extractor_fallback_skips_gemini_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ImageExtractor does not attempt Gemini OCR when enable_gemini_ocr is False."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "enable_gemini_ocr", False)
+    png_bytes = _create_image_bytes(format="PNG")
+
+    # Local OCR returns empty text
+    image_extractor = ImageExtractor(ocr_handler=lambda img: "", enable_gemini_ocr=False)
+    service = ExtractionService(image_extractor=image_extractor)
+
+    with pytest.raises(EmptyDocumentError):
+        service.extract(png_bytes, file_type="image/png")
+
+
+def test_gemini_ocr_allowed_when_flag_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """When ENABLE_GEMINI_OCR is True, gemini_ocr_engine delegates to adapter."""
+    from unittest.mock import MagicMock
+
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "enable_gemini_ocr", True)
+    img = Image.new("RGB", (100, 100), color="blue")
+
+    mock_adapter = MagicMock()
+    mock_adapter.extract_text_from_image.return_value = "Extracted text via Gemini 3.8 Flash OCR"
+
+    with monkeypatch.context() as m:
+        m.setattr("app.providers.gemini_adapter.get_gemini_adapter", lambda: mock_adapter)
+        result = gemini_ocr_engine(img)
+        assert result == "Extracted text via Gemini 3.8 Flash OCR"
+        mock_adapter.extract_text_from_image.assert_called_once()

@@ -7,7 +7,9 @@ export default mergeConfig(
   defineConfig({
     test: {
       environment: 'jsdom',
-      exclude: [...configDefaults.exclude, 'e2e/**'],
+      setupFiles: ['./src/test/setup.ts'],
+      include: ['src/**/__tests__/*.spec.ts', 'src/**/*.spec.ts'],
+      exclude: [...configDefaults.exclude, 'e2e/**', 'legacy_react_src/**'],
       root: fileURLToPath(new URL('./', import.meta.url)),
     },
   }),

@@ -13,8 +13,9 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from functools import lru_cache
 from typing import Any, Literal, TypeVar
 
@@ -28,6 +29,8 @@ from app.providers.circuit_breaker import (
     CircuitBreaker,
     CircuitBreakerOpenError,
 )
+from app.providers.key_pool import GeminiKeyPoolManager, KeyEntry
+from app.providers.usage_logger import sanitize_error_message
 
 logger = logging.getLogger("edusense.providers.gemini")
 
@@ -76,6 +79,10 @@ class GeminiRateLimitError(GeminiAdapterError):
     """Raised when Gemini API rate limit or quota is exceeded (HTTP 429)."""
 
 
+class GeminiServiceUnavailableError(GeminiAdapterError):
+    """Raised when Gemini API is temporarily overloaded or unavailable (HTTP 503)."""
+
+
 class GeminiTimeoutError(GeminiAdapterError):
     """Raised when a request to Gemini API times out."""
 
@@ -98,7 +105,7 @@ class GeminiCircuitOpenError(GeminiAdapterError):
 
 
 class GeminiAdapter:
-    """Centralized adapter for Google Gemini LLM API with circuit breaker and retry."""
+    """Centralized adapter for Google Gemini LLM API with key pool rotation and stateless fallback."""
 
     def __init__(
         self,
@@ -110,11 +117,14 @@ class GeminiAdapter:
         max_retries: int = 3,
         initial_retry_delay: float = 0.5,
         max_retry_delay: float = 4.0,
+        key_pool: GeminiKeyPoolManager | None = None,
+        fallback_models: Sequence[str] | None = None,
+        client_factory: Callable[[str], Any] | None = None,
     ) -> None:
         """Initialize the GeminiAdapter.
 
         Args:
-            api_key: Optional Gemini API key override (defaults to settings.gemini_api_key).
+            api_key: Optional Gemini API key override (defaults to settings key pool).
             model: Optional model identifier override (defaults to settings.gemini_model).
             client: Optional pre-configured genai.Client or mock double for testing.
             circuit_breaker: Optional CircuitBreaker instance.
@@ -122,10 +132,28 @@ class GeminiAdapter:
             max_retries: Maximum number of retry attempts for transient errors.
             initial_retry_delay: Initial retry backoff delay in seconds.
             max_retry_delay: Maximum retry backoff delay in seconds.
+            key_pool: Optional GeminiKeyPoolManager instance for key rotation and cooldowns.
+            fallback_models: Optional ordered sequence of fallback models for 429/503 overload.
+            client_factory: Optional callable ``(api_key) -> client`` for creating per-key clients.
         """
-        self.model = model or settings.gemini_model or "gemini-2.5-flash"
-        if not self.model or not self.model.strip():
+        resolved_model = model or settings.gemini_model or "gemini-3.8-flash"
+        if not resolved_model or not resolved_model.strip():
             raise GeminiConfigurationError("Gemini model name cannot be empty.")
+        self.model = resolved_model.strip()
+
+        raw_fallbacks = (
+            list(fallback_models)
+            if fallback_models is not None
+            else list(getattr(settings, "gemini_fallback_models", []) or [])
+        )
+        dedup_fallbacks: list[str] = []
+        seen_fb: set[str] = set()
+        for fb in raw_fallbacks:
+            cleaned_fb = str(fb).strip()
+            if cleaned_fb and cleaned_fb not in seen_fb:
+                seen_fb.add(cleaned_fb)
+                dedup_fallbacks.append(cleaned_fb)
+        self._fallback_models: tuple[str, ...] = tuple(dedup_fallbacks)
 
         self.test_mode = test_mode
         self.max_retries = max(0, max_retries)
@@ -138,23 +166,92 @@ class GeminiAdapter:
             half_open_success_threshold=2,
         )
 
-        resolved_api_key = api_key or settings.gemini_api_key
+        self._client_factory = client_factory
+        self._clients_by_key_id: dict[str, Any] = {}
+        self._clients_lock = threading.Lock()
+        self._key_pool: GeminiKeyPoolManager | None = None
+        self._explicit_gemini_override = bool(
+            client is not None
+            or key_pool is not None
+            or (api_key is not None and api_key.strip())
+        )
 
-        self._allow_dev_fallback = False
         if client is not None:
             self._client: Any = client
-        elif resolved_api_key and not self.test_mode:
-            self._client = genai.Client(api_key=resolved_api_key)
-            self._allow_dev_fallback = settings.app_env == "development"
-        else:
+            self._key_pool = key_pool
+        elif self.test_mode:
             self._client = None
-            self.test_mode = True
             logger.info("GeminiAdapter initialized in mock/test mode.")
+        else:
+            if key_pool is not None:
+                self._key_pool = key_pool
+            elif api_key is not None and api_key.strip():
+                self._key_pool = GeminiKeyPoolManager(api_keys=[api_key.strip()])
+            else:
+                configured_keys = list(getattr(settings, "gemini_api_keys", []) or [])
+                single_key = getattr(settings, "gemini_api_key", None)
+                if single_key and str(single_key).strip():
+                    cleaned_single = str(single_key).strip()
+                    if cleaned_single not in configured_keys:
+                        configured_keys.append(cleaned_single)
+                self._key_pool = GeminiKeyPoolManager(api_keys=configured_keys)
+
+            if self._key_pool.is_empty:
+                self._key_pool = None
+                self._client = None
+                if not self._is_deepseek_configured_primary():
+                    self.test_mode = True
+                    logger.info("GeminiAdapter initialized in mock/test mode.")
+            else:
+                self._client = self._get_or_create_client(self._key_pool.entries[0])
+
+        if model is None and self._get_deepseek_primary() is not None:
+            self.model = (getattr(settings, "deepseek_model", None) or "deepseek-chat").strip()
 
     @property
     def circuit_breaker(self) -> CircuitBreaker:
         """Access the underlying CircuitBreaker instance."""
         return self._circuit_breaker
+
+    @property
+    def key_pool(self) -> GeminiKeyPoolManager | None:
+        """Access the configured GeminiKeyPoolManager, if active."""
+        return self._key_pool
+
+    @property
+    def fallback_models(self) -> tuple[str, ...]:
+        """Return configured stateless model fallback chain."""
+        return self._fallback_models
+
+    def _create_client_for_key(self, api_key: str) -> Any:
+        """Instantiate a Google GenAI client for an individual API key."""
+        if self._client_factory is not None:
+            return self._client_factory(api_key)
+        return genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                retry_options=types.HttpRetryOptions(attempts=1)
+            ),
+        )
+
+    def _get_or_create_client(self, entry: KeyEntry) -> Any:
+        """Return cached client for key_id, creating it lazily under a thread lock."""
+        with self._clients_lock:
+            existing = self._clients_by_key_id.get(entry.key_id)
+            if existing is not None:
+                return existing
+            created = self._create_client_for_key(entry.api_key)
+            self._clients_by_key_id[entry.key_id] = created
+            return created
+
+    def _build_model_chain(self, primary_model: str | None = None) -> list[str]:
+        """Return deduplicated ordered model list for a single request without mutating self.model."""
+        base_model = (primary_model or self.model).strip()
+        chain = [base_model]
+        for fb in self._fallback_models:
+            if fb != base_model and fb not in chain:
+                chain.append(fb)
+        return chain
 
     # -----------------------------------------------------------------------
     # Exception Mapping & Retry Helpers
@@ -173,24 +270,32 @@ class GeminiAdapter:
 
         if isinstance(exc, errors.APIError):
             code = getattr(exc, "code", None)
-            message = getattr(exc, "message", str(exc))
-            if code == 429 or "RESOURCE_EXHAUSTED" in str(exc) or "429" in str(exc):
+            message = sanitize_error_message(str(getattr(exc, "message", str(exc))), max_length=1000) or ""
+            raw_str = str(exc)
+            if code == 429 or "RESOURCE_EXHAUSTED" in raw_str or "429" in raw_str:
                 return GeminiRateLimitError(f"Gemini rate limit exceeded (HTTP 429): {message}")
-            if code in (500, 502, 503, 504) or "503" in str(exc) or "UNAVAILABLE" in str(exc):
+            if code == 503 or "503" in raw_str or "UNAVAILABLE" in raw_str.upper():
+                return GeminiServiceUnavailableError(
+                    f"Gemini server unavailable (HTTP {code or 503}): {message}"
+                )
+            if code in (500, 502, 504):
                 return GeminiAdapterError(f"Gemini server error (HTTP {code}): {message}")
             return GeminiAdapterError(f"Gemini API error (HTTP {code}): {message}")
 
-        msg = str(exc).lower()
+        safe_exc = sanitize_error_message(str(exc), max_length=1000) or str(exc)
+        msg = safe_exc.lower()
         if any(k in msg for k in ("timed out", "timeout")):
-            return GeminiTimeoutError(f"Gemini request timed out: {exc}")
+            return GeminiTimeoutError(f"Gemini request timed out: {safe_exc}")
         if any(k in msg for k in ("rate limit", "quota", "resource_exhausted", "429")):
-            return GeminiRateLimitError(f"Gemini rate limit exceeded: {exc}")
+            return GeminiRateLimitError(f"Gemini rate limit exceeded: {safe_exc}")
+        if any(k in msg for k in ("503", "service unavailable", "overloaded", "unavailable")):
+            return GeminiServiceUnavailableError(f"Gemini server unavailable: {safe_exc}")
 
-        return GeminiAdapterError(f"Gemini call failed: {exc}")
+        return GeminiAdapterError(f"Gemini call failed: {safe_exc}")
 
     def _is_transient_error(self, exc: Exception) -> bool:
         """Determine if an exception represents a transient failure eligible for retry."""
-        if isinstance(exc, (GeminiRateLimitError, GeminiTimeoutError)):
+        if isinstance(exc, (GeminiRateLimitError, GeminiTimeoutError, GeminiServiceUnavailableError)):
             return True
         if isinstance(exc, errors.APIError):
             code = getattr(exc, "code", None)
@@ -206,19 +311,28 @@ class GeminiAdapter:
                 "504",
                 "resource_exhausted",
                 "unavailable",
+                "overloaded",
                 "timed out",
                 "timeout",
             )
         )
 
-    def _execute_with_retry_sync(self, operation: Callable[[], T]) -> T:
-        """Execute a synchronous operation with circuit breaker and exponential backoff."""
+    def _is_model_fallback_error(self, exc: Exception) -> bool:
+        """Determine if an error (429 rate limit or 503 overload) qualifies for key/model fallback."""
+        if isinstance(exc, (GeminiRateLimitError, GeminiServiceUnavailableError)):
+            return True
+        msg = str(exc).lower()
+        return any(
+            k in msg
+            for k in ("429", "503", "resource_exhausted", "unavailable", "overloaded", "rate limit")
+        )
+
+    def _retry_single_client_sync(self, operation: Callable[[], T]) -> T:
+        """Execute a sync single-client operation with exponential backoff retries."""
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
-                return self._circuit_breaker.call(operation)
-            except CircuitBreakerOpenError as exc:
-                raise GeminiCircuitOpenError(str(exc), retry_after=exc.retry_after) from exc
+                return operation()
             except Exception as exc:
                 mapped_exc = self._map_exception(exc)
                 last_exc = mapped_exc
@@ -228,25 +342,23 @@ class GeminiAdapter:
                         "Gemini transient failure on attempt %d/%d (%s). Retrying in %.2fs...",
                         attempt + 1,
                         self.max_retries,
-                        mapped_exc,
+                        sanitize_error_message(str(mapped_exc)),
                         delay,
                     )
                     time.sleep(delay)
                     continue
                 raise mapped_exc from exc
 
-        if last_exc:
+        if last_exc is not None:
             raise last_exc
         raise GeminiAdapterError("Operation failed with unknown error.")
 
-    async def _execute_with_retry_async(self, coro_func: Callable[[], Awaitable[T]]) -> T:
-        """Execute an asynchronous operation with circuit breaker and exponential backoff."""
+    async def _retry_single_client_async(self, coro_func: Callable[[], Awaitable[T]]) -> T:
+        """Execute an async single-client operation with exponential backoff retries."""
         last_exc: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
-                return await self._circuit_breaker.acall(coro_func)
-            except CircuitBreakerOpenError as exc:
-                raise GeminiCircuitOpenError(str(exc), retry_after=exc.retry_after) from exc
+                return await coro_func()
             except Exception as exc:
                 mapped_exc = self._map_exception(exc)
                 last_exc = mapped_exc
@@ -256,22 +368,355 @@ class GeminiAdapter:
                         "Gemini async transient failure on attempt %d/%d (%s). Retrying in %.2fs...",
                         attempt + 1,
                         self.max_retries,
-                        mapped_exc,
+                        sanitize_error_message(str(mapped_exc)),
                         delay,
                     )
                     await asyncio.sleep(delay)
                     continue
                 raise mapped_exc from exc
 
-        if last_exc:
+        if last_exc is not None:
             raise last_exc
         raise GeminiAdapterError("Async operation failed with unknown error.")
+
+    def _execute_key_attempt_sync(
+        self,
+        client: Any,
+        entry: KeyEntry,
+        active_model: str,
+        operation: Callable[[Any, str], T],
+        allow_overload_retry: bool,
+    ) -> T:
+        """Execute one key attempt synchronously, retrying non-429 transient errors."""
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                return operation(client, active_model)
+            except Exception as exc:
+                mapped_exc = self._map_exception(exc)
+                last_exc = mapped_exc
+                if isinstance(mapped_exc, GeminiRateLimitError):
+                    raise mapped_exc from exc
+                if self._is_model_fallback_error(mapped_exc) and not allow_overload_retry:
+                    raise mapped_exc from exc
+                if attempt < self.max_retries and self._is_transient_error(mapped_exc):
+                    delay = min(self.initial_retry_delay * (2**attempt), self.max_retry_delay)
+                    logger.warning(
+                        "Gemini transient failure for key_id=%s model=%s attempt %d/%d (%s). Retrying in %.2fs...",
+                        entry.key_id,
+                        active_model,
+                        attempt + 1,
+                        self.max_retries,
+                        sanitize_error_message(str(mapped_exc)),
+                        delay,
+                    )
+                    time.sleep(delay)
+                    continue
+                raise mapped_exc from exc
+
+        if last_exc is not None:
+            raise last_exc
+        raise GeminiAdapterError("Key attempt failed with unknown error.")
+
+    async def _execute_key_attempt_async(
+        self,
+        client: Any,
+        entry: KeyEntry,
+        active_model: str,
+        operation: Callable[[Any, str], Awaitable[T]],
+        allow_overload_retry: bool,
+    ) -> T:
+        """Execute one key attempt asynchronously, retrying non-429 transient errors."""
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                return await operation(client, active_model)
+            except Exception as exc:
+                mapped_exc = self._map_exception(exc)
+                last_exc = mapped_exc
+                if isinstance(mapped_exc, GeminiRateLimitError):
+                    raise mapped_exc from exc
+                if self._is_model_fallback_error(mapped_exc) and not allow_overload_retry:
+                    raise mapped_exc from exc
+                if attempt < self.max_retries and self._is_transient_error(mapped_exc):
+                    delay = min(self.initial_retry_delay * (2**attempt), self.max_retry_delay)
+                    logger.warning(
+                        "Gemini async transient failure for key_id=%s model=%s attempt %d/%d (%s). Retrying in %.2fs...",
+                        entry.key_id,
+                        active_model,
+                        attempt + 1,
+                        self.max_retries,
+                        sanitize_error_message(str(mapped_exc)),
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                raise mapped_exc from exc
+
+        if last_exc is not None:
+            raise last_exc
+        raise GeminiAdapterError("Async key attempt failed with unknown error.")
+
+    def _execute_with_retry_sync(self, operation: Callable[[Any, str], T]) -> T:
+        """Execute sync operation with circuit breaker, key pool rotation, and stateless fallback."""
+
+        def _run() -> T:
+            model_chain = self._build_model_chain()
+            last_exc: Exception | None = None
+
+            if self._key_pool is None:
+                for model_idx, active_model in enumerate(model_chain):
+                    try:
+                        def _single_op(m: str = active_model) -> T:
+                            return operation(self._client, m)
+
+                        return self._retry_single_client_sync(_single_op)
+                    except GeminiAdapterError as exc:
+                        last_exc = exc
+                        has_next_model = model_idx + 1 < len(model_chain)
+                        if has_next_model and self._is_model_fallback_error(exc):
+                            logger.warning(
+                                "Model %s exhausted on single client (%s); falling back statelessly to %s.",
+                                active_model,
+                                sanitize_error_message(str(exc)),
+                                model_chain[model_idx + 1],
+                            )
+                            continue
+                        raise
+                if last_exc is not None:
+                    raise last_exc
+                raise GeminiAdapterError("Operation failed with unknown error.")
+
+            for model_idx, active_model in enumerate(model_chain):
+                is_fallback_model = model_idx > 0
+                has_next_model = model_idx + 1 < len(model_chain)
+                candidates = self._key_pool.get_ordered_candidates(
+                    allow_cooldown_fallback=is_fallback_model
+                )
+                if not candidates:
+                    if has_next_model:
+                        logger.warning(
+                            "All API keys in pool are in cooldown for model=%s; falling back statelessly to %s.",
+                            active_model,
+                            model_chain[model_idx + 1],
+                        )
+                        continue
+                    raise GeminiRateLimitError(
+                        "All Gemini API keys in the pool are currently in cooldown."
+                    )
+
+                model_exhausted_by_overload = False
+                for key_idx, entry in enumerate(candidates):
+                    client = self._get_or_create_client(entry)
+                    allow_overload_retry = (
+                        len(candidates) == 1 and not has_next_model
+                    )
+                    try:
+                        return self._execute_key_attempt_sync(
+                            client, entry, active_model, operation, allow_overload_retry
+                        )
+                    except GeminiRateLimitError as exc:
+                        last_exc = exc
+                        self._key_pool.mark_cooldown(entry.key_id)
+                        model_exhausted_by_overload = True
+                        if key_idx + 1 < len(candidates):
+                            logger.warning(
+                                "Gemini rate limit (429) for key_id=%s on model=%s; rotating to next key.",
+                                entry.key_id,
+                                active_model,
+                            )
+                        continue
+                    except GeminiAdapterError as exc:
+                        last_exc = exc
+                        if self._is_model_fallback_error(exc):
+                            model_exhausted_by_overload = True
+                            if key_idx + 1 < len(candidates):
+                                logger.warning(
+                                    "Gemini overload for key_id=%s on model=%s (%s); rotating to next key.",
+                                    entry.key_id,
+                                    active_model,
+                                    sanitize_error_message(str(exc)),
+                                )
+                            continue
+                        raise
+
+                if model_exhausted_by_overload and has_next_model:
+                    logger.warning(
+                        "All %d candidate key(s) failed with 429/503 on model=%s; falling back statelessly to %s.",
+                        len(candidates),
+                        active_model,
+                        model_chain[model_idx + 1],
+                    )
+                    continue
+                if last_exc is not None:
+                    raise last_exc
+
+            if last_exc is not None:
+                raise last_exc
+            raise GeminiAdapterError("Operation failed across all keys and fallback models.")
+
+        try:
+            return self._circuit_breaker.call(_run)
+        except CircuitBreakerOpenError as exc:
+            raise GeminiCircuitOpenError(str(exc), retry_after=exc.retry_after) from exc
+
+    async def _execute_with_retry_async(self, operation: Callable[[Any, str], Awaitable[T]]) -> T:
+        """Execute async operation with circuit breaker, key pool rotation, and stateless fallback."""
+
+        async def _run() -> T:
+            model_chain = self._build_model_chain()
+            last_exc: Exception | None = None
+
+            if self._key_pool is None:
+                for model_idx, active_model in enumerate(model_chain):
+                    try:
+                        def _single_async_op(m: str = active_model) -> Awaitable[T]:
+                            return operation(self._client, m)
+
+                        return await self._retry_single_client_async(_single_async_op)
+                    except GeminiAdapterError as exc:
+                        last_exc = exc
+                        has_next_model = model_idx + 1 < len(model_chain)
+                        if has_next_model and self._is_model_fallback_error(exc):
+                            logger.warning(
+                                "Model %s exhausted on single client (%s); falling back statelessly to %s.",
+                                active_model,
+                                sanitize_error_message(str(exc)),
+                                model_chain[model_idx + 1],
+                            )
+                            continue
+                        raise
+                if last_exc is not None:
+                    raise last_exc
+                raise GeminiAdapterError("Async operation failed with unknown error.")
+
+            for model_idx, active_model in enumerate(model_chain):
+                is_fallback_model = model_idx > 0
+                has_next_model = model_idx + 1 < len(model_chain)
+                candidates = await self._key_pool.aget_ordered_candidates(
+                    allow_cooldown_fallback=is_fallback_model
+                )
+                if not candidates:
+                    if has_next_model:
+                        logger.warning(
+                            "All API keys in pool are in cooldown for model=%s; falling back statelessly to %s.",
+                            active_model,
+                            model_chain[model_idx + 1],
+                        )
+                        continue
+                    raise GeminiRateLimitError(
+                        "All Gemini API keys in the pool are currently in cooldown."
+                    )
+
+                model_exhausted_by_overload = False
+                for key_idx, entry in enumerate(candidates):
+                    client = self._get_or_create_client(entry)
+                    allow_overload_retry = (
+                        len(candidates) == 1 and not has_next_model
+                    )
+                    try:
+                        return await self._execute_key_attempt_async(
+                            client, entry, active_model, operation, allow_overload_retry
+                        )
+                    except GeminiRateLimitError as exc:
+                        last_exc = exc
+                        await self._key_pool.amark_cooldown(entry.key_id)
+                        model_exhausted_by_overload = True
+                        if key_idx + 1 < len(candidates):
+                            logger.warning(
+                                "Gemini rate limit (429) for key_id=%s on model=%s; rotating to next key.",
+                                entry.key_id,
+                                active_model,
+                            )
+                        continue
+                    except GeminiAdapterError as exc:
+                        last_exc = exc
+                        if self._is_model_fallback_error(exc):
+                            model_exhausted_by_overload = True
+                            if key_idx + 1 < len(candidates):
+                                logger.warning(
+                                    "Gemini overload for key_id=%s on model=%s (%s); rotating to next key.",
+                                    entry.key_id,
+                                    active_model,
+                                    sanitize_error_message(str(exc)),
+                                )
+                            continue
+                        raise
+
+                if model_exhausted_by_overload and has_next_model:
+                    logger.warning(
+                        "All %d candidate key(s) failed with 429/503 on model=%s; falling back statelessly to %s.",
+                        len(candidates),
+                        active_model,
+                        model_chain[model_idx + 1],
+                    )
+                    continue
+                if last_exc is not None:
+                    raise last_exc
+
+            if last_exc is not None:
+                raise last_exc
+            raise GeminiAdapterError("Async operation failed across all keys and fallback models.")
+
+        try:
+            return await self._circuit_breaker.acall(_run)
+        except CircuitBreakerOpenError as exc:
+            raise GeminiCircuitOpenError(str(exc), retry_after=exc.retry_after) from exc
 
     # -----------------------------------------------------------------------
     # Response Parsing & Mock Generators
     # -----------------------------------------------------------------------
 
-    def _extract_response(self, response: Any) -> GeminiResponse:
+    def _is_deepseek_configured_primary(self) -> bool:
+        """Return True when DeepSeek is configured as the primary LLM generation provider."""
+        if self.test_mode or self._explicit_gemini_override:
+            return False
+        primary = str(getattr(settings, "llm_primary_provider", "deepseek") or "deepseek").strip().lower()
+        if primary != "deepseek":
+            return False
+        from app.providers.deepseek_adapter import DeepSeekAdapter
+
+        return DeepSeekAdapter().is_configured
+
+    def _get_deepseek_primary(self) -> Any | None:
+        """Return DeepSeekAdapter when configured as primary generation provider."""
+        if not self._is_deepseek_configured_primary():
+            return None
+        from app.providers.deepseek_adapter import DeepSeekAdapter
+
+        return DeepSeekAdapter()
+
+    @staticmethod
+    def _map_deepseek_error(exc: Exception) -> GeminiAdapterError:
+        """Translate DeepSeekAdapterError / ValidationError into GeminiAdapterError hierarchy."""
+        from app.providers.deepseek_adapter import DeepSeekAdapterError
+
+        if isinstance(exc, DeepSeekAdapterError):
+            if exc.is_timeout:
+                return GeminiTimeoutError(sanitize_error_message(str(exc)) or "DeepSeek timed out.")
+            if exc.status_code == 429:
+                return GeminiRateLimitError(
+                    sanitize_error_message(str(exc)) or "DeepSeek rate limit exceeded."
+                )
+            if exc.status_code in (500, 502, 503, 504):
+                return GeminiServiceUnavailableError(
+                    sanitize_error_message(str(exc)) or "DeepSeek server unavailable."
+                )
+            return GeminiAdapterError(sanitize_error_message(str(exc)) or "DeepSeek call failed.")
+        return GeminiAdapterError(
+            f"DeepSeek structured validation failed: {sanitize_error_message(str(exc))}"
+        )
+
+    def _get_deepseek_fallback(self) -> Any | None:
+        """Return configured DeepSeekAdapter when secondary AI fallback is available."""
+        if self.test_mode:
+            return None
+        from app.providers.deepseek_adapter import DeepSeekAdapter
+
+        adapter = DeepSeekAdapter()
+        return adapter if adapter.is_configured else None
+
+    def _extract_response(self, response: Any, model_name: str | None = None) -> GeminiResponse:
         """Extract text, tokens, and finish reason from Gemini API response object."""
         text = ""
         if hasattr(response, "text") and response.text is not None:
@@ -324,7 +769,7 @@ class GeminiAdapter:
 
         return GeminiResponse(
             text=text,
-            model=self.model,
+            model=model_name or self.model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
@@ -364,16 +809,22 @@ class GeminiAdapter:
 
         try:
             return response_schema.model_validate_json(clean_text)
-        except Exception as exc:
-            logger.error(
-                "Failed to parse structured output with schema %s: %s (Raw text: %s)",
-                response_schema.__name__,
-                exc,
-                clean_text,
-            )
-            raise GeminiAdapterError(
-                f"Failed to validate response against schema {response_schema.__name__}: {exc}"
-            ) from exc
+        except Exception:
+            from app.core.prompts import sanitize_json_latex_escapes
+
+            try:
+                fixed_text = sanitize_json_latex_escapes(clean_text)
+                return response_schema.model_validate_json(fixed_text)
+            except Exception as exc:
+                logger.error(
+                    "Failed to parse structured output with schema %s: %s (Raw text: %s)",
+                    response_schema.__name__,
+                    exc,
+                    clean_text,
+                )
+                raise GeminiAdapterError(
+                    f"Failed to validate response against schema {response_schema.__name__}: {exc}"
+                ) from exc
 
     def _mock_text_response(self, prompt: str) -> GeminiResponse:
         """Generate deterministic mock text response for test mode."""
@@ -409,10 +860,67 @@ class GeminiAdapter:
             finish_reason="STOP",
         )
 
-    def _mock_structured_response(self, schema: type[ModelT]) -> ModelT:
+    def _mock_structured_response(
+        self,
+        schema: type[ModelT],
+        prompt: str = "",
+        system_instruction: str | None = None,
+    ) -> ModelT:
         """Generate deterministic mock Pydantic model instance for test mode."""
+        import re
         import types as py_types
         import typing
+
+        schema_name = getattr(schema, "__name__", "")
+        if schema_name == "EssayGradingResult" and not self.test_mode:
+            max_pts = 10.0
+            if system_instruction:
+                m = re.search(r"maximum score for this essay question is\s+([\d\.]+)", system_instruction)
+                if m:
+                    try:
+                        max_pts = float(m.group(1))
+                    except ValueError:
+                        max_pts = 10.0
+            c1_max = round(max_pts * 0.5, 2)
+            c2_max = round(max_pts * 0.3, 2)
+            c3_max = round(max_pts - c1_max - c2_max, 2)
+            c1_aw = round(c1_max * 0.7, 2)
+            c2_aw = round(c2_max * 0.7, 2)
+            c3_aw = round(c3_max * 0.7, 2)
+            total_aw = round(c1_aw + c2_aw + c3_aw, 2)
+            return schema.model_validate(
+                {
+                    "score": total_aw,
+                    "max_score": max_pts,
+                    "feedback": (
+                        "Hệ thống đã ghi nhận câu trả lời tự luận của bạn. "
+                        "Hãy đối chiếu với đáp án mẫu để bổ sung đầy đủ các luận điểm và dẫn chứng."
+                    ),
+                    "rationale": (
+                        "Đánh giá dự phòng dựa trên mức độ hoàn thành câu trả lời so với thang điểm tiêu chí."
+                    ),
+                    "rubric_breakdown": [
+                        {
+                            "criterion_name": "Độ chính xác nội dung (Content Accuracy)",
+                            "max_points": c1_max,
+                            "awarded_points": c1_aw,
+                            "comment": "Cần đối chiếu các khái niệm cốt lõi với đáp án tham khảo.",
+                        },
+                        {
+                            "criterion_name": "Độ đầy đủ (Completeness)",
+                            "max_points": c2_max,
+                            "awarded_points": c2_aw,
+                            "comment": "Cần trình bày đầy đủ các ý chính theo yêu cầu câu hỏi.",
+                        },
+                        {
+                            "criterion_name": "Bố cục & Lập luận (Structure)",
+                            "max_points": c3_max,
+                            "awarded_points": c3_aw,
+                            "comment": "Trình bày rõ ràng, mạch lạc.",
+                        },
+                    ],
+                }
+            )
 
         def _mock_val(ann: Any, field_name: str) -> Any:
             origin = getattr(ann, "__origin__", None)
@@ -493,6 +1001,40 @@ class GeminiAdapter:
 
         return contents, combined_sys
 
+    async def _acall_generate_content(
+        self,
+        client: Any,
+        model_name: str,
+        contents: Any,
+        config: types.GenerateContentConfig | None = None,
+    ) -> Any:
+        """Invoke generate_content asynchronously via aio.models or sync client fallback."""
+        if hasattr(client, "aio") and hasattr(client.aio, "models"):
+            res = client.aio.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config,
+            )
+            return await asyncio.wait_for(res, timeout=30.0) if inspect.isawaitable(res) else res
+
+        if inspect.iscoroutinefunction(getattr(client.models, "generate_content", None)):
+            return await asyncio.wait_for(
+                client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=config,
+                ),
+                timeout=30.0,
+            )
+
+        res = await asyncio.to_thread(
+            client.models.generate_content,
+            model=model_name,
+            contents=contents,
+            config=config,
+        )
+        return await res if inspect.isawaitable(res) else res
+
     # -----------------------------------------------------------------------
     # Public Generation API
     # -----------------------------------------------------------------------
@@ -510,8 +1052,20 @@ class GeminiAdapter:
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None:
+        if self.test_mode and self._client is None and self._key_pool is None:
             return self._mock_text_response(prompt)
+
+        deepseek_primary = self._get_deepseek_primary()
+        if deepseek_primary is not None:
+            try:
+                return deepseek_primary.generate_text(
+                    prompt=prompt,
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                    max_output_tokens=max_output_tokens,
+                )
+            except Exception as exc:
+                raise self._map_deepseek_error(exc) from exc
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -519,22 +1073,37 @@ class GeminiAdapter:
             max_output_tokens=max_output_tokens,
         )
 
-        def _call() -> GeminiResponse:
-            res = self._client.models.generate_content(
-                model=self.model,
+        def _call(client: Any, active_model: str) -> GeminiResponse:
+            res = client.models.generate_content(
+                model=active_model,
                 contents=prompt,
                 config=config,
             )
-            return self._extract_response(res)
+            return self._extract_response(res, model_name=active_model)
 
         try:
             return self._execute_with_retry_sync(_call)
         except GeminiAdapterError as exc:
-            if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_text_response(prompt)
+            deepseek = self._get_deepseek_fallback()
+            if deepseek is not None:
+                logger.warning(
+                    "Gemini failed (%s); falling back to DeepSeek model=%s.",
+                    sanitize_error_message(str(exc)),
+                    deepseek.model,
+                )
+                try:
+                    return deepseek.generate_text(
+                        prompt=prompt,
+                        system_instruction=system_instruction,
+                        temperature=temperature,
+                        max_output_tokens=max_output_tokens,
+                    )
+                except Exception as ds_exc:
+                    logger.error(
+                        "DeepSeek fallback failed: %s",
+                        sanitize_error_message(str(ds_exc)),
+                    )
+                    raise exc from ds_exc
             raise
 
     async def agenerate_text(
@@ -550,8 +1119,20 @@ class GeminiAdapter:
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None:
+        if self.test_mode and self._client is None and self._key_pool is None:
             return self._mock_text_response(prompt)
+
+        deepseek_primary = self._get_deepseek_primary()
+        if deepseek_primary is not None:
+            try:
+                return await deepseek_primary.agenerate_text(
+                    prompt=prompt,
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                    max_output_tokens=max_output_tokens,
+                )
+            except Exception as exc:
+                raise self._map_deepseek_error(exc) from exc
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -559,31 +1140,33 @@ class GeminiAdapter:
             max_output_tokens=max_output_tokens,
         )
 
-        async def _call() -> GeminiResponse:
-            if hasattr(self._client, "aio") and hasattr(self._client.aio, "models"):
-                res = self._client.aio.models.generate_content(
-                    model=self.model,
-                    contents=prompt,
-                    config=config,
-                )
-                response = await res if inspect.isawaitable(res) else res
-            else:
-                res = self._client.models.generate_content(
-                    model=self.model,
-                    contents=prompt,
-                    config=config,
-                )
-                response = await res if inspect.isawaitable(res) else res
-            return self._extract_response(response)
+        async def _call(client: Any, active_model: str) -> GeminiResponse:
+            response = await self._acall_generate_content(client, active_model, prompt, config)
+            return self._extract_response(response, model_name=active_model)
 
         try:
             return await self._execute_with_retry_async(_call)
         except GeminiAdapterError as exc:
-            if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_text_response(prompt)
+            deepseek = self._get_deepseek_fallback()
+            if deepseek is not None:
+                logger.warning(
+                    "Gemini failed (%s); falling back to DeepSeek model=%s.",
+                    sanitize_error_message(str(exc)),
+                    deepseek.model,
+                )
+                try:
+                    return await deepseek.agenerate_text(
+                        prompt=prompt,
+                        system_instruction=system_instruction,
+                        temperature=temperature,
+                        max_output_tokens=max_output_tokens,
+                    )
+                except Exception as ds_exc:
+                    logger.error(
+                        "DeepSeek fallback failed: %s",
+                        sanitize_error_message(str(ds_exc)),
+                    )
+                    raise exc from ds_exc
             raise
 
     def generate_structured(
@@ -601,8 +1184,20 @@ class GeminiAdapter:
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None:
-            return self._mock_structured_response(response_schema)
+        if self.test_mode and self._client is None and self._key_pool is None:
+            return self._mock_structured_response(response_schema, prompt, system_instruction)
+
+        deepseek_primary = self._get_deepseek_primary()
+        if deepseek_primary is not None:
+            try:
+                return deepseek_primary.generate_structured(
+                    prompt=prompt,
+                    response_schema=response_schema,
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                )
+            except Exception as exc:
+                raise self._map_deepseek_error(exc) from exc
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -611,9 +1206,9 @@ class GeminiAdapter:
             response_schema=response_schema,
         )
 
-        def _call() -> ModelT:
-            res = self._client.models.generate_content(
-                model=self.model,
+        def _call(client: Any, active_model: str) -> ModelT:
+            res = client.models.generate_content(
+                model=active_model,
                 contents=prompt,
                 config=config,
             )
@@ -622,11 +1217,26 @@ class GeminiAdapter:
         try:
             return self._execute_with_retry_sync(_call)
         except GeminiAdapterError as exc:
-            if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_structured_response(response_schema)
+            deepseek = self._get_deepseek_fallback()
+            if deepseek is not None:
+                logger.warning(
+                    "Gemini structured failed (%s); falling back to DeepSeek model=%s.",
+                    sanitize_error_message(str(exc)),
+                    deepseek.model,
+                )
+                try:
+                    return deepseek.generate_structured(
+                        prompt=prompt,
+                        response_schema=response_schema,
+                        system_instruction=system_instruction,
+                        temperature=temperature,
+                    )
+                except Exception as ds_exc:
+                    logger.error(
+                        "DeepSeek structured fallback failed: %s",
+                        sanitize_error_message(str(ds_exc)),
+                    )
+                    raise exc from ds_exc
             raise
 
     async def agenerate_structured(
@@ -644,8 +1254,20 @@ class GeminiAdapter:
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None:
-            return self._mock_structured_response(response_schema)
+        if self.test_mode and self._client is None and self._key_pool is None:
+            return self._mock_structured_response(response_schema, prompt, system_instruction)
+
+        deepseek_primary = self._get_deepseek_primary()
+        if deepseek_primary is not None:
+            try:
+                return await deepseek_primary.agenerate_structured(
+                    prompt=prompt,
+                    response_schema=response_schema,
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                )
+            except Exception as exc:
+                raise self._map_deepseek_error(exc) from exc
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -654,31 +1276,33 @@ class GeminiAdapter:
             response_schema=response_schema,
         )
 
-        async def _call() -> ModelT:
-            if hasattr(self._client, "aio") and hasattr(self._client.aio, "models"):
-                res = self._client.aio.models.generate_content(
-                    model=self.model,
-                    contents=prompt,
-                    config=config,
-                )
-                response = await res if inspect.isawaitable(res) else res
-            else:
-                res = self._client.models.generate_content(
-                    model=self.model,
-                    contents=prompt,
-                    config=config,
-                )
-                response = await res if inspect.isawaitable(res) else res
+        async def _call(client: Any, active_model: str) -> ModelT:
+            response = await self._acall_generate_content(client, active_model, prompt, config)
             return self._parse_structured_response(response, response_schema)
 
         try:
             return await self._execute_with_retry_async(_call)
         except GeminiAdapterError as exc:
-            if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_structured_response(response_schema)
+            deepseek = self._get_deepseek_fallback()
+            if deepseek is not None:
+                logger.warning(
+                    "Gemini structured failed (%s); falling back to DeepSeek model=%s.",
+                    sanitize_error_message(str(exc)),
+                    deepseek.model,
+                )
+                try:
+                    return await deepseek.agenerate_structured(
+                        prompt=prompt,
+                        response_schema=response_schema,
+                        system_instruction=system_instruction,
+                        temperature=temperature,
+                    )
+                except Exception as ds_exc:
+                    logger.error(
+                        "DeepSeek structured fallback failed: %s",
+                        sanitize_error_message(str(ds_exc)),
+                    )
+                    raise exc from ds_exc
             raise
 
     def generate_chat(
@@ -693,8 +1317,19 @@ class GeminiAdapter:
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None:
+        if self.test_mode and self._client is None and self._key_pool is None:
             return self._mock_chat_response(messages)
+
+        deepseek_primary = self._get_deepseek_primary()
+        if deepseek_primary is not None:
+            try:
+                return deepseek_primary.generate_chat(
+                    messages=messages,
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                )
+            except Exception as exc:
+                raise self._map_deepseek_error(exc) from exc
 
         contents, combined_sys = self._format_chat_contents(messages, system_instruction)
         config = types.GenerateContentConfig(
@@ -702,22 +1337,36 @@ class GeminiAdapter:
             system_instruction=combined_sys,
         )
 
-        def _call() -> GeminiResponse:
-            res = self._client.models.generate_content(
-                model=self.model,
+        def _call(client: Any, active_model: str) -> GeminiResponse:
+            res = client.models.generate_content(
+                model=active_model,
                 contents=contents,
                 config=config,
             )
-            return self._extract_response(res)
+            return self._extract_response(res, model_name=active_model)
 
         try:
             return self._execute_with_retry_sync(_call)
         except GeminiAdapterError as exc:
-            if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_chat_response(messages)
+            deepseek = self._get_deepseek_fallback()
+            if deepseek is not None:
+                logger.warning(
+                    "Gemini chat failed (%s); falling back to DeepSeek model=%s.",
+                    sanitize_error_message(str(exc)),
+                    deepseek.model,
+                )
+                try:
+                    return deepseek.generate_chat(
+                        messages=messages,
+                        system_instruction=system_instruction,
+                        temperature=temperature,
+                    )
+                except Exception as ds_exc:
+                    logger.error(
+                        "DeepSeek chat fallback failed: %s",
+                        sanitize_error_message(str(ds_exc)),
+                    )
+                    raise exc from ds_exc
             raise
 
     async def agenerate_chat(
@@ -732,8 +1381,19 @@ class GeminiAdapter:
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None:
+        if self.test_mode and self._client is None and self._key_pool is None:
             return self._mock_chat_response(messages)
+
+        deepseek_primary = self._get_deepseek_primary()
+        if deepseek_primary is not None:
+            try:
+                return await deepseek_primary.agenerate_chat(
+                    messages=messages,
+                    system_instruction=system_instruction,
+                    temperature=temperature,
+                )
+            except Exception as exc:
+                raise self._map_deepseek_error(exc) from exc
 
         contents, combined_sys = self._format_chat_contents(messages, system_instruction)
         config = types.GenerateContentConfig(
@@ -741,32 +1401,86 @@ class GeminiAdapter:
             system_instruction=combined_sys,
         )
 
-        async def _call() -> GeminiResponse:
-            if hasattr(self._client, "aio") and hasattr(self._client.aio, "models"):
-                res = self._client.aio.models.generate_content(
-                    model=self.model,
-                    contents=contents,
-                    config=config,
-                )
-                response = await res if inspect.isawaitable(res) else res
-            else:
-                res = self._client.models.generate_content(
-                    model=self.model,
-                    contents=contents,
-                    config=config,
-                )
-                response = await res if inspect.isawaitable(res) else res
-            return self._extract_response(response)
+        async def _call(client: Any, active_model: str) -> GeminiResponse:
+            response = await self._acall_generate_content(client, active_model, contents, config)
+            return self._extract_response(response, model_name=active_model)
 
         try:
             return await self._execute_with_retry_async(_call)
         except GeminiAdapterError as exc:
-            if self._allow_dev_fallback:
-                logger.warning("Gemini API error in dev mode (%s); switching to mock fallback.", exc)
-                self.test_mode = True
-                self._client = None
-                return self._mock_chat_response(messages)
+            deepseek = self._get_deepseek_fallback()
+            if deepseek is not None:
+                logger.warning(
+                    "Gemini chat failed (%s); falling back to DeepSeek model=%s.",
+                    sanitize_error_message(str(exc)),
+                    deepseek.model,
+                )
+                try:
+                    return await deepseek.agenerate_chat(
+                        messages=messages,
+                        system_instruction=system_instruction,
+                        temperature=temperature,
+                    )
+                except Exception as ds_exc:
+                    logger.error(
+                        "DeepSeek chat fallback failed: %s",
+                        sanitize_error_message(str(ds_exc)),
+                    )
+                    raise exc from ds_exc
             raise
+
+    def extract_text_from_image(
+        self,
+        image_bytes: bytes,
+        mime_type: str = "image/png",
+        prompt: str | None = None,
+    ) -> str:
+        """Extract text from image bytes using Gemini Multimodal vision capabilities.
+
+        Guarded by settings.enable_gemini_ocr: if False, raises GeminiConfigurationError.
+        """
+        if not getattr(settings, "enable_gemini_ocr", False):
+            raise GeminiConfigurationError(
+                "Gemini OCR is disabled by configuration (ENABLE_GEMINI_OCR=False)."
+            )
+
+        if not image_bytes:
+            return ""
+
+        if self.test_mode and self._client is None and self._key_pool is None:
+            return "Extracted text via Gemini OCR mock"
+
+        default_prompt = (
+            "Extract all text, formulas, diagrams, and written content from this image accurately. "
+            "Return only the extracted text without introductory commentary."
+        )
+        content_prompt = prompt or default_prompt
+
+        def _call_gemini(client: Any, active_model: str) -> str:
+            response = client.models.generate_content(
+                model=active_model,
+                contents=[
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                    content_prompt,
+                ],
+            )
+            return (response.text or "").strip()
+
+        return self._execute_with_retry_sync(_call_gemini)
+
+    async def aextract_text_from_image(
+        self,
+        image_bytes: bytes,
+        mime_type: str = "image/png",
+        prompt: str | None = None,
+    ) -> str:
+        """Asynchronously extract text from image bytes using Gemini Multimodal vision capabilities."""
+        return await asyncio.to_thread(
+            self.extract_text_from_image,
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            prompt=prompt,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -777,8 +1491,16 @@ class GeminiAdapter:
 @lru_cache
 def get_gemini_adapter() -> GeminiAdapter:
     """FastAPI and dependency injection provider returning cached GeminiAdapter singleton."""
+    has_configured_keys = bool(
+        getattr(settings, "gemini_api_keys", None)
+        or settings.gemini_api_key
+        or (
+            getattr(settings, "deepseek_enabled", True)
+            and getattr(settings, "deepseek_api_key", None)
+        )
+    )
     return GeminiAdapter(
-        test_mode=settings.app_env in ("test", "development") and not settings.gemini_api_key,
+        test_mode=settings.app_env in ("test", "development") and not has_configured_keys,
         max_retries=1 if settings.app_env == "development" else 3,
         initial_retry_delay=0.1 if settings.app_env == "development" else 0.5,
     )

@@ -40,7 +40,16 @@ def _run_async(coro_fn: Callable[[], Coroutine[Any, Any, T]]) -> T:
     if loop and loop.is_running():
         with ThreadPoolExecutor(max_workers=1) as executor:
             return executor.submit(lambda: asyncio.run(coro_fn())).result()
-    return asyncio.run(coro_fn())
+
+    try:
+        ev_loop = asyncio.get_event_loop()
+        if ev_loop.is_closed():
+            raise RuntimeError("Event loop is closed")
+    except RuntimeError:
+        ev_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(ev_loop)
+
+    return ev_loop.run_until_complete(coro_fn())
 
 
 def _extract_assignment_reminder_key(*args: Any, **kwargs: Any) -> str:

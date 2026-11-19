@@ -255,8 +255,8 @@ async def test_scoped_retrieval_success_authorized_user(
     assert first_chunk.similarity_score >= 0.7
 
     # Verify formatted context blocks
-    assert "[Document: Calculus Fundamentals, Page 12] Derivatives represent" in result.formatted_context
-    assert "[Document: Calculus Fundamentals, Page 14] Integrals compute" in result.formatted_context
+    assert "[Document: Calculus Fundamentals, Slide/Trang 12] Derivatives represent" in result.formatted_context
+    assert "[Document: Calculus Fundamentals, Slide/Trang 14] Integrals compute" in result.formatted_context
 
 
 @pytest.mark.asyncio
@@ -484,7 +484,7 @@ async def test_context_block_formatting_with_and_without_page_number() -> None:
         similarity_score=0.92,
     )
     block1 = format_context_block(chunk_with_page)
-    assert block1 == "[Document: Machine Learning, Page 45] Backpropagation computes gradients using the chain rule."
+    assert block1 == "[Document: Machine Learning, Slide/Trang 45] Backpropagation computes gradients using the chain rule."
 
     chunk_without_page = RetrievedChunk(
         chunk_id=uuid.uuid4(),

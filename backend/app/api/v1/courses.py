@@ -1,15 +1,29 @@
 """Courses CRUD API router for academic study management (US 2.5)."""
 
+import logging
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
 
+from app.clients.redis_client import get_redis_client
 from app.core.security import get_current_active_user
+from app.providers.gemini_adapter import (
+    GeminiCircuitOpenError,
+    GeminiRateLimitError,
+    GeminiTimeoutError,
+)
 from app.services.auth_service import UserDTO
+from app.services.chapter_service import (
+    ChapterCourseNotFoundError,
+    ChapterNotFoundError,
+    ChapterService,
+    CourseSyllabusMetadataDTO,
+    get_chapter_read_service,
+)
 from app.services.course_service import (
     CourseConflictError,
     CourseDTO,
@@ -18,6 +32,17 @@ from app.services.course_service import (
     CourseServiceError,
     CourseValidationError,
     get_course_service,
+)
+from app.services.course_summary_service import (
+    CourseSummaryDTO,
+    CourseSummaryError,
+    CourseSummaryService,
+    NoEmbeddedDocumentsError,
+    get_course_summary_service,
+)
+from app.services.quota_service import (
+    QuotaExceededError,
+    QuotaServiceUnavailableError,
 )
 
 router = APIRouter(prefix="/api/v1/courses", tags=["courses"])
@@ -134,6 +159,10 @@ class CourseData(BaseModel):
     semester: str | None = None
     academic_year: str | None = None
     status: str
+    has_syllabus: bool = False
+    syllabus_clos: list[Any] = Field(default_factory=list)
+    reference_mode: str = "content_driven"
+    syllabus_status_message: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -170,12 +199,116 @@ class CourseActionResponse(BaseModel):
     message: str
 
 
+class CourseSummaryRequest(BaseModel):
+    """Payload schema for generating course summary."""
+
+    force_refresh: bool = Field(
+        default=True,
+        description="Whether to force regeneration of summary even if one already exists",
+    )
+
+
+class CourseSummaryData(BaseModel):
+    """Data payload representing a course summary and extracted chapters."""
+
+    id: uuid.UUID
+    course_id: uuid.UUID
+    overview: str
+    chapters: list[dict[str, Any]]
+    key_concepts: list[dict[str, Any]]
+    status: str
+    source_document_ids: list[str]
+    has_syllabus: bool = False
+    reference_mode: str = "content_driven"
+    syllabus_status_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CourseSummaryResponse(BaseModel):
+    """Standardized API response envelope for course summary."""
+
+    success: bool = True
+    data: CourseSummaryData | None = None
+    has_syllabus: bool = False
+    reference_mode: str = "content_driven"
+    syllabus_status_message: str | None = None
+    message: str = "Course summary operation successful."
+
+
+class ChapterListItemData(BaseModel):
+    """Lightweight chapter item for course chapter list view (0-token read)."""
+
+    id: uuid.UUID
+    chapter_index: int
+    title: str
+    short_description: str
+    source_document_id: uuid.UUID | None = None
+    start_page: int | None = None
+    end_page: int | None = None
+    source_mode: str = "lecture_1to1"
+    status: str = "ready"
+    updated_at: datetime
+
+
+class CourseChapterListData(BaseModel):
+    """Data payload for course chapters listing and syllabus mode metadata."""
+
+    items: list[ChapterListItemData]
+    total: int
+    has_syllabus: bool = False
+    reference_mode: str = "content_driven"
+    syllabus_status_message: str | None = None
+
+
+class CourseChapterListResponse(BaseModel):
+    """Standardized API response envelope for course chapters list."""
+
+    success: bool = True
+    data: CourseChapterListData
+    message: str = "Course chapters retrieved successfully."
+
+
+class ChapterDetailData(BaseModel):
+    """Full cached chapter detail payload (0-token read)."""
+
+    id: uuid.UUID
+    course_id: uuid.UUID
+    course_title: str
+    chapter_index: int
+    title: str
+    short_description: str
+    detailed_summary: str
+    key_topics: list[str]
+    key_concepts: list[dict[str, Any]]
+    source_document_id: uuid.UUID | None = None
+    start_page: int | None = None
+    end_page: int | None = None
+    start_chunk_index: int | None = None
+    end_chunk_index: int | None = None
+    source_mode: str = "lecture_1to1"
+    status: str = "ready"
+    created_at: datetime
+    updated_at: datetime
+
+
+class CourseChapterDetailResponse(BaseModel):
+    """Standardized API response envelope for a single chapter detail view."""
+
+    success: bool = True
+    data: ChapterDetailData
+    message: str = "Chapter detail retrieved successfully."
+
+
 # ---------------------------------------------------------------------------
 # Helper
 # ---------------------------------------------------------------------------
 
 
-def _to_course_data(dto: CourseDTO) -> CourseData:
+def _to_course_data(
+    dto: CourseDTO,
+    syllabus_meta: CourseSyllabusMetadataDTO | None = None,
+) -> CourseData:
     """Map domain CourseDTO to presentation CourseData schema."""
     return CourseData(
         id=dto.id,
@@ -187,6 +320,33 @@ def _to_course_data(dto: CourseDTO) -> CourseData:
         semester=dto.semester,
         academic_year=dto.academic_year,
         status=dto.status,
+        has_syllabus=syllabus_meta.has_syllabus if syllabus_meta else False,
+        syllabus_clos=syllabus_meta.syllabus_clos if syllabus_meta else [],
+        reference_mode=syllabus_meta.reference_mode if syllabus_meta else "content_driven",
+        syllabus_status_message=syllabus_meta.syllabus_status_message if syllabus_meta else None,
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+    )
+
+
+def _to_summary_data(
+    dto: CourseSummaryDTO,
+    has_syllabus: bool = False,
+    reference_mode: str = "content_driven",
+    syllabus_status_message: str | None = None,
+) -> CourseSummaryData:
+    """Map domain CourseSummaryDTO to presentation CourseSummaryData schema."""
+    return CourseSummaryData(
+        id=dto.id,
+        course_id=dto.course_id,
+        overview=dto.overview,
+        chapters=dto.chapters,
+        key_concepts=dto.key_concepts,
+        status=dto.status,
+        source_document_ids=dto.source_document_ids,
+        has_syllabus=has_syllabus,
+        reference_mode=reference_mode,
+        syllabus_status_message=syllabus_status_message,
         created_at=dto.created_at,
         updated_at=dto.updated_at,
     )
@@ -300,6 +460,7 @@ async def get_course(
     course_id: uuid.UUID,
     current_user: Annotated[UserDTO, Depends(get_current_active_user)],
     course_service: Annotated[CourseService, Depends(get_course_service)],
+    chapter_read_service: Annotated[ChapterService, Depends(get_chapter_read_service)],
 ) -> CourseResponse:
     """Retrieve a single course by ID. Returns 404 if not found or belongs to another user."""
     try:
@@ -307,7 +468,11 @@ async def get_course(
             course_id=course_id,
             user_id=current_user.id,
         )
-    except CourseNotFoundError as exc:
+        syllabus_meta = await chapter_read_service.get_course_syllabus_metadata(
+            user_id=current_user.id,
+            course_id=course_id,
+        )
+    except (CourseNotFoundError, ChapterCourseNotFoundError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Course not found.",
@@ -315,7 +480,7 @@ async def get_course(
 
     return CourseResponse(
         success=True,
-        data=_to_course_data(dto),
+        data=_to_course_data(dto, syllabus_meta=syllabus_meta),
         message="Course retrieved successfully.",
     )
 
@@ -452,4 +617,242 @@ async def delete_course(
     return CourseActionResponse(
         success=True,
         message="Course deleted successfully.",
+    )
+
+
+@router.get(
+    "/{course_id}/summary",
+    response_model=CourseSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get course-level summary and chapters",
+)
+async def get_course_summary(
+    course_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> CourseSummaryResponse:
+    """Retrieve existing course-level summary and extracted chapters."""
+    try:
+        dto, syllabus_meta = await summary_service.get_summary_with_syllabus_status(
+            user_id=current_user.id,
+            course_id=course_id,
+        )
+    except CourseNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Course not found.",
+        ) from exc
+
+    has_syllabus = bool(syllabus_meta.get("has_syllabus", False))
+    reference_mode = str(syllabus_meta.get("reference_mode", "content_driven"))
+    status_msg = syllabus_meta.get("syllabus_status_message")
+    if not dto:
+        return CourseSummaryResponse(
+            success=True,
+            data=None,
+            has_syllabus=has_syllabus,
+            reference_mode=reference_mode,
+            syllabus_status_message=status_msg,
+            message="No summary exists for this course yet.",
+        )
+    return CourseSummaryResponse(
+        success=True,
+        data=_to_summary_data(
+            dto,
+            has_syllabus=has_syllabus,
+            reference_mode=reference_mode,
+            syllabus_status_message=status_msg,
+        ),
+        has_syllabus=has_syllabus,
+        reference_mode=reference_mode,
+        syllabus_status_message=status_msg,
+        message="Course summary retrieved successfully.",
+    )
+
+
+@router.post(
+    "/{course_id}/summary",
+    response_model=CourseSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Generate or update course-level summary",
+)
+async def generate_course_summary(
+    course_id: uuid.UUID,
+    payload: CourseSummaryRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> CourseSummaryResponse:
+    """Generate course summary, extracting chapters and key concepts."""
+    lock_key = f"summary_lock:{course_id}"
+    redis_client = None
+    lock_acquired = False
+    try:
+        redis_client = get_redis_client()
+        acquired = await redis_client.set(lock_key, str(current_user.id), nx=True, ex=180)
+        lock_acquired = bool(acquired)
+        if not lock_acquired:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Đang tóm tắt môn học này, vui lòng đợi quá trình hiện tại hoàn tất.",
+            )
+    except HTTPException:
+        raise
+    except Exception as redis_exc:
+        logging.getLogger("edusense.api.courses").warning(
+            "Summary lock unavailable for course=%s: %s", course_id, redis_exc
+        )
+        redis_client = None
+
+    try:
+        dto = await summary_service.generate_or_update_summary(
+            user_id=current_user.id,
+            course_id=course_id,
+            plan_code=current_user.current_plan_code or "free",
+            force_refresh=payload.force_refresh,
+        )
+    except CourseNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except NoEmbeddedDocumentsError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily AI summarization quota limit reached.",
+        ) from exc
+    except QuotaServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Quota service temporarily unavailable (fail-closed).",
+        ) from exc
+    except GeminiRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Google Gemini rate limit reached. Please try again shortly.",
+        ) from exc
+    except GeminiCircuitOpenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI service circuit breaker open due to high upstream failure rate.",
+        ) from exc
+    except GeminiTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="AI generation timed out. Please try again.",
+        ) from exc
+    except CourseSummaryError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+    finally:
+        if lock_acquired and redis_client is not None:
+            try:
+                await redis_client.delete(lock_key)
+            except Exception as exc:
+                logging.getLogger("edusense.api.courses").warning(
+                    "Failed to release summary lock for course=%s: %s", course_id, exc
+                )
+
+    return CourseSummaryResponse(
+        success=True,
+        data=_to_summary_data(dto),
+        message="Course summary generated successfully.",
+    )
+
+
+@router.get(
+    "/{course_id}/chapters",
+    response_model=CourseChapterListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List course chapters (0 AI tokens)",
+)
+async def list_course_chapters(
+    course_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    chapter_read_service: Annotated[ChapterService, Depends(get_chapter_read_service)],
+) -> CourseChapterListResponse:
+    """Read pre-cached course chapters ordered by chapter_index ASC without invoking AI."""
+    try:
+        items, meta = await chapter_read_service.list_chapters(
+            user_id=current_user.id,
+            course_id=course_id,
+        )
+    except ChapterCourseNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Course not found.",
+        ) from exc
+
+    return CourseChapterListResponse(
+        success=True,
+        data=CourseChapterListData(
+            items=[
+                ChapterListItemData(
+                    id=ch.id,
+                    chapter_index=ch.chapter_index,
+                    title=ch.title,
+                    short_description=ch.short_description,
+                    source_document_id=ch.source_document_id,
+                    start_page=ch.start_page,
+                    end_page=ch.end_page,
+                    source_mode=ch.source_mode,
+                    status=ch.status,
+                    updated_at=ch.updated_at,
+                )
+                for ch in items
+            ],
+            total=len(items),
+            has_syllabus=meta.has_syllabus,
+            reference_mode=meta.reference_mode,
+            syllabus_status_message=meta.syllabus_status_message,
+        ),
+        message="Course chapters retrieved successfully.",
+    )
+
+
+@router.get(
+    "/{course_id}/chapters/{chapter_id}",
+    response_model=CourseChapterDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get cached chapter detail (0 AI tokens)",
+)
+async def get_course_chapter_detail(
+    course_id: uuid.UUID,
+    chapter_id: str,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    chapter_read_service: Annotated[ChapterService, Depends(get_chapter_read_service)],
+) -> CourseChapterDetailResponse:
+    """Read cached chapter summary, topics, and concepts by chapter UUID or chapter_index."""
+    try:
+        detail = await chapter_read_service.get_chapter_detail(
+            user_id=current_user.id,
+            course_id=course_id,
+            chapter_identifier=chapter_id,
+        )
+    except (ChapterCourseNotFoundError, ChapterNotFoundError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+
+    return CourseChapterDetailResponse(
+        success=True,
+        data=ChapterDetailData(
+            id=detail.id,
+            course_id=detail.course_id,
+            course_title=detail.course_title,
+            chapter_index=detail.chapter_index,
+            title=detail.title,
+            short_description=detail.short_description,
+            detailed_summary=detail.detailed_summary,
+            key_topics=detail.key_topics,
+            key_concepts=detail.key_concepts,
+            source_document_id=detail.source_document_id,
+            start_page=detail.start_page,
+            end_page=detail.end_page,
+            start_chunk_index=detail.start_chunk_index,
+            end_chunk_index=detail.end_chunk_index,
+            source_mode=detail.source_mode,
+            status=detail.status,
+            created_at=detail.created_at,
+            updated_at=detail.updated_at,
+        ),
+        message="Chapter detail retrieved successfully.",
     )

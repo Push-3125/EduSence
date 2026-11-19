@@ -2,22 +2,30 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
 
 from app.core.security import get_current_active_user
 from app.services.assignment_service import (
     _UNSET,
+    AssignmentAlreadyGradingError,
     AssignmentDTO,
+    AssignmentFileDTO,
+    AssignmentFileLimitError,
+    AssignmentFileNotFoundError,
     AssignmentNotFoundError,
     AssignmentService,
     AssignmentValidationError,
     CourseNotFoundError,
+    FileTooLargeError,
+    NoAssignmentFilesError,
+    UnsupportedFileTypeError,
     get_assignment_service,
 )
+from app.services.quota_service import QuotaExceededError, QuotaServiceUnavailableError
 from app.services.auth_service import UserDTO
 
 router = APIRouter(prefix="/api/v1/assignments", tags=["assignments"])
@@ -122,6 +130,26 @@ class AssignmentUpdateRequest(BaseModel):
         return None
 
 
+class AssignmentFileData(BaseModel):
+    """Data payload representing an uploaded file attached to an assignment."""
+
+    id: uuid.UUID
+    assignment_id: uuid.UUID
+    file_name: str
+    file_type: str
+    file_size_bytes: int
+    created_at: datetime
+    download_url: str
+
+
+class AssignmentFileUploadResponse(BaseModel):
+    """Standardized response envelope for uploading an assignment submission file."""
+
+    success: bool = True
+    data: AssignmentFileData
+    message: str = "Tệp bài làm đã được tải lên thành công."
+
+
 class AssignmentData(BaseModel):
     """Data payload representing assignment attributes."""
 
@@ -135,6 +163,14 @@ class AssignmentData(BaseModel):
     completed_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
+    ai_review_status: str = "none"
+    ai_score: float | None = None
+    ai_max_score: float = 10.0
+    ai_feedback: str | None = None
+    ai_rubric_breakdown: list[dict[str, Any]] | None = None
+    ai_reviewed_at: datetime | None = None
+    is_system_generated: bool = False
+    files: list[AssignmentFileData] = Field(default_factory=list)
 
 
 class AssignmentResponse(BaseModel):
@@ -174,6 +210,19 @@ class AssignmentActionResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _to_file_data(dto: AssignmentFileDTO) -> AssignmentFileData:
+    """Map AssignmentFileDTO to presentation AssignmentFileData schema."""
+    return AssignmentFileData(
+        id=dto.id,
+        assignment_id=dto.assignment_id,
+        file_name=dto.file_name,
+        file_type=dto.file_type,
+        file_size_bytes=dto.file_size_bytes,
+        created_at=dto.created_at,
+        download_url=dto.download_url,
+    )
+
+
 def _to_assignment_data(dto: AssignmentDTO) -> AssignmentData:
     """Map domain AssignmentDTO to presentation AssignmentData schema."""
     return AssignmentData(
@@ -187,6 +236,14 @@ def _to_assignment_data(dto: AssignmentDTO) -> AssignmentData:
         completed_at=dto.completed_at,
         created_at=dto.created_at,
         updated_at=dto.updated_at,
+        ai_review_status=dto.ai_review_status,
+        ai_score=dto.ai_score,
+        ai_max_score=dto.ai_max_score,
+        ai_feedback=dto.ai_feedback,
+        ai_rubric_breakdown=dto.ai_rubric_breakdown,
+        ai_reviewed_at=dto.ai_reviewed_at,
+        is_system_generated=dto.is_system_generated,
+        files=[_to_file_data(f) for f in dto.files],
     )
 
 
@@ -394,4 +451,137 @@ async def delete_assignment(
     return AssignmentActionResponse(
         success=True,
         message="Assignment deleted successfully.",
+    )
+
+
+@router.post(
+    "/{assignment_id}/files",
+    response_model=AssignmentFileUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload a submission file for a project / assignment",
+)
+async def upload_assignment_file(
+    assignment_id: uuid.UUID,
+    file: Annotated[UploadFile, File(...)],
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    assignment_service: Annotated[AssignmentService, Depends(get_assignment_service)],
+) -> AssignmentFileUploadResponse:
+    """Upload and attach a project/assignment file (PDF, DOCX, PPTX, image, or source code)."""
+    file_bytes = await file.read()
+    try:
+        dto = await assignment_service.upload_assignment_file(
+            user_id=current_user.id,
+            assignment_id=assignment_id,
+            file_name=file.filename or "submission.txt",
+            file_bytes=file_bytes,
+            raw_content_type=file.content_type,
+        )
+    except AssignmentNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.") from exc
+    except FileTooLargeError as exc:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)) from exc
+    except (UnsupportedFileTypeError, AssignmentFileLimitError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return AssignmentFileUploadResponse(
+        success=True,
+        data=_to_file_data(dto),
+        message="Tệp bài làm đã được tải lên thành công.",
+    )
+
+
+@router.delete(
+    "/{assignment_id}/files/{file_id}",
+    response_model=AssignmentActionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Delete an uploaded assignment submission file",
+)
+async def delete_assignment_file(
+    assignment_id: uuid.UUID,
+    file_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    assignment_service: Annotated[AssignmentService, Depends(get_assignment_service)],
+) -> AssignmentActionResponse:
+    """Remove an attached file from both MinIO and PostgreSQL."""
+    try:
+        await assignment_service.delete_assignment_file(
+            user_id=current_user.id,
+            assignment_id=assignment_id,
+            file_id=file_id,
+        )
+    except AssignmentFileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment file not found.") from exc
+
+    return AssignmentActionResponse(
+        success=True,
+        message="Tệp bài làm đã được xóa thành công.",
+    )
+
+
+@router.get(
+    "/{assignment_id}/files/{file_id}/download",
+    summary="Download an uploaded assignment submission file",
+)
+async def download_assignment_file(
+    assignment_id: uuid.UUID,
+    file_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    assignment_service: Annotated[AssignmentService, Depends(get_assignment_service)],
+) -> Response:
+    """Download file bytes enforcing strict tenant ownership."""
+    try:
+        content, file_name, mime_type = await assignment_service.download_assignment_file(
+            user_id=current_user.id,
+            assignment_id=assignment_id,
+            file_id=file_id,
+        )
+    except AssignmentFileNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment file not found.") from exc
+
+    return Response(
+        content=content,
+        media_type=mime_type,
+        headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+    )
+
+
+@router.post(
+    "/{assignment_id}/ai-review",
+    response_model=AssignmentResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Trigger asynchronous AI grading & review for uploaded assignment files",
+)
+async def trigger_assignment_ai_review(
+    assignment_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    assignment_service: Annotated[AssignmentService, Depends(get_assignment_service)],
+) -> AssignmentResponse:
+    """Enqueue Celery task to extract and evaluate uploaded project/assignment files."""
+    try:
+        dto = await assignment_service.enqueue_ai_review(
+            user_id=current_user.id,
+            assignment_id=assignment_id,
+            plan_code=current_user.current_plan_code or "free",
+        )
+    except AssignmentNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found.") from exc
+    except NoAssignmentFilesError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except AssignmentAlreadyGradingError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily AI quota limit reached.",
+        ) from exc
+    except QuotaServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Quota service temporarily unavailable (fail-closed).",
+        ) from exc
+
+    return AssignmentResponse(
+        success=True,
+        data=_to_assignment_data(dto),
+        message="Đã đưa bài tập vào hàng đợi chấm và nhận xét AI.",
     )

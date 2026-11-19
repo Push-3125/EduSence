@@ -14,16 +14,22 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
+    Index,
     Numeric,
     String,
     Text,
     UniqueConstraint,
+    text,
     delete,
     func,
     select,
+    update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,7 +74,7 @@ class PracticeAttempt(Base):
         Numeric(10, 2, asdecimal=False), nullable=True
     )
     max_score: Mapped[float | None] = mapped_column(
-        Numeric(10, 2, asdecimal=False), nullable=True, default=100.0
+        Numeric(10, 2, asdecimal=False), nullable=True, default=10.0
     )
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -111,10 +117,17 @@ class PracticeAttempt(Base):
         "User",
         lazy="select",
     )
+    files: Mapped[list[AttemptFile]] = relationship(
+        "AttemptFile",
+        back_populates="attempt",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="AttemptFile.created_at.asc()",
+    )
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('in_progress', 'submitted', 'graded', 'failed')",
+            "status IN ('in_progress', 'submitted', 'grading', 'graded', 'failed', 'grading_failed')",
             name="ck_practice_attempts_status",
         ),
         CheckConstraint(
@@ -158,6 +171,11 @@ class PracticeAnswerResult(Base):
     rubric_breakdown: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     reference_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     grader_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    needs_review: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False, nullable=False
+    )
+    cited_chunk_ids: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     graded_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -200,6 +218,61 @@ class PracticeAnswerResult(Base):
     )
 
 
+class AttemptFile(Base):
+    """Attempt file model representing attempt_files table (NR-04)."""
+
+    __tablename__ = "attempt_files"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    attempt_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("practice_attempts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    question_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("questions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    minio_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+    attempt: Mapped[PracticeAttempt] = relationship(
+        "PracticeAttempt",
+        back_populates="files",
+    )
+    question: Mapped[Question] = relationship(
+        "Question",
+        lazy="select",
+    )
+    user: Mapped[User] = relationship(
+        "User",
+        lazy="select",
+    )
+
+    __table_args__ = (
+        Index("idx_attempt_files_attempt_question", "attempt_id", "question_id"),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Repository Implementation
 # ---------------------------------------------------------------------------
@@ -215,14 +288,14 @@ class PracticeRepository:
         self,
         user_id: uuid.UUID,
         question_bank_id: uuid.UUID,
-        max_score: float = 100.0,
+        max_score: float = 10.0,
     ) -> PracticeAttempt:
         """Create and persist a new practice attempt in 'in_progress' state.
 
         Args:
             user_id: Owner student UUID (strict tenant isolation).
             question_bank_id: Target question bank UUID.
-            max_score: Maximum achievable total score (default 100.0).
+            max_score: Maximum achievable total score (default 10.0).
 
         Returns:
             Created PracticeAttempt instance with associations loaded.
@@ -271,6 +344,8 @@ class PracticeRepository:
             .options(
                 selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
                 selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
             )
         )
         res = await self.session.execute(stmt)
@@ -336,14 +411,14 @@ class PracticeRepository:
                 scores = [float(a.total_score) for a in completed if a.total_score is not None]
                 avg_score = round(sum(scores) / completed_count, 2)
                 high_score = round(max(scores), 2)
-                max_possible = round(max(float(a.max_score or 100.0) for a in completed), 2)
+                max_possible = round(max(float(a.max_score or 10.0) for a in completed), 2)
             else:
                 avg_score = 0.0
                 high_score = 0.0
                 max_possible = (
-                    100.0
+                    10.0
                     if not attempts
-                    else round(float(attempts[0].max_score or 100.0), 2)
+                    else round(float(attempts[0].max_score or 10.0), 2)
                 )
             return {
                 "total_attempts": total_count,
@@ -358,7 +433,7 @@ class PracticeRepository:
             & PracticeAttempt.total_score.is_not(None)
         )
         latest_max_subq = (
-            select(func.coalesce(PracticeAttempt.max_score, 100.0))
+            select(func.coalesce(PracticeAttempt.max_score, 10.0))
             .where(
                 PracticeAttempt.user_id == user_id,
                 PracticeAttempt.question_bank_id == bank_id,
@@ -372,7 +447,7 @@ class PracticeRepository:
             func.count(PracticeAttempt.id).filter(completed_cond).label("completed_attempts"),
             func.avg(PracticeAttempt.total_score).filter(completed_cond).label("avg_score"),
             func.max(PracticeAttempt.total_score).filter(completed_cond).label("high_score"),
-            func.max(func.coalesce(PracticeAttempt.max_score, 100.0))
+            func.max(func.coalesce(PracticeAttempt.max_score, 10.0))
             .filter(completed_cond)
             .label("completed_max_possible"),
             latest_max_subq.label("latest_max_score"),
@@ -386,12 +461,12 @@ class PracticeRepository:
         if completed_count > 0:
             avg_score = round(float(row.avg_score or 0.0), 2)
             high_score = round(float(row.high_score or 0.0), 2)
-            max_possible = round(float(row.completed_max_possible or 100.0), 2)
+            max_possible = round(float(row.completed_max_possible or 10.0), 2)
         else:
             avg_score = 0.0
             high_score = 0.0
             max_possible = (
-                100.0 if total_count == 0 else round(float(row.latest_max_score or 100.0), 2)
+                10.0 if total_count == 0 else round(float(row.latest_max_score or 10.0), 2)
             )
 
         return {
@@ -406,7 +481,7 @@ class PracticeRepository:
         self,
         attempt_id: uuid.UUID,
         results_data: list[dict[str, Any]],
-        total_score: float,
+        total_score: float | None,
         status: str = "graded",
     ) -> PracticeAttempt:
         """Save student answer evaluation results and update practice attempt status.
@@ -414,8 +489,8 @@ class PracticeRepository:
         Args:
             attempt_id: Practice attempt UUID.
             results_data: List of dictionaries matching PracticeAnswerResult columns.
-            total_score: Overall calculated attempt score.
-            status: Target attempt status ('graded' or 'submitted').
+            total_score: Overall calculated attempt score (None if async grading is pending).
+            status: Target attempt status ('graded', 'grading', etc.).
 
         Returns:
             Updated PracticeAttempt entity with results and questions eagerly loaded.
@@ -429,7 +504,7 @@ class PracticeRepository:
         now = datetime.now(UTC)
         attempt.total_score = total_score
         attempt.status = status
-        attempt.graded_at = now
+        attempt.graded_at = now if status != "grading" else None
         if attempt.submitted_at is None:
             attempt.submitted_at = now
 
@@ -451,7 +526,10 @@ class PracticeRepository:
                 rubric_breakdown=data.get("rubric_breakdown"),
                 reference_answer=data.get("reference_answer"),
                 grader_model=data.get("grader_model"),
-                graded_at=now,
+                confidence_score=data.get("confidence_score"),
+                needs_review=bool(data.get("needs_review", False)),
+                cited_chunk_ids=data.get("cited_chunk_ids"),
+                graded_at=now if status != "grading" else None,
             )
             self.session.add(answer_result)
 
@@ -464,11 +542,275 @@ class PracticeRepository:
             .options(
                 selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
                 selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
             )
             .execution_options(populate_existing=True)
         )
         reloaded_res = await self.session.execute(reload_stmt)
         return reloaded_res.scalar_one()
+
+    async def mark_grading_failed(
+        self,
+        attempt_id: uuid.UUID,
+        error_message: str | None = None,
+    ) -> PracticeAttempt:
+        """Mark practice attempt as 'grading_failed' while preserving student's submitted answers.
+
+        Args:
+            attempt_id: Practice attempt UUID.
+            error_message: Diagnostic explanation of grading failure.
+
+        Returns:
+            Updated PracticeAttempt entity.
+        """
+        stmt = select(PracticeAttempt).where(PracticeAttempt.id == attempt_id)
+        res = await self.session.execute(stmt)
+        attempt = res.scalar_one_or_none()
+        if attempt is None:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+
+        attempt.status = "grading_failed"
+        attempt.graded_at = None
+        attempt.total_score = None
+
+        if error_message:
+            stmt_results = select(PracticeAnswerResult).where(PracticeAnswerResult.attempt_id == attempt_id)
+            res_results = await self.session.execute(stmt_results)
+            for r in res_results.scalars():
+                if r.score is None:
+                    r.feedback = "Đã xảy ra lỗi khi chấm bài bằng AI. Bài làm của bạn đã được lưu lại an toàn."
+                    r.rationale = error_message[:500]
+
+        await self.session.flush()
+
+        reload_stmt = (
+            select(PracticeAttempt)
+            .where(PracticeAttempt.id == attempt_id)
+            .options(
+                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
+            )
+            .execution_options(populate_existing=True)
+        )
+        reloaded_res = await self.session.execute(reload_stmt)
+        return reloaded_res.scalar_one()
+
+    async def mark_stale_grading_failed_conditional(
+        self,
+        attempt_id: uuid.UUID,
+        stale_threshold: datetime,
+        error_message: str | None = None,
+    ) -> bool:
+        """Atomically mark a stale attempt as 'grading_failed' ONLY IF status is still 'grading'
+        and submitted_at or started_at is <= stale_threshold.
+
+        Returns:
+            True if row was conditionally updated, False if attempt status had already transitioned.
+        """
+        stmt = (
+            update(PracticeAttempt)
+            .where(
+                PracticeAttempt.id == attempt_id,
+                PracticeAttempt.status == "grading",
+                func.coalesce(PracticeAttempt.submitted_at, PracticeAttempt.started_at) <= stale_threshold,
+            )
+            .values(
+                status="grading_failed",
+                graded_at=None,
+                total_score=None,
+            )
+        )
+        res = await self.session.execute(stmt)
+        if res.rowcount == 0:
+            return False
+
+        if error_message:
+            stmt_results = (
+                update(PracticeAnswerResult)
+                .where(
+                    PracticeAnswerResult.attempt_id == attempt_id,
+                    PracticeAnswerResult.score.is_(None),
+                )
+                .values(
+                    feedback="Đã xảy ra lỗi khi chấm bài bằng AI. Bài làm của bạn đã được lưu lại an toàn.",
+                    rationale=error_message[:500],
+                )
+            )
+            await self.session.execute(stmt_results)
+
+        await self.session.flush()
+        return True
+
+    async def reset_for_regrade(
+        self,
+        attempt_id: uuid.UUID,
+    ) -> PracticeAttempt:
+        """Reset an attempt from 'grading_failed' to 'grading' for asynchronous re-evaluation."""
+        stmt = select(PracticeAttempt).where(PracticeAttempt.id == attempt_id)
+        res = await self.session.execute(stmt)
+        attempt = res.scalar_one_or_none()
+        if attempt is None:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+
+        attempt.status = "grading"
+        attempt.graded_at = None
+        attempt.total_score = None
+        attempt.submitted_at = datetime.now(UTC)
+        await self.session.flush()
+
+        reload_stmt = (
+            select(PracticeAttempt)
+            .where(PracticeAttempt.id == attempt_id)
+            .options(
+                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
+            )
+            .execution_options(populate_existing=True)
+        )
+        reloaded_res = await self.session.execute(reload_stmt)
+        return reloaded_res.scalar_one()
+
+    def _get_in_memory_files(self) -> dict[uuid.UUID, AttemptFile]:
+        if not hasattr(self, "_in_memory_files_dict"):
+            self._in_memory_files_dict: dict[uuid.UUID, AttemptFile] = {}
+        return self._in_memory_files_dict
+
+    async def add_attempt_file(
+        self,
+        attempt_id: uuid.UUID,
+        question_id: uuid.UUID,
+        user_id: uuid.UUID,
+        minio_key: str,
+        file_name: str,
+        file_type: str,
+        file_size_bytes: int,
+    ) -> AttemptFile:
+        """Create and persist a new attempt file attachment."""
+        attempt_file = AttemptFile(
+            id=uuid.uuid4(),
+            attempt_id=attempt_id,
+            question_id=question_id,
+            user_id=user_id,
+            minio_key=minio_key,
+            file_name=file_name,
+            file_type=file_type,
+            file_size_bytes=file_size_bytes,
+        )
+        if not hasattr(self, "session") or self.session is None:
+            self._get_in_memory_files()[attempt_file.id] = attempt_file
+            return attempt_file
+
+        self.session.add(attempt_file)
+        await self.session.flush()
+        return attempt_file
+
+    async def get_attempt_file(
+        self,
+        file_id: uuid.UUID,
+        user_id: uuid.UUID | None = None,
+    ) -> AttemptFile | None:
+        """Fetch attempt file by ID optionally scoped to user_id."""
+        if not hasattr(self, "session") or self.session is None:
+            f = self._get_in_memory_files().get(file_id)
+            if f and (user_id is None or f.user_id == user_id):
+                return f
+            return None
+
+        stmt = select(AttemptFile).where(AttemptFile.id == file_id)
+        if user_id is not None:
+            stmt = stmt.where(AttemptFile.user_id == user_id)
+        res = await self.session.execute(stmt)
+        return res.scalar_one_or_none()
+
+    async def count_question_files(
+        self,
+        attempt_id: uuid.UUID,
+        question_id: uuid.UUID,
+    ) -> int:
+        """Count existing uploaded files for a specific question in an attempt."""
+        if not hasattr(self, "session") or self.session is None:
+            return sum(
+                1
+                for f in self._get_in_memory_files().values()
+                if f.attempt_id == attempt_id and f.question_id == question_id
+            )
+
+        stmt = (
+            select(func.count(AttemptFile.id))
+            .where(
+                AttemptFile.attempt_id == attempt_id,
+                AttemptFile.question_id == question_id,
+            )
+        )
+        res = await self.session.execute(stmt)
+        return int(res.scalar_one() or 0)
+
+    async def list_attempt_files(
+        self,
+        attempt_id: uuid.UUID,
+        question_id: uuid.UUID | None = None,
+    ) -> list[AttemptFile]:
+        """List all attempt files for an attempt, optionally filtered by question_id."""
+        if not hasattr(self, "session") or self.session is None:
+            return [
+                f
+                for f in self._get_in_memory_files().values()
+                if f.attempt_id == attempt_id
+                and (question_id is None or f.question_id == question_id)
+            ]
+
+        stmt = (
+            select(AttemptFile)
+            .where(AttemptFile.attempt_id == attempt_id)
+            .order_by(AttemptFile.created_at.asc())
+        )
+        if question_id is not None:
+            stmt = stmt.where(AttemptFile.question_id == question_id)
+        res = await self.session.execute(stmt)
+        return list(res.scalars().all())
+
+    async def delete_attempt_file(
+        self,
+        file_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> AttemptFile | None:
+        """Delete an attempt file if owned by user_id."""
+        if not hasattr(self, "session") or self.session is None:
+            f = await self.get_attempt_file(file_id=file_id, user_id=user_id)
+            if f:
+                self._get_in_memory_files().pop(file_id, None)
+            return f
+
+        attempt_file = await self.get_attempt_file(file_id=file_id, user_id=user_id)
+        if attempt_file is None:
+            return None
+        await self.session.delete(attempt_file)
+        await self.session.flush()
+        return attempt_file
+
+    async def delete_all_attempt_files(
+        self,
+        attempt_id: uuid.UUID,
+    ) -> list[AttemptFile]:
+        """Delete and return all files attached to an attempt (for storage cleanup)."""
+        if not hasattr(self, "session") or self.session is None:
+            files = await self.list_attempt_files(attempt_id=attempt_id)
+            for f in files:
+                self._get_in_memory_files().pop(f.id, None)
+            return files
+
+        files = await self.list_attempt_files(attempt_id=attempt_id)
+        if files:
+            await self.session.execute(
+                delete(AttemptFile).where(AttemptFile.attempt_id == attempt_id)
+            )
+            await self.session.flush()
+        return files
 
 
 # ---------------------------------------------------------------------------
@@ -484,6 +826,7 @@ async def get_practice_repo(
 
 
 __all__ = [
+    "AttemptFile",
     "PracticeAnswerResult",
     "PracticeAttempt",
     "PracticeRepository",

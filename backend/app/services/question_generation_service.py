@@ -10,8 +10,13 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
+import difflib
+import inspect
 import logging
+import math
+import re
 import time
+import unicodedata
 import uuid
 from datetime import datetime
 from typing import Annotated, Any
@@ -19,8 +24,19 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
+from app.providers.gemini_adapter import (
+    GeminiAdapter,
+    GeminiAdapterError,
+    GeminiCircuitOpenError,
+    GeminiRateLimitError,
+    GeminiServiceUnavailableError,
+    GeminiTimeoutError,
+    get_gemini_adapter,
+)
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.repositories.chapter_repo import ChapterRepository, CourseChapter, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.course_repo import CourseRepository, get_course_repo
 from app.repositories.document_repo import DocumentRepository, get_document_repo
@@ -40,14 +56,23 @@ from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 
 logger = logging.getLogger("edusense.services.questions")
 
+FALLBACK_MESSAGE: str = (
+    "Hệ thống AI đang chạm hạn mức xử lý. Đề luyện tập đã được tổng hợp tự động từ Ngân hàng câu hỏi của môn học."
+)
+
 __all__ = [
+    "FALLBACK_MESSAGE",
     "CourseNotFoundError",
+    "CourseQuestionBankDTO",
     "DocumentNotFoundError",
     "EmptyDocumentError",
     "GeneratedQuestionItem",
     "GeneratedQuestionSet",
     "InvalidQuestionConfigError",
+    "PracticeQuestionBankDTO",
+    "PracticeQuestionDTO",
     "QuestionBankDTO",
+    "QuestionBankFallbackEmptyError",
     "QuestionBankNotFoundError",
     "QuestionDTO",
     "QuestionGenerationService",
@@ -92,6 +117,10 @@ class EmptyDocumentError(QuestionServiceError):
     """Raised when target document has no text chunks available."""
 
 
+class QuestionBankFallbackEmptyError(QuestionServiceError):
+    """Raised when AI fails/exhausts quota and DB course question bank has no matching questions."""
+
+
 # ---------------------------------------------------------------------------
 # Structured LLM Output Schemas
 # ---------------------------------------------------------------------------
@@ -102,7 +131,7 @@ class GeneratedQuestionItem(BaseModel):
 
     question_type: str = Field(
         default="multiple_choice",
-        description="Question type: 'multiple_choice' or 'essay'",
+        description="Question type: 'multiple_choice', 'short_answer', or 'essay'",
     )
     content: str = Field(
         ...,
@@ -110,11 +139,11 @@ class GeneratedQuestionItem(BaseModel):
     )
     options: list[str] | None = Field(
         default=None,
-        description="List of 4 distinct choices for multiple_choice; None for essay",
+        description="List of 4 distinct choices for multiple_choice; None for short_answer and essay",
     )
     correct_answer: str = Field(
         default="",
-        description="Correct answer choice for multiple_choice, or benchmark model answer for essay",
+        description="Correct answer choice for multiple_choice, or concise answer for short_answer, or benchmark model answer for essay",
     )
     explanation: str | None = Field(
         default=None,
@@ -123,6 +152,18 @@ class GeneratedQuestionItem(BaseModel):
     difficulty: str = Field(
         default="medium",
         description="Difficulty level: 'easy', 'medium', or 'hard'",
+    )
+    taxonomy_level: str | None = Field(
+        default="comprehension",
+        description="Taxonomy level: 'recognition', 'comprehension', 'application', or 'advanced_application'",
+    )
+    chapter_index: int | None = Field(
+        default=None,
+        description="Associated chapter index if applicable",
+    )
+    chapter_name: str | None = Field(
+        default=None,
+        description="Associated chapter name if applicable",
     )
 
 
@@ -155,27 +196,119 @@ class QuestionDTO(BaseModel):
 
     id: uuid.UUID
     question_bank_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    chapter_id: uuid.UUID | None = None
     question_type: str
     content: str
     options: list[Any] | None = None
     correct_answer: str | None = None
     explanation: str | None = None
     difficulty: str = "medium"
+    taxonomy_level: str | None = "comprehension"
+    chapter_index: int | None = None
+    chapter_name: str | None = None
+    citation_metadata: dict[str, Any] | None = None
+    document_name: str | None = None
+    page_number: int | None = None
+    quote_snippet: str | None = None
     created_at: datetime
     updated_at: datetime
 
     @classmethod
     def from_orm(cls, q: Question) -> QuestionDTO:
         """Create QuestionDTO from SQLAlchemy Question model."""
+        raw_meta = getattr(q, "citation_metadata", None)
+        meta = raw_meta if isinstance(raw_meta, dict) else None
         return cls(
             id=q.id,
             question_bank_id=q.question_bank_id,
+            course_id=getattr(q, "course_id", None),
+            chapter_id=getattr(q, "chapter_id", None),
             question_type=q.question_type,
             content=q.content,
             options=q.options,
             correct_answer=q.correct_answer,
             explanation=q.explanation,
             difficulty=q.difficulty,
+            taxonomy_level=getattr(q, "taxonomy_level", "comprehension") or "comprehension",
+            chapter_index=getattr(q, "chapter_index", None),
+            chapter_name=getattr(q, "chapter_name", None),
+            citation_metadata=meta,
+            document_name=meta.get("document_name") if meta else None,
+            page_number=meta.get("page_number") if meta else None,
+            quote_snippet=meta.get("quote_snippet") if meta else None,
+            created_at=q.created_at,
+            updated_at=q.updated_at,
+        )
+
+
+class PracticeQuestionDTO(BaseModel):
+    """Sanitized Question DTO for student practice & retrieval (excludes correct_answer and explanation)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    question_bank_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    chapter_id: uuid.UUID | None = None
+    question_type: str
+    content: str
+    options: list[Any] | None = None
+    difficulty: str = "medium"
+    taxonomy_level: str | None = "comprehension"
+    chapter_index: int | None = None
+    chapter_name: str | None = None
+    citation_metadata: dict[str, Any] | None = None
+    document_name: str | None = None
+    page_number: int | None = None
+    quote_snippet: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_orm(cls, q: Question) -> PracticeQuestionDTO:
+        """Create PracticeQuestionDTO from SQLAlchemy Question model without answer key fields."""
+        raw_meta = getattr(q, "citation_metadata", None)
+        meta = raw_meta if isinstance(raw_meta, dict) else None
+        return cls(
+            id=q.id,
+            question_bank_id=q.question_bank_id,
+            course_id=getattr(q, "course_id", None),
+            chapter_id=getattr(q, "chapter_id", None),
+            question_type=q.question_type,
+            content=q.content,
+            options=q.options,
+            difficulty=q.difficulty,
+            taxonomy_level=getattr(q, "taxonomy_level", "comprehension") or "comprehension",
+            chapter_index=getattr(q, "chapter_index", None),
+            chapter_name=getattr(q, "chapter_name", None),
+            citation_metadata=meta,
+            document_name=meta.get("document_name") if meta else None,
+            page_number=meta.get("page_number") if meta else None,
+            quote_snippet=meta.get("quote_snippet") if meta else None,
+            created_at=q.created_at,
+            updated_at=q.updated_at,
+        )
+
+    @classmethod
+    def from_question_dto(cls, q: QuestionDTO) -> PracticeQuestionDTO:
+        """Create PracticeQuestionDTO from QuestionDTO by stripping answer key fields."""
+        return cls(
+            id=q.id,
+            question_bank_id=q.question_bank_id,
+            course_id=q.course_id,
+            chapter_id=q.chapter_id,
+            question_type=q.question_type,
+            content=q.content,
+            options=q.options,
+            difficulty=q.difficulty,
+            taxonomy_level=q.taxonomy_level,
+            chapter_index=q.chapter_index,
+            chapter_name=q.chapter_name,
+            citation_metadata=q.citation_metadata,
+            document_name=q.document_name,
+            page_number=q.page_number,
+            quote_snippet=q.quote_snippet,
             created_at=q.created_at,
             updated_at=q.updated_at,
         )
@@ -192,13 +325,42 @@ class QuestionBankDTO(BaseModel):
     document_id: uuid.UUID | None = None
     name: str
     description: str | None = None
+    bank_type: str = "document"
+    preset_type: str | None = None
+    chapter_index: int | None = None
+    chapter_name: str | None = None
+    status: str = "ACTIVE"
+    question_count: int = 0
+    source_type: str | None = None
+    is_fallback: bool = False
+    fallback_message: str | None = None
     questions: list[QuestionDTO] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
     @classmethod
-    def from_orm(cls, bank: QuestionBank) -> QuestionBankDTO:
+    def from_orm(
+        cls,
+        bank: QuestionBank,
+        *,
+        is_fallback: bool = False,
+        fallback_message: str | None = None,
+    ) -> QuestionBankDTO:
         """Create QuestionBankDTO from SQLAlchemy QuestionBank model."""
+        raw_effective = getattr(bank, "effective_questions", None)
+        resolved_questions = (
+            raw_effective if isinstance(raw_effective, list) else (bank.questions or [])
+        )
+        raw_count = getattr(bank, "question_count", None)
+        resolved_count = (
+            max(int(raw_count), len(resolved_questions))
+            if isinstance(raw_count, int)
+            else len(resolved_questions)
+        )
+        raw_status = getattr(bank, "status", None)
+        resolved_status = raw_status if isinstance(raw_status, str) and raw_status else "ACTIVE"
+        raw_source_type = getattr(bank, "source_type", None)
+        resolved_source_type = raw_source_type if isinstance(raw_source_type, str) else None
         return cls(
             id=bank.id,
             user_id=bank.user_id,
@@ -206,10 +368,140 @@ class QuestionBankDTO(BaseModel):
             document_id=bank.document_id,
             name=bank.name,
             description=bank.description,
-            questions=[QuestionDTO.from_orm(q) for q in (bank.questions or [])],
+            bank_type=getattr(bank, "bank_type", "document") or "document",
+            preset_type=getattr(bank, "preset_type", None),
+            chapter_index=getattr(bank, "chapter_index", None),
+            chapter_name=getattr(bank, "chapter_name", None),
+            status=resolved_status,
+            question_count=resolved_count,
+            source_type=resolved_source_type,
+            is_fallback=is_fallback,
+            fallback_message=fallback_message,
+            questions=[QuestionDTO.from_orm(q) for q in resolved_questions],
             created_at=bank.created_at,
             updated_at=bank.updated_at,
         )
+
+
+class PersonalQuestionBankItemDTO(BaseModel):
+    """Personal question bank item DTO with answer and explanation for the question creator."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    course_name: str | None = None
+    chapter_id: uuid.UUID | None = None
+    chapter_index: int | None = None
+    chapter_name: str | None = None
+    question_type: str
+    difficulty: str = "medium"
+    content: str
+    options: list[Any] | None = None
+    correct_answer: str | None = None
+    explanation: str | None = None
+    usage_count: int = 1
+    created_at: datetime
+
+
+class PracticeQuestionBankDTO(BaseModel):
+    """Sanitized QuestionBank DTO for practice/retrieval without leaking correct_answer."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    course_id: uuid.UUID | None = None
+    document_id: uuid.UUID | None = None
+    name: str
+    description: str | None = None
+    bank_type: str = "document"
+    preset_type: str | None = None
+    chapter_index: int | None = None
+    chapter_name: str | None = None
+    status: str = "ACTIVE"
+    question_count: int = 0
+    source_type: str | None = None
+    is_fallback: bool = False
+    fallback_message: str | None = None
+    questions: list[PracticeQuestionDTO] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_bank_dto(cls, bank: QuestionBankDTO) -> PracticeQuestionBankDTO:
+        """Convert QuestionBankDTO into PracticeQuestionBankDTO omitting correct_answer."""
+        return cls(
+            id=bank.id,
+            user_id=bank.user_id,
+            course_id=bank.course_id,
+            document_id=bank.document_id,
+            name=bank.name,
+            description=bank.description,
+            bank_type=bank.bank_type,
+            preset_type=bank.preset_type,
+            chapter_index=bank.chapter_index,
+            chapter_name=bank.chapter_name,
+            status=bank.status,
+            question_count=bank.question_count,
+            source_type=bank.source_type,
+            is_fallback=bank.is_fallback,
+            fallback_message=bank.fallback_message,
+            questions=[PracticeQuestionDTO.from_question_dto(q) for q in bank.questions],
+            created_at=bank.created_at,
+            updated_at=bank.updated_at,
+        )
+
+
+class CourseQuestionBankDTO(BaseModel):
+    """Centralized 3-tab question bank DTO for a course (without correct_answer)."""
+
+    course_id: uuid.UUID
+    items: list[PracticeQuestionDTO] = Field(default_factory=list)
+    total: int = 0
+    counts_by_type: dict[str, int] = Field(
+        default_factory=lambda: {"multiple_choice": 0, "short_answer": 0, "essay": 0}
+    )
+
+
+PRESET_CONFIGS: dict[str, dict[str, Any]] = {
+    "midterm": {
+        "title": "Đề thi Giữa kỳ",
+        "description": "Đề thi 25 câu (20 Trắc nghiệm + 4 Câu hỏi ngắn + 1 Tự luận) chuẩn ma trận giữa kỳ",
+        "total_questions": 25,
+        "type_counts": {"multiple_choice": 20, "short_answer": 4, "essay": 1},
+        "prompt_guideline": (
+            "Yêu cầu cấu trúc đề thi GIỮA KỲ gồm chính xác 25 câu hỏi được phân bổ theo ma trận chuẩn:\n"
+            "- 20 câu trắc nghiệm (multiple_choice): 6 câu Nhận biết (recognition), 6 câu Thông hiểu (comprehension), 5 câu Vận dụng (application), 3 câu Vận dụng cao (advanced_application).\n"
+            "- 4 câu hỏi ngắn (short_answer): 1 câu Nhận biết, 1 câu Thông hiểu, 1 câu Vận dụng, 1 câu Vận dụng cao.\n"
+            "- 1 câu tự luận (essay): Vận dụng (application).\n"
+            "Mỗi câu multiple_choice phải có 4 lựa chọn rõ ràng. Câu short_answer yêu cầu trả lời ngắn gọn 1-3 câu. Câu essay có lời giải chi tiết và barem điểm."
+        ),
+    },
+    "chapter_review": {
+        "title": "Ôn tập theo chương",
+        "description": "Bài tập 12 câu (10 Trắc nghiệm + 2 Câu hỏi ngắn) ôn tập củng cố chương học",
+        "total_questions": 12,
+        "type_counts": {"multiple_choice": 10, "short_answer": 2, "essay": 0},
+        "prompt_guideline": (
+            "Yêu cầu cấu trúc bài tập ÔN TẬP THEO CHƯƠNG gồm chính xác 12 câu hỏi:\n"
+            "- 10 câu trắc nghiệm (multiple_choice): 4 câu Nhận biết (recognition), 3 câu Thông hiểu (comprehension), 2 câu Vận dụng (application), 1 câu Vận dụng cao (advanced_application).\n"
+            "- 2 câu hỏi ngắn (short_answer): 1 câu Thông hiểu (comprehension), 1 câu Vận dụng (application).\n"
+        ),
+    },
+    "final": {
+        "title": "Đề thi Cuối kỳ",
+        "description": "Đề thi 27 câu (20 Trắc nghiệm + 5 Câu hỏi ngắn + 2 Tự luận) chuẩn kết thúc học phần",
+        "total_questions": 27,
+        "type_counts": {"multiple_choice": 20, "short_answer": 5, "essay": 2},
+        "prompt_guideline": (
+            "Yêu cầu cấu trúc đề thi CUỐI KỲ gồm chính xác 27 câu hỏi được phân bổ theo ma trận chuẩn:\n"
+            "- 20 câu trắc nghiệm (multiple_choice): 5 câu Nhận biết (recognition), 6 câu Thông hiểu (comprehension), 6 câu Vận dụng (application), 3 câu Vận dụng cao (advanced_application).\n"
+            "- 5 câu hỏi ngắn (short_answer): 1 câu Nhận biết, 1 câu Thông hiểu, 2 câu Vận dụng, 1 câu Vận dụng cao.\n"
+            "- 2 câu tự luận (essay): 1 câu Vận dụng (application), 1 câu Vận dụng cao (advanced_application - giải quyết tình huống/bài toán tổng hợp).\n"
+        ),
+    },
+}
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +522,8 @@ class QuestionGenerationService:
         quota_service: AIQuotaService,
         sanitizer: PromptSanitizer,
         course_repo: CourseRepository | None = None,
+        embedding_adapter: EmbeddingAdapter | None = None,
+        chapter_repo: ChapterRepository | None = None,
     ) -> None:
         self.question_repo = question_repo
         self.document_repo = document_repo
@@ -239,6 +533,814 @@ class QuestionGenerationService:
         self.quota_service = quota_service
         self.sanitizer = sanitizer
         self.course_repo = course_repo
+        self.embedding_adapter = embedding_adapter
+        self.chapter_repo = chapter_repo
+
+    @staticmethod
+    def _can_use_repo_method(repo: Any, method_name: str, base_cls: type[Any]) -> bool:
+        """Return True if repo has a DB session or explicitly overrides/mocks the method."""
+        if repo is None:
+            return False
+        if getattr(repo, "session", None) is not None:
+            return True
+        repo_attr = getattr(type(repo), method_name, None)
+        base_attr = getattr(base_cls, method_name, None)
+        if repo_attr is not base_attr:
+            return True
+        inst_attr = getattr(repo, method_name, None)
+        return callable(inst_attr) and inspect.iscoroutinefunction(inst_attr)
+
+    @staticmethod
+    async def _safe_await(result: Any) -> Any:
+        """Await result if awaitable; otherwise return None for unconfigured MagicMocks."""
+        if inspect.isawaitable(result):
+            return await result
+        return None
+
+    @staticmethod
+    def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+        """Compute cosine similarity between two dense embedding vectors."""
+        if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+            return 0.0
+        dot = sum(a * b for a, b in zip(vec_a, vec_b))
+        norm_a = math.sqrt(sum(a * a for a in vec_a))
+        norm_b = math.sqrt(sum(b * b for b in vec_b))
+        if norm_a == 0.0 or norm_b == 0.0:
+            return 0.0
+        return dot / (norm_a * norm_b)
+
+    @staticmethod
+    def _normalize_taxonomy(raw_tax: str | None) -> str:
+        """Normalize taxonomy_level to approved Bloom values."""
+        cleaned = (raw_tax or "comprehension").strip().lower()
+        if cleaned in ("recognition", "comprehension", "application", "advanced_application"):
+            return cleaned
+        return "comprehension"
+
+    def _normalize_generated_item(
+        self,
+        item: GeneratedQuestionItem,
+        idx: int,
+        forced_type: str | None = None,
+        fallback_diff: str = "medium",
+        course_id: uuid.UUID | None = None,
+        default_chapter_id: uuid.UUID | None = None,
+        default_chapter_index: int | None = None,
+        default_chapter_name: str | None = None,
+        chapter_by_index: dict[int, CourseChapter] | None = None,
+        fallback_title: str = "Tài liệu học tập",
+    ) -> dict[str, Any]:
+        """Normalize a GeneratedQuestionItem into a DB-ready dict with full enrichment."""
+        raw_type = (item.question_type or "multiple_choice").strip().lower()
+        if forced_type in ("multiple_choice", "short_answer", "essay"):
+            q_type = forced_type
+        elif raw_type in ("multiple_choice", "short_answer", "essay"):
+            q_type = raw_type
+        else:
+            q_type = ("multiple_choice", "short_answer", "essay")[idx % 3]
+
+        raw_diff = (item.difficulty or fallback_diff).strip().lower()
+        q_diff = raw_diff if raw_diff in ("easy", "medium", "hard") else fallback_diff
+        q_tax = self._normalize_taxonomy(item.taxonomy_level)
+
+        if q_type == "multiple_choice":
+            if item.options and isinstance(item.options, list) and len(item.options) >= 2:
+                q_options: list[str] | None = [str(opt).strip() for opt in item.options if str(opt).strip()]
+            else:
+                q_options = []
+            if not q_options or len(q_options) < 2:
+                q_options = ["Phương án A", "Phương án B", "Phương án C", "Phương án D"]
+            q_correct = self._resolve_mcq_correct_answer(q_options, item.correct_answer)
+        elif q_type == "short_answer":
+            q_options = None
+            q_correct = (item.correct_answer or "Đáp án ngắn gọn theo nội dung bài học.").strip()
+        else:
+            q_options = None
+            q_correct = (
+                item.correct_answer or "Đáp án chuẩn và hướng dẫn chấm điểm theo nội dung tài liệu."
+            ).strip()
+
+        q_content = (item.content or f"Câu hỏi {idx + 1} từ {fallback_title}").strip()
+        q_explanation = item.explanation.strip() if item.explanation else None
+
+        resolved_chapter_id = default_chapter_id
+        resolved_chapter_index = (
+            default_chapter_index if default_chapter_index is not None else item.chapter_index
+        )
+        resolved_chapter_name = default_chapter_name or item.chapter_name
+
+        if chapter_by_index and item.chapter_index is not None and item.chapter_index in chapter_by_index:
+            matched_ch = chapter_by_index[item.chapter_index]
+            resolved_chapter_id = matched_ch.id
+            resolved_chapter_index = matched_ch.chapter_index
+            resolved_chapter_name = matched_ch.title
+
+        payload: dict[str, Any] = {
+            "question_type": q_type,
+            "content": q_content,
+            "options": q_options,
+            "correct_answer": q_correct,
+            "explanation": q_explanation,
+            "difficulty": q_diff,
+            "taxonomy_level": q_tax,
+            "chapter_index": resolved_chapter_index,
+            "chapter_name": resolved_chapter_name,
+        }
+        if course_id is not None:
+            payload["course_id"] = course_id
+        if resolved_chapter_id is not None:
+            payload["chapter_id"] = resolved_chapter_id
+        return payload
+
+    @staticmethod
+    def _normalize_question_text(text: str) -> str:
+        """Normalize question content for deduplication while preserving digits and math operators."""
+        cleaned = unicodedata.normalize("NFKC", text or "").strip()
+        # Remove leading numbering prefixes added by LLMs (e.g. "Câu 1:", "Question 2.", "1)")
+        cleaned = re.sub(
+            r"^(?:câu\s*(?:hỏi\s*)?\d+|question\s*\d+|\d+)\s*[:.)\-–—]\s*",
+            "",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        # Strip markdown emphasis/code delimiters without touching math '*' operator
+        cleaned = re.sub(r"\*\*|__|`|~~", "", cleaned)
+        # Strip non-math punctuation while keeping digits and math operators (+ - * / = < > ^ % ≤ ≥ ≠ ± × ÷ √ π ∑ ∫ ∞ ( ) [ ] { })
+        cleaned = re.sub(r"[.,?!;:\"'“”‘’…—–]+", " ", cleaned)
+        return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+    @staticmethod
+    def _is_lexical_near_duplicate(
+        norm_a: str,
+        norm_b: str,
+        threshold: float = 0.90,
+    ) -> bool:
+        """Detect near-duplicate questions lexically when embeddings are unavailable or as a guard.
+
+        Requires >= 6 words and >= 30 chars on both sides, identical numeric literals, and both
+        token Jaccard and SequenceMatcher ratio >= threshold to avoid false positives.
+        """
+        if not norm_a or not norm_b:
+            return False
+        if norm_a == norm_b:
+            return True
+
+        words_a = norm_a.split()
+        words_b = norm_b.split()
+        if len(words_a) < 6 or len(words_b) < 6 or len(norm_a) < 30 or len(norm_b) < 30:
+            return False
+
+        # Never merge math/CS problems whose numeric parameters differ
+        if re.findall(r"\d+(?:\.\d+)?", norm_a) != re.findall(r"\d+(?:\.\d+)?", norm_b):
+            return False
+
+        set_a = set(words_a)
+        set_b = set(words_b)
+        union_len = len(set_a | set_b)
+        if union_len == 0:
+            return False
+        jaccard = len(set_a & set_b) / union_len
+        if jaccard < threshold:
+            return False
+
+        seq_ratio = difflib.SequenceMatcher(None, norm_a, norm_b).ratio()
+        return seq_ratio >= threshold
+
+    async def _prepare_embeddings_and_deduplicate(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None,
+        questions_data: list[dict[str, Any]],
+        similarity_threshold: float = 0.90,
+        exclude_questions: list[tuple[str, str]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Compute embeddings and remove exact & near-duplicate questions within batch and course DB."""
+        if not questions_data:
+            return []
+
+        if self.embedding_adapter is not None:
+            try:
+                texts = [
+                    f"{q['content']} " + " ".join(q.get("options") or [])
+                    for q in questions_data
+                ]
+                vecs = await self.embedding_adapter.aembed_batch(texts)
+                for q, vec in zip(questions_data, vecs):
+                    q["question_embedding"] = vec
+            except Exception as emb_exc:
+                logger.warning("Failed to compute embeddings for questions: %s", emb_exc)
+
+        can_query_db_sim = (
+            course_id is not None
+            and self._can_use_repo_method(
+                self.question_repo, "find_similar_question", QuestionRepository
+            )
+        )
+        can_query_db_contents = (
+            course_id is not None
+            and self._can_use_repo_method(
+                self.question_repo, "list_existing_question_contents", QuestionRepository
+            )
+        )
+
+        seen_exact: set[tuple[str, str]] = set()
+        batch_norms_by_type: dict[str, list[str]] = {}
+
+        # Seed with reused questions (both O(1) exact and intra-bank lexical guard)
+        for ex_type, ex_content in exclude_questions or []:
+            ex_norm = self._normalize_question_text(ex_content)
+            if ex_norm:
+                seen_exact.add((ex_type, ex_norm))
+                batch_norms_by_type.setdefault(ex_type, []).append(ex_norm)
+
+        # Seed O(1) exact normalized set from up to 1,000 latest existing questions in the same course
+        if can_query_db_contents and course_id is not None:
+            try:
+                existing_pairs = await self._safe_await(
+                    self.question_repo.list_existing_question_contents(
+                        user_id=user_id,
+                        course_id=course_id,
+                        limit=1000,
+                    )
+                )
+                if isinstance(existing_pairs, list):
+                    for db_type, db_content in existing_pairs:
+                        db_norm = self._normalize_question_text(db_content)
+                        if db_norm:
+                            seen_exact.add((db_type, db_norm))
+            except Exception as list_exc:
+                logger.warning("Existing question content lookup failed: %s", list_exc)
+
+        unique_items: list[dict[str, Any]] = []
+        accepted_vecs_by_type: dict[str, list[list[float]]] = {}
+
+        for q in questions_data:
+            q_type = q["question_type"]
+            norm_text = self._normalize_question_text(q["content"])
+            norm_key = (q_type, norm_text)
+            if norm_key in seen_exact:
+                continue
+
+            # Lexical near-duplicate check strictly scoped to current batch + reused questions
+            is_dup = any(
+                self._is_lexical_near_duplicate(norm_text, prev_norm, threshold=similarity_threshold)
+                for prev_norm in batch_norms_by_type.get(q_type, [])
+            )
+
+            q_vec: list[float] | None = q.get("question_embedding")
+            if not is_dup and q_vec is not None:
+                for prev_vec in accepted_vecs_by_type.get(q_type, []):
+                    if self._cosine_similarity(q_vec, prev_vec) >= similarity_threshold:
+                        is_dup = True
+                        break
+                if not is_dup and can_query_db_sim and course_id is not None:
+                    try:
+                        similar = await self._safe_await(
+                            self.question_repo.find_similar_question(
+                                user_id=user_id,
+                                course_id=course_id,
+                                question_type=q_type,
+                                query_embedding=q_vec,
+                                min_similarity=similarity_threshold,
+                            )
+                        )
+                        if similar is not None:
+                            is_dup = True
+                    except Exception as sim_exc:
+                        logger.warning("Similarity deduplication check failed: %s", sim_exc)
+
+            if is_dup:
+                continue
+
+            seen_exact.add(norm_key)
+            if norm_text:
+                batch_norms_by_type.setdefault(q_type, []).append(norm_text)
+            if q_vec is not None:
+                accepted_vecs_by_type.setdefault(q_type, []).append(q_vec)
+            unique_items.append(q)
+
+        return unique_items
+
+    @staticmethod
+    def _resolve_course_objective_instructions(
+        course: Any,
+        chapters: list[CourseChapter],
+    ) -> str:
+        """Build syllabus CLO instructions when available, else chapter key topics/concepts."""
+        has_syllabus = (
+            isinstance(getattr(course, "has_syllabus", False), bool)
+            and bool(course.has_syllabus)
+        )
+        syllabus_clos = getattr(course, "syllabus_clos", None)
+        if has_syllabus and isinstance(syllabus_clos, list) and syllabus_clos:
+            formatted_clos: list[str] = []
+            for clo in syllabus_clos[:20]:
+                if isinstance(clo, dict):
+                    code = clo.get("code") or clo.get("id") or ""
+                    desc = clo.get("description") or clo.get("title") or str(clo)
+                    formatted_clos.append(f"- {code}: {desc}".strip())
+                else:
+                    formatted_clos.append(f"- {clo}")
+            if formatted_clos:
+                return (
+                    "Chuẩn đầu ra học phần (Syllabus CLOs) cần bám sát:\n"
+                    + "\n".join(formatted_clos)
+                )
+
+        topic_lines: list[str] = []
+        for ch in chapters:
+            topics = getattr(ch, "key_topics", None) or []
+            concepts = getattr(ch, "key_concepts", None) or []
+            parts: list[str] = []
+            if isinstance(topics, list) and topics:
+                parts.append("Chủ đề: " + ", ".join(str(t) for t in topics[:10]))
+            if isinstance(concepts, list) and concepts:
+                concept_strs = [
+                    c.get("concept", str(c)) if isinstance(c, dict) else str(c)
+                    for c in concepts[:10]
+                ]
+                parts.append("Khái niệm: " + ", ".join(concept_strs))
+            if parts:
+                topic_lines.append(f"- Chương {ch.chapter_index} ({ch.title}): {'; '.join(parts)}")
+
+        if topic_lines:
+            return (
+                "Các chủ đề và khái niệm trọng tâm của chương cần đối chiếu:\n"
+                + "\n".join(topic_lines)
+            )
+        return ""
+
+    async def _collect_chunks_for_chapters(
+        self,
+        user_id: uuid.UUID,
+        chapters: list[CourseChapter],
+        allowed_doc_ids: set[uuid.UUID] | None = None,
+        doc_titles: dict[uuid.UUID, str] | None = None,
+    ) -> list[str]:
+        """Collect text chunks assigned to the given chapters (with index-range fallback)."""
+        collected: list[str] = []
+        seen_chunk_ids: set[uuid.UUID] = set()
+
+        for ch in chapters:
+            ch_chunks: list[Any] = []
+            if self._can_use_repo_method(
+                self.chunk_repo, "get_text_chunks_by_chapter", DocumentChunkRepository
+            ):
+                res = await self._safe_await(
+                    self.chunk_repo.get_text_chunks_by_chapter(
+                        user_id=user_id, chapter_id=ch.id
+                    )
+                )
+                if isinstance(res, list):
+                    ch_chunks = res
+
+            if (
+                not ch_chunks
+                and ch.source_document_id is not None
+                and (allowed_doc_ids is None or ch.source_document_id in allowed_doc_ids)
+            ):
+                doc_chunks = await self._get_doc_text_chunks(ch.source_document_id)
+                start_idx = ch.start_chunk_index
+                end_idx = ch.end_chunk_index
+                if start_idx is not None or end_idx is not None:
+                    lo = start_idx if start_idx is not None else 0
+                    hi = end_idx if end_idx is not None else len(doc_chunks)
+                    ch_chunks = [
+                        c for c in doc_chunks if lo <= getattr(c, "chunk_index", 0) <= hi
+                    ]
+                else:
+                    ch_chunks = doc_chunks
+
+            for c in ch_chunks:
+                c_doc_id = getattr(c, "document_id", None)
+                if allowed_doc_ids is not None and c_doc_id is not None and c_doc_id not in allowed_doc_ids:
+                    continue
+                c_id = getattr(c, "id", None)
+                if c_id is not None and c_id in seen_chunk_ids:
+                    continue
+                content = getattr(c, "content", None)
+                if content and content.strip():
+                    if c_id is not None:
+                        seen_chunk_ids.add(c_id)
+                    prefix = f"[Chương {ch.chapter_index}: {ch.title}]"
+                    if doc_titles and c_doc_id in doc_titles:
+                        prefix = f"[{doc_titles[c_doc_id]} | Chương {ch.chapter_index}]"
+                    collected.append(f"{prefix} {content.strip()}")
+
+        return collected
+
+    async def _collect_chunk_records_for_chapters(
+        self,
+        user_id: uuid.UUID,
+        chapters: list[CourseChapter],
+        allowed_doc_ids: set[uuid.UUID] | None = None,
+        doc_titles: dict[uuid.UUID, str] | None = None,
+        exclude_chunk_ids: set[uuid.UUID] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Collect structured chunk records with citation metadata, excluding already-used chunk IDs."""
+        records: list[dict[str, Any]] = []
+        seen_chunk_ids: set[uuid.UUID] = set()
+        excluded = exclude_chunk_ids or set()
+
+        for ch in chapters:
+            ch_chunks: list[Any] = []
+            if self._can_use_repo_method(
+                self.chunk_repo, "get_text_chunks_by_chapter", DocumentChunkRepository
+            ):
+                res = await self._safe_await(
+                    self.chunk_repo.get_text_chunks_by_chapter(
+                        user_id=user_id, chapter_id=ch.id
+                    )
+                )
+                if isinstance(res, list):
+                    ch_chunks = res
+
+            if (
+                not ch_chunks
+                and ch.source_document_id is not None
+                and (allowed_doc_ids is None or ch.source_document_id in allowed_doc_ids)
+            ):
+                doc_chunks = await self._get_doc_text_chunks(ch.source_document_id)
+                start_idx = ch.start_chunk_index
+                end_idx = ch.end_chunk_index
+                if start_idx is not None or end_idx is not None:
+                    lo = start_idx if start_idx is not None else 0
+                    hi = end_idx if end_idx is not None else len(doc_chunks)
+                    ch_chunks = [
+                        c for c in doc_chunks if lo <= getattr(c, "chunk_index", 0) <= hi
+                    ]
+                else:
+                    ch_chunks = doc_chunks
+
+            for c in ch_chunks:
+                c_doc_id = getattr(c, "document_id", None)
+                if allowed_doc_ids is not None and c_doc_id is not None and c_doc_id not in allowed_doc_ids:
+                    continue
+                c_id = getattr(c, "id", None)
+                if c_id is not None and (c_id in seen_chunk_ids or c_id in excluded):
+                    continue
+                content = getattr(c, "content", None)
+                if content and content.strip():
+                    if c_id is not None:
+                        seen_chunk_ids.add(c_id)
+                    doc_name = doc_titles.get(c_doc_id) if (doc_titles and c_doc_id is not None) else None
+                    prefix = f"[Chương {ch.chapter_index}: {ch.title}]"
+                    if doc_name:
+                        prefix = f"[{doc_name} | Chương {ch.chapter_index}]"
+                    records.append(
+                        {
+                            "chunk_id": c_id,
+                            "document_id": c_doc_id,
+                            "document_name": doc_name,
+                            "page_number": getattr(c, "page_number", None),
+                            "content": content.strip(),
+                            "formatted": f"{prefix} {content.strip()}",
+                        }
+                    )
+
+        return records
+
+    @staticmethod
+    def _attach_citations_and_track_used_chunks(
+        questions_data: list[dict[str, Any]],
+        chunk_records: list[dict[str, Any]],
+        used_chunk_ids: set[uuid.UUID] | None = None,
+    ) -> set[uuid.UUID]:
+        """Attach document_name, page_number, and quote_snippet metadata to each question,
+        excluding already-used chunk_ids when assigning subsequent snippets.
+        Never falls back document_name to bank title.
+        """
+        tracked = used_chunk_ids if used_chunk_ids is not None else set()
+        if not chunk_records:
+            return tracked
+
+        for idx, q_dict in enumerate(questions_data):
+            if q_dict.get("citation_metadata"):
+                continue
+            available = [
+                r for r in chunk_records if r.get("chunk_id") is None or r["chunk_id"] not in tracked
+            ]
+            pool = available if available else chunk_records
+            rec = pool[idx % len(pool)]
+            c_id = rec.get("chunk_id")
+            if isinstance(c_id, uuid.UUID):
+                tracked.add(c_id)
+            snippet_raw = (rec.get("content") or "").strip()
+            quote_snippet = snippet_raw[:300] if snippet_raw else None
+            q_dict["citation_metadata"] = {
+                "chunk_id": str(c_id) if c_id is not None else None,
+                "document_name": rec.get("document_name"),
+                "page_number": rec.get("page_number"),
+                "quote_snippet": quote_snippet,
+            }
+        return tracked
+
+    async def _resolve_or_create_bank(
+        self,
+        *,
+        user_id: uuid.UUID,
+        name: str,
+        description: str | None,
+        course_id: uuid.UUID | None,
+        document_id: uuid.UUID | None,
+        bank_type: str,
+        preset_type: str | None = None,
+        chapter_index: int | None = None,
+        chapter_name: str | None = None,
+        source_type: str | None = None,
+        quiz_set_id: uuid.UUID | None = None,
+        allow_duplicate: bool = False,
+    ) -> QuestionBank:
+        """Resolve an existing bank for in-place regeneration (quiz_set_id) or deduplication,
+        otherwise create a new QuestionBank.
+        """
+        resolved_source = source_type or bank_type
+        if quiz_set_id is not None:
+            existing = await self.question_repo.get_bank(user_id=user_id, bank_id=quiz_set_id)
+            if existing is None:
+                raise QuestionBankNotFoundError(
+                    f"Question bank {quiz_set_id} not found or access denied."
+                )
+            if self._can_use_repo_method(
+                self.question_repo, "clear_bank_questions", QuestionRepository
+            ):
+                await self.question_repo.clear_bank_questions(existing.id)
+            if self._can_use_repo_method(
+                self.question_repo, "update_bank_fields", QuestionRepository
+            ):
+                await self.question_repo.update_bank_fields(
+                    existing.id,
+                    name=name[:255],
+                    description=description,
+                    status="ACTIVE",
+                    source_type=resolved_source,
+                )
+            return existing
+
+        if not allow_duplicate and self._can_use_repo_method(
+            self.question_repo, "find_duplicate_bank", QuestionRepository
+        ):
+            dup = await self._safe_await(
+                self.question_repo.find_duplicate_bank(
+                    user_id=user_id,
+                    name=name[:255],
+                    course_id=course_id,
+                    source_type=resolved_source,
+                )
+            )
+            if dup is not None and isinstance(getattr(dup, "id", None), uuid.UUID):
+                if self._can_use_repo_method(
+                    self.question_repo, "clear_bank_questions", QuestionRepository
+                ):
+                    await self._safe_await(self.question_repo.clear_bank_questions(dup.id))
+                if self._can_use_repo_method(
+                    self.question_repo, "update_bank_fields", QuestionRepository
+                ):
+                    await self._safe_await(
+                        self.question_repo.update_bank_fields(
+                            dup.id,
+                            description=description,
+                            status="ACTIVE",
+                        )
+                    )
+                return dup
+
+        create_kwargs: dict[str, Any] = {
+            "user_id": user_id,
+            "name": name[:255],
+            "description": description,
+            "course_id": course_id,
+            "document_id": document_id,
+            "bank_type": bank_type,
+            "preset_type": preset_type,
+            "chapter_index": chapter_index,
+            "chapter_name": chapter_name,
+            "source_type": resolved_source,
+        }
+        try:
+            sig = inspect.signature(self.question_repo.create_bank)
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            if not has_var_kw:
+                create_kwargs = {k: v for k, v in create_kwargs.items() if k in sig.parameters}
+        except (TypeError, ValueError):
+            pass
+
+        return await self.question_repo.create_bank(**create_kwargs)
+
+    async def _get_doc_text_chunks(self, document_id: uuid.UUID) -> list[Any]:
+        """Fetch text chunks for a document using deferred embedding query when available."""
+        if self._can_use_repo_method(
+            self.chunk_repo, "get_text_chunks_by_document", DocumentChunkRepository
+        ):
+            res = await self._safe_await(
+                self.chunk_repo.get_text_chunks_by_document(document_id)
+            )
+            if isinstance(res, list):
+                return res
+        return list(await self.chunk_repo.get_chunks_by_document(document_id))
+
+    async def _sample_db_questions(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        type_counts: dict[str, int],
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
+        difficulty: str | None = None,
+        exclude_contents: set[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Sample random matching questions from course DB pool and return normalized dicts."""
+        if not self._can_use_repo_method(
+            self.question_repo, "get_random_questions_for_course", QuestionRepository
+        ):
+            return []
+
+        seen = {
+            self._normalize_question_text(c)
+            for c in (exclude_contents or set())
+            if c
+        }
+        sampled_dicts: list[dict[str, Any]] = []
+
+        for q_type, needed in type_counts.items():
+            if needed <= 0:
+                continue
+            rows = await self._safe_await(
+                self.question_repo.get_random_questions_for_course(
+                    user_id=user_id,
+                    course_id=course_id,
+                    question_type=q_type,
+                    chapter_id=chapter_id,
+                    chapter_ids=chapter_ids,
+                    difficulty=difficulty,
+                    limit=needed + 5,
+                )
+            )
+            if not isinstance(rows, list):
+                continue
+
+            taken = 0
+            for q_row in rows:
+                norm_c = self._normalize_question_text(q_row.content or "")
+                if not norm_c or norm_c in seen:
+                    continue
+                seen.add(norm_c)
+                sampled_dicts.append(
+                    {
+                        "course_id": getattr(q_row, "course_id", course_id) or course_id,
+                        "chapter_id": getattr(q_row, "chapter_id", None),
+                        "question_type": q_row.question_type,
+                        "content": q_row.content,
+                        "options": q_row.options,
+                        "correct_answer": q_row.correct_answer,
+                        "explanation": q_row.explanation,
+                        "difficulty": q_row.difficulty,
+                        "taxonomy_level": getattr(q_row, "taxonomy_level", "comprehension")
+                        or "comprehension",
+                        "chapter_index": getattr(q_row, "chapter_index", None),
+                        "chapter_name": getattr(q_row, "chapter_name", None),
+                        "question_embedding": getattr(q_row, "question_embedding", None),
+                    }
+                )
+                taken += 1
+                if taken >= needed:
+                    break
+
+            if taken < needed and chapter_id is not None:
+                fallback_rows = await self._safe_await(
+                    self.question_repo.get_random_questions_for_course(
+                        user_id=user_id,
+                        course_id=course_id,
+                        question_type=q_type,
+                        chapter_id=None,
+                        chapter_ids=chapter_ids,
+                        difficulty=difficulty,
+                        limit=(needed - taken) + 5,
+                    )
+                )
+                if isinstance(fallback_rows, list):
+                    for q_row in fallback_rows:
+                        norm_c = self._normalize_question_text(q_row.content or "")
+                        if not norm_c or norm_c in seen:
+                            continue
+                        seen.add(norm_c)
+                        sampled_dicts.append(
+                            {
+                                "course_id": getattr(q_row, "course_id", course_id) or course_id,
+                                "chapter_id": getattr(q_row, "chapter_id", None),
+                                "question_type": q_row.question_type,
+                                "content": q_row.content,
+                                "options": q_row.options,
+                                "correct_answer": q_row.correct_answer,
+                                "explanation": q_row.explanation,
+                                "difficulty": q_row.difficulty,
+                                "taxonomy_level": getattr(q_row, "taxonomy_level", "comprehension")
+                                or "comprehension",
+                                "chapter_index": getattr(q_row, "chapter_index", None),
+                                "chapter_name": getattr(q_row, "chapter_name", None),
+                                "question_embedding": getattr(q_row, "question_embedding", None),
+                            }
+                        )
+                        taken += 1
+                        if taken >= needed:
+                            break
+
+        return sampled_dicts
+
+    async def _fallback_from_course_question_bank(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        bank_title: str,
+        type_counts: dict[str, int],
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
+        difficulty: str | None = None,
+        preset_type: str | None = None,
+        chapter_index: int | None = None,
+        chapter_name: str | None = None,
+    ) -> QuestionBankDTO:
+        """Assemble a real QuestionBank from existing DB questions when AI/quota fails."""
+        sampled = await self._sample_db_questions(
+            user_id=user_id,
+            course_id=course_id,
+            type_counts=type_counts,
+            chapter_id=chapter_id,
+            chapter_ids=chapter_ids,
+            difficulty=difficulty,
+        )
+        if not sampled:
+            raise QuestionBankFallbackEmptyError(
+                "Hệ thống AI đang quá tải hoặc hết hạn mức, và Ngân hàng câu hỏi của môn học hiện chưa có câu hỏi phù hợp để tổng hợp dự phòng."
+            )
+
+        bank = await self.question_repo.create_bank(
+            user_id=user_id,
+            name=bank_title[:255],
+            description=FALLBACK_MESSAGE,
+            course_id=course_id,
+            document_id=None,
+            bank_type="fallback",
+            preset_type=preset_type,
+            chapter_index=chapter_index,
+            chapter_name=chapter_name,
+        )
+        await self.question_repo.add_questions(bank.id, sampled)
+        reloaded = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
+        if reloaded is None:
+            raise QuestionBankNotFoundError(f"Failed to reload fallback question bank {bank.id}.")
+        return QuestionBankDTO.from_orm(
+            reloaded,
+            is_fallback=True,
+            fallback_message=FALLBACK_MESSAGE,
+        )
+
+    async def _trigger_consolidation_if_needed(
+        self,
+        course_id: uuid.UUID | None,
+        user_id: uuid.UUID,
+    ) -> None:
+        """Increment course question generation counter and dispatch consolidation task at threshold."""
+        if not course_id or not self.course_repo:
+            return
+        if not self._can_use_repo_method(
+            self.course_repo, "increment_question_generation_count", CourseRepository
+        ):
+            return
+        new_count = await self._safe_await(
+            self.course_repo.increment_question_generation_count(
+                course_id=course_id, user_id=user_id
+            )
+        )
+        if not isinstance(new_count, int) or new_count < 10:
+            return
+        db_session = getattr(self.question_repo, "session", None)
+        if db_session is not None and hasattr(db_session, "commit"):
+            await self._safe_await(db_session.commit())
+        course_session = getattr(self.course_repo, "session", None)
+        if (
+            course_session is not None
+            and course_session is not db_session
+            and hasattr(course_session, "commit")
+        ):
+            await self._safe_await(course_session.commit())
+        try:
+            from app.worker.tasks.question_tasks import consolidate_course_questions_task
+
+            consolidate_course_questions_task.delay(
+                str(course_id),
+                str(user_id),
+                run_key=f"{course_id}:{uuid.uuid4().hex}",
+            )
+            logger.info(
+                "Triggered consolidate_course_questions_task for course %s (count=%s)",
+                course_id,
+                new_count,
+            )
+        except Exception as t_exc:
+            logger.warning("Failed to trigger consolidate_course_questions_task: %s", t_exc)
 
     async def generate_questions_from_document(
         self,
@@ -248,6 +1350,7 @@ class QuestionGenerationService:
         question_type: str = "multiple_choice",
         difficulty: str = "medium",
         plan_code: str = "free",
+        quiz_set_id: uuid.UUID | None = None,
     ) -> QuestionBankDTO:
         """Generate a question bank from a document using Google Gemini structured output.
 
@@ -255,19 +1358,12 @@ class QuestionGenerationService:
             user_id: Student user UUID (tenant isolation).
             document_id: Target document UUID.
             num_questions: Number of questions to generate (1 to 20).
-            question_type: 'multiple_choice', 'essay', or 'mixed'.
+            question_type: 'multiple_choice', 'short_answer', 'essay', or 'mixed'.
             difficulty: 'easy', 'medium', or 'hard'.
             plan_code: User subscription tier ('free' or 'pro').
 
         Returns:
             QuestionBankDTO with created questions.
-
-        Raises:
-            DocumentNotFoundError: If document not found or access denied.
-            InvalidQuestionConfigError: If parameters are invalid.
-            EmptyDocumentError: If document has no text chunks.
-            QuotaExceededError: If daily AI quota is exceeded.
-            QuotaServiceUnavailableError: If Redis quota counter is unavailable.
         """
         # 1. Validate parameters
         if num_questions < 1 or num_questions > 20:
@@ -276,9 +1372,9 @@ class QuestionGenerationService:
             )
 
         clean_type = question_type.strip().lower()
-        if clean_type not in {"multiple_choice", "essay", "mixed"}:
+        if clean_type not in {"multiple_choice", "short_answer", "essay", "mixed"}:
             raise InvalidQuestionConfigError(
-                f"Invalid question_type '{question_type}'. Must be one of: 'multiple_choice', 'essay', 'mixed'."
+                f"Invalid question_type '{question_type}'. Must be one of: 'multiple_choice', 'short_answer', 'essay', 'mixed'."
             )
 
         clean_diff = difficulty.strip().lower()
@@ -295,27 +1391,51 @@ class QuestionGenerationService:
             )
 
         # 3. Collect document chunks (deferring 768-dim embeddings)
-        if isinstance(self.chunk_repo, DocumentChunkRepository):
-            chunks = await self.chunk_repo.get_text_chunks_by_document(document_id)
-        else:
-            chunks = await self.chunk_repo.get_chunks_by_document(document_id)
-        valid_chunks = [c.content for c in chunks if c.content and c.content.strip()]
+        chunks = await self._get_doc_text_chunks(document_id)
+        doc_display_name = getattr(doc, "original_file_name", None) or getattr(doc, "title", None)
+        chunk_records = [
+            {
+                "chunk_id": getattr(c, "id", None),
+                "document_id": document_id,
+                "document_name": doc_display_name,
+                "page_number": getattr(c, "page_number", None),
+                "content": c.content.strip(),
+                "formatted": c.content.strip(),
+            }
+            for c in chunks
+            if c.content and c.content.strip()
+        ]
+        valid_chunks = [r["content"] for r in chunk_records]
         if not valid_chunks:
             raise EmptyDocumentError(
                 f"Document {document_id} has no text content available for question generation."
             )
 
+        chunk_chapter_ids = {
+            getattr(c, "chapter_id", None)
+            for c in chunks
+            if getattr(c, "chapter_id", None) is not None
+        }
+        inferred_chapter_id = (
+            next(iter(chunk_chapter_ids)) if len(chunk_chapter_ids) == 1 else None
+        )
+
         # 4. Build isolated prompt with boundary fences (Invariant 13)
         system_base = (
             f"You are an expert university professor and examination designer for EduSense. "
             f"Your task is to generate high-quality academic questions based strictly on the provided study material. "
-            f"Generate exactly {num_questions} questions with difficulty level '{clean_diff}'. "
+            f"Generate EXACTLY {num_questions} distinct questions with difficulty level '{clean_diff}'. "
+            f"Write all fields (bank_name, description, content, options, correct_answer, explanation) in the SAME language as the study material (use Vietnamese if the document is in Vietnamese). "
             f"Question format requirement: {clean_type}. "
-            f"- If 'multiple_choice': each question must contain exactly 4 distinct answer options in the 'options' list, "
-            f"  and 'correct_answer' must match one of the options. Provide a thorough pedagogical explanation. "
+            f"- If 'multiple_choice': each question must contain exactly 4 distinct, realistic answer options in the 'options' list (do NOT use generic placeholders like 'Option A'), "
+            f"  and 'correct_answer' MUST be the exact full text of the correct option from the 'options' list (not just a single letter 'A'/'B'/'C'/'D'). Provide a thorough pedagogical explanation. "
+            f"- If 'short_answer': 'options' must be null/empty, and 'correct_answer' must provide a concise 1-3 sentence expected answer. "
             f"- If 'essay': 'options' must be null/empty, and 'correct_answer' must provide a comprehensive model benchmark solution and rubric guidelines. "
-            f"- If 'mixed': provide a balanced combination of multiple_choice and essay questions. "
-            f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid trivial recall."
+            f"- If 'mixed': provide a balanced combination of multiple_choice, short_answer, and essay questions totaling {num_questions} questions. "
+            f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid trivial recall. "
+            f"Each question MUST test a distinct concept or angle; NEVER repeat or paraphrase the same question within the set.\n\n"
+            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+            f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         user_query = (
             f"Generate {num_questions} academic questions (type: {clean_type}, difficulty: {clean_diff}) "
@@ -327,99 +1447,110 @@ class QuestionGenerationService:
             retrieved_contexts=valid_chunks,
         )
 
-        # 5. Atomic quota reservation before LLM call (Invariant 7 & Invariant 4)
+        # 5. Atomic quota reservation before LLM call with Question Bank Fallback
         start_time = time.monotonic()
-        async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-            generated_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
-                prompt=isolated_prompt.user_content,
-                response_schema=GeneratedQuestionSet,
-                system_instruction=isolated_prompt.system_instruction,
-            )
+        try:
+            async with self.quota_service.reserve(
+                user_id=user_id,
+                plan_code=plan_code,
+                feature="question_gen",
+            ):
+                generated_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
+                    prompt=isolated_prompt.user_content,
+                    response_schema=GeneratedQuestionSet,
+                    system_instruction=isolated_prompt.system_instruction,
+                )
+        except (
+            QuotaExceededError,
+            GeminiRateLimitError,
+            GeminiTimeoutError,
+            GeminiCircuitOpenError,
+            GeminiServiceUnavailableError,
+            GeminiAdapterError,
+        ):
+            if doc.course_id is not None:
+                if clean_type == "mixed":
+                    fb_counts = {
+                        "multiple_choice": max(1, num_questions // 2),
+                        "short_answer": max(0, (num_questions - max(1, num_questions // 2)) // 2),
+                        "essay": max(0, num_questions - max(1, num_questions // 2) - max(0, (num_questions - max(1, num_questions // 2)) // 2)),
+                    }
+                else:
+                    fb_counts = {clean_type: num_questions}
+                try:
+                    return await self._fallback_from_course_question_bank(
+                        user_id=user_id,
+                        course_id=doc.course_id,
+                        bank_title=f"[Dự phòng] {doc.title}",
+                        type_counts=fb_counts,
+                        chapter_id=inferred_chapter_id,
+                        difficulty=clean_diff,
+                    )
+                except QuestionBankFallbackEmptyError:
+                    pass
+            raise
         latency_ms = int((time.monotonic() - start_time) * 1000)
 
         # 6. Normalize & Persist to Database
-        bank_name = (
-            generated_set.bank_name
-            if generated_set.bank_name and generated_set.bank_name.strip()
-            else f"Question Bank - {doc.title}"
-        ).strip()[:255]
-        bank_desc = (
-            generated_set.description
-            if generated_set.description and generated_set.description.strip()
-            else f"Generated {clean_type} questions for {doc.title}"
-        ).strip()
+        raw_bank_name = (generated_set.bank_name or "").strip()
+        if not raw_bank_name or raw_bank_name.startswith("mock_"):
+            raw_bank_name = f"Bộ câu hỏi ôn tập - {doc.title}"
+        bank_name = raw_bank_name[:255]
 
-        bank = await self.question_repo.create_bank(
+        raw_bank_desc = (generated_set.description or "").strip()
+        if not raw_bank_desc or raw_bank_desc.startswith("mock_"):
+            raw_bank_desc = f"Bộ {num_questions} câu hỏi ({clean_type}) trích xuất từ tài liệu {doc.title}"
+        bank_desc = raw_bank_desc
+
+        bank = await self._resolve_or_create_bank(
             user_id=user_id,
             name=bank_name,
             description=bank_desc,
             course_id=doc.course_id,
             document_id=doc.id,
+            bank_type="document",
+            source_type="document",
+            quiz_set_id=quiz_set_id,
         )
 
         # Prepare question items strictly conforming to DB constraints
-        questions_data: list[dict[str, Any]] = []
-        raw_items = generated_set.questions or []
-
-        # If LLM returned empty list, create at least 1 fallback item
+        raw_items = list(generated_set.questions or [])
         if not raw_items:
-            raw_items = [
-                GeneratedQuestionItem(
-                    question_type="multiple_choice" if clean_type != "essay" else "essay",
-                    content=f"Key concept question from {doc.title}",
-                    options=["Option A", "Option B", "Option C", "Option D"]
-                    if clean_type != "essay"
-                    else None,
-                    correct_answer="Option A" if clean_type != "essay" else "Comprehensive analysis.",
-                    explanation="Based on provided document material.",
-                    difficulty=clean_diff,
-                )
-            ]
-
-        for idx, item in enumerate(raw_items[:num_questions]):
-            # Resolve question type
-            if clean_type in ("multiple_choice", "essay"):
-                q_type = clean_type
-            else:
-                # Mixed: respect item type or alternate
-                if item.question_type in ("multiple_choice", "essay"):
-                    q_type = item.question_type
-                else:
-                    q_type = "multiple_choice" if idx % 2 == 0 else "essay"
-
-            # Resolve difficulty
-            q_diff = (
-                item.difficulty.strip().lower()
-                if item.difficulty and item.difficulty.strip().lower() in ("easy", "medium", "hard")
-                else clean_diff
+            raw_items = self._build_fallback_questions(
+                doc_title=doc.title,
+                valid_chunks=valid_chunks,
+                num_questions=num_questions,
+                clean_type=clean_type,
+                clean_diff=clean_diff,
             )
 
-            # Resolve options and correct answer adhering to ck_questions_options
-            if q_type == "multiple_choice":
-                if item.options and isinstance(item.options, list) and len(item.options) >= 2:
-                    q_options = [str(opt) for opt in item.options]
-                else:
-                    q_options = ["Option A", "Option B", "Option C", "Option D"]
-                q_correct = (item.correct_answer or q_options[0]).strip()
-            else:
-                q_options = None
-                q_correct = (item.correct_answer or "Model benchmark answer and criteria.").strip()
-
-            q_content = (item.content or f"Question {idx + 1} from {doc.title}").strip()
-            q_explanation = item.explanation.strip() if item.explanation else None
-
-            questions_data.append(
-                {
-                    "question_type": q_type,
-                    "content": q_content,
-                    "options": q_options,
-                    "correct_answer": q_correct,
-                    "explanation": q_explanation,
-                    "difficulty": q_diff,
-                }
+        forced = clean_type if clean_type in ("multiple_choice", "short_answer", "essay") else None
+        questions_data = [
+            self._normalize_generated_item(
+                item=item,
+                idx=idx,
+                forced_type=forced,
+                fallback_diff=clean_diff,
+                course_id=doc.course_id,
+                default_chapter_id=inferred_chapter_id,
+                fallback_title=doc.title,
             )
+            for idx, item in enumerate(raw_items[:num_questions])
+        ]
+
+        # Deduplicate & compute embeddings
+        questions_data = await self._prepare_embeddings_and_deduplicate(
+            user_id=user_id,
+            course_id=doc.course_id,
+            questions_data=questions_data,
+        )
+        self._attach_citations_and_track_used_chunks(
+            questions_data=questions_data,
+            chunk_records=chunk_records,
+        )
 
         await self.question_repo.add_questions(bank.id, questions_data)
+        await self._trigger_consolidation_if_needed(course_id=doc.course_id, user_id=user_id)
 
         # 7. Record AI telemetry (Invariant 4 & 7: no prompts logged)
         prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
@@ -442,6 +1573,932 @@ class QuestionGenerationService:
         if reloaded_bank is None:
             raise QuestionBankNotFoundError(f"Failed to reload question bank {bank.id}.")
         return QuestionBankDTO.from_orm(reloaded_bank)
+
+    async def generate_custom_question_bank(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        document_ids: list[uuid.UUID] | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
+        num_multiple_choice: int = 0,
+        num_short_answer: int = 0,
+        num_essay: int = 0,
+        difficulty: str = "medium",
+        plan_code: str = "free",
+        quiz_set_id: uuid.UUID | None = None,
+    ) -> QuestionBankDTO:
+        """Mode 1 (Custom 4-step): Generate custom question bank scoped by course, docs, chapters, and exact counts."""
+        # Step 4 validation
+        if num_multiple_choice < 0 or num_multiple_choice > 50:
+            raise InvalidQuestionConfigError("num_multiple_choice must be between 0 and 50.")
+        if num_short_answer < 0 or num_short_answer > 20:
+            raise InvalidQuestionConfigError("num_short_answer must be between 0 and 20.")
+        if num_essay < 0 or num_essay > 10:
+            raise InvalidQuestionConfigError("num_essay must be between 0 and 10.")
+
+        total_requested = num_multiple_choice + num_short_answer + num_essay
+        if total_requested < 1:
+            raise InvalidQuestionConfigError("Total requested questions must be at least 1.")
+
+        clean_diff = difficulty.strip().lower()
+        if clean_diff not in {"easy", "medium", "hard"}:
+            raise InvalidQuestionConfigError(
+                f"Invalid difficulty '{difficulty}'. Must be one of: 'easy', 'medium', 'hard'."
+            )
+
+        # Step 1: Course ownership verification
+        course = (
+            await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+            if self.course_repo
+            else None
+        )
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+
+        # Step 3: Resolve chapters (needed for both Global Pool matching and AI fallback)
+        selected_chapters: list[CourseChapter] = []
+        if self.chapter_repo and self._can_use_repo_method(
+            self.chapter_repo, "list_by_course", ChapterRepository
+        ):
+            all_course_chapters = await self._safe_await(
+                self.chapter_repo.list_by_course(
+                    course_id=course_id,
+                    user_id=user_id,
+                )
+            )
+            if isinstance(all_course_chapters, list):
+                if chapter_ids:
+                    chap_set = set(chapter_ids)
+                    selected_chapters = [ch for ch in all_course_chapters if ch.id in chap_set]
+                    if not selected_chapters:
+                        raise InvalidQuestionConfigError(
+                            "Không tìm thấy chương hợp lệ thuộc môn học."
+                        )
+                else:
+                    selected_chapters = all_course_chapters
+
+        if chapter_ids and not selected_chapters and self.chapter_repo:
+            for ch_id in chapter_ids:
+                ch = await self._safe_await(
+                    self.chapter_repo.get_by_course_and_id(
+                        course_id=course_id, chapter_id=ch_id, user_id=user_id
+                    )
+                )
+                if ch is not None:
+                    selected_chapters.append(ch)
+            if not selected_chapters:
+                raise InvalidQuestionConfigError(
+                    "Không tìm thấy chương hợp lệ thuộc môn học."
+                )
+
+        single_chapter = selected_chapters[0] if len(selected_chapters) == 1 else None
+        chapter_by_index = {ch.chapter_index: ch for ch in selected_chapters}
+
+        # Step 3b: Global Pool ("Lấy 1 nuôi nhiều") & Delta Calculation
+        type_counts = {
+            "multiple_choice": num_multiple_choice,
+            "short_answer": num_short_answer,
+            "essay": num_essay,
+        }
+        reused_questions: list[Question] = []
+        deficit_counts: dict[str, int] = dict(type_counts)
+
+        if self._can_use_repo_method(self.question_repo, "query_global_pool", QuestionRepository):
+            exclude_ids: list[uuid.UUID] = []
+            if self._can_use_repo_method(
+                self.question_repo, "get_recently_answered_question_ids", QuestionRepository
+            ):
+                exclude_ids = await self.question_repo.get_recently_answered_question_ids(user_id)
+
+            chapter_indexes = [ch.chapter_index for ch in selected_chapters] if selected_chapters else None
+            chapter_titles = [ch.title for ch in selected_chapters if ch.title] if selected_chapters else None
+            course_code = getattr(course, "course_code", None)
+            course_name = getattr(course, "name", None)
+
+            for q_type in ("multiple_choice", "short_answer", "essay"):
+                req_n = type_counts[q_type]
+                if req_n <= 0:
+                    deficit_counts[q_type] = 0
+                    continue
+                pooled = await self.question_repo.query_global_pool(
+                    course_id=course_id,
+                    question_type=q_type,
+                    difficulty=clean_diff,
+                    limit=req_n,
+                    chapter_ids=chapter_ids if chapter_ids else None,
+                    course_code=course_code,
+                    course_name=course_name,
+                    chapter_indexes=chapter_indexes,
+                    chapter_titles=chapter_titles,
+                    exclude_question_ids=exclude_ids,
+                )
+                reused_questions.extend(pooled)
+                deficit_counts[q_type] = max(0, req_n - len(pooled))
+
+        total_deficit = sum(deficit_counts.values())
+
+        # Zero-AI-token fast path: Global Pool satisfied 100% of requested questions
+        if total_deficit == 0 and reused_questions:
+            bank_desc = (
+                f"Bộ {total_requested} câu hỏi từ kho chung ({num_multiple_choice} TN, "
+                f"{num_short_answer} TL ngắn, {num_essay} Tự luận) - mức độ {clean_diff}"
+            )
+            bank = await self.question_repo.create_bank(
+                user_id=user_id,
+                name=f"[{course.name}] Đề luyện tập ({total_requested} câu)"[:255],
+                description=bank_desc,
+                course_id=course_id,
+                document_id=None,
+                bank_type="custom",
+                chapter_index=single_chapter.chapter_index if single_chapter else None,
+                chapter_name=single_chapter.title if single_chapter else None,
+            )
+            reused_ids = [q.id for q in reused_questions]
+            if self._can_use_repo_method(
+                self.question_repo, "attach_questions_to_bank", QuestionRepository
+            ):
+                await self.question_repo.attach_questions_to_bank(bank.id, reused_ids, start_position=0)
+            if self._can_use_repo_method(
+                self.question_repo, "increment_usage_count", QuestionRepository
+            ):
+                await self.question_repo.increment_usage_count(reused_ids)
+            reloaded_bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
+            if reloaded_bank is None:
+                raise QuestionBankNotFoundError(f"Failed to reload question bank {bank.id}.")
+            return QuestionBankDTO.from_orm(reloaded_bank)
+
+        # Step 4 (Delta > 0): Resolve embedded documents & chunks to generate only missing (N - K) questions
+        if document_ids:
+            selected_docs = []
+            for doc_id in document_ids:
+                doc = await self.document_repo.get_by_id_and_user(doc_id, user_id)
+                if not doc or doc.course_id != course_id:
+                    raise DocumentNotFoundError(
+                        f"Document {doc_id} not found in course {course_id} or access denied."
+                    )
+                if doc.status == "embedded":
+                    selected_docs.append(doc)
+            if not selected_docs:
+                raise EmptyDocumentError(
+                    "Các tài liệu được chọn chưa hoàn tất xử lý (embedded)."
+                )
+        else:
+            selected_docs, _ = await self.document_repo.list_documents(
+                user_id=user_id,
+                course_id=course_id,
+                status="embedded",
+                limit=100,
+            )
+            if not selected_docs:
+                raise EmptyDocumentError(
+                    f"Môn học '{course.name}' chưa có tài liệu nào ở trạng thái 'embedded'."
+                )
+
+        selected_doc_ids = [d.id for d in selected_docs]
+        selected_doc_id_set = set(selected_doc_ids)
+        doc_titles = {
+            d.id: (getattr(d, "original_file_name", None) or d.title) for d in selected_docs
+        }
+
+        used_chunk_ids: set[uuid.UUID] = set()
+        chunk_records: list[dict[str, Any]] = []
+        if selected_chapters:
+            chunk_records = await self._collect_chunk_records_for_chapters(
+                user_id=user_id,
+                chapters=selected_chapters,
+                allowed_doc_ids=selected_doc_id_set,
+                doc_titles=doc_titles,
+                exclude_chunk_ids=used_chunk_ids,
+            )
+
+        if not chunk_records:
+            for doc in selected_docs:
+                chunks = await self._get_doc_text_chunks(doc.id)
+                doc_name = doc_titles.get(doc.id)
+                for c in chunks:
+                    c_id = getattr(c, "id", None)
+                    if c_id is not None and c_id in used_chunk_ids:
+                        continue
+                    if c.content and c.content.strip():
+                        chunk_records.append(
+                            {
+                                "chunk_id": c_id,
+                                "document_id": doc.id,
+                                "document_name": doc_name,
+                                "page_number": getattr(c, "page_number", None),
+                                "content": c.content.strip(),
+                                "formatted": f"[{doc_name}] {c.content.strip()}",
+                            }
+                        )
+
+        all_chunks = [r["formatted"] for r in chunk_records]
+        if not all_chunks:
+            raise EmptyDocumentError(
+                "Không tìm thấy nội dung văn bản trong phạm vi tài liệu/chương đã chọn."
+            )
+
+        sampled_chunks = all_chunks[:60]
+        objective_instructions = self._resolve_course_objective_instructions(
+            course=course, chapters=selected_chapters
+        )
+
+        # Build isolated prompt ONLY for the delta (total_deficit = N - K)
+        req_mc = deficit_counts["multiple_choice"]
+        req_sa = deficit_counts["short_answer"]
+        req_es = deficit_counts["essay"]
+        type_breakdown_parts: list[str] = []
+        if req_mc > 0:
+            type_breakdown_parts.append(
+                f"- Chính xác {req_mc} câu trắc nghiệm ('multiple_choice') với 4 lựa chọn rõ ràng và 'correct_answer' là nội dung đầy đủ của đáp án đúng."
+            )
+        if req_sa > 0:
+            type_breakdown_parts.append(
+                f"- Chính xác {req_sa} câu hỏi ngắn ('short_answer') với options=null và 'correct_answer' ngắn gọn 1-3 câu."
+            )
+        if req_es > 0:
+            type_breakdown_parts.append(
+                f"- Chính xác {req_es} câu tự luận ('essay') với options=null và 'correct_answer' là đáp án mẫu kèm barem điểm."
+            )
+
+        system_base = (
+            f"Bạn là chuyên gia khảo thí và thiết kế đề thi đại học cho EduSense.\n"
+            f"Hãy soạn một bộ câu hỏi luyện tập cho môn học '{course.name}' ở mức độ '{clean_diff}'.\n"
+            f"Tổng số câu hỏi BẮT BUỘC: {total_deficit} câu, phân bổ chính xác theo cơ cấu:\n"
+            + "\n".join(type_breakdown_parts)
+            + "\n"
+            + (f"\n{objective_instructions}\n" if objective_instructions else "")
+            + "\nYêu cầu bắt buộc:\n"
+            + "1. Ghi rõ 'taxonomy_level' ('recognition', 'comprehension', 'application', 'advanced_application') và 'chapter_index' nếu xác định được.\n"
+            + "2. Viết bằng ngôn ngữ của tài liệu (tiếng Việt nếu tài liệu là tiếng Việt).\n"
+            + "3. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n"
+            + f"\n{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n{AI_JSON_FORMAT_INSTRUCTIONS}"
+        )
+        user_query = (
+            f"Tạo bộ {total_deficit} câu hỏi tự định nghĩa ({req_mc} multiple_choice, "
+            f"{req_sa} short_answer, {req_es} essay, độ khó {clean_diff}) cho môn '{course.name}'."
+        )
+        isolated_prompt = self.sanitizer.build_isolated_prompt(
+            system_base=system_base,
+            user_query=user_query,
+            retrieved_contexts=sampled_chunks,
+        )
+
+        # Atomic quota reservation & call Gemini inside outer fallback handler
+        start_time = time.monotonic()
+        try:
+            async with self.quota_service.reserve(
+                user_id=user_id,
+                plan_code=plan_code,
+                feature="question_gen",
+            ):
+                generated_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
+                    prompt=isolated_prompt.user_content,
+                    response_schema=GeneratedQuestionSet,
+                    system_instruction=isolated_prompt.system_instruction,
+                )
+        except (
+            QuotaExceededError,
+            GeminiRateLimitError,
+            GeminiTimeoutError,
+            GeminiCircuitOpenError,
+            GeminiServiceUnavailableError,
+            GeminiAdapterError,
+        ):
+            return await self._fallback_from_course_question_bank(
+                user_id=user_id,
+                course_id=course_id,
+                bank_title=f"[{course.name}] Đề luyện tập tự chọn (Dự phòng)",
+                type_counts=type_counts,
+                chapter_id=single_chapter.id if single_chapter else None,
+                chapter_ids=chapter_ids if chapter_ids else None,
+                difficulty=clean_diff,
+                chapter_index=single_chapter.chapter_index if single_chapter else None,
+                chapter_name=single_chapter.title if single_chapter else None,
+            )
+        latency_ms = int((time.monotonic() - start_time) * 1000)
+
+        # Normalize per requested type budget
+        raw_items = list(generated_set.questions or [])
+        normalized_by_type: dict[str, list[dict[str, Any]]] = {
+            "multiple_choice": [],
+            "short_answer": [],
+            "essay": [],
+        }
+        for idx, item in enumerate(raw_items):
+            norm = self._normalize_generated_item(
+                item=item,
+                idx=idx,
+                fallback_diff=clean_diff,
+                course_id=course_id,
+                default_chapter_id=single_chapter.id if single_chapter else None,
+                default_chapter_index=single_chapter.chapter_index if single_chapter else None,
+                default_chapter_name=single_chapter.title if single_chapter else None,
+                chapter_by_index=chapter_by_index,
+                fallback_title=course.name,
+            )
+            q_t = norm["question_type"]
+            if len(normalized_by_type[q_t]) < deficit_counts[q_t]:
+                norm["created_by"] = user_id
+                norm["is_visible_to_creator"] = True
+                norm["usage_count"] = 1
+                normalized_by_type[q_t].append(norm)
+
+        candidates: list[dict[str, Any]] = []
+        for q_t in ("multiple_choice", "short_answer", "essay"):
+            candidates.extend(normalized_by_type[q_t])
+
+        reused_pairs = [
+            (q.question_type, q.content)
+            for q in reused_questions
+            if getattr(q, "content", None)
+        ]
+        unique_questions = await self._prepare_embeddings_and_deduplicate(
+            user_id=user_id,
+            course_id=course_id,
+            questions_data=candidates,
+            exclude_questions=reused_pairs,
+        )
+        self._attach_citations_and_track_used_chunks(
+            questions_data=unique_questions,
+            chunk_records=chunk_records,
+            used_chunk_ids=used_chunk_ids,
+        )
+
+        # Supplement any remaining deficit from existing DB questions if AI returned fewer than deficit
+        produced_counts = {"multiple_choice": 0, "short_answer": 0, "essay": 0}
+        for q in unique_questions:
+            produced_counts[q["question_type"]] += 1
+        remaining_deficit = {
+            q_t: max(0, deficit_counts[q_t] - produced_counts[q_t])
+            for q_t in ("multiple_choice", "short_answer", "essay")
+        }
+        if any(v > 0 for v in remaining_deficit.values()):
+            existing_contents = {
+                self._normalize_question_text(q["content"])
+                for q in unique_questions
+                if q.get("content")
+            }
+            for rq in reused_questions:
+                if rq.content:
+                    existing_contents.add(self._normalize_question_text(rq.content))
+            supplements = await self._sample_db_questions(
+                user_id=user_id,
+                course_id=course_id,
+                type_counts=remaining_deficit,
+                chapter_id=single_chapter.id if single_chapter else None,
+                chapter_ids=chapter_ids if chapter_ids else None,
+                difficulty=clean_diff,
+                exclude_contents=existing_contents,
+            )
+            for s in supplements:
+                s["created_by"] = user_id
+                s["is_visible_to_creator"] = True
+            unique_questions.extend(supplements)
+
+        bank_name = (generated_set.bank_name or "").strip()
+        if not bank_name or bank_name.startswith("mock_"):
+            bank_name = f"[{course.name}] Đề luyện tập tùy chỉnh ({total_requested} câu)"
+        diff_labels_vi = {"easy": "Dễ", "medium": "Trung bình", "hard": "Khó"}
+        diff_label_vi = diff_labels_vi.get(clean_diff, clean_diff)
+        bank_desc = (generated_set.description or "").strip()
+        if not bank_desc or bank_desc.startswith("mock_"):
+            bank_desc = (
+                f"Bộ {total_requested} câu hỏi ({num_multiple_choice} TN, "
+                f"{num_short_answer} TL ngắn, {num_essay} Tự luận) - mức độ {diff_label_vi}"
+            )
+
+        bank = await self._resolve_or_create_bank(
+            user_id=user_id,
+            name=bank_name[:255],
+            description=bank_desc,
+            course_id=course_id,
+            document_id=selected_doc_ids[0] if len(selected_doc_ids) == 1 else None,
+            bank_type="custom",
+            chapter_index=single_chapter.chapter_index if single_chapter else None,
+            chapter_name=single_chapter.title if single_chapter else None,
+            source_type="custom",
+            quiz_set_id=quiz_set_id,
+        )
+        # Assign positions for newly generated questions after reused questions
+        reused_ids = [q.id for q in reused_questions]
+        if reused_ids and self._can_use_repo_method(
+            self.question_repo, "attach_questions_to_bank", QuestionRepository
+        ):
+            await self.question_repo.attach_questions_to_bank(bank.id, reused_ids, start_position=0)
+        if reused_ids and self._can_use_repo_method(
+            self.question_repo, "increment_usage_count", QuestionRepository
+        ):
+            await self.question_repo.increment_usage_count(reused_ids)
+
+        for offset, q_item in enumerate(unique_questions):
+            q_item["position"] = len(reused_ids) + offset
+        await self.question_repo.add_questions(bank.id, unique_questions)
+        await self._trigger_consolidation_if_needed(course_id=course_id, user_id=user_id)
+
+        prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
+        completion_tokens = max(1, len(str(generated_set.model_dump()).split()))
+        await self.usage_logger.log_ai_call(
+            user_id=user_id,
+            feature="question_generation_custom",
+            model_name=self.gemini_adapter.model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=prompt_tokens + completion_tokens,
+            latency_ms=latency_ms,
+            request_status="success",
+        )
+
+        reloaded_bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
+        if reloaded_bank is None:
+            raise QuestionBankNotFoundError(f"Failed to reload question bank {bank.id}.")
+        return QuestionBankDTO.from_orm(reloaded_bank)
+
+    async def generate_questions_for_course(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        preset: str = "midterm",
+        chapter_id: uuid.UUID | None = None,
+        chapter_index: int | None = None,
+        chapter_name: str | None = None,
+        plan_code: str = "free",
+        reserve_quota: bool = True,
+        quiz_set_id: uuid.UUID | None = None,
+        allow_duplicate: bool = False,
+    ) -> QuestionBankDTO:
+        """Mode 2: Generate question bank for a course based on approved presets (chapter_review, midterm, final)."""
+        clean_preset = preset.strip().lower()
+        if clean_preset not in PRESET_CONFIGS:
+            clean_preset = "midterm"
+
+        preset_info = PRESET_CONFIGS[clean_preset]
+        type_counts: dict[str, int] = dict(preset_info["type_counts"])
+
+        # 1. Verify course ownership
+        if self.course_repo:
+            course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        else:
+            course = None
+
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+
+        # 2. Collect embedded documents for this course
+        docs, _ = await self.document_repo.list_documents(
+            user_id=user_id,
+            course_id=course_id,
+            status="embedded",
+            limit=100,
+        )
+        if not docs:
+            raise EmptyDocumentError(
+                f"Môn học '{course.name}' chưa có tài liệu nào ở trạng thái 'embedded'. Vui lòng tải tài liệu lên trước khi tạo đề."
+            )
+
+        doc_titles = {
+            d.id: (getattr(d, "original_file_name", None) or d.title) for d in docs
+        }
+
+        # 3. Resolve chapters and chunks per preset
+        resolved_chapter_id: uuid.UUID | None = None
+        resolved_chapter_index: int | None = None
+        resolved_chapter_name: str | None = None
+        target_chapters: list[CourseChapter] = []
+        chunk_records: list[dict[str, Any]] = []
+        all_chunks: list[str] = []
+        used_chunk_ids: set[uuid.UUID] = set()
+
+        can_use_chapters = self.chapter_repo is not None and (
+            self._can_use_repo_method(self.chapter_repo, "list_by_course", ChapterRepository)
+            or self._can_use_repo_method(
+                self.chapter_repo, "get_by_course_and_id", ChapterRepository
+            )
+        )
+
+        if clean_preset == "chapter_review":
+            target_ch: CourseChapter | None = None
+            if can_use_chapters and self.chapter_repo is not None:
+                if chapter_id is not None:
+                    target_ch = await self._safe_await(
+                        self.chapter_repo.get_by_course_and_id(
+                            course_id=course_id, chapter_id=chapter_id, user_id=user_id
+                        )
+                    )
+                    if target_ch is None:
+                        raise InvalidQuestionConfigError(
+                            f"Chapter {chapter_id} not found in course {course_id}."
+                        )
+                elif chapter_index is not None:
+                    target_ch = await self._safe_await(
+                        self.chapter_repo.get_by_course_and_index(
+                            course_id=course_id, chapter_index=chapter_index, user_id=user_id
+                        )
+                    )
+
+            if target_ch is not None:
+                target_chapters = [target_ch]
+                resolved_chapter_id = target_ch.id
+                resolved_chapter_index = target_ch.chapter_index
+                resolved_chapter_name = chapter_name or target_ch.title
+                chunk_records = await self._collect_chunk_records_for_chapters(
+                    user_id=user_id,
+                    chapters=[target_ch],
+                    doc_titles=doc_titles,
+                    exclude_chunk_ids=used_chunk_ids,
+                )
+                all_chunks = [r["formatted"] for r in chunk_records]
+            else:
+                resolved_chapter_index = chapter_index
+                resolved_chapter_name = chapter_name
+        else:
+            # Midterm / Final: ignore chapter params!
+            if can_use_chapters and self.chapter_repo is not None:
+                course_chapters = await self._safe_await(
+                    self.chapter_repo.list_by_course(course_id=course_id, user_id=user_id)
+                )
+                if isinstance(course_chapters, list) and course_chapters:
+                    if clean_preset == "midterm":
+                        n_ch = len(course_chapters)
+                        midterm_cutoff = math.ceil(n_ch / 2)
+                        target_chapters = [
+                            ch for ch in course_chapters if int(ch.chapter_index) <= midterm_cutoff
+                        ] or course_chapters[:1]
+                    else:
+                        target_chapters = course_chapters
+                    chunk_records = await self._collect_chunk_records_for_chapters(
+                        user_id=user_id,
+                        chapters=target_chapters,
+                        doc_titles=doc_titles,
+                        exclude_chunk_ids=used_chunk_ids,
+                    )
+                    all_chunks = [r["formatted"] for r in chunk_records]
+
+        # Fallback to course documents' chunks when chapters are not populated/chunk-linked
+        if not all_chunks:
+            for doc in docs:
+                chunks = await self._get_doc_text_chunks(doc.id)
+                for c in chunks:
+                    if c.content and c.content.strip():
+                        all_chunks.append(f"[{doc.title}] {c.content.strip()}")
+
+        if not all_chunks:
+            raise EmptyDocumentError("Không tìm thấy nội dung văn bản trong các tài liệu của môn học.")
+
+        sampled_chunks = all_chunks if clean_preset == "chapter_review" else all_chunks[:60]
+        objective_instructions = self._resolve_course_objective_instructions(
+            course=course, chapters=target_chapters
+        )
+
+        # 4. Build isolated prompt
+        chapter_context = (
+            f" dành riêng cho '{resolved_chapter_name}' (Chương {resolved_chapter_index})"
+            if resolved_chapter_name
+            else ""
+        )
+        system_base = (
+            f"Bạn là chuyên gia khảo thí và thiết kế đề thi đại học hàng đầu của EduSense. "
+            f"Nhiệm vụ của bạn là soạn một bộ đề thi/bài tập chuẩn mực cho môn học '{course.name}'{chapter_context}. "
+            f"{preset_info['prompt_guideline']}\n"
+            + (f"{objective_instructions}\n" if objective_instructions else "")
+            + "Các yêu cầu bắt buộc:\n"
+            + "1. Độ khó và phân loại nhận thức (taxonomy_level) phải được ghi rõ: 'recognition', 'comprehension', 'application', hoặc 'advanced_application'.\n"
+            + "2. Loại câu hỏi (question_type) phải chính xác: 'multiple_choice', 'short_answer', hoặc 'essay'.\n"
+            + "3. Viết hoàn toàn bằng TIẾNG VIỆT (trừ các thuật ngữ kỹ thuật/tiếng Anh chuyên ngành).\n"
+            + "4. Đảm bảo câu hỏi có tính thực tế, kiểm tra tư duy sâu, không hỏi mẹo hoặc câu hỏi sáo rỗng.\n"
+            + "5. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n\n"
+            + f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+            + f"{AI_JSON_FORMAT_INSTRUCTIONS}"
+        )
+        user_query = f"Hãy tạo {preset_info['title']} cho môn học '{course.name}'{chapter_context} dựa trên tài liệu cung cấp."
+
+        isolated_prompt = self.sanitizer.build_isolated_prompt(
+            system_base=system_base,
+            user_query=user_query,
+            retrieved_contexts=sampled_chunks,
+        )
+
+        if resolved_chapter_index is not None:
+            bank_title = f"Chương {resolved_chapter_index}"
+        elif resolved_chapter_name:
+            clean_chap_title = re.sub(
+                r"^chương\s*\d+\s*[:\.\-–—]?\s*",
+                "",
+                resolved_chapter_name.strip(),
+                flags=re.IGNORECASE,
+            ).strip()
+            bank_title = f"Chương: {clean_chap_title}" if clean_chap_title else "Ôn tập chương"
+        else:
+            bank_title = str(preset_info["title"])
+
+        # 5. Atomic quota reservation & call Gemini inside outer fallback handler
+        start_time = time.monotonic()
+        try:
+            if reserve_quota:
+                async with self.quota_service.reserve(
+                    user_id=user_id,
+                    plan_code=plan_code,
+                    feature="question_gen",
+                ):
+                    generated_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
+                        prompt=isolated_prompt.user_content,
+                        response_schema=GeneratedQuestionSet,
+                        system_instruction=isolated_prompt.system_instruction,
+                    )
+            else:
+                generated_set = await self.gemini_adapter.agenerate_structured(
+                    prompt=isolated_prompt.user_content,
+                    response_schema=GeneratedQuestionSet,
+                    system_instruction=isolated_prompt.system_instruction,
+                )
+        except (
+            QuotaExceededError,
+            GeminiRateLimitError,
+            GeminiTimeoutError,
+            GeminiCircuitOpenError,
+            GeminiServiceUnavailableError,
+            GeminiAdapterError,
+        ):
+            target_ch_ids = [ch.id for ch in target_chapters] if target_chapters else None
+            return await self._fallback_from_course_question_bank(
+                user_id=user_id,
+                course_id=course_id,
+                bank_title=bank_title,
+                type_counts=type_counts,
+                chapter_id=resolved_chapter_id,
+                chapter_ids=target_ch_ids if clean_preset != "chapter_review" else None,
+                preset_type=clean_preset,
+                chapter_index=resolved_chapter_index,
+                chapter_name=resolved_chapter_name,
+            )
+        latency_ms = int((time.monotonic() - start_time) * 1000)
+
+        # 6. Create or Resolve Bank
+        bank_type = "chapter" if clean_preset == "chapter_review" else "course_preset"
+        bank = await self._resolve_or_create_bank(
+            user_id=user_id,
+            name=bank_title[:255],
+            description=preset_info["description"],
+            course_id=course_id,
+            document_id=None,
+            bank_type=bank_type,
+            preset_type=clean_preset,
+            chapter_index=resolved_chapter_index,
+            chapter_name=resolved_chapter_name,
+            source_type=bank_type,
+            quiz_set_id=quiz_set_id,
+            allow_duplicate=allow_duplicate,
+        )
+
+        # 7. Normalize questions & enrich metadata
+        chapter_by_index = {ch.chapter_index: ch for ch in target_chapters}
+        raw_items = list(generated_set.questions or [])
+        questions_data = [
+            self._normalize_generated_item(
+                item=item,
+                idx=idx,
+                fallback_diff="medium",
+                course_id=course_id,
+                default_chapter_id=resolved_chapter_id,
+                default_chapter_index=resolved_chapter_index,
+                default_chapter_name=resolved_chapter_name,
+                chapter_by_index=chapter_by_index,
+                fallback_title=course.name,
+            )
+            for idx, item in enumerate(raw_items[: preset_info["total_questions"]])
+        ]
+
+        # 8. Deduplicate & compute embeddings
+        questions_data = await self._prepare_embeddings_and_deduplicate(
+            user_id=user_id,
+            course_id=course_id,
+            questions_data=questions_data,
+        )
+        self._attach_citations_and_track_used_chunks(
+            questions_data=questions_data,
+            chunk_records=chunk_records,
+            used_chunk_ids=used_chunk_ids,
+        )
+
+        # 9. Post-validation: supplement any under-produced question type from DB
+        produced_counts = {"multiple_choice": 0, "short_answer": 0, "essay": 0}
+        for q in questions_data:
+            produced_counts[q["question_type"]] += 1
+        deficit_counts = {
+            q_t: max(0, type_counts.get(q_t, 0) - produced_counts[q_t])
+            for q_t in ("multiple_choice", "short_answer", "essay")
+        }
+        if any(v > 0 for v in deficit_counts.values()):
+            existing_contents = {
+                self._normalize_question_text(q["content"])
+                for q in questions_data
+                if q.get("content")
+            }
+            target_ch_ids = [ch.id for ch in target_chapters] if target_chapters else None
+            supplements = await self._sample_db_questions(
+                user_id=user_id,
+                course_id=course_id,
+                type_counts=deficit_counts,
+                chapter_id=resolved_chapter_id,
+                chapter_ids=target_ch_ids if clean_preset != "chapter_review" else None,
+                exclude_contents=existing_contents,
+            )
+            questions_data.extend(supplements)
+
+        # 10. Order questions strictly: multiple_choice -> short_answer -> essay, then persist
+        type_order = {"multiple_choice": 0, "short_answer": 1, "essay": 2}
+        questions_data.sort(key=lambda q: type_order.get(str(q.get("question_type") or ""), 99))
+        await self.question_repo.add_questions(bank_id=bank.id, questions_data=questions_data)
+        await self._trigger_consolidation_if_needed(course_id=course_id, user_id=user_id)
+
+        # 11. Log telemetry
+        await self.usage_logger.log_ai_call(
+            user_id=user_id,
+            feature="question_generation_course",
+            model_name=self.gemini_adapter.model,
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            latency_ms=latency_ms,
+            request_status="success",
+        )
+
+        full_bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
+        assert full_bank is not None
+        return QuestionBankDTO.from_orm(full_bank)
+
+    async def get_course_question_bank(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        question_type: str | None = None,
+        chapter_id: uuid.UUID | None = None,
+        difficulty: str | None = None,
+        skip: int = 0,
+        limit: int = 50,
+    ) -> CourseQuestionBankDTO:
+        """Fetch centralized 3-tab question bank for a course without consuming AI quota."""
+        clean_type: str | None = None
+        if question_type is not None:
+            clean_type = question_type.strip().lower()
+            if clean_type not in {"multiple_choice", "short_answer", "essay"}:
+                raise InvalidQuestionConfigError(
+                    f"Invalid question_type '{question_type}'. Must be 'multiple_choice', 'short_answer', or 'essay'."
+                )
+
+        clean_diff: str | None = None
+        if difficulty is not None:
+            clean_diff = difficulty.strip().lower()
+            if clean_diff not in {"easy", "medium", "hard"}:
+                raise InvalidQuestionConfigError(
+                    f"Invalid difficulty '{difficulty}'. Must be 'easy', 'medium', or 'hard'."
+                )
+
+        if self.course_repo is not None:
+            course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+            if not course:
+                raise CourseNotFoundError(
+                    f"Course {course_id} not found or access denied for user {user_id}."
+                )
+
+        questions, total, counts = await self.question_repo.list_course_question_bank(
+            user_id=user_id,
+            course_id=course_id,
+            question_type=clean_type,
+            chapter_id=chapter_id,
+            difficulty=clean_diff,
+            skip=skip,
+            limit=limit,
+        )
+        return CourseQuestionBankDTO(
+            course_id=course_id,
+            items=[PracticeQuestionDTO.from_orm(q) for q in questions],
+            total=total,
+            counts_by_type=counts,
+        )
+
+    @staticmethod
+    def _resolve_mcq_correct_answer(options: list[str], raw_correct: str | None) -> str:
+        """Normalize MCQ correct_answer so it matches the exact option string in options."""
+        import re
+
+        if not options:
+            return (raw_correct or "").strip()
+        if not raw_correct or not raw_correct.strip():
+            return options[0]
+
+        clean_c = raw_correct.strip()
+        if clean_c in options:
+            return clean_c
+
+        # Case-insensitive exact match
+        clean_lower = clean_c.lower()
+        for opt in options:
+            if opt.strip().lower() == clean_lower:
+                return opt
+
+        # Single-letter match ("A", "B", "C", "D" or "A.", "B)")
+        letter_match = re.match(r"^([a-dA-D])[\.\)\:\-]?\s*$", clean_c)
+        if letter_match:
+            letter = letter_match.group(1).lower()
+            for opt in options:
+                opt_low = opt.strip().lower()
+                if opt_low.startswith((f"{letter}.", f"{letter})", f"{letter}:", f"{letter} ")):
+                    return opt
+            idx = ord(letter) - ord("a")
+            if 0 <= idx < len(options):
+                return options[idx]
+
+        # Match after stripping leading "A. " / "B) " prefix from both
+        def _strip_prefix(val: str) -> str:
+            return re.sub(r"^[a-dA-D][\.\)\:\-]\s*", "", val.strip()).strip().lower()
+
+        stripped_c = _strip_prefix(clean_c)
+        if stripped_c:
+            for opt in options:
+                if _strip_prefix(opt) == stripped_c:
+                    return opt
+
+        return clean_c
+
+    @staticmethod
+    def _build_fallback_questions(
+        doc_title: str,
+        valid_chunks: list[str],
+        num_questions: int,
+        clean_type: str,
+        clean_diff: str,
+    ) -> list[GeneratedQuestionItem]:
+        """Build document-grounded Vietnamese fallback questions when LLM returns empty items."""
+        import re
+
+        combined_text = "\n".join(valid_chunks)
+        raw_sentences = [
+            s.strip()
+            for s in re.split(r"(?<=[\.\!\?\n])\s+", combined_text)
+            if len(s.strip()) >= 25
+        ]
+        if not raw_sentences:
+            raw_sentences = [c.strip()[:200] for c in valid_chunks if c.strip()]
+
+        items: list[GeneratedQuestionItem] = []
+        for idx in range(num_questions):
+            if clean_type in ("multiple_choice", "short_answer", "essay"):
+                q_type = clean_type
+            else:
+                q_type = ("multiple_choice", "short_answer", "essay")[idx % 3]
+            fact = raw_sentences[idx % len(raw_sentences)] if raw_sentences else doc_title
+            if q_type == "multiple_choice":
+                distractors = [
+                    "Thông tin không được đề cập hoặc trái ngược với nội dung tài liệu.",
+                    "Nhận định suy diễn ngoài phạm vi kiến thức của bài học.",
+                    "Khái niệm thuộc lĩnh vực khác không liên quan đến chủ đề chính.",
+                ]
+                opts = [fact, *distractors]
+                # Rotate correct option position deterministically by idx
+                rot = idx % 4
+                rotated_opts = opts[rot:] + opts[:rot]
+                items.append(
+                    GeneratedQuestionItem(
+                        question_type="multiple_choice",
+                        content=(
+                            f"Câu {idx + 1}: Dựa trên tài liệu \"{doc_title}\", "
+                            f"nhận định nào sau đây phản ánh đúng nội dung bài học?"
+                        ),
+                        options=rotated_opts,
+                        correct_answer=fact,
+                        explanation=f"Theo nội dung tài liệu \"{doc_title}\": {fact}",
+                        difficulty=clean_diff,
+                    )
+                )
+            elif q_type == "short_answer":
+                items.append(
+                    GeneratedQuestionItem(
+                        question_type="short_answer",
+                        content=(
+                            f"Câu {idx + 1}: Dựa trên tài liệu \"{doc_title}\", hãy nêu ngắn gọn ý chính về: "
+                            f"\"{fact[:100]}...\""
+                        ),
+                        options=None,
+                        correct_answer=fact,
+                        explanation="Trả lời ngắn gọn, chính xác theo nội dung tài liệu.",
+                        difficulty=clean_diff,
+                    )
+                )
+            else:
+                items.append(
+                    GeneratedQuestionItem(
+                        question_type="essay",
+                        content=(
+                            f"Câu {idx + 1}: Dựa trên tài liệu \"{doc_title}\", hãy phân tích và làm rõ "
+                            f"nội dung trọng tâm sau: \"{fact[:140]}...\""
+                        ),
+                        options=None,
+                        correct_answer=fact,
+                        explanation="Trình bày đầy đủ ý chính, giải thích rõ khái niệm và liên hệ nội dung trong tài liệu.",
+                        difficulty=clean_diff,
+                    )
+                )
+        return items
 
     async def create_bank(
         self,
@@ -535,7 +2592,17 @@ class QuestionGenerationService:
         banks, total = await self.question_repo.list_banks(
             user_id=user_id, skip=skip, limit=limit, course_id=course_id
         )
-        return [QuestionBankDTO.from_orm(b) for b in banks], total
+        valid_banks = [
+            b
+            for b in banks
+            if (getattr(b, "status", None) or "ACTIVE") == "ACTIVE"
+            and (
+                not hasattr(b, "question_count")
+                or (getattr(b, "question_count", 0) or 0) > 0
+                or len(getattr(b, "effective_questions", None) or getattr(b, "questions", None) or []) > 0
+            )
+        ]
+        return [QuestionBankDTO.from_orm(b) for b in valid_banks], min(total, len(valid_banks)) if len(valid_banks) != len(banks) else total
 
     async def delete_bank(
         self,
@@ -571,13 +2638,17 @@ class QuestionGenerationService:
         correct_answer: str | None = None,
         explanation: str | None = None,
         difficulty: str = "medium",
+        chapter_id: uuid.UUID | None = None,
+        chapter_index: int | None = None,
+        chapter_name: str | None = None,
+        taxonomy_level: str | None = "comprehension",
     ) -> QuestionDTO:
         """Manually add a single question to an existing bank.
 
         Args:
             user_id: Authenticated student UUID.
             bank_id: Target question bank UUID.
-            question_type: 'multiple_choice' or 'essay'.
+            question_type: 'multiple_choice', 'short_answer', or 'essay'.
             content: Question statement.
             options: List of choices for multiple_choice.
             correct_answer: Correct answer text.
@@ -598,9 +2669,9 @@ class QuestionGenerationService:
             )
 
         clean_type = question_type.strip().lower()
-        if clean_type not in ("multiple_choice", "essay"):
+        if clean_type not in ("multiple_choice", "short_answer", "essay"):
             raise InvalidQuestionConfigError(
-                f"Invalid question_type '{question_type}'. Must be 'multiple_choice' or 'essay'."
+                f"Invalid question_type '{question_type}'. Must be 'multiple_choice', 'short_answer', or 'essay'."
             )
 
         clean_diff = difficulty.strip().lower()
@@ -628,18 +2699,27 @@ class QuestionGenerationService:
             resolved_options = None
             resolved_correct = correct_answer.strip() if correct_answer else None
 
+        q_payload: dict[str, Any] = {
+            "question_type": clean_type,
+            "content": clean_content,
+            "options": resolved_options,
+            "correct_answer": resolved_correct,
+            "explanation": explanation.strip() if explanation else None,
+            "difficulty": clean_diff,
+            "taxonomy_level": self._normalize_taxonomy(taxonomy_level),
+        }
+        if getattr(bank, "course_id", None) is not None:
+            q_payload["course_id"] = bank.course_id
+        if chapter_id is not None:
+            q_payload["chapter_id"] = chapter_id
+        if chapter_index is not None:
+            q_payload["chapter_index"] = chapter_index
+        if chapter_name is not None:
+            q_payload["chapter_name"] = chapter_name
+
         questions = await self.question_repo.add_questions(
             bank_id=bank_id,
-            questions_data=[
-                {
-                    "question_type": clean_type,
-                    "content": clean_content,
-                    "options": resolved_options,
-                    "correct_answer": resolved_correct,
-                    "explanation": explanation.strip() if explanation else None,
-                    "difficulty": clean_diff,
-                }
-            ],
+            questions_data=[q_payload],
         )
         return QuestionDTO.from_orm(questions[0])
 
@@ -678,6 +2758,106 @@ class QuestionGenerationService:
             )
         return True
 
+    async def list_personal_question_bank(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None = None,
+        chapter_id: uuid.UUID | None = None,
+        question_type: str | None = None,
+        difficulty: str | None = None,
+        q: str | None = None,
+        page: int = 1,
+        limit: int = 20,
+    ) -> tuple[list[PersonalQuestionBankItemDTO], int, dict[str, int]]:
+        """List questions created by user_id with is_visible_to_creator = TRUE."""
+        skip = max(0, (page - 1) * limit)
+        rows, total, counts_by_type = await self.question_repo.list_personal_question_bank(
+            user_id=user_id,
+            course_id=course_id,
+            chapter_id=chapter_id,
+            question_type=question_type,
+            difficulty=difficulty,
+            q=q,
+            skip=skip,
+            limit=limit,
+        )
+        items = [
+            PersonalQuestionBankItemDTO(
+                id=question.id,
+                course_id=question.course_id,
+                course_name=c_name,
+                chapter_id=question.chapter_id,
+                chapter_index=question.chapter_index,
+                chapter_name=ch_title or question.chapter_name,
+                question_type=question.question_type,
+                difficulty=question.difficulty,
+                content=question.content,
+                options=question.options,
+                correct_answer=question.correct_answer,
+                explanation=question.explanation,
+                usage_count=getattr(question, "usage_count", 1) or 1,
+                created_at=question.created_at,
+            )
+            for question, c_name, ch_title in rows
+        ]
+        return items, total, counts_by_type
+
+    async def soft_hide_personal_question(
+        self,
+        user_id: uuid.UUID,
+        question_id: uuid.UUID,
+    ) -> bool:
+        """Soft-hide a question from creator's personal bank (sets is_visible_to_creator = FALSE)."""
+        hidden = await self.question_repo.soft_hide_personal_question(
+            user_id=user_id,
+            question_id=question_id,
+        )
+        if not hidden:
+            raise QuestionNotFoundError(
+                f"Question {question_id} not found in your question bank or access denied."
+            )
+        return True
+
+    async def create_quiz_from_personal_bank(
+        self,
+        user_id: uuid.UUID,
+        question_ids: list[uuid.UUID],
+        title: str | None = None,
+    ) -> QuestionBankDTO:
+        """Create a new practice QuestionBank from user-selected personal question IDs without calling AI."""
+        if not question_ids:
+            raise InvalidQuestionConfigError("Vui lòng chọn ít nhất 1 câu hỏi để tạo đề.")
+
+        unique_ids = list(dict.fromkeys(question_ids))
+        questions = await self.question_repo.get_questions_by_ids_for_creator(
+            user_id=user_id,
+            question_ids=unique_ids,
+        )
+        if not questions:
+            raise InvalidQuestionConfigError(
+                "Không tìm thấy câu hỏi hợp lệ thuộc ngân hàng câu hỏi của bạn."
+            )
+
+        course_ids = {q.course_id for q in questions if q.course_id is not None}
+        resolved_course_id = next(iter(course_ids)) if len(course_ids) == 1 else None
+        bank_name = (title or "").strip() or f"Đề tự chọn từ Ngân hàng ({len(questions)} câu)"
+
+        bank = await self.question_repo.create_bank(
+            user_id=user_id,
+            name=bank_name[:255],
+            description=f"Bộ đề gồm {len(questions)} câu hỏi được chọn từ Ngân hàng câu hỏi cá nhân.",
+            course_id=resolved_course_id,
+            bank_type="custom",
+        )
+        selected_ids = [q.id for q in questions]
+        await self.question_repo.attach_questions_to_bank(bank.id, selected_ids, start_position=0)
+        await self.question_repo.increment_usage_count(selected_ids)
+
+        reloaded = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
+        if reloaded is None:
+            raise QuestionBankNotFoundError(f"Failed to reload question bank {bank.id}.")
+        return QuestionBankDTO.from_orm(reloaded)
+
 
 # ---------------------------------------------------------------------------
 # Dependency Provider
@@ -693,6 +2873,8 @@ def get_question_service(
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
+    embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
+    chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
 ) -> QuestionGenerationService:
     """FastAPI dependency yielding a configured QuestionGenerationService instance."""
     return QuestionGenerationService(
@@ -704,4 +2886,6 @@ def get_question_service(
         quota_service=quota_service,
         sanitizer=sanitizer,
         course_repo=course_repo,
+        embedding_adapter=embedding_adapter,
+        chapter_repo=chapter_repo,
     )

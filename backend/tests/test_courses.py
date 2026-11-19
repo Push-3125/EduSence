@@ -455,6 +455,9 @@ async def test_service_archive_and_delete_course(course_service: CourseService) 
     archived = await course_service.archive_course(c.id, user_id)
     assert archived.status == "archived"
 
+    unarchived = await course_service.archive_course(c.id, user_id)
+    assert unarchived.status == "active"
+
     await course_service.delete_course(c.id, user_id)
     with pytest.raises(CourseNotFoundError):
         await course_service.get_course(c.id, user_id)

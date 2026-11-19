@@ -3,15 +3,7 @@
   "info": {
     "title": "EduSense API",
     "description": "\n# EduSense API — Intelligent University Self-Study Support System\n\nEduSense is an AI-powered personal learning support platform for university students.\nIt provides academic management (courses, assignments, exams, schedules), secure document ingestion with MinIO and pgvector embeddings, and intelligent Google Gemini AI capabilities (RAG tutoring, summarization, question generation, essay grading, and study planning).\n\n## 🚀 Postman / API Client Quickstart\n\n1. **Base URL**: `http://localhost:8000` (or variable `{{baseUrl}}`).\n2. **Authentication**:\n   - Register a student account via `POST /api/v1/auth/register` or log in via `POST /api/v1/auth/login`.\n   - Copy the `access_token` from the response.\n   - Set Authorization Header: `Authorization: Bearer <access_token>`.\n3. **Response Envelope**:\n   - **Success**: `{\"success\": true, \"data\": <payload>, \"meta\": <pagination_or_extra>}`\n   - **Error**: `{\"success\": false, \"error\": {\"code\": \"ERROR_CODE\", \"message\": \"Reason\", \"details\": ...}}`\n",
-    "version": "1.0.0",
-    "contact": {
-      "name": "EduSense Engineering Team",
-      "email": "contact@edusense.edu.vn",
-      "url": "https://github.com/C1SE-64-EduSense/EduSense"
-    },
-    "license": {
-      "name": "Proprietary"
-    }
+    "version": "1.0.0"
   },
   "servers": [
     {
@@ -320,6 +312,95 @@
       }
     },
     "/api/v1/auth/google/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Google OAuth browser redirect callback",
+        "description": "Receives GET redirect from Google, then redirects browser to frontend SPA callback.",
+        "operationId": "google_callback_redirect_api_v1_auth_google_callback_get",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          },
+          {
+            "name": "error_description",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error Description"
+            }
+          }
+        ],
+        "responses": {
+          "307": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "auth"
@@ -328,14 +409,14 @@
         "description": "Exchange Google authorization code for JWT access and refresh tokens.",
         "operationId": "google_callback_api_v1_auth_google_callback_post",
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GoogleAuthRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -969,6 +1050,112 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CourseResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/courses/{course_id}/summary": {
+      "get": {
+        "tags": [
+          "courses"
+        ],
+        "summary": "Get course-level summary and chapters",
+        "description": "Retrieve existing course-level summary and extracted chapters.",
+        "operationId": "get_course_summary_api_v1_courses__course_id__summary_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseSummaryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "courses"
+        ],
+        "summary": "Generate or update course-level summary",
+        "description": "Generate course summary, extracting chapters and key concepts.",
+        "operationId": "generate_course_summary_api_v1_courses__course_id__summary_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CourseSummaryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseSummaryResponse"
                 }
               }
             }
@@ -3470,6 +3657,65 @@
         ]
       }
     },
+    "/api/v1/courses/{course_id}/question-banks/generate": {
+      "post": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "Generate question bank for a course based on approved preset matrix",
+        "description": "Generate university-grade exam/exercise question bank for a course based on matrix presets.",
+        "operationId": "generate_course_question_bank_api_v1_courses__course_id__question_banks_generate_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateCourseQuestionsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionBankResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/question-banks": {
       "post": {
         "tags": [
@@ -4034,7 +4280,7 @@
         },
         "responses": {
           "200": {
-            "description": "Successful Response",
+            "description": "Attempt submitted and graded synchronously (e.g. objective questions only)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4042,6 +4288,71 @@
                 }
               }
             }
+          },
+          "202": {
+            "description": "Attempt submitted and queued for asynchronous AI essay grading",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitAttemptResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/practice/attempts/{attempt_id}/regrade": {
+      "post": {
+        "tags": [
+          "practice"
+        ],
+        "summary": "Regrade failed practice attempt",
+        "description": "Trigger asynchronous re-evaluation of an attempt that previously encountered a grading failure.",
+        "operationId": "regrade_attempt_api_v1_practice_attempts__attempt_id__regrade_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Practice attempt successfully re-queued for asynchronous AI grading",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SubmitAttemptResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Attempt is not in a failed state and cannot be regraded"
+          },
+          "404": {
+            "description": "Attempt not found or user lacks ownership"
           },
           "422": {
             "description": "Validation Error",
@@ -4089,6 +4400,181 @@
                 "schema": {
                   "$ref": "#/components/schemas/BankStatisticsResponse"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/practice/attempts/{attempt_id}/files": {
+      "post": {
+        "tags": [
+          "practice"
+        ],
+        "summary": "Upload and attach file to practice question (NR-04)",
+        "description": "Attach a document or image file (max 20 MB, max 3 files per question) to a question in an in-progress attempt.",
+        "operationId": "upload_attempt_file_api_v1_practice_attempts__attempt_id__files_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_attempt_file_api_v1_practice_attempts__attempt_id__files_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptFileUploadResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/practice/attempts/{attempt_id}/files/{file_id}": {
+      "delete": {
+        "tags": [
+          "practice"
+        ],
+        "summary": "Delete an attached attempt file (NR-04)",
+        "description": "Remove an attached file and delete its backing storage in MinIO. Only allowed when attempt is in_progress.",
+        "operationId": "delete_attempt_file_api_v1_practice_attempts__attempt_id__files__file_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Attempt Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AttemptFileDeleteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/practice/attempts/{attempt_id}/files/{file_id}/download": {
+      "get": {
+        "tags": [
+          "practice"
+        ],
+        "summary": "Download attached attempt file",
+        "description": "Download the binary contents of an attached practice attempt file with strict ownership enforcement.",
+        "operationId": "download_attempt_file_api_v1_practice_attempts__attempt_id__files__file_id__download_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Attempt Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           },
@@ -6637,6 +7123,13 @@
               }
             ],
             "title": "Graded At"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/AttemptFileDTO"
+            },
+            "type": "array",
+            "title": "Files"
           }
         },
         "type": "object",
@@ -7019,6 +7512,14 @@
           },
           "status": {
             "type": "string",
+            "enum": [
+              "in_progress",
+              "submitted",
+              "grading",
+              "graded",
+              "failed",
+              "grading_failed"
+            ],
             "title": "Status"
           },
           "total_score": {
@@ -7035,6 +7536,17 @@
           "max_score": {
             "type": "number",
             "title": "Max Score"
+          },
+          "percentage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Percentage"
           },
           "started_at": {
             "type": "string",
@@ -7065,12 +7577,26 @@
             ],
             "title": "Graded At"
           },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/PracticeQuestionDTO"
+            },
+            "type": "array",
+            "title": "Questions"
+          },
           "results": {
             "items": {
               "$ref": "#/components/schemas/AnswerResultDTO"
             },
             "type": "array",
             "title": "Results"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/AttemptFileDTO"
+            },
+            "type": "array",
+            "title": "Files"
           }
         },
         "type": "object",
@@ -7108,6 +7634,111 @@
         ],
         "title": "AttemptDetailResponse",
         "description": "Standard envelope for fetching a single practice attempt detail."
+      },
+      "AttemptFileDTO": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "attempt_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Attempt Id"
+          },
+          "question_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Question Id"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "file_type": {
+            "type": "string",
+            "title": "File Type"
+          },
+          "file_size_bytes": {
+            "type": "integer",
+            "title": "File Size Bytes"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "download_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "attempt_id",
+          "question_id",
+          "user_id",
+          "file_name",
+          "file_type",
+          "file_size_bytes",
+          "created_at"
+        ],
+        "title": "AttemptFileDTO",
+        "description": "DTO representing an uploaded attempt file (NR-04)."
+      },
+      "AttemptFileDeleteResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Tệp đính kèm bài làm đã được xóa thành công."
+          }
+        },
+        "type": "object",
+        "title": "AttemptFileDeleteResponse",
+        "description": "Standard envelope for deleting an attempt file (NR-04)."
+      },
+      "AttemptFileUploadResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/AttemptFileDTO"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Tệp đính kèm bài làm đã được tải lên thành công."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "AttemptFileUploadResponse",
+        "description": "Standard envelope for uploading an attempt file (NR-04)."
       },
       "AttemptListResponse": {
         "properties": {
@@ -7167,6 +7798,14 @@
           },
           "status": {
             "type": "string",
+            "enum": [
+              "in_progress",
+              "submitted",
+              "grading",
+              "graded",
+              "failed",
+              "grading_failed"
+            ],
             "title": "Status"
           },
           "total_score": {
@@ -7313,6 +7952,28 @@
         "title": "BankStatisticsResponse",
         "description": "Standard envelope for question bank practice statistics."
       },
+      "Body_upload_attempt_file_api_v1_practice_attempts__attempt_id__files_post": {
+        "properties": {
+          "question_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Question Id",
+            "description": "Target question UUID"
+          },
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "File payload to upload"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question_id",
+          "file"
+        ],
+        "title": "Body_upload_attempt_file_api_v1_practice_attempts__attempt_id__files_post"
+      },
       "Body_upload_document_api_v1_documents_upload_post": {
         "properties": {
           "file": {
@@ -7336,8 +7997,7 @@
           "course_id": {
             "anyOf": [
               {
-                "type": "string",
-                "format": "uuid"
+                "type": "string"
               },
               {
                 "type": "null"
@@ -8336,6 +8996,115 @@
         "title": "CourseResponse",
         "description": "Standardized API single course success response envelope."
       },
+      "CourseSummaryData": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "course_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Course Id"
+          },
+          "overview": {
+            "type": "string",
+            "title": "Overview"
+          },
+          "chapters": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Chapters"
+          },
+          "key_concepts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Key Concepts"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "source_document_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Source Document Ids"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "course_id",
+          "overview",
+          "chapters",
+          "key_concepts",
+          "status",
+          "source_document_ids",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "CourseSummaryData",
+        "description": "Data payload representing a course summary and extracted chapters."
+      },
+      "CourseSummaryRequest": {
+        "properties": {
+          "force_refresh": {
+            "type": "boolean",
+            "title": "Force Refresh",
+            "description": "Whether to force regeneration of summary even if one already exists",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "CourseSummaryRequest",
+        "description": "Payload schema for generating course summary."
+      },
+      "CourseSummaryResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CourseSummaryData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Course summary operation successful."
+          }
+        },
+        "type": "object",
+        "title": "CourseSummaryResponse",
+        "description": "Standardized API response envelope for course summary."
+      },
       "CourseUpdateRequest": {
         "properties": {
           "name": {
@@ -9309,6 +10078,45 @@
         ],
         "title": "FeatureAnalyticsData",
         "description": "Aggregated usage metrics by AI feature."
+      },
+      "GenerateCourseQuestionsRequest": {
+        "properties": {
+          "preset": {
+            "type": "string",
+            "pattern": "^(chapter_review|midterm|final)$",
+            "title": "Preset",
+            "description": "Exam preset: 'chapter_review', 'midterm', or 'final'",
+            "default": "midterm"
+          },
+          "chapter_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Index",
+            "description": "Optional chapter index (for chapter_review)"
+          },
+          "chapter_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Name",
+            "description": "Optional chapter title (for chapter_review)"
+          }
+        },
+        "type": "object",
+        "title": "GenerateCourseQuestionsRequest",
+        "description": "Request payload for generating question bank for a course using approved presets."
       },
       "GenerateQuestionsRequest": {
         "properties": {
@@ -10341,6 +11149,218 @@
         "title": "PaymentStatusResponse",
         "description": "Standardized response envelope for payment status inquiries."
       },
+      "PracticeQuestionBankDTO": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "User Id"
+          },
+          "course_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Id"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "bank_type": {
+            "type": "string",
+            "title": "Bank Type",
+            "default": "document"
+          },
+          "preset_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset Type"
+          },
+          "chapter_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Index"
+          },
+          "chapter_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Name"
+          },
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/PracticeQuestionDTO"
+            },
+            "type": "array",
+            "title": "Questions"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "user_id",
+          "name",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PracticeQuestionBankDTO",
+        "description": "Sanitized QuestionBank DTO for practice/retrieval without leaking correct_answer."
+      },
+      "PracticeQuestionDTO": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "question_bank_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Question Bank Id"
+          },
+          "question_type": {
+            "type": "string",
+            "title": "Question Type"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
+          "difficulty": {
+            "type": "string",
+            "title": "Difficulty",
+            "default": "medium"
+          },
+          "taxonomy_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxonomy Level",
+            "default": "comprehension"
+          },
+          "chapter_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Index"
+          },
+          "chapter_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Name"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "question_bank_id",
+          "question_type",
+          "content",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PracticeQuestionDTO",
+        "description": "Sanitized Question DTO for student practice & retrieval (excludes correct_answer)."
+      },
       "ProfileData": {
         "properties": {
           "id": {
@@ -10473,86 +11493,6 @@
         "title": "ProfileResponse",
         "description": "Standardized API success response envelope for profile data."
       },
-      "QuestionBankDTO": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "user_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "User Id"
-          },
-          "course_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Course Id"
-          },
-          "document_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Document Id"
-          },
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "description": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Description"
-          },
-          "questions": {
-            "items": {
-              "$ref": "#/components/schemas/QuestionDTO"
-            },
-            "type": "array",
-            "title": "Questions"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Updated At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "user_id",
-          "name",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "QuestionBankDTO",
-        "description": "Data Transfer Object representing a QuestionBank entity with its questions."
-      },
       "QuestionBankListResponse": {
         "properties": {
           "success": {
@@ -10562,7 +11502,7 @@
           },
           "data": {
             "items": {
-              "$ref": "#/components/schemas/QuestionBankDTO"
+              "$ref": "#/components/schemas/PracticeQuestionBankDTO"
             },
             "type": "array",
             "title": "Data"
@@ -10590,7 +11530,7 @@
           "data"
         ],
         "title": "QuestionBankListResponse",
-        "description": "Standardized question bank list response envelope."
+        "description": "Standardized question bank list response envelope (excludes correct_answer)."
       },
       "QuestionBankResponse": {
         "properties": {
@@ -10600,7 +11540,7 @@
             "default": true
           },
           "data": {
-            "$ref": "#/components/schemas/QuestionBankDTO"
+            "$ref": "#/components/schemas/PracticeQuestionBankDTO"
           },
           "message": {
             "type": "string",
@@ -10613,89 +11553,7 @@
           "data"
         ],
         "title": "QuestionBankResponse",
-        "description": "Standardized single question bank response envelope."
-      },
-      "QuestionDTO": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "question_bank_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Question Bank Id"
-          },
-          "question_type": {
-            "type": "string",
-            "title": "Question Type"
-          },
-          "content": {
-            "type": "string",
-            "title": "Content"
-          },
-          "options": {
-            "anyOf": [
-              {
-                "items": {},
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Options"
-          },
-          "correct_answer": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Correct Answer"
-          },
-          "explanation": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Explanation"
-          },
-          "difficulty": {
-            "type": "string",
-            "title": "Difficulty",
-            "default": "medium"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Updated At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "question_bank_id",
-          "question_type",
-          "content",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "QuestionDTO",
-        "description": "Data Transfer Object representing a Question entity."
+        "description": "Standardized single question bank response envelope (excludes correct_answer)."
       },
       "QuestionResponse": {
         "properties": {
@@ -10705,7 +11563,7 @@
             "default": true
           },
           "data": {
-            "$ref": "#/components/schemas/QuestionDTO"
+            "$ref": "#/components/schemas/PracticeQuestionDTO"
           },
           "message": {
             "type": "string",
@@ -10718,7 +11576,7 @@
           "data"
         ],
         "title": "QuestionResponse",
-        "description": "Standardized single question response envelope."
+        "description": "Standardized single question response envelope (excludes correct_answer)."
       },
       "QuotaPolicyData": {
         "properties": {
@@ -13576,6 +14434,28 @@
           "processed": {
             "type": "boolean",
             "title": "Processed"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
           }
         },
         "type": "object",
@@ -13583,7 +14463,7 @@
           "processed"
         ],
         "title": "WebhookResultData",
-        "description": "Webhook execution result flag."
+        "description": "Webhook execution result flag and status outcome."
       },
       "app__api__v1__question_banks__DeleteResponse": {
         "properties": {
@@ -13643,7 +14523,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "Enter JWT Bearer token obtained from POST /api/v1/auth/login"
+        "description": "Enter JWT Access Token obtained from POST /api/v1/auth/login"
       }
     }
   },

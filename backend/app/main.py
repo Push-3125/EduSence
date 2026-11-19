@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.utils import get_openapi
@@ -166,6 +166,7 @@ app = FastAPI(
     ],
     openapi_tags=OPENAPI_TAGS,
     debug=settings.debug,
+    openapi_url="/openapi.json" if settings.debug else None,
     docs_url="/docs" if settings.debug else None,
     redoc_url="/redoc" if settings.debug else None,
     lifespan=lifespan,
@@ -211,6 +212,9 @@ if settings.cors_origins:
         allow_headers=["*"],
     )
 
+# Webhook Payload Limit Middleware (64KB ASGI Streaming Guard)
+app.add_middleware(payments.WebhookPayloadLimitMiddleware)
+
 # Standardized Error Envelope Handlers
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
@@ -222,6 +226,11 @@ register_exception_handlers(app)
 @app.get("/swagger.json", include_in_schema=False)
 async def swagger_json_spec() -> JSONResponse:
     """Return OpenAPI/Swagger specification JSON for API client tools like Postman."""
+    if not settings.debug:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not Found",
+        )
     return JSONResponse(content=app.openapi())
 
 

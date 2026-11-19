@@ -5,7 +5,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 # Ensure backend root is on sys.path for direct repo-root test execution
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -15,6 +15,7 @@ if str(BACKEND_DIR) not in sys.path:
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.auth import get_client_ip
 from app.api.v1.auth import router as auth_router
@@ -277,7 +278,7 @@ async def client(
     app.dependency_overrides[get_audit_repo] = lambda: fake_audit_repo
     app.dependency_overrides[get_auth_service] = lambda: service
 
-    transport = ASGITransport(app=app)
+    transport = ASGITransport(app=app, client=("127.0.0.1", 50000))
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
 
@@ -694,7 +695,7 @@ async def test_api_login_client_ip_extracted_from_x_forwarded_for(
     active_user: User,
 ) -> None:
     """Verify client IP address is correctly parsed from X-Forwarded-For header."""
-    headers = {"X-Forwarded-For": "203.0.113.195, 70.41.3.18, 150.172.238.178"}
+    headers = {"X-Forwarded-For": "203.0.113.195, 10.0.0.1, 172.16.0.2"}
     response = await client.post(
         "/api/v1/auth/login",
         json={"email": active_user.email, "password": "ValidPassword123!"},
@@ -738,6 +739,7 @@ async def test_api_login_lockout_recovery_after_window_expiration(
 async def test_get_client_ip_direct_and_forwarded() -> None:
     """Unit test get_client_ip helper for multiple header structures."""
     mock_req_forwarded = MagicMock()
+    mock_req_forwarded.client.host = "127.0.0.1"
     mock_req_forwarded.headers = {"x-forwarded-for": "198.51.100.1, 10.0.0.1"}
     assert get_client_ip(mock_req_forwarded) == "198.51.100.1"
 
@@ -750,3 +752,65 @@ async def test_get_client_ip_direct_and_forwarded() -> None:
     mock_req_none.headers = {}
     mock_req_none.client = None
     assert get_client_ip(mock_req_none) is None
+
+    # Direct untrusted connection attempting to spoof X-Forwarded-For
+    mock_req_untrusted = MagicMock()
+    mock_req_untrusted.headers = {"x-forwarded-for": "1.1.1.1, 8.8.8.8"}
+    mock_req_untrusted.client = MagicMock()
+    mock_req_untrusted.client.host = "203.0.113.50"
+    assert get_client_ip(mock_req_untrusted) == "203.0.113.50"
+
+@pytest.mark.asyncio
+async def test_get_client_ip_rightmost_untrusted_proxy_chain() -> None:
+    """Verify rightmost-untrusted algorithm extracts the originating client across trusted intermediaries."""
+    with patch("app.api.v1.auth.settings.forwarded_allow_ips", "127.0.0.1,10.0.0.0/8,172.16.0.0/12"):
+        req = MagicMock()
+        req.client.host = "127.0.0.1"
+        req.headers = {
+            "x-forwarded-for": "1.1.1.1, 203.0.113.195, 10.0.0.2, 172.16.0.5"
+        }
+        assert get_client_ip(req) == "203.0.113.195"
+
+
+@pytest.mark.asyncio
+async def test_get_client_ip_validates_and_ignores_malformed_ips() -> None:
+    """Verify malformed, injection, or out-of-range IP strings in X-Forwarded-For are safely ignored."""
+    with patch("app.api.v1.auth.settings.forwarded_allow_ips", "127.0.0.1,10.0.0.0/8"):
+        req = MagicMock()
+        req.client.host = "127.0.0.1"
+        req.headers = {
+            "x-forwarded-for": "<script>alert(1)</script>, 999.999.999.999, 198.51.100.77, 10.0.0.1"
+        }
+        assert get_client_ip(req) == "198.51.100.77"
+
+
+
+@pytest.mark.asyncio
+async def test_audit_repo_commits_failed_attempt_immediately_on_async_session() -> None:
+    """Verify failed login attempts commit before HTTP 401 handler triggers get_db rollback."""
+    mock_session = AsyncMock(spec=AsyncSession)
+    mock_session.add = MagicMock()
+    mock_session.flush = AsyncMock()
+    mock_session.commit = AsyncMock()
+
+    repo = AuditRepository(session=mock_session)
+
+    await repo.record_login_attempt(
+        identifier_hash="failed_hash_401",
+        ip_address="203.0.113.10",
+        succeeded=False,
+    )
+    mock_session.flush.assert_awaited_once()
+    mock_session.commit.assert_awaited_once()
+
+    mock_session.flush.reset_mock()
+    mock_session.commit.reset_mock()
+
+    await repo.record_login_attempt(
+        identifier_hash="success_hash_200",
+        ip_address="203.0.113.10",
+        succeeded=True,
+    )
+    mock_session.flush.assert_awaited_once()
+    mock_session.commit.assert_not_awaited()
+

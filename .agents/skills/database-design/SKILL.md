@@ -1,6 +1,6 @@
 ---
 name: database-design
-description: Designs PostgreSQL and pgvector schemas for EduSense: tables, relationships, constraints, and indexes derived from requirements. Use when designing or changing the data model, before writing any migration.
+description: "Designs PostgreSQL and pgvector schemas for EduSense: tables, relationships, constraints, and indexes derived from requirements. Use when designing or changing the data model, before writing any migration."
 ---
 
 # Database Design (EduSense)

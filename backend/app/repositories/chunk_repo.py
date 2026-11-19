@@ -17,12 +17,14 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Text,
     UniqueConstraint,
     delete,
     func,
     select,
+    update,
 )
 from sqlalchemy.dialects.postgresql import (
     UUID,
@@ -34,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, backref, contains_eager, defer, mapped_column, relationship
 
 from app.core.database import Base, get_db
+from app.repositories.chapter_repo import CourseChapter  # noqa: F401
 from app.repositories.document_repo import Document
 
 
@@ -49,7 +52,11 @@ class DocumentChunk(Base):
         UUID(as_uuid=True),
         ForeignKey("documents.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
+    )
+    chapter_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("course_chapters.id", ondelete="SET NULL"),
+        nullable=True,
     )
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
@@ -72,10 +79,19 @@ class DocumentChunk(Base):
 
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_index"),
+        Index("idx_document_chunks_document_id", "document_id"),
+        Index("idx_document_chunks_chapter_id", "chapter_id"),
         CheckConstraint("chunk_index >= 0", name="ck_document_chunks_index"),
         CheckConstraint("page_number IS NULL OR page_number > 0", name="ck_document_chunks_page"),
         CheckConstraint("token_count IS NULL OR token_count >= 0", name="ck_document_chunks_tokens"),
         CheckConstraint("length(btrim(content)) > 0", name="ck_document_chunks_content"),
+        Index(
+            "idx_document_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
 
@@ -114,6 +130,7 @@ class DocumentChunkRepository:
             {
                 "id": c.get("id") or uuid.uuid4(),
                 "document_id": document_id,
+                "chapter_id": c.get("chapter_id"),
                 "chunk_index": c["chunk_index"],
                 "content": c["content"],
                 "page_number": c.get("page_number"),
@@ -127,6 +144,10 @@ class DocumentChunkRepository:
         upsert_stmt = insert_stmt.on_conflict_do_update(
             index_elements=["document_id", "chunk_index"],
             set_={
+                "chapter_id": func.coalesce(
+                    insert_stmt.excluded.chapter_id,
+                    DocumentChunk.chapter_id,
+                ),
                 "content": insert_stmt.excluded.content,
                 "page_number": insert_stmt.excluded.page_number,
                 "token_count": insert_stmt.excluded.token_count,
@@ -169,6 +190,66 @@ class DocumentChunkRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def assign_chapter_to_document_chunks(
+        self,
+        document_id: uuid.UUID,
+        chapter_id: uuid.UUID,
+        start_chunk_index: int | None = None,
+        end_chunk_index: int | None = None,
+    ) -> int:
+        """Assign chapter_id to document chunks, optionally bounded by chunk_index range."""
+        stmt = (
+            update(DocumentChunk)
+            .where(DocumentChunk.document_id == document_id)
+            .values(chapter_id=chapter_id, updated_at=func.now())
+        )
+        if start_chunk_index is not None:
+            stmt = stmt.where(DocumentChunk.chunk_index >= start_chunk_index)
+        if end_chunk_index is not None:
+            stmt = stmt.where(DocumentChunk.chunk_index <= end_chunk_index)
+        result = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(result, "rowcount", 0) or 0)
+
+    async def get_chunks_by_chapter(
+        self,
+        user_id: uuid.UUID,
+        chapter_id: uuid.UUID,
+    ) -> list[DocumentChunk]:
+        """Fetch all chunks assigned to a chapter enforcing tenant isolation via Document."""
+        stmt = (
+            select(DocumentChunk)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                DocumentChunk.chapter_id == chapter_id,
+                Document.user_id == user_id,
+            )
+            .order_by(DocumentChunk.chunk_index.asc())
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def get_text_chunks_by_chapter(
+        self,
+        user_id: uuid.UUID,
+        chapter_id: uuid.UUID,
+    ) -> list[DocumentChunk]:
+        """Fetch text chunks assigned to a chapter without loading 768-dim embedding vectors."""
+        if not hasattr(self, "session"):
+            return await self.get_chunks_by_chapter(user_id=user_id, chapter_id=chapter_id)
+        stmt = (
+            select(DocumentChunk)
+            .options(defer(DocumentChunk.embedding))
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                DocumentChunk.chapter_id == chapter_id,
+                Document.user_id == user_id,
+            )
+            .order_by(DocumentChunk.chunk_index.asc())
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def delete_chunks_by_document(self, document_id: uuid.UUID) -> int:
         """Delete all chunks belonging to a document.
 
@@ -192,6 +273,8 @@ class DocumentChunkRepository:
         course_id: uuid.UUID | None = None,
         document_id: uuid.UUID | None = None,
         document_ids: list[uuid.UUID] | None = None,
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
     ) -> list[tuple[DocumentChunk, float]]:
         """Perform semantic similarity search on chunks with strict tenant isolation.
 
@@ -215,6 +298,8 @@ class DocumentChunkRepository:
         """
         if document_ids is not None and len(document_ids) == 0:
             return []
+        if chapter_ids is not None and len(chapter_ids) == 0:
+            return []
 
         distance = DocumentChunk.embedding.cosine_distance(query_embedding)
         similarity = (1.0 - distance).label("similarity")
@@ -223,7 +308,10 @@ class DocumentChunkRepository:
             select(DocumentChunk, similarity)
             .join(Document, Document.id == DocumentChunk.document_id)
             .options(contains_eager(DocumentChunk.document))
-            .where(Document.user_id == user_id)
+            .where(
+                Document.user_id == user_id,
+                Document.status == "embedded",
+            )
         )
 
         if course_id is not None:
@@ -232,6 +320,10 @@ class DocumentChunkRepository:
             stmt = stmt.where(Document.id == document_id)
         if document_ids is not None:
             stmt = stmt.where(Document.id.in_(document_ids))
+        if chapter_id is not None:
+            stmt = stmt.where(DocumentChunk.chapter_id == chapter_id)
+        if chapter_ids is not None:
+            stmt = stmt.where(DocumentChunk.chapter_id.in_(chapter_ids))
 
         if min_similarity > 0.0:
             stmt = stmt.where(similarity >= min_similarity)
