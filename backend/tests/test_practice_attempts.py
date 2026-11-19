@@ -485,27 +485,27 @@ class MockGeminiAdapter(GeminiAdapter):
             return self.response_double
 
         return EssayGradingResult(
-            score=45.0,
-            max_score=50.0,
+            score=4.5,
+            max_score=5.0,
             feedback="Bài làm phân tích mạch lạc, đúng trọng tâm.",
             rationale="Đầy đủ luận điểm và giải thích chính xác.",
             rubric_breakdown=[
                 RubricCriterionGrade(
                     criterion_name="Content Accuracy",
-                    max_points=25.0,
-                    awarded_points=23.0,
+                    max_points=2.5,
+                    awarded_points=2.3,
                     comment="Khái niệm chuẩn xác.",
                 ),
                 RubricCriterionGrade(
                     criterion_name="Completeness",
-                    max_points=15.0,
-                    awarded_points=14.0,
+                    max_points=1.5,
+                    awarded_points=1.4,
                     comment="Đủ các luận cứ.",
                 ),
                 RubricCriterionGrade(
                     criterion_name="Structure",
-                    max_points=10.0,
-                    awarded_points=8.0,
+                    max_points=1.0,
+                    awarded_points=0.8,
                     comment="Lập luận chặt chẽ.",
                 ),
             ],
@@ -756,9 +756,9 @@ async def test_practice_attempt_lifecycle_end_to_end(
     assert res_data["graded_at"] is None
     assert len(res_data["results"]) == 2
 
-    # Check MCQ result (evaluated immediately: score 50.0)
+    # Check MCQ result (evaluated immediately: score 5.0 on 10-point scale)
     mcq_res = next(r for r in res_data["results"] if r["question_id"] == str(mcq_q.id))
-    assert mcq_res["score"] == 50.0
+    assert mcq_res["score"] == 5.0
     assert "Chính xác" in (mcq_res["feedback"] or "")
 
     # Check Essay result (queued for Celery background grading: score is None)
@@ -775,15 +775,15 @@ async def test_practice_attempt_lifecycle_end_to_end(
     assert get_after.status_code == 200
     after_data = get_after.json()["data"]
     assert after_data["status"] == "graded"
-    assert after_data["total_score"] == 95.0
+    assert after_data["total_score"] == 9.5
     assert after_data["total_score"] > 0
     assert after_data["percentage"] == 95.0
     assert after_data["submitted_at"] is not None
     assert after_data["graded_at"] is not None
 
-    # Check Essay result after grading (score: 45.0 from mock, feedback, rubric breakdown)
+    # Check Essay result after grading (score: 4.5 from mock, feedback, rubric breakdown)
     essay_res = next(r for r in after_data["results"] if r["question_id"] == str(essay_q.id))
-    assert essay_res["score"] == 45.0
+    assert essay_res["score"] == 4.5
     assert len(essay_res["rubric_breakdown"]) == 3
     assert after_data["graded_at"] is not None
 
@@ -796,9 +796,9 @@ async def test_practice_attempt_lifecycle_end_to_end(
     assert stats["bank_id"] == str(bank.id)
     assert stats["total_attempts"] == 1
     assert stats["completed_attempts"] == 1
-    assert stats["average_score"] == 95.0
-    assert stats["highest_score"] == 95.0
-    assert stats["max_possible_score"] == 100.0
+    assert stats["average_score"] == 9.5
+    assert stats["highest_score"] == 9.5
+    assert stats["max_possible_score"] == 10.0
 
 
 @pytest.mark.asyncio
@@ -857,9 +857,9 @@ async def test_multiple_attempts_and_statistical_aggregation(
     stats = stats_resp.json()["data"]
     assert stats["total_attempts"] == 3
     assert stats["completed_attempts"] == 2
-    assert stats["average_score"] == 50.0  # (100.0 + 0.0) / 2
-    assert stats["highest_score"] == 100.0
-    assert stats["max_possible_score"] == 100.0
+    assert stats["average_score"] == 5.0  # (10.0 + 0.0) / 2
+    assert stats["highest_score"] == 10.0
+    assert stats["max_possible_score"] == 10.0
 
 
 @pytest.mark.asyncio
@@ -883,7 +883,7 @@ async def test_bank_statistics_with_no_attempts(
     assert stats["completed_attempts"] == 0
     assert stats["average_score"] == 0.0
     assert stats["highest_score"] == 0.0
-    assert stats["max_possible_score"] == 100.0
+    assert stats["max_possible_score"] == 10.0
 
 
 # ---------------------------------------------------------------------------
@@ -1087,7 +1087,7 @@ async def test_submit_partial_answers_succeeds_unanswered_get_zero(
     )
     assert resp.status_code == 200
     data = resp.json()["data"]
-    assert data["total_score"] == 50.0  # 1 out of 2 correct
+    assert data["total_score"] == 5.0  # 1 out of 2 correct on 10-point scale
     q2_result = next(r for r in data["results"] if r["question_id"] == str(questions[1].id))
     assert q2_result["score"] == 0.0
 

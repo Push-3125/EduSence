@@ -736,20 +736,20 @@ async def test_ai_study_plan_generation_date_and_time_mapping(
     assert plan_dto.status == "draft"
     assert len(plan_dto.items) == 3
 
-    # Check Item 1: day_offset = 1, start_time = "09:00", duration = 90 min
+    # Check Item 1: day_offset = 1, start_time = "09:00" (VN UTC+7 -> 02:00 UTC), duration = 90 min
     it1 = plan_dto.items[0]
     assert it1.title == "Review Binary Search Trees & AVL"
-    assert it1.scheduled_start == datetime(2026, 11, 2, 9, 0, tzinfo=UTC)
-    assert it1.scheduled_end == datetime(2026, 11, 2, 10, 30, tzinfo=UTC)
+    assert it1.scheduled_start == datetime(2026, 11, 2, 2, 0, tzinfo=UTC)
+    assert it1.scheduled_end == datetime(2026, 11, 2, 3, 30, tzinfo=UTC)
     assert it1.status == "pending"
     assert it1.accepted_at is None
     assert it1.completed_at is None
     assert it1.course_id == course_id  # Mapped from course_name="Data Structures"
 
-    # Check Item 2: day_offset = 3, start_time = "14:30", duration = 60 min
+    # Check Item 2: day_offset = 3, start_time = "14:30" (VN UTC+7 -> 07:30 UTC), duration = 60 min
     it2 = plan_dto.items[1]
-    assert it2.scheduled_start == datetime(2026, 11, 4, 14, 30, tzinfo=UTC)
-    assert it2.scheduled_end == datetime(2026, 11, 4, 15, 30, tzinfo=UTC)
+    assert it2.scheduled_start == datetime(2026, 11, 4, 7, 30, tzinfo=UTC)
+    assert it2.scheduled_end == datetime(2026, 11, 4, 8, 30, tzinfo=UTC)
 
     # Check Telemetry
     assert len(fake_usage_logger.logged_calls) == 1
@@ -860,7 +860,7 @@ async def test_api_generate_study_plan_endpoint_success(
     }
 
     res = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json=payload,
         headers=headers,
     )
@@ -894,7 +894,7 @@ async def test_api_invalid_date_range_returns_422(
         "end_date": "2026-11-05",
     }
     res = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json=payload,
         headers=headers,
     )
@@ -922,7 +922,7 @@ async def test_api_strict_tenant_isolation(
 
     # 1. User A generates a plan
     res_a = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json={"start_date": "2026-11-01", "end_date": "2026-11-07"},
         headers=headers_a,
     )
@@ -969,7 +969,7 @@ async def test_api_quota_exhaustion_returns_429(
     fake_quota_service.is_exhausted = True
 
     res = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json={"start_date": "2026-11-01", "end_date": "2026-11-07"},
         headers=headers,
     )
@@ -993,7 +993,7 @@ async def test_api_quota_fail_closed_redis_down_returns_503(
     fake_quota_service.is_redis_down = True
 
     res = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json={"start_date": "2026-11-01", "end_date": "2026-11-07"},
         headers=headers,
     )
@@ -1018,7 +1018,7 @@ async def test_api_gemini_error_handling(
     # 1. Rate Limit -> 429
     mock_gemini_adapter.simulate_rate_limit = True
     res_429 = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json={"start_date": "2026-11-01", "end_date": "2026-11-07"},
         headers=headers,
     )
@@ -1028,7 +1028,7 @@ async def test_api_gemini_error_handling(
     # 2. Circuit Breaker Open -> 503
     mock_gemini_adapter.simulate_circuit_open = True
     res_503 = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json={"start_date": "2026-11-01", "end_date": "2026-11-07"},
         headers=headers,
     )
@@ -1038,7 +1038,7 @@ async def test_api_gemini_error_handling(
     # 3. Timeout -> 504
     mock_gemini_adapter.simulate_timeout = True
     res_504 = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json={"start_date": "2026-11-01", "end_date": "2026-11-07"},
         headers=headers,
     )
@@ -1085,7 +1085,7 @@ async def test_api_manual_study_plan_crud_lifecycle(
 
     # 4. Generate AI plan and update item status
     ai_res = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json={"start_date": "2026-11-01", "end_date": "2026-11-07"},
         headers=headers,
     )
@@ -1127,7 +1127,7 @@ async def test_api_unauthorized_access_rejected(
 ) -> None:
     """Verify that unauthenticated requests to protected endpoints return 401 Unauthorized."""
     res_gen = await client.post(
-        "/api/v1/study-plans/generate",
+        "/api/v1/study-plans/generate?sync=true",
         json={"start_date": "2026-11-01", "end_date": "2026-11-07"},
     )
     assert res_gen.status_code == 401

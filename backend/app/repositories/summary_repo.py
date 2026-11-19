@@ -16,10 +16,12 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     String,
     Text,
     func,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,13 +44,11 @@ class DocumentSummary(Base):
         UUID(as_uuid=True),
         ForeignKey("documents.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     summary_type: Mapped[str] = mapped_column(
         String(20), default="general", nullable=False
@@ -73,6 +73,8 @@ class DocumentSummary(Base):
             "summary_type IN ('brief', 'general', 'detailed')",
             name="ck_document_summaries_type",
         ),
+        Index("idx_document_summaries_document_id", "document_id"),
+        Index("idx_document_summaries_user_created", "user_id", text("created_at DESC")),
     )
 
 

@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import time as py_time
 import uuid
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from typing import Annotated, Any
 
 from fastapi import Depends
@@ -55,6 +55,7 @@ from app.services.sanitizer import (
 )
 
 logger = logging.getLogger("edusense.services.study_plan")
+VN_TZ = timezone(timedelta(hours=7))
 
 
 # ---------------------------------------------------------------------------
@@ -304,21 +305,25 @@ class StudyPlanService:
         clean_name = self.sanitizer.sanitize_user_input(name or "", strict=False)
         clean_goals = self.sanitizer.sanitize_user_input(target_goals or "", strict=False)
 
+        now_utc = datetime.now(UTC)
+        now_vn = now_utc.astimezone(VN_TZ)
+
         system_instruction = (
-            "Bạn là chuyên gia cố vấn học tập và lập kế hoạch ôn thi AI dành riêng cho sinh viên đại học Việt Nam. "
-            "Nhiệm vụ của bạn là xây dựng một lộ trình học tập và ôn tập thực tế, có tính sư phạm cao, khoa học và phân bổ thời gian hợp lý. "
+            "Bạn là trợ lý cố vấn tự học AI của nền tảng EduSense, phục vụ mọi người muốn học (học sinh, sinh viên, người đi làm, người tự học...). "
+            "Trong toàn bộ nội dung, luôn xưng hô nhất quán là 'hệ thống' và gọi người học là 'học viên'. "
+            "Nhiệm vụ của bạn là xây dựng một lộ trình tự học và ôn tập thực tế, khoa học và phân bổ thời gian hợp lý. "
+            f"Thời điểm hiện tại là {now_vn.strftime('%Y-%m-%d %H:%M')} (giờ Việt Nam UTC+7). "
             f"Khoảng thời gian học diễn ra từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày). "
-            "Hãy phân tích lịch trình học tập của sinh viên (các buổi học trên lớp, hạn chót nộp bài tập, và lịch thi). "
-            "Ưu tiên ôn thi cho các kỳ thi sắp tới và hoàn thành bài tập trước hạn nộp. "
-            "Tuyệt đối không xếp lịch tự học trùng với giờ học cố định trên lớp.\n"
-            "QUY TẮC BẮT BUỘC VỀ NGÔN NGỮ:\n"
-            "TẤT CẢ các trường đầu ra bao gồm 'plan_name', 'rationale', và trong từng chặng ('title', 'description') BẮT BUỘC PHẢI VIẾT HOÀN TOÀN BẰNG TIẾNG VIỆT chuẩn mực, rõ ràng, giàu tính sư phạm và khuyến khích sinh viên tự học. Tuyệt đối KHÔNG sử dụng tiếng Anh.\n"
-            "Yêu cầu về các chặng học (items):\n"
+            "QUY TẮC THỜI GIAN BẮT BUỘC: Tuyệt đối KHÔNG xếp bất kỳ chặng học nào có thời điểm bắt đầu ở trong quá khứ (trước thời điểm hiện tại). Nếu xếp cho ngày hôm nay, giờ bắt đầu phải sau giờ hiện tại ít nhất 30 phút; nếu hiện tại đã muộn (sau 21:30), hãy xếp từ ngày kế tiếp (day_offset >= 1).\n"
+            "Hãy phân tích hạn nộp bài tập/đồ án và lịch kiểm tra của học viên để ưu tiên ôn tập trước các mốc quan trọng.\n"
+            "QUY TẮC BẮT BUỘC VỀ NGÔN NGỮ & TRÌNH BÀY:\n"
+            "TẤT CẢ các trường đầu ra bao gồm 'plan_name', 'rationale', và trong từng chặng ('title', 'description') BẮT BUỘC PHẢI VIẾT HOÀN TOÀN BẰNG TIẾNG VIỆT chuẩn mực, rõ ràng, khuyến khích học viên tự học. Tuyệt đối KHÔNG nhắc đến 'lịch học cố định trên lớp'.\n"
+            "Yêu cầu về các chặng học (items) và phần tổng quan (rationale):\n"
             f"1. 'day_offset' phải là số nguyên từ 0 đến {total_days}.\n"
             "2. 'start_time' theo định dạng 24h 'HH:MM' (ví dụ: '09:00', '14:30', '19:00').\n"
             "3. 'duration_minutes' từ 15 đến 240 phút (chuẩn: 45-90 phút).\n"
             "4. 'course_name' lấy đúng tên môn học từ bối cảnh nếu có.\n"
-            "5. 'rationale' phân tích sâu sắc lý do phân bổ khối lượng ôn tập hoàn toàn bằng tiếng Việt.\n\n"
+            "5. 'rationale' BẮT BUỘC trình bày có xuống dòng rõ ràng (dùng Markdown: đoạn mở đầu ngắn, tiếp theo là danh sách các giai đoạn bằng gạch đầu dòng '-', cuối cùng xuống dòng nêu phương pháp học & thời lượng mỗi phiên). Tuyệt đối KHÔNG viết dồn toàn bộ vào 1 đoạn văn dài.\n\n"
             f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
@@ -428,9 +433,26 @@ class StudyPlanService:
                 except (ValueError, IndexError):
                     hour, minute = 9, 0
 
-            sched_start = datetime.combine(item_date, time(hour, minute)).replace(
-                tzinfo=UTC
-            )
+            sched_start = datetime.combine(
+                item_date, time(hour, minute), tzinfo=VN_TZ
+            ).astimezone(UTC)
+
+            # Never schedule sessions in the past when the plan window covers today/future
+            if end_date >= now_vn.date() and sched_start < now_utc:
+                rounded_minute = ((now_vn.minute // 15) + 1) * 15
+                min_future_vn = now_vn.replace(second=0, microsecond=0) + timedelta(
+                    minutes=(rounded_minute - now_vn.minute) + 15
+                )
+                if min_future_vn.date() == item_date and min_future_vn.hour < 22:
+                    sched_start = min_future_vn.astimezone(UTC)
+                elif item_date + timedelta(days=1) <= end_date:
+                    next_day = item_date + timedelta(days=1)
+                    sched_start = datetime.combine(
+                        next_day, time(8, 30), tzinfo=VN_TZ
+                    ).astimezone(UTC)
+                else:
+                    sched_start = min_future_vn.astimezone(UTC)
+
             duration_mins = max(15, min(item.duration_minutes or 60, 480))
             sched_end = sched_start + timedelta(minutes=duration_mins)
 

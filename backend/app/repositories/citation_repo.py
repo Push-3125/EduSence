@@ -17,7 +17,6 @@ from fastapi import Depends
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
-    Float,
     ForeignKey,
     Index,
     SmallInteger,
@@ -27,7 +26,7 @@ from sqlalchemy import (
     func,
     select,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import REAL, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, joinedload, mapped_column, relationship
 
@@ -51,16 +50,14 @@ class AnswerCitation(Base):
         UUID(as_uuid=True),
         ForeignKey("ai_messages.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     chunk_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("document_chunks.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     citation_order: Mapped[int] = mapped_column(SmallInteger, nullable=False)
-    relevance_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    relevance_score: Mapped[float | None] = mapped_column(REAL, nullable=True)
     quoted_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -170,6 +167,27 @@ class CitationRepository:
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().unique().all())
+
+    async def get_citations_by_message_ids(
+        self,
+        message_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, list[AnswerCitation]]:
+        """Batch-fetch citations for multiple messages ordered by citation_order ASC."""
+        if not message_ids:
+            return {}
+        stmt = (
+            select(AnswerCitation)
+            .options(
+                joinedload(AnswerCitation.chunk).joinedload(DocumentChunk.document),
+            )
+            .where(AnswerCitation.message_id.in_(message_ids))
+            .order_by(AnswerCitation.message_id.asc(), AnswerCitation.citation_order.asc())
+        )
+        result = await self.session.execute(stmt)
+        grouped: dict[uuid.UUID, list[AnswerCitation]] = {}
+        for citation in result.scalars().unique().all():
+            grouped.setdefault(citation.message_id, []).append(citation)
+        return grouped
 
     async def delete_citations_by_message(
         self,

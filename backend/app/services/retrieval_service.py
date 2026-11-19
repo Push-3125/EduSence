@@ -81,7 +81,7 @@ def format_context_block(chunk: RetrievedChunk) -> str:
         [Document: {title}] {content} (if page_number is None)
     """
     if chunk.page_number is not None:
-        header = f"[Document: {chunk.document_title}, Page {chunk.page_number}]"
+        header = f"[Document: {chunk.document_title}, Slide/Trang {chunk.page_number}]"
     else:
         header = f"[Document: {chunk.document_title}]"
     return f"{header} {chunk.content}"

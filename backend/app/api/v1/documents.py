@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import (
     APIRouter,
@@ -109,6 +109,9 @@ class DocumentData(BaseModel):
     updated_at: datetime
     download_url: str | None = None
     tags: list[str] = []
+    document_role: str = "lecture"
+    notebook_source_id: str | None = None
+    notebook_sync_status: str = "PENDING"
 
 
 class DocumentResponse(BaseModel):
@@ -168,6 +171,9 @@ def _to_document_data(dto: DocumentDTO) -> DocumentData:
         updated_at=dto.updated_at,
         download_url=dto.download_url,
         tags=dto.tags,
+        document_role=dto.document_role,
+        notebook_source_id=dto.notebook_source_id,
+        notebook_sync_status=dto.notebook_sync_status,
     )
 
 
@@ -197,6 +203,10 @@ async def upload_document(
     ],
     title: Annotated[str | None, Form(description="Optional custom title for the document")] = None,
     course_id: Annotated[str | None, Form(description="Optional associated course UUID")] = None,
+    document_role: Annotated[
+        Literal["lecture", "textbook", "syllabus", "other"] | None,
+        Form(description="Optional role ('lecture', 'textbook', 'syllabus', 'other')"),
+    ] = None,
 ) -> DocumentResponse:
     """Upload study document with binary storage in private MinIO and metadata in PostgreSQL.
 
@@ -213,12 +223,15 @@ async def upload_document(
             )
 
     try:
-        dto = await document_service.upload_document(
-            user_id=current_user.id,
-            file=file,
-            title=title,
-            course_id=parsed_course_id,
-        )
+        upload_kwargs: dict[str, object] = {
+            "user_id": current_user.id,
+            "file": file,
+            "title": title,
+            "course_id": parsed_course_id,
+        }
+        if document_role is not None:
+            upload_kwargs["document_role"] = document_role
+        dto = await document_service.upload_document(**upload_kwargs)  # type: ignore[arg-type]
     except UnsupportedFileTypeError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -285,6 +298,10 @@ async def list_documents(
             description="Filter by processing status",
         ),
     ] = None,
+    document_role: Annotated[
+        Literal["lecture", "textbook", "syllabus", "other"] | None,
+        Query(description="Filter by document role ('lecture', 'textbook', 'syllabus', 'other')"),
+    ] = None,
     sort_by: Annotated[
         str,
         Query(
@@ -303,18 +320,21 @@ async def list_documents(
     limit: Annotated[int, Query(ge=1, le=100, description="Records to return")] = 50,
 ) -> DocumentListResponse:
     """List documents belonging strictly to the authenticated student with search, filtering, and sorting."""
-    items, total = await document_service.list_documents(
-        user_id=current_user.id,
-        course_id=course_id,
-        status=status_filter,
-        search_query=q,
-        file_type=file_type,
-        tag=tag,
-        sort_by=sort_by,
-        sort_order=sort_order,
-        skip=skip,
-        limit=limit,
-    )
+    list_kwargs: dict[str, object] = {
+        "user_id": current_user.id,
+        "course_id": course_id,
+        "status": status_filter,
+        "search_query": q,
+        "file_type": file_type,
+        "tag": tag,
+        "sort_by": sort_by,
+        "sort_order": sort_order,
+        "skip": skip,
+        "limit": limit,
+    }
+    if document_role is not None:
+        list_kwargs["document_role"] = document_role
+    items, total = await document_service.list_documents(**list_kwargs)  # type: ignore[arg-type]
     return DocumentListResponse(
         success=True,
         data=DocumentListData(
@@ -384,6 +404,41 @@ async def delete_document(
     return DocumentActionResponse(
         success=True,
         message="Document deleted successfully.",
+    )
+
+
+@router.post(
+    "/{document_id}/retry",
+    response_model=DocumentResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Retry processing study document",
+)
+async def retry_document(
+    document_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    document_service: Annotated[DocumentService, Depends(get_document_service)],
+) -> DocumentResponse:
+    """Trigger background extraction, chunking, and embedding retry for a document."""
+    try:
+        dto = await document_service.retry_document_ingestion(
+            document_id=document_id,
+            user_id=current_user.id,
+        )
+    except DocumentNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found.",
+        ) from exc
+    except DocumentServiceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+
+    return DocumentResponse(
+        success=True,
+        data=_to_document_data(dto),
+        message="Document processing retry initiated successfully.",
     )
 
 

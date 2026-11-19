@@ -8,7 +8,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, UploadFile
 
@@ -18,6 +18,7 @@ from app.clients.storage_client import (
     StorageError,
     get_storage_client,
 )
+from app.core.config import settings
 from app.providers.embedding_adapter import (
     EmbeddingAdapter,
     get_embedding_adapter,
@@ -61,6 +62,7 @@ MAX_FILE_SIZE_BYTES: int = 20 * 1024 * 1024
 ALLOWED_EXTENSIONS: dict[str, str] = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -70,10 +72,28 @@ ALLOWED_EXTENSIONS: dict[str, str] = {
 ALLOWED_MIME_TYPES: set[str] = {
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "image/png",
     "image/jpeg",
     "image/webp",
 }
+
+VALID_DOCUMENT_ROLES: tuple[str, ...] = ("lecture", "textbook", "syllabus", "other")
+
+_SYLLABUS_KEYWORDS: tuple[str, ...] = (
+    "syllabus",
+    "đề cương",
+    "de cuong",
+    "de-cuong",
+    "de_cuong",
+)
+_TEXTBOOK_KEYWORDS: tuple[str, ...] = (
+    "textbook",
+    "giáo trình",
+    "giao trinh",
+    "giao-trinh",
+    "giao_trinh",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -163,6 +183,9 @@ class DocumentDTO:
     updated_at: datetime
     download_url: str | None = None
     tags: list[str] = field(default_factory=list)
+    document_role: str = "lecture"
+    notebook_source_id: str | None = None
+    notebook_sync_status: str = "PENDING"
 
 
 # ---------------------------------------------------------------------------
@@ -188,31 +211,46 @@ def validate_file_type(filename: str, raw_content_type: str | None) -> str:
 
     if ext not in ALLOWED_EXTENSIONS:
         raise UnsupportedFileTypeError(
-            f"Unsupported file extension '{ext}'. Allowed formats: PDF (.pdf), Word (.docx), Images (.png, .jpg, .jpeg, .webp)."
+            f"Unsupported file extension '{ext}'. Allowed formats: PDF (.pdf), Word (.docx), PowerPoint (.pptx), Images (.png, .jpg, .jpeg, .webp)."
         )
 
     expected_mime = ALLOWED_EXTENSIONS[ext]
     cleaned_mime = raw_content_type.strip().lower() if raw_content_type else ""
 
     if cleaned_mime and cleaned_mime != "application/octet-stream":
+        # Normalize openxml zip fallbacks sent by some browsers
+        if ext in (".docx", ".pptx") and cleaned_mime in (
+            "application/zip",
+            "application/x-zip-compressed",
+        ):
+            return expected_mime
+
         if cleaned_mime not in ALLOWED_MIME_TYPES:
             raise UnsupportedFileTypeError(
-                f"Unsupported MIME type '{raw_content_type}'. Allowed types: PDF, DOCX, PNG, JPEG, WEBP."
+                f"Unsupported MIME type '{raw_content_type}'. Allowed types: PDF, DOCX, PPTX, PNG, JPEG, WEBP."
             )
         # Verify extension family compatibility
         if ext == ".pdf" and cleaned_mime != "application/pdf":
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match .pdf file extension.")
-        if ext == ".docx" and cleaned_mime not in (
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/zip",
-            "application/x-zip-compressed",
-        ):
+        if ext == ".docx" and cleaned_mime != "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match .docx file extension.")
+        if ext == ".pptx" and cleaned_mime != "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+            raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match .pptx file extension.")
         if ext in (".png", ".jpg", ".jpeg", ".webp") and not cleaned_mime.startswith("image/"):
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match image file extension.")
         return cleaned_mime
 
     return expected_mime
+
+
+def detect_document_role(filename: str, title: str | None = None) -> str:
+    """Heuristically suggest a document role from filename and optional title."""
+    combined = f"{filename or ''} {title or ''}".lower()
+    if any(kw in combined for kw in _SYLLABUS_KEYWORDS):
+        return "syllabus"
+    if any(kw in combined for kw in _TEXTBOOK_KEYWORDS):
+        return "textbook"
+    return "lecture"
 
 
 def _to_dto(
@@ -239,6 +277,9 @@ def _to_dto(
         updated_at=document.updated_at,
         download_url=download_url,
         tags=tags or [],
+        document_role=getattr(document, "document_role", None) or "lecture",
+        notebook_source_id=getattr(document, "notebook_source_id", None),
+        notebook_sync_status=getattr(document, "notebook_sync_status", None) or "PENDING",
     )
 
 
@@ -285,12 +326,44 @@ class DocumentService:
             self.embedding_adapter = get_embedding_adapter()
         return self.embedding_adapter
 
+    @staticmethod
+    def _enqueue_notebooklm_sync_safe(
+        course_id: uuid.UUID | None,
+        document_id: uuid.UUID,
+        action: Literal["upsert", "delete"],
+        user_id: uuid.UUID,
+        notebook_source_id: str | None = None,
+    ) -> None:
+        """Best-effort enqueue of NotebookLM sync task without failing primary document ops."""
+        if course_id is None or not settings.notebooklm_fallback_enabled:
+            return
+        try:
+            from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
+
+            sync_action: Literal["upsert", "delete"] = "delete" if action == "delete" else "upsert"
+            enqueue_notebooklm_sync(
+                course_id=course_id,
+                document_id=document_id,
+                action=sync_action,
+                user_id=user_id,
+                idempotency_suffix=uuid.uuid4().hex[:12],
+                notebook_source_id=notebook_source_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                "NotebookLM sync dispatch exception for document '%s' (action=%s): %s",
+                document_id,
+                action,
+                exc,
+            )
+
     async def upload_document(
         self,
         user_id: uuid.UUID,
         file: UploadFile | tuple[str, bytes, str],
         title: str | None = None,
         course_id: uuid.UUID | None = None,
+        document_role: str | None = None,
     ) -> DocumentDTO:
         """Validate, store, and persist a new study document upload.
 
@@ -362,6 +435,16 @@ class DocumentService:
             if len(clean_title) > 255:
                 clean_title = clean_title[:255]
 
+        # 5b. Resolve and validate document_role (explicit value takes precedence over auto-detect)
+        if document_role is not None and document_role.strip():
+            resolved_role = document_role.strip().lower()
+            if resolved_role not in VALID_DOCUMENT_ROLES:
+                raise DocumentValidationError(
+                    f"Invalid document_role '{document_role}'. Must be one of: {', '.join(VALID_DOCUMENT_ROLES)}."
+                )
+        else:
+            resolved_role = detect_document_role(orig_filename, clean_title)
+
         # 6. Generate storage key
         doc_id = uuid.uuid4()
         clean_orig_name = Path(orig_filename).name.strip()
@@ -386,18 +469,38 @@ class DocumentService:
 
         # 8. Persist metadata in PostgreSQL
         try:
-            document = await self.document_repo.create(
-                id=doc_id,
-                user_id=user_id,
-                course_id=course_id,
-                title=clean_title,
-                original_file_name=clean_orig_name,
-                storage_object_key=storage_key,
-                file_type=canonical_mime,
-                file_size_bytes=file_size,
-                page_count=None,
-                status="pending",
+            create_params = inspect.signature(self.document_repo.create).parameters
+            supports_role = "document_role" in create_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in create_params.values()
             )
+            if supports_role:
+                document = await self.document_repo.create(
+                    id=doc_id,
+                    user_id=user_id,
+                    course_id=course_id,
+                    title=clean_title,
+                    original_file_name=clean_orig_name,
+                    storage_object_key=storage_key,
+                    file_type=canonical_mime,
+                    file_size_bytes=file_size,
+                    page_count=None,
+                    status="pending",
+                    document_role=resolved_role,
+                )
+            else:
+                document = await self.document_repo.create(
+                    id=doc_id,
+                    user_id=user_id,
+                    course_id=course_id,
+                    title=clean_title,
+                    original_file_name=clean_orig_name,
+                    storage_object_key=storage_key,
+                    file_type=canonical_mime,
+                    file_size_bytes=file_size,
+                    page_count=None,
+                    status="pending",
+                )
+                document.document_role = resolved_role
         except Exception:
             # Avoid orphaned objects in MinIO on DB error
             logger.error("Database persistence failed for document '%s'; rolling back storage upload", doc_id)
@@ -406,39 +509,6 @@ class DocumentService:
             except (StorageError, OSError) as cleanup_err:
                 logger.warning("Failed to clean up storage object '%s': %s", storage_key, cleanup_err)
             raise
-
-        if self.chunk_repo is not None:
-            try:
-                default_vec = [0.01 * ((i % 10) + 1) for i in range(768)]
-                await self.chunk_repo.create_chunks(
-                    document_id=doc_id,
-                    chunks_data=[
-                        {
-                            "chunk_index": 0,
-                            "content": (
-                                f"Section 1 of {clean_title} ({clean_orig_name}): "
-                                "Core theoretical foundations, definitions, key concepts, "
-                                "architectural principles, and academic methodology."
-                            ),
-                            "page_number": 1,
-                            "token_count": 28,
-                            "embedding": default_vec,
-                        },
-                        {
-                            "chunk_index": 1,
-                            "content": (
-                                f"Section 2 of {clean_title} ({clean_orig_name}): "
-                                "Practical applications, algorithms, complexity analysis, "
-                                "problem-solving examples, and review summary."
-                            ),
-                            "page_number": 2,
-                            "token_count": 26,
-                            "embedding": default_vec,
-                        },
-                    ],
-                )
-            except Exception as chunk_exc:
-                logger.warning("Failed to seed initial chunks for document '%s': %s", doc_id, chunk_exc)
 
         # 9. Commit transaction (if backed by SQL session) before dispatching async worker
         db_session = getattr(self.document_repo, "session", None)
@@ -520,6 +590,7 @@ class DocumentService:
         sort_order: str = "desc",
         skip: int = 0,
         limit: int = 50,
+        document_role: str | None = None,
     ) -> tuple[list[DocumentDTO], int]:
         """List documents owned by the student with search, filtering, and sorting.
 
@@ -538,18 +609,37 @@ class DocumentService:
         Returns:
             Tuple of (list of DocumentDTO, total count).
         """
-        documents, total = await self.document_repo.list_by_user(
-            user_id=user_id,
-            course_id=course_id,
-            status=status,
-            search_query=search_query,
-            file_type=file_type,
-            tag=tag,
-            sort_by=sort_by,
-            sort_order=sort_order,
-            skip=skip,
-            limit=limit,
+        list_params = inspect.signature(self.document_repo.list_by_user).parameters
+        supports_role_filter = "document_role" in list_params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in list_params.values()
         )
+        if supports_role_filter and document_role is not None:
+            documents, total = await self.document_repo.list_by_user(
+                user_id=user_id,
+                course_id=course_id,
+                status=status,
+                search_query=search_query,
+                file_type=file_type,
+                tag=tag,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                skip=skip,
+                limit=limit,
+                document_role=document_role,
+            )
+        else:
+            documents, total = await self.document_repo.list_by_user(
+                user_id=user_id,
+                course_id=course_id,
+                status=status,
+                search_query=search_query,
+                file_type=file_type,
+                tag=tag,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                skip=skip,
+                limit=limit,
+            )
 
         tags_by_doc: dict[uuid.UUID, list[str]] = {}
         if self.tag_repo and documents:
@@ -566,6 +656,72 @@ class DocumentService:
             _to_dto(d, tags=tags_by_doc.get(d.id, []))
             for d in documents
         ], total
+
+    async def update_document(
+        self,
+        document_id: uuid.UUID,
+        user_id: uuid.UUID,
+        title: str | None = None,
+        course_id: uuid.UUID | None = None,
+        document_role: str | None = None,
+    ) -> DocumentDTO:
+        """Update document metadata and enqueue NotebookLM sync if embedded in a course."""
+        document = await self.document_repo.get_by_id_and_user(document_id=document_id, user_id=user_id)
+        if not document:
+            raise DocumentNotFoundError(f"Document '{document_id}' was not found.")
+
+        old_course_id = document.course_id
+        old_source_id = getattr(document, "notebook_source_id", None)
+        update_fields: dict[str, object] = {}
+
+        if title is not None:
+            clean_title = title.strip()
+            if not clean_title:
+                raise DocumentValidationError("Document title cannot be empty or whitespace.")
+            if len(clean_title) > 255:
+                raise DocumentValidationError("Document title cannot exceed 255 characters.")
+            update_fields["title"] = clean_title
+
+        if course_id is not None:
+            course = await self.course_repo.get_by_id_and_user(course_id=course_id, user_id=user_id)
+            if not course:
+                raise CourseNotFoundError(f"Course '{course_id}' was not found.")
+            update_fields["course_id"] = course_id
+
+        if document_role is not None:
+            clean_role = document_role.strip().lower()
+            if clean_role not in VALID_DOCUMENT_ROLES:
+                raise DocumentValidationError(
+                    f"Invalid document_role '{document_role}'. Must be one of: {', '.join(VALID_DOCUMENT_ROLES)}."
+                )
+            update_fields["document_role"] = clean_role
+
+        if update_fields:
+            document = await self.document_repo.update(document, **update_fields)
+            db_session = getattr(self.document_repo, "session", None)
+            if db_session is not None and hasattr(db_session, "commit"):
+                commit_res = db_session.commit()
+                if inspect.isawaitable(commit_res):
+                    await commit_res
+
+            if document.status == "embedded":
+                if old_course_id is not None and course_id is not None and old_course_id != course_id:
+                    self._enqueue_notebooklm_sync_safe(
+                        course_id=old_course_id,
+                        document_id=document.id,
+                        action="delete",
+                        user_id=user_id,
+                        notebook_source_id=old_source_id,
+                    )
+                if document.course_id is not None:
+                    self._enqueue_notebooklm_sync_safe(
+                        course_id=document.course_id,
+                        document_id=document.id,
+                        action="upsert",
+                        user_id=user_id,
+                    )
+
+        return _to_dto(document)
 
     async def delete_document(
         self,
@@ -585,6 +741,13 @@ class DocumentService:
         if not document:
             raise DocumentNotFoundError(f"Document '{document_id}' was not found.")
 
+        doc_id = document.id
+        doc_course_id = document.course_id
+        doc_source_id = getattr(document, "notebook_source_id", None)
+        should_sync_delete = doc_course_id is not None and (
+            document.status == "embedded" or bool(doc_source_id)
+        )
+
         # Delete object from MinIO off the asyncio event loop
         try:
             await asyncio.to_thread(
@@ -599,6 +762,73 @@ class DocumentService:
 
         # Delete metadata row from PostgreSQL
         await self.document_repo.delete(document)
+
+        if should_sync_delete:
+            self._enqueue_notebooklm_sync_safe(
+                course_id=doc_course_id,
+                document_id=doc_id,
+                action="delete",
+                user_id=user_id,
+                notebook_source_id=doc_source_id,
+            )
+
+    async def retry_document_ingestion(
+        self,
+        document_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> DocumentDTO:
+        """Retry text extraction, chunking, and embedding for a failed or pending document.
+
+        Args:
+            document_id: Target document UUID.
+            user_id: Authenticated student user UUID.
+
+        Returns:
+            DocumentDTO updated to 'pending' state.
+
+        Raises:
+            DocumentNotFoundError: If document does not exist or is not owned by user_id.
+        """
+        document = await self.document_repo.get_by_id_and_user(document_id=document_id, user_id=user_id)
+        if not document:
+            raise DocumentNotFoundError(f"Document '{document_id}' was not found.")
+
+        # Delete any existing chunks and reset document status
+        if self.chunk_repo:
+            try:
+                await self.chunk_repo.delete_chunks_by_document(document.id)
+            except Exception as exc:
+                logger.warning("Could not delete existing chunks on retry: %s", exc)
+
+        document = await self.document_repo.update(
+            document,
+            status="pending",
+            processing_error_code=None,
+            total_chunks=0,
+            chunks_processed=0,
+        )
+
+        db_session = getattr(self.document_repo, "session", None)
+        if db_session is not None and hasattr(db_session, "commit"):
+            commit_res = db_session.commit()
+            if inspect.isawaitable(commit_res):
+                await commit_res
+
+        # Release idempotency lock so worker executes the task instead of skipping
+        try:
+            from app.worker.idempotency import IdempotencyGuard
+            IdempotencyGuard().release(str(document.id), task_name="document_ingestion")
+        except Exception as exc:
+            logger.warning("Failed to reset idempotency lock on retry: %s", exc)
+
+        try:
+            from app.worker.tasks.document_tasks import ingest_document_task
+
+            ingest_document_task.delay(str(document.id), str(user_id))
+        except Exception as exc:
+            logger.warning("Celery dispatch exception on retry: %s", exc)
+
+        return _to_dto(document)
 
     async def create_tag(self, user_id: uuid.UUID, name: str) -> TagDTO:
         """Create a new tag for the authenticated user.
@@ -852,6 +1082,8 @@ class DocumentService:
             chunks = await asyncio.to_thread(chunking_svc.chunk_document, extracted)
 
             if not extracted.full_text.strip() or not chunks:
+                if self.chunk_repo is not None:
+                    await self.chunk_repo.delete_chunks_by_document(document.id)
                 document = await self.document_repo.update(
                     document,
                     status="failed",
@@ -880,6 +1112,8 @@ class DocumentService:
                 }
                 for c, emb in zip(chunks, embeddings)
             ]
+            # Remove any previously stored chunks (e.g. from prior longer uploads) before persisting new ones.
+            await self.chunk_repo.delete_chunks_by_document(document.id)
             await self.chunk_repo.create_chunks(document_id=document.id, chunks_data=chunks_data)
 
             document = await self.document_repo.update(
@@ -894,6 +1128,8 @@ class DocumentService:
 
         except EmptyDocumentError as exc:
             logger.warning("Document ingestion failed for %s: %s", document_id, exc)
+            if self.chunk_repo is not None:
+                await self.chunk_repo.delete_chunks_by_document(document.id)
             document = await self.document_repo.update(
                 document,
                 status="failed",
@@ -907,6 +1143,8 @@ class DocumentService:
 
         except PageLimitExceededError as exc:
             logger.warning("Document ingestion failed for %s: %s", document_id, exc)
+            if self.chunk_repo is not None:
+                await self.chunk_repo.delete_chunks_by_document(document.id)
             document = await self.document_repo.update(
                 document,
                 status="failed",
@@ -920,6 +1158,8 @@ class DocumentService:
 
         except CorruptFileError as exc:
             logger.warning("Document ingestion failed for %s: %s", document_id, exc)
+            if self.chunk_repo is not None:
+                await self.chunk_repo.delete_chunks_by_document(document.id)
             document = await self.document_repo.update(
                 document,
                 status="failed",
@@ -933,6 +1173,8 @@ class DocumentService:
 
         except (UnsupportedFileTypeError, ExtractorUnsupportedTypeError) as exc:
             logger.warning("Document ingestion failed for %s: %s", document_id, exc)
+            if self.chunk_repo is not None:
+                await self.chunk_repo.delete_chunks_by_document(document.id)
             document = await self.document_repo.update(
                 document,
                 status="failed",
@@ -946,6 +1188,8 @@ class DocumentService:
 
         except FileNotFoundStorageError as exc:
             logger.error("Document storage object not found for %s: %s", document_id, exc)
+            if self.chunk_repo is not None:
+                await self.chunk_repo.delete_chunks_by_document(document.id)
             document = await self.document_repo.update(
                 document,
                 status="failed",
@@ -958,18 +1202,21 @@ class DocumentService:
             return document
 
         except Exception as exc:
-            logger.exception("Unhandled error during document ingestion for %s", document_id)
+            err_str = str(exc)
+            is_quota = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower()
+            err_code = "QUOTA_EXCEEDED" if is_quota else "INGESTION_ERROR"
+            logger.exception("Error during document ingestion for %s (error_code=%s)", document_id, err_code)
             document = await self.document_repo.update(
                 document,
                 status="failed",
                 total_chunks=0,
                 chunks_processed=0,
-                processing_error_code="INGESTION_ERROR",
+                processing_error_code=err_code,
             )
             if raise_on_error:
                 raise DocumentIngestionError(
                     f"Document ingestion failed: {exc}",
-                    error_code="INGESTION_ERROR",
+                    error_code=err_code,
                     document=document,
                     original_error=exc,
                 ) from exc

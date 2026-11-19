@@ -38,7 +38,6 @@ class ClassSchedule(Base):
         UUID(as_uuid=True),
         ForeignKey("courses.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     day_of_week: Mapped[int] = mapped_column(SmallInteger, nullable=False)
     start_time: Mapped[time] = mapped_column(Time, nullable=False)
@@ -81,10 +80,9 @@ class ClassSession(Base):
         UUID(as_uuid=True),
         ForeignKey("class_schedules.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     starts_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, index=True
+        DateTime(timezone=True), nullable=False
     )
     ends_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False

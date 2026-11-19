@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 # Ensure backend root is on sys.path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -20,6 +21,7 @@ from app.api.v1.documents import router as documents_router
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
 from app.core.security import create_access_token, hash_password
 from app.main import app
+from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
 from app.repositories.document_repo import (
     Document,
@@ -317,6 +319,13 @@ class FakeStorageClient(MinIOStorageClient):
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _disable_live_celery_dispatch():
+    """Prevent unit tests from publishing synthetic UUID tasks to live Redis."""
+    with patch("app.worker.tasks.document_tasks.ingest_document_task.delay") as mock_delay:
+        yield mock_delay
 
 
 @pytest.fixture
@@ -1018,4 +1027,70 @@ async def test_upload_document_dispatches_ingest_document_task(
             title="RAG Study Notes",
         )
         mock_delay.assert_called_once_with(str(dto.id), str(student_a.id))
+
+
+@pytest.mark.asyncio
+async def test_service_upload_does_not_create_fake_chunks(
+    fake_doc_repo: FakeDocumentRepository,
+    fake_course_repo: FakeCourseRepository,
+    fake_storage: FakeStorageClient,
+    student_a: User,
+) -> None:
+    """Upload must leave status='pending' with zero chunks until worker ingestion runs."""
+    mock_chunk_repo = MagicMock(spec=DocumentChunkRepository)
+    mock_chunk_repo.create_chunks = AsyncMock()
+
+    svc = DocumentService(
+        document_repo=fake_doc_repo,
+        course_repo=fake_course_repo,
+        storage_client=fake_storage,
+        chunk_repo=mock_chunk_repo,
+    )
+    dto = await svc.upload_document(
+        user_id=student_a.id,
+        file=("notes.pdf", b"%PDF-1.4 real content", "application/pdf"),
+        title="Pending Ingestion Doc",
+    )
+
+    assert dto.status == "pending"
+    assert dto.total_chunks == 0
+    assert dto.chunks_processed == 0
+    mock_chunk_repo.create_chunks.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_api_retry_document_success(
+    client: AsyncClient,
+    student_a: User,
+    fake_doc_repo: FakeDocumentRepository,
+) -> None:
+    """Retrying a document resets its status to pending and triggers background ingestion."""
+    doc = await fake_doc_repo.create(
+        user_id=student_a.id,
+        title="Failed Lecture",
+        original_file_name="lecture.pdf",
+        storage_object_key="documents/failed.pdf",
+        file_type="application/pdf",
+        file_size_bytes=1024,
+        status="failed",
+    )
+    headers = make_auth_headers(student_a.id)
+    resp = await client.post(f"/api/v1/documents/{doc.id}/retry", headers=headers)
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["success"] is True
+    assert payload["data"]["status"] == "pending"
+    assert payload["data"]["processing_error_code"] is None
+
+
+@pytest.mark.asyncio
+async def test_api_retry_document_not_found(
+    client: AsyncClient,
+    student_a: User,
+) -> None:
+    """Retrying a non-existent document returns 404."""
+    headers = make_auth_headers(student_a.id)
+    resp = await client.post(f"/api/v1/documents/{uuid.uuid4()}/retry", headers=headers)
+    assert resp.status_code == 404
+
 

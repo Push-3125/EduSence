@@ -6,8 +6,11 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     String,
@@ -15,9 +18,9 @@ from sqlalchemy import (
     func,
     select,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 
 from app.core.database import Base, get_db
 from app.repositories.course_repo import Course
@@ -36,7 +39,6 @@ class Assignment(Base):
         UUID(as_uuid=True),
         ForeignKey("courses.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -44,6 +46,21 @@ class Assignment(Base):
     priority: Mapped[str] = mapped_column(String(10), default="medium", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ai_review_status: Mapped[str] = mapped_column(
+        String(20), default="none", server_default="none", nullable=False
+    )
+    ai_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ai_max_score: Mapped[float] = mapped_column(
+        Float, default=10.0, server_default="10.0", nullable=False
+    )
+    ai_feedback: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_rubric_breakdown: Mapped[list[dict[str, Any]] | None] = mapped_column(
+        JSONB, nullable=True
+    )
+    ai_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_system_generated: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -52,6 +69,13 @@ class Assignment(Base):
     )
 
     course: Mapped["Course"] = relationship("Course", lazy="select")
+    files: Mapped[list["AssignmentFile"]] = relationship(
+        "AssignmentFile",
+        back_populates="assignment",
+        cascade="all, delete-orphan",
+        order_by="AssignmentFile.created_at.asc()",
+        lazy="selectin",
+    )
 
     __table_args__ = (
         CheckConstraint(
@@ -59,11 +83,51 @@ class Assignment(Base):
             name="ck_assignments_priority",
         ),
         CheckConstraint(
-            "status IN ('pending', 'in_progress', 'completed')",
+            "status IN ('pending', 'in_progress', 'completed', 'ARCHIVED', 'archived')",
             name="ck_assignments_status",
+        ),
+        CheckConstraint(
+            "ai_review_status IN ('none', 'grading', 'graded', 'grading_failed')",
+            name="ck_assignments_ai_review_status",
         ),
         Index("idx_assignments_course_due_at", "course_id", "due_at"),
         Index("idx_assignments_status_due_at", "status", "due_at"),
+    )
+
+
+class AssignmentFile(Base):
+    """Uploaded project/assignment submission file stored in MinIO."""
+
+    __tablename__ = "assignment_files"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    assignment_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("assignments.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    minio_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    file_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    assignment: Mapped["Assignment"] = relationship(
+        "Assignment", back_populates="files"
+    )
+
+    __table_args__ = (
+        Index("idx_assignment_files_assignment_id", "assignment_id"),
+        Index("idx_assignment_files_user_id", "user_id"),
     )
 
 
@@ -82,6 +146,7 @@ class AssignmentRepository:
         priority: str = "medium",
         status: str = "pending",
         completed_at: datetime | None = None,
+        is_system_generated: bool = False,
     ) -> Assignment:
         """Create and persist a new assignment record.
 
@@ -111,6 +176,7 @@ class AssignmentRepository:
             priority=priority,
             status=status,
             completed_at=completed_at,
+            is_system_generated=is_system_generated,
         )
         self.session.add(assignment)
         await self.session.flush()
@@ -138,6 +204,7 @@ class AssignmentRepository:
         """
         stmt = (
             select(Assignment)
+            .options(selectinload(Assignment.files))
             .join(Course, Assignment.course_id == Course.id)
             .where(
                 Assignment.id == assignment_id,
@@ -184,6 +251,7 @@ class AssignmentRepository:
         )
         stmt = (
             select(Assignment)
+            .options(selectinload(Assignment.files))
             .join(Course, Assignment.course_id == Course.id)
             .where(*filters)
             .order_by(
@@ -280,6 +348,7 @@ class AssignmentRepository:
 
         stmt = (
             select(Assignment)
+            .options(selectinload(Assignment.files))
             .join(Course, Assignment.course_id == Course.id)
             .where(*filters)
             .order_by(Assignment.due_at.asc())
@@ -377,6 +446,99 @@ class AssignmentRepository:
         result = await self.session.execute(stmt)
         return [(row[0], row[1], row[2]) for row in result.all()]
 
+    async def add_assignment_file(
+        self,
+        assignment_id: uuid.UUID,
+        user_id: uuid.UUID,
+        minio_key: str,
+        file_name: str,
+        file_type: str,
+        file_size_bytes: int,
+    ) -> AssignmentFile:
+        """Persist a new AssignmentFile record."""
+        file_row = AssignmentFile(
+            assignment_id=assignment_id,
+            user_id=user_id,
+            minio_key=minio_key,
+            file_name=file_name,
+            file_type=file_type,
+            file_size_bytes=file_size_bytes,
+        )
+        self.session.add(file_row)
+        await self.session.flush()
+        return file_row
+
+    async def get_assignment_file(
+        self,
+        file_id: uuid.UUID,
+        assignment_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> AssignmentFile | None:
+        """Fetch an AssignmentFile enforcing tenant ownership."""
+        stmt = select(AssignmentFile).where(
+            AssignmentFile.id == file_id,
+            AssignmentFile.assignment_id == assignment_id,
+            AssignmentFile.user_id == user_id,
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def list_assignment_files(
+        self,
+        assignment_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> list[AssignmentFile]:
+        """List all files attached to an assignment owned by user_id."""
+        stmt = (
+            select(AssignmentFile)
+            .where(
+                AssignmentFile.assignment_id == assignment_id,
+                AssignmentFile.user_id == user_id,
+            )
+            .order_by(AssignmentFile.created_at.asc())
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def count_assignment_files(
+        self,
+        assignment_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> int:
+        """Count files currently attached to an assignment."""
+        stmt = select(func.count(AssignmentFile.id)).where(
+            AssignmentFile.assignment_id == assignment_id,
+            AssignmentFile.user_id == user_id,
+        )
+        return int(await self.session.scalar(stmt) or 0)
+
+    async def delete_assignment_file(self, file_row: AssignmentFile) -> None:
+        """Delete an AssignmentFile row from PostgreSQL."""
+        await self.session.delete(file_row)
+        await self.session.flush()
+
+    async def update_ai_review(
+        self,
+        assignment: Assignment,
+        *,
+        ai_review_status: str,
+        ai_score: float | None = None,
+        ai_max_score: float = 10.0,
+        ai_feedback: str | None = None,
+        ai_rubric_breakdown: list[dict[str, Any]] | None = None,
+        ai_reviewed_at: datetime | None = None,
+    ) -> Assignment:
+        """Update AI review status and grading output on an assignment."""
+        assignment.ai_review_status = ai_review_status
+        assignment.ai_score = ai_score
+        assignment.ai_max_score = ai_max_score
+        assignment.ai_feedback = ai_feedback
+        assignment.ai_rubric_breakdown = ai_rubric_breakdown
+        assignment.ai_reviewed_at = ai_reviewed_at
+        assignment.updated_at = datetime.now(UTC)
+        await self.session.flush()
+        return assignment
+
 
 def get_assignment_repo(
     session: Annotated[AsyncSession, Depends(get_db)],
@@ -387,6 +549,7 @@ def get_assignment_repo(
 
 __all__ = [
     "Assignment",
+    "AssignmentFile",
     "AssignmentRepository",
     "get_assignment_repo",
 ]

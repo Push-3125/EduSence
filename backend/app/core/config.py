@@ -1,10 +1,11 @@
 """Application settings and configuration management via Pydantic Settings."""
 
+import json
 from functools import lru_cache
-from typing import Any, Self
+from typing import Annotated, Any, Self
 
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -82,12 +83,88 @@ class Settings(BaseSettings):
     minio_bucket_name: str = Field(default="edusense-documents", alias="MINIO_BUCKET_NAME")
     minio_secure: bool = Field(default=False, alias="MINIO_SECURE")
 
+    # Document Extraction & Limits
+    max_pdf_pages: int = Field(default=200, alias="MAX_PDF_PAGES")
+
     # Gemini AI Model Configuration
     gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
+    gemini_api_keys: Annotated[list[str], NoDecode] = Field(
+        default_factory=list,
+        alias="GEMINI_API_KEYS",
+    )
     gemini_model: str = Field(default="gemini-3.8-flash", alias="GEMINI_MODEL")
+    gemini_fallback_models: Annotated[list[str], NoDecode] = Field(
+        default=["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.6-flash"],
+        alias="GEMINI_FALLBACK_MODELS",
+    )
     gemini_embedding_model: str = Field(default="gemini-embedding-2", alias="GEMINI_EMBEDDING_MODEL")
     gemini_embedding_dimension: int = Field(default=768, alias="GEMINI_EMBEDDING_DIMENSION")
     enable_gemini_ocr: bool = Field(default=False, alias="ENABLE_GEMINI_OCR")
+
+    # Primary Generation Provider ('deepseek' or 'gemini'; embeddings always use Gemini)
+    llm_primary_provider: str = Field(default="deepseek", alias="LLM_PRIMARY_PROVIDER")
+
+    # DeepSeek AI Provider
+    deepseek_enabled: bool = Field(default=True, alias="DEEPSEEK_ENABLED")
+    deepseek_api_key: str | None = Field(default=None, alias="DEEPSEEK_API_KEY")
+    deepseek_base_url: str = Field(default="https://api.deepseek.com", alias="DEEPSEEK_BASE_URL")
+    deepseek_model: str = Field(default="deepseek-chat", alias="DEEPSEEK_MODEL")
+
+    # Jev AI Provider (RAG relevance filtering & rubric grading)
+    jev_enabled: bool = Field(default=False, alias="JEV_ENABLED")
+    jev_api_key: str | None = Field(default=None, alias="JEV_API_KEY")
+    jev_base_url: str = Field(default="https://jevmodel.org/v1/systemone", alias="JEV_BASE_URL")
+    jev_timeout_seconds: float = Field(default=15.0, alias="JEV_TIMEOUT_SECONDS")
+    jev_relevance_threshold: float = Field(default=0.60, alias="JEV_RELEVANCE_THRESHOLD")
+    jev_high_confidence_threshold: float = Field(
+        default=0.85, alias="JEV_HIGH_CONFIDENCE_THRESHOLD"
+    )
+    jev_low_confidence_threshold: float = Field(
+        default=0.60, alias="JEV_LOW_CONFIDENCE_THRESHOLD"
+    )
+
+    # Daily Question Generation Rate Limits (Task 3.2)
+    free_daily_question_gen_limit: int = Field(
+        default=5, alias="FREE_DAILY_QUESTION_GEN_LIMIT"
+    )
+    pro_daily_question_gen_limit: int = Field(
+        default=50, alias="PRO_DAILY_QUESTION_GEN_LIMIT"
+    )
+
+    # NotebookLM Fallback Provider Configuration (Task 4.1)
+    notebooklm_fallback_enabled: bool = Field(
+        default=True, alias="NOTEBOOKLM_FALLBACK_ENABLED"
+    )
+    notebooklm_encryption_key: str | None = Field(
+        default=None, alias="NOTEBOOKLM_ENCRYPTION_KEY"
+    )
+    notebooklm_encrypted_session: str | None = Field(
+        default=None, alias="NOTEBOOKLM_ENCRYPTED_SESSION"
+    )
+    notebooklm_circuit_breaker_timeout_seconds: int = Field(
+        default=240, alias="NOTEBOOKLM_CIRCUIT_BREAKER_TIMEOUT_SECONDS"
+    )
+
+    @field_validator("gemini_api_keys", "gemini_fallback_models", mode="before")
+    @classmethod
+    def assemble_gemini_list_fields(cls, v: Any) -> list[str]:
+        if v is None:
+            return []
+        if isinstance(v, str):
+            stripped = v.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("[") and stripped.endswith("]"):
+                try:
+                    parsed = json.loads(stripped)
+                    if isinstance(parsed, list):
+                        return [str(i).strip() for i in parsed if str(i).strip()]
+                except json.JSONDecodeError:
+                    pass
+            return [i.strip() for i in stripped.split(",") if i.strip()]
+        if isinstance(v, (list, tuple, set)):
+            return [str(i).strip() for i in v if str(i).strip()]
+        return []
 
     # Google OAuth2 Social Login
     google_client_id: str | None = Field(default=None, alias="GOOGLE_CLIENT_ID")
@@ -116,6 +193,33 @@ class Settings(BaseSettings):
     smtp_from_name: str = Field(default="EduSense", alias="SMTP_FROM_NAME")
     smtp_tls: bool = Field(default=True, alias="SMTP_TLS")
     smtp_timeout: int = Field(default=10, alias="SMTP_TIMEOUT")
+
+    @model_validator(mode="after")
+    def normalize_gemini_settings(self) -> Self:
+        """Merge legacy GEMINI_API_KEY into GEMINI_API_KEYS and deduplicate preserving order."""
+        merged_keys: list[str] = []
+        seen_keys: set[str] = set()
+        for raw_key in self.gemini_api_keys:
+            cleaned = raw_key.strip()
+            if cleaned and cleaned not in seen_keys:
+                seen_keys.add(cleaned)
+                merged_keys.append(cleaned)
+        if self.gemini_api_key:
+            cleaned_single = self.gemini_api_key.strip()
+            if cleaned_single and cleaned_single not in seen_keys:
+                seen_keys.add(cleaned_single)
+                merged_keys.append(cleaned_single)
+        self.gemini_api_keys = merged_keys
+
+        dedup_models: list[str] = []
+        seen_models: set[str] = set()
+        for raw_model in self.gemini_fallback_models:
+            cleaned_model = raw_model.strip()
+            if cleaned_model and cleaned_model not in seen_models:
+                seen_models.add(cleaned_model)
+                dedup_models.append(cleaned_model)
+        self.gemini_fallback_models = dedup_models
+        return self
 
     @model_validator(mode="after")
     def enforce_production_security(self) -> Self:

@@ -31,6 +31,7 @@ from app.repositories.progress_repo import (
     ProgressRepository,
     get_progress_repo,
 )
+from app.repositories.question_repo import QuestionRepository, get_question_repo
 from app.repositories.study_plan_repo import (
     StudyPlanRepository,
     get_study_plan_repo,
@@ -84,12 +85,14 @@ class ProgressService:
         assignment_repo: AssignmentRepository,
         study_plan_repo: StudyPlanRepository,
         exam_repo: ExamRepository,
+        question_repo: QuestionRepository | None = None,
     ) -> None:
         self.progress_repo = progress_repo
         self.course_repo = course_repo
         self.assignment_repo = assignment_repo
         self.study_plan_repo = study_plan_repo
         self.exam_repo = exam_repo
+        self.question_repo = question_repo
 
     @staticmethod
     def _evaluate_course_metrics(
@@ -100,14 +103,16 @@ class ProgressService:
         exams: list[Exam],
         now: datetime,
         seven_days_later: datetime,
+        practice_counts: tuple[int, int] = (0, 0),
     ) -> dict[str, Any]:
         """Compute blended completion percentage and risk classification for a course."""
         assignments_total = len(assignments)
         assignments_completed = sum(1 for a in assignments if a.status == "completed")
         study_items_total, study_items_completed = study_counts
+        practice_total, practice_completed = practice_counts
 
-        total_tasks = assignments_total + study_items_total
-        completed_tasks = assignments_completed + study_items_completed
+        total_tasks = assignments_total + study_items_total + practice_total
+        completed_tasks = assignments_completed + study_items_completed + practice_completed
         if total_tasks > 0:
             raw_percent = (completed_tasks / total_tasks) * 100.0
             progress_percent = round(min(100.0, max(0.0, raw_percent)), 2)
@@ -182,6 +187,13 @@ class ProgressService:
         exams_map = await self.exam_repo.list_upcoming_by_courses(
             user_id=user_id, course_ids=[course_id], from_dt=now
         )
+        practice_counts_map: dict[uuid.UUID, tuple[int, int]] = {}
+        if self.question_repo is not None and hasattr(
+            self.question_repo, "get_practice_completion_by_courses"
+        ):
+            practice_counts_map = await self.question_repo.get_practice_completion_by_courses(
+                user_id=user_id, course_ids=[course_id]
+            )
 
         metrics = self._evaluate_course_metrics(
             user_id=user_id,
@@ -191,6 +203,7 @@ class ProgressService:
             exams=exams_map.get(course_id, []),
             now=now,
             seven_days_later=seven_days_later,
+            practice_counts=practice_counts_map.get(course_id, (0, 0)),
         )
 
         progress = await self.progress_repo.upsert_course_progress(**metrics)
@@ -238,6 +251,15 @@ class ProgressService:
         exams_by_course = await self.exam_repo.list_upcoming_by_courses(
             user_id=user_id, course_ids=course_ids, from_dt=now
         )
+        practice_counts_by_course: dict[uuid.UUID, tuple[int, int]] = {}
+        if self.question_repo is not None and hasattr(
+            self.question_repo, "get_practice_completion_by_courses"
+        ):
+            practice_counts_by_course = (
+                await self.question_repo.get_practice_completion_by_courses(
+                    user_id=user_id, course_ids=course_ids
+                )
+            )
 
         upsert_rows = [
             self._evaluate_course_metrics(
@@ -248,6 +270,7 @@ class ProgressService:
                 exams=exams_by_course.get(course.id, []),
                 now=now,
                 seven_days_later=seven_days_later,
+                practice_counts=practice_counts_by_course.get(course.id, (0, 0)),
             )
             for course in courses
         ]
@@ -351,6 +374,7 @@ def get_progress_service(
     assignment_repo: Annotated[AssignmentRepository, Depends(get_assignment_repo)],
     study_plan_repo: Annotated[StudyPlanRepository, Depends(get_study_plan_repo)],
     exam_repo: Annotated[ExamRepository, Depends(get_exam_repo)],
+    question_repo: Annotated[QuestionRepository, Depends(get_question_repo)],
 ) -> ProgressService:
     """FastAPI dependency provider for ProgressService."""
     return ProgressService(
@@ -359,6 +383,7 @@ def get_progress_service(
         assignment_repo=assignment_repo,
         study_plan_repo=study_plan_repo,
         exam_repo=exam_repo,
+        question_repo=question_repo,
     )
 
 

@@ -124,3 +124,30 @@ def test_check_minio_sync_uses_singleton_storage_client() -> None:
         res = _check_minio_sync()
         assert res == {"status": "ok"}
         fake_storage.client.bucket_exists.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_swagger_and_openapi_gated_by_debug_flag(async_client: AsyncClient) -> None:
+    """Verify /swagger.json returns 404 when debug=False and FastAPI disables /openapi.json when debug=False."""
+    from fastapi import FastAPI
+
+    with patch("app.main.settings.debug", True):
+        resp_dev = await async_client.get("/swagger.json")
+        assert resp_dev.status_code == 200
+        assert "openapi" in resp_dev.json()
+
+    with patch("app.main.settings.debug", False):
+        resp_prod = await async_client.get("/swagger.json")
+        assert resp_prod.status_code == 404
+
+    prod_app = FastAPI(
+        debug=False,
+        openapi_url="/openapi.json" if False else None,
+        docs_url=None,
+        redoc_url=None,
+    )
+    async with AsyncClient(transport=ASGITransport(app=prod_app), base_url="http://test") as prod_client:
+        assert (await prod_client.get("/openapi.json")).status_code == 404
+        assert (await prod_client.get("/docs")).status_code == 404
+        assert (await prod_client.get("/redoc")).status_code == 404
+

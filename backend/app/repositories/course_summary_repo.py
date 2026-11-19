@@ -12,6 +12,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     String,
     Text,
     UniqueConstraint,
@@ -39,14 +40,11 @@ class CourseSummary(Base):
         UUID(as_uuid=True),
         ForeignKey("courses.id", ondelete="CASCADE"),
         nullable=False,
-        unique=True,
-        index=True,
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     overview: Mapped[str] = mapped_column(Text, nullable=False)
     chapters: Mapped[Any] = mapped_column(JSONB, server_default="[]", default=list, nullable=False)
@@ -74,6 +72,8 @@ class CourseSummary(Base):
             "status IN ('pending', 'processing', 'completed', 'failed')",
             name="ck_course_summaries_status",
         ),
+        Index("idx_course_summaries_user_id", "user_id"),
+        Index("idx_course_summaries_course_id", "course_id"),
     )
 
 
@@ -150,6 +150,40 @@ class CourseSummaryRepository:
             existing.updated_at = datetime.now(UTC)
             await self.session.flush()
             return existing
+
+        bind = self.session.get_bind() if hasattr(self.session, "get_bind") else None
+        if bind is not None and getattr(bind.dialect, "name", None) == "postgresql":
+            from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+            stmt = (
+                pg_insert(CourseSummary)
+                .values(
+                    course_id=course_id,
+                    user_id=user_id,
+                    overview=overview,
+                    chapters=chapters,
+                    key_concepts=key_concepts,
+                    source_document_ids=[str(d) for d in source_document_ids],
+                    model_name=model_name,
+                    status=status,
+                )
+                .on_conflict_do_update(
+                    constraint="uq_course_summaries_course",
+                    set_={
+                        "user_id": user_id,
+                        "overview": overview,
+                        "chapters": chapters,
+                        "key_concepts": key_concepts,
+                        "source_document_ids": [str(d) for d in source_document_ids],
+                        "model_name": model_name,
+                        "status": status,
+                        "updated_at": datetime.now(UTC),
+                    },
+                )
+                .returning(CourseSummary)
+            )
+            result = await self.session.execute(stmt)
+            return result.scalar_one()
 
         summary = CourseSummary(
             course_id=course_id,

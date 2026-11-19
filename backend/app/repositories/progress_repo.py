@@ -17,6 +17,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
@@ -46,13 +47,11 @@ class CourseProgress(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     course_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("courses.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     assignments_total: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
@@ -97,6 +96,7 @@ class CourseProgress(Base):
 
     __table_args__ = (
         UniqueConstraint("user_id", "course_id", name="uq_course_progress_user_course"),
+        Index("idx_course_progress_course_id", "course_id"),
         CheckConstraint(
             "assignments_total >= 0 AND assignments_completed >= 0 "
             "AND study_items_total >= 0 AND study_items_completed >= 0 "

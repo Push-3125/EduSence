@@ -6,17 +6,20 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     func,
     select,
+    text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -36,7 +39,6 @@ class Course(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     course_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -50,6 +52,15 @@ class Course(Base):
     )
     last_consolidated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    has_syllabus: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    syllabus_clos: Mapped[Any] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    reference_mode: Mapped[str] = mapped_column(
+        String(30), default="content_driven", server_default="content_driven", nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -69,6 +80,12 @@ class Course(Base):
             "status IN ('active', 'archived')",
             name="ck_courses_status",
         ),
+        CheckConstraint(
+            "reference_mode IN ('syllabus', 'content_driven')",
+            name="ck_courses_reference_mode",
+        ),
+        Index("idx_courses_user_id", "user_id"),
+        Index("idx_courses_user_status_created", "user_id", "status", text("created_at DESC")),
     )
 
 
@@ -88,6 +105,9 @@ class CourseRepository:
         semester: str | None = None,
         academic_year: str | None = None,
         status: str = "active",
+        has_syllabus: bool = False,
+        syllabus_clos: list[Any] | None = None,
+        reference_mode: str = "content_driven",
     ) -> Course:
         """Create and persist a new course record for the authenticated user.
 
@@ -100,6 +120,9 @@ class CourseRepository:
             semester: Optional semester term.
             academic_year: Optional academic year.
             status: Course status ('active' or 'archived').
+            has_syllabus: Whether an explicit syllabus document has been ingested.
+            syllabus_clos: Extracted course learning outcomes (CLOs) list.
+            reference_mode: Reference mode ('syllabus' or 'content_driven').
 
         Returns:
             The created Course instance.
@@ -113,6 +136,9 @@ class CourseRepository:
             semester=semester.strip() if semester else None,
             academic_year=academic_year.strip() if academic_year else None,
             status=status,
+            has_syllabus=has_syllabus,
+            syllabus_clos=syllabus_clos if syllabus_clos is not None else [],
+            reference_mode=reference_mode,
         )
         self.session.add(course)
         await self.session.flush()
@@ -283,6 +309,9 @@ class CourseRepository:
             "semester",
             "academic_year",
             "status",
+            "has_syllabus",
+            "syllabus_clos",
+            "reference_mode",
         }
         for key, value in kwargs.items():
             if key in allowed_fields:
@@ -322,6 +351,25 @@ class CourseRepository:
         course.question_generation_count = 0
         course.last_consolidated_at = datetime.now(UTC)
         await self.session.flush()
+
+    async def update_syllabus_metadata(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        syllabus_clos: list[Any],
+        has_syllabus: bool = True,
+        reference_mode: str = "syllabus",
+    ) -> Course | None:
+        """Update syllabus CLOs and reference mode on a course without altering existing chapters."""
+        course = await self.get_by_id_and_user(course_id=course_id, user_id=user_id)
+        if not course:
+            return None
+        course.has_syllabus = has_syllabus
+        course.syllabus_clos = syllabus_clos
+        course.reference_mode = reference_mode
+        course.updated_at = datetime.now(UTC)
+        await self.session.flush()
+        return course
 
 
 def get_course_repo(

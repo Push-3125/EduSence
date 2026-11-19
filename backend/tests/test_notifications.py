@@ -828,3 +828,26 @@ async def test_api_unauthorized_access(client: AsyncClient) -> None:
     # Delete
     res_del = await client.delete(f"/api/v1/notifications/{dummy_id}")
     assert res_del.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_sql_notification_repository_empty_list_does_not_fabricate_reminder() -> None:
+    """Verify empty notification query returns ([], 0) instead of inserting fake reminders."""
+    mock_session = AsyncMock()
+    mock_session.add = MagicMock()
+
+    count_res = MagicMock()
+    count_res.scalar.return_value = 0
+
+    rows_res = MagicMock()
+    rows_res.scalars.return_value.all.return_value = []
+
+    mock_session.execute.side_effect = [count_res, rows_res]
+
+    repo = NotificationRepository(session=mock_session)
+    items, total = await repo.list_by_user(user_id=uuid.uuid4())
+
+    assert items == []
+    assert total == 0
+    mock_session.add.assert_not_called()
+

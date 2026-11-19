@@ -485,7 +485,8 @@ async def test_service_request_password_reset_existing_user(
     found, raw_token = await auth_service.request_password_reset(registered_user.email)
     assert found is True
     assert raw_token is not None
-    assert len(raw_token) >= 32
+    assert len(raw_token) == 6
+    assert raw_token.isdigit()
 
     # Check persistence in repo
     token_h = hash_token(raw_token)

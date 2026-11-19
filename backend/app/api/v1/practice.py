@@ -39,6 +39,7 @@ from app.services.practice_service import (
     AttemptFileNotFoundError,
     AttemptNotInProgressError,
     BankStatisticsDTO,
+    ExamLockedError,
     FileLimitExceededError,
     FileTooLargeError,
     PracticeService,
@@ -149,6 +150,8 @@ async def start_attempt(
         )
     except QuestionBankNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ExamLockedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
 @router.get(
@@ -355,6 +358,8 @@ async def get_bank_statistics(
         )
     except QuestionBankNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ExamLockedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
 
 
 @router.post(

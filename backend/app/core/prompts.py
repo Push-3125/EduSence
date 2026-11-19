@@ -35,6 +35,14 @@ AI_OUTPUT_FORMAT_INSTRUCTIONS = (
     "   - Do NOT enclose your entire response in code fences like ```markdown ... ```."
 )
 
+EDUSENSE_AUDIENCE_AND_TONE_INSTRUCTION = (
+    "NGỮ CẢNH NỀN TẢNG & XƯNG HÔ:\n"
+    "- EduSense là nền tảng hỗ trợ tự học cá nhân dành cho NGƯỜI MUỐN HỌC thuộc mọi đối tượng "
+    "(học sinh, sinh viên, người đi làm, người tự nghiên cứu...), KHÔNG chỉ riêng sinh viên.\n"
+    "- Luôn xưng hô nhất quán là 'hệ thống' (hoặc 'EduSense') và gọi người dùng là 'học viên' (hoặc 'bạn'); "
+    "không mặc định gọi người học là 'sinh viên'."
+)
+
 # ---------------------------------------------------------------------------
 # Structured JSON LaTeX Output Guidance
 # ---------------------------------------------------------------------------

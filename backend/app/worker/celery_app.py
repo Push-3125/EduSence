@@ -1,9 +1,18 @@
 """Celery application configuration for EduSense background worker and scheduler."""
 
+import logging
+
 from celery import Celery  # type: ignore
 from celery.schedules import crontab  # type: ignore
 
 from app.core.config import settings
+
+logger = logging.getLogger("edusense.celery")
+logger.info(
+    "Celery application initialized (effective APP_ENV='%s', PAYMENTS_ENABLED=%s)",
+    settings.app_env,
+    settings.payments_enabled,
+)
 
 # Initialize Celery application for EduSense background tasks
 celery_app = Celery(
@@ -32,6 +41,9 @@ celery_app.conf.update(
         "app.worker.tasks.reminder_tasks.*": {"queue": "emails"},
         "app.worker.tasks.subscription.*": {"queue": "subscriptions"},
         "app.worker.tasks.downgrade_task.*": {"queue": "subscriptions"},
+        "app.worker.tasks.payment_tasks.*": {"queue": "subscriptions"},
+        "app.worker.tasks.practice.*": {"queue": "default"},
+        "app.worker.tasks.practice_tasks.*": {"queue": "default"},
     },
     beat_schedule={
         "scan-assignment-deadlines-hourly": {
@@ -48,6 +60,11 @@ celery_app.conf.update(
             "task": "app.worker.tasks.downgrade_task.scan_and_downgrade_expired_subscriptions",
             "schedule": crontab(minute=30),  # Run every hour at minute 30
             "kwargs": {"limit": 100},
+        },
+        "scan-and-retry-stale-payment-webhooks-every-5-minutes": {
+            "task": "app.worker.tasks.payment_tasks.scan_and_retry_webhook_events",
+            "schedule": crontab(minute="*/5"),  # Run every 5 minutes (Section 3.1)
+            "kwargs": {"limit": 50},
         },
     },
 )

@@ -524,13 +524,14 @@ async def test_mcq_grading_exact_match_and_case_insensitivity(
     # Question 1: Correct
     q1_res = next(r for r in result.results if r.question_id == questions[0].id)
     assert q1_res.score == 50.0
-    assert q1_res.feedback == "Chính xác."
+    assert "Chính xác" in (q1_res.feedback or "")
     assert q1_res.grader_model == "deterministic_mcq_evaluator"
 
     # Question 2: Incorrect
     q2_res = next(r for r in result.results if r.question_id == questions[1].id)
     assert q2_res.score == 0.0
-    assert "Chưa chính xác. Đáp án đúng là Hà Nội." in (q2_res.feedback or "")
+    assert "Chưa chính xác !" in (q2_res.feedback or "")
+    assert "Đáp án đúng là Hà Nội." in (q2_res.feedback or "")
     assert "Hà Nội là thủ đô" in (q2_res.feedback or "")
 
 
@@ -569,7 +570,7 @@ async def test_mcq_grading_single_letter_option_matching(
 
     assert result.total_score == 10.0
     assert result.results[0].score == 10.0
-    assert result.results[0].feedback == "Chính xác."
+    assert "Chính xác" in (result.results[0].feedback or "")
 
 
 @pytest.mark.asyncio

@@ -18,19 +18,23 @@ import uuid
 from typing import Any
 
 from app.core.database import async_session_factory
+from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import (
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiTimeoutError,
     get_gemini_adapter,
 )
+from app.providers.jev_adapter import get_jev_adapter
 from app.providers.usage_logger import AIUsageLogger
 from app.repositories.ai_usage_repo import AIUsageRepository
+from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.notification_repo import NotificationRepository
 from app.repositories.practice_repo import PracticeRepository
 from app.repositories.question_repo import QuestionRepository
 from app.services.grading_service import GradingService
 from app.services.quota_service import get_quota_service
+from app.services.retrieval_service import RetrievalService
 from app.services.sanitizer import get_prompt_sanitizer
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
@@ -87,6 +91,11 @@ def grade_essay_attempt_task(
             notification_repo = NotificationRepository(session)
 
             gemini_adapter = get_gemini_adapter()
+            jev_adapter = get_jev_adapter()
+            retrieval_service = RetrievalService(
+                chunk_repo=DocumentChunkRepository(session),
+                embedding_adapter=get_embedding_adapter(),
+            )
             usage_logger = AIUsageLogger(repository=usage_repo)
             quota_service = get_quota_service()
             sanitizer = get_prompt_sanitizer()
@@ -99,6 +108,8 @@ def grade_essay_attempt_task(
                 usage_logger=usage_logger,
                 sanitizer=sanitizer,
                 notification_repo=notification_repo,
+                jev_adapter=jev_adapter,
+                retrieval_service=retrieval_service,
             )
 
             try:

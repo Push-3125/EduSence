@@ -47,6 +47,7 @@ async def get_cached_auth_user(user_id: uuid.UUID) -> UserDTO | None:
             is_active=bool(payload["is_active"]),
             is_email_verified=bool(payload["is_email_verified"]),
             created_at=datetime.fromisoformat(payload["created_at"]),
+            display_name=payload.get("display_name"),
             avatar_url=payload.get("avatar_url"),
         )
     except Exception as exc:
@@ -69,6 +70,7 @@ async def set_cached_auth_user(
             "is_active": user_dto.is_active,
             "is_email_verified": user_dto.is_email_verified,
             "created_at": user_dto.created_at.isoformat(),
+            "display_name": user_dto.display_name,
             "avatar_url": user_dto.avatar_url,
         }
         await get_redis_client().set(

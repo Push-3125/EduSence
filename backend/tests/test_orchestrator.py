@@ -281,6 +281,9 @@ def test_interactive_fallback_adapter_does_not_fake():
 
 def test_dummy_task_end_to_end_lifecycle(tmp_path, monkeypatch):
     """Test full cycle: select -> run dummy task -> verify -> stage review -> approve -> complete."""
+    import shutil
+    if not shutil.which("git"):
+        pytest.skip("git CLI required for orchestrator git operations (not present in container)")
     monkeypatch.setenv("EDUSENSE_NO_COMMIT", "1")
     _, orig_branch, _ = _run_git(["rev-parse", "--abbrev-ref", "HEAD"])
     try:

@@ -15,14 +15,17 @@ from typing import Annotated, Any
 from fastapi import Depends
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Numeric,
     String,
     Text,
     UniqueConstraint,
+    text,
     delete,
     func,
     select,
@@ -71,7 +74,7 @@ class PracticeAttempt(Base):
         Numeric(10, 2, asdecimal=False), nullable=True
     )
     max_score: Mapped[float | None] = mapped_column(
-        Numeric(10, 2, asdecimal=False), nullable=True, default=100.0
+        Numeric(10, 2, asdecimal=False), nullable=True, default=10.0
     )
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -168,6 +171,11 @@ class PracticeAnswerResult(Base):
     rubric_breakdown: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
     reference_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     grader_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    needs_review: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False, nullable=False
+    )
+    cited_chunk_ids: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     graded_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -280,14 +288,14 @@ class PracticeRepository:
         self,
         user_id: uuid.UUID,
         question_bank_id: uuid.UUID,
-        max_score: float = 100.0,
+        max_score: float = 10.0,
     ) -> PracticeAttempt:
         """Create and persist a new practice attempt in 'in_progress' state.
 
         Args:
             user_id: Owner student UUID (strict tenant isolation).
             question_bank_id: Target question bank UUID.
-            max_score: Maximum achievable total score (default 100.0).
+            max_score: Maximum achievable total score (default 10.0).
 
         Returns:
             Created PracticeAttempt instance with associations loaded.
@@ -336,6 +344,8 @@ class PracticeRepository:
             .options(
                 selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
                 selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
             )
         )
         res = await self.session.execute(stmt)
@@ -401,14 +411,14 @@ class PracticeRepository:
                 scores = [float(a.total_score) for a in completed if a.total_score is not None]
                 avg_score = round(sum(scores) / completed_count, 2)
                 high_score = round(max(scores), 2)
-                max_possible = round(max(float(a.max_score or 100.0) for a in completed), 2)
+                max_possible = round(max(float(a.max_score or 10.0) for a in completed), 2)
             else:
                 avg_score = 0.0
                 high_score = 0.0
                 max_possible = (
-                    100.0
+                    10.0
                     if not attempts
-                    else round(float(attempts[0].max_score or 100.0), 2)
+                    else round(float(attempts[0].max_score or 10.0), 2)
                 )
             return {
                 "total_attempts": total_count,
@@ -423,7 +433,7 @@ class PracticeRepository:
             & PracticeAttempt.total_score.is_not(None)
         )
         latest_max_subq = (
-            select(func.coalesce(PracticeAttempt.max_score, 100.0))
+            select(func.coalesce(PracticeAttempt.max_score, 10.0))
             .where(
                 PracticeAttempt.user_id == user_id,
                 PracticeAttempt.question_bank_id == bank_id,
@@ -437,7 +447,7 @@ class PracticeRepository:
             func.count(PracticeAttempt.id).filter(completed_cond).label("completed_attempts"),
             func.avg(PracticeAttempt.total_score).filter(completed_cond).label("avg_score"),
             func.max(PracticeAttempt.total_score).filter(completed_cond).label("high_score"),
-            func.max(func.coalesce(PracticeAttempt.max_score, 100.0))
+            func.max(func.coalesce(PracticeAttempt.max_score, 10.0))
             .filter(completed_cond)
             .label("completed_max_possible"),
             latest_max_subq.label("latest_max_score"),
@@ -451,12 +461,12 @@ class PracticeRepository:
         if completed_count > 0:
             avg_score = round(float(row.avg_score or 0.0), 2)
             high_score = round(float(row.high_score or 0.0), 2)
-            max_possible = round(float(row.completed_max_possible or 100.0), 2)
+            max_possible = round(float(row.completed_max_possible or 10.0), 2)
         else:
             avg_score = 0.0
             high_score = 0.0
             max_possible = (
-                100.0 if total_count == 0 else round(float(row.latest_max_score or 100.0), 2)
+                10.0 if total_count == 0 else round(float(row.latest_max_score or 10.0), 2)
             )
 
         return {
@@ -516,6 +526,9 @@ class PracticeRepository:
                 rubric_breakdown=data.get("rubric_breakdown"),
                 reference_answer=data.get("reference_answer"),
                 grader_model=data.get("grader_model"),
+                confidence_score=data.get("confidence_score"),
+                needs_review=bool(data.get("needs_review", False)),
+                cited_chunk_ids=data.get("cited_chunk_ids"),
                 graded_at=now if status != "grading" else None,
             )
             self.session.add(answer_result)
@@ -529,6 +542,8 @@ class PracticeRepository:
             .options(
                 selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
                 selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
             )
             .execution_options(populate_existing=True)
         )
@@ -575,6 +590,8 @@ class PracticeRepository:
             .options(
                 selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
                 selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
             )
             .execution_options(populate_existing=True)
         )
@@ -650,6 +667,8 @@ class PracticeRepository:
             .options(
                 selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
                 selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
             )
             .execution_options(populate_existing=True)
         )

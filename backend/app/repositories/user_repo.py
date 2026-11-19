@@ -10,13 +10,16 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     func,
     or_,
     select,
+    text,
     update,
 )
 from sqlalchemy.dialects.postgresql import INET, UUID
@@ -51,6 +54,7 @@ class SubscriptionPlan(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -64,7 +68,7 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
-    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     is_email_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -80,6 +84,7 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
@@ -108,6 +113,11 @@ class User(Base):
         back_populates="user",
         cascade="all, delete-orphan",
         lazy="select",
+    )
+    __table_args__ = (
+        UniqueConstraint("email", name="uq_users_email"),
+        Index("idx_users_email_lower", text("lower(email::text)")),
+        Index("idx_users_active_created", "is_active", text("created_at DESC")),
     )
 
 
@@ -184,6 +194,10 @@ class UserRole(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+    __table_args__ = (
+        UniqueConstraint("user_id", "role_id", name="uq_user_roles_user_role"),
+        Index("idx_user_roles_role_id", "role_id"),
+    )
 
 
 class RefreshSession(Base):
@@ -198,11 +212,8 @@ class RefreshSession(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
-    token_hash: Mapped[str] = mapped_column(
-        String(255), unique=True, nullable=False, index=True
-    )
+    token_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -222,6 +233,11 @@ class RefreshSession(Base):
 
     user: Mapped["User"] = relationship("User", back_populates="refresh_sessions")
 
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_refresh_sessions_token_hash"),
+        Index("idx_refresh_sessions_user_revoked_expiry", "user_id", "revoked_at", "expires_at"),
+    )
+
 
 class VerificationToken(Base):
     """Verification and password reset token model representing verification_tokens table."""
@@ -235,12 +251,9 @@ class VerificationToken(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     purpose: Mapped[str] = mapped_column(String(30), nullable=False)
-    token_hash: Mapped[str] = mapped_column(
-        String(255), unique=True, nullable=False, index=True
-    )
+    token_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )
@@ -255,6 +268,11 @@ class VerificationToken(Base):
     )
 
     user: Mapped["User"] = relationship("User", back_populates="verification_tokens")
+
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_verification_tokens_hash"),
+        Index("idx_verification_tokens_user_purpose_expiry", "user_id", "purpose", "expires_at"),
+    )
 
 
 class UserRepository:
@@ -552,17 +570,64 @@ class UserRepository:
         self,
         token_hash: str,
         purpose: str,
+        user_id: uuid.UUID | None = None,
     ) -> VerificationToken | None:
         """Lookup an unconsumed, unexpired verification token by token hash and purpose."""
         now = datetime.now(UTC)
-        stmt = select(VerificationToken).where(
+        filters = [
             VerificationToken.token_hash == token_hash,
             VerificationToken.purpose == purpose,
             VerificationToken.consumed_at.is_(None),
             VerificationToken.expires_at > now,
+            VerificationToken.attempt_count < 5,
+        ]
+        if user_id is not None:
+            filters.append(VerificationToken.user_id == user_id)
+        stmt = select(VerificationToken).where(*filters).order_by(VerificationToken.created_at.desc())
+        result = await self.session.execute(stmt)
+        return result.scalars().first()
+
+    async def consume_active_tokens_for_user(
+        self,
+        user_id: uuid.UUID,
+        purpose: str,
+    ) -> None:
+        """Invalidate any previous unconsumed tokens for a user & purpose before issuing a new OTP."""
+        if getattr(self, "session", None) is None:
+            return
+        stmt = (
+            update(VerificationToken)
+            .where(
+                VerificationToken.user_id == user_id,
+                VerificationToken.purpose == purpose,
+                VerificationToken.consumed_at.is_(None),
+            )
+            .values(consumed_at=datetime.now(UTC))
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
+
+    async def get_latest_active_verification_token_for_user(
+        self,
+        user_id: uuid.UUID,
+        purpose: str,
+    ) -> VerificationToken | None:
+        """Return latest unconsumed, unexpired token for a user (used to track failed OTP attempts)."""
+        if getattr(self, "session", None) is None:
+            return None
+        now = datetime.now(UTC)
+        stmt = (
+            select(VerificationToken)
+            .where(
+                VerificationToken.user_id == user_id,
+                VerificationToken.purpose == purpose,
+                VerificationToken.consumed_at.is_(None),
+                VerificationToken.expires_at > now,
+            )
+            .order_by(VerificationToken.created_at.desc())
         )
         result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
+        return result.scalars().first()
 
     async def get_verification_token_by_hash(
         self,

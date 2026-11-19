@@ -7,6 +7,7 @@ formats in accordance with DECISION-PROP-03 (max 20 MB, max 100 PDF pages).
 import io
 import logging
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,8 +19,8 @@ from pypdf import PdfReader
 
 logger = logging.getLogger("edusense.extraction")
 
-# Maximum permitted pages for PDF documents per DECISION-PROP-03
-MAX_PDF_PAGES: int = 100
+# Maximum permitted pages for PDF documents (configurable via settings.max_pdf_pages)
+MAX_PDF_PAGES: int = 200
 
 
 # ---------------------------------------------------------------------------
@@ -149,8 +150,16 @@ def _default_ocr_engine(image: Image.Image) -> str:
 class PDFExtractor:
     """Extractor for Portable Document Format (.pdf) files using pypdf."""
 
-    def __init__(self, max_pages: int = MAX_PDF_PAGES) -> None:
-        self.max_pages = max_pages
+    def __init__(self, max_pages: int | None = None) -> None:
+        if max_pages is not None:
+            self.max_pages = max_pages
+        else:
+            try:
+                from app.core.config import settings
+
+                self.max_pages = getattr(settings, "max_pdf_pages", MAX_PDF_PAGES)
+            except Exception:
+                self.max_pages = MAX_PDF_PAGES
 
     def extract(self, file_bytes: bytes) -> ExtractedDocument:
         """Extract text per page from PDF bytes.
@@ -223,11 +232,17 @@ class PDFExtractor:
 
     @staticmethod
     def _normalize_whitespace(text: str) -> str:
-        """Strip control characters, normalize line breaks and collapse spaces."""
+        """Strip control characters, normalize Vietnamese Unicode/whitespace, and collapse spaces."""
         if not text:
             return ""
+        # Normalize Vietnamese Unicode to NFC so decomposed diacritics don't split
+        text = unicodedata.normalize("NFC", text)
+        # Replace non-breaking spaces and zero-width characters common in PDFs
+        text = text.replace("\u00a0", " ").replace("\u200b", "").replace("\ufeff", "")
         # Standardize line endings to LF
         text = text.replace("\r\n", "\n").replace("\r", "\n")
+        # Remove soft hyphens / spurious line-break hyphens inside words
+        text = re.sub(r"(\w)-\n(\w)", r"\1\2", text)
         lines = [line.strip() for line in text.split("\n")]
         result_lines: list[str] = []
         consecutive_empty = 0
@@ -239,6 +254,8 @@ class PDFExtractor:
             else:
                 consecutive_empty = 0
                 cleaned_line = re.sub(r"[ \t]+", " ", line)
+                # Remove stray spaces before Vietnamese/standard punctuation
+                cleaned_line = re.sub(r"\s+([,.;:!?])", r"\1", cleaned_line)
                 result_lines.append(cleaned_line)
         return "\n".join(result_lines).strip()
 
@@ -301,6 +318,193 @@ class DocxExtractor:
             total_pages=1,
             full_text=full_text,
             file_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+
+
+class PptxExtractor:
+    """Extractor for Microsoft PowerPoint (.pptx) presentations using python-pptx."""
+
+    def __init__(
+        self,
+        max_slides: int = 300,
+        ocr_handler: Callable[[Image.Image], str] | None = None,
+        enable_gemini_ocr: bool | None = None,
+    ) -> None:
+        self.max_slides = max_slides
+        self._explicit_ocr_handler = ocr_handler is not None
+        self.ocr_handler = ocr_handler or _default_ocr_engine
+        if enable_gemini_ocr is not None:
+            self.enable_gemini_ocr = enable_gemini_ocr
+        else:
+            try:
+                from app.core.config import settings
+
+                self.enable_gemini_ocr = getattr(settings, "enable_gemini_ocr", False)
+            except Exception:
+                self.enable_gemini_ocr = False
+
+    def _check_zip_bomb(
+        self,
+        file_bytes: bytes,
+        max_uncompressed_bytes: int = 100 * 1024 * 1024,
+        max_ratio: float = 100.0,
+    ) -> None:
+        """Validate zip file structure against decompression bomb attacks."""
+        import zipfile
+
+        try:
+            with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
+                total_uncompressed = 0
+                compressed_size = len(file_bytes)
+                for info in zf.infolist():
+                    total_uncompressed += info.file_size
+                    if total_uncompressed > max_uncompressed_bytes:
+                        raise CorruptFileError(
+                            f"PPTX file exceeded safe decompression limit ({total_uncompressed} > {max_uncompressed_bytes} bytes)."
+                        )
+                if compressed_size > 0 and (total_uncompressed / compressed_size) > max_ratio:
+                    raise CorruptFileError(
+                        f"PPTX compression ratio ({total_uncompressed / compressed_size:.1f}) exceeds safe threshold ({max_ratio})."
+                    )
+        except zipfile.BadZipFile as exc:
+            raise CorruptFileError(f"Corrupt or invalid PPTX (bad zip package): {exc}") from exc
+        except (CorruptFileError, EmptyDocumentError, PageLimitExceededError):
+            raise
+        except Exception as exc:
+            raise CorruptFileError(f"Error inspecting PPTX package: {exc}") from exc
+
+    def _extract_shape_text(self, shape, ocr_images: bool = True) -> list[str]:
+        """Recursively extract text, tables, and images from shapes and grouped shapes."""
+        parts: list[str] = []
+
+        # 1. Text frame
+        if getattr(shape, "has_text_frame", False) and shape.text_frame:
+            for p in shape.text_frame.paragraphs:
+                p_text = p.text.strip()
+                if p_text:
+                    cleaned = re.sub(r"[ \t]+", " ", p_text)
+                    parts.append(cleaned)
+
+        # 2. Table
+        if getattr(shape, "has_table", False) and shape.table:
+            for row in shape.table.rows:
+                row_cells: list[str] = []
+                for cell in row.cells:
+                    ct = cell.text.strip()
+                    if ct and (not row_cells or ct != row_cells[-1]):
+                        cleaned = re.sub(r"[ \t]+", " ", ct)
+                        row_cells.append(cleaned)
+                if row_cells:
+                    parts.append(" | ".join(row_cells))
+
+        # 3. Grouped shapes
+        if hasattr(shape, "shapes"):
+            try:
+                for sub_shape in shape.shapes:
+                    parts.extend(self._extract_shape_text(sub_shape, ocr_images=ocr_images))
+            except Exception as exc:
+                logger.debug("Failed traversing grouped shape: %s", exc)
+
+        # 4. Image in shape (with OCR fallback when explicitly enabled)
+        if ocr_images and hasattr(shape, "image") and (self.enable_gemini_ocr or self._explicit_ocr_handler):
+            try:
+                img_blob = shape.image.blob
+                if img_blob:
+                    img = Image.open(io.BytesIO(img_blob))
+                    img_text = ""
+                    try:
+                        img_text = self.ocr_handler(img).strip()
+                    except Exception:
+                        img_text = ""
+                    if not img_text and self.enable_gemini_ocr:
+                        try:
+                            img_text = gemini_ocr_engine(img, mime_type="image/png").strip()
+                        except Exception as exc:
+                            logger.debug("Gemini OCR on PPTX slide image failed: %s", exc)
+                    if img_text:
+                        parts.append(f"[Nội dung từ hình ảnh]: {img_text}")
+            except Exception as exc:
+                logger.debug("Failed extracting image from shape: %s", exc)
+
+        return parts
+
+    def extract(self, file_bytes: bytes) -> ExtractedDocument:
+        """Extract text per slide from PowerPoint (.pptx) presentation bytes.
+
+        Args:
+            file_bytes: Raw binary content of the PPTX file.
+
+        Returns:
+            ExtractedDocument containing pages (per slide, 1-indexed), total_pages, full_text.
+
+        Raises:
+            EmptyDocumentError: If file has 0 slides, contains no extractable text, or is 0 bytes.
+            PageLimitExceededError: If slide count exceeds allowed maximum (max_slides).
+            CorruptFileError: If file is not a valid PPTX package or fails decompression safety checks.
+        """
+        if not file_bytes:
+            raise EmptyDocumentError("PPTX document is empty (0 bytes).")
+
+        self._check_zip_bomb(file_bytes)
+
+        try:
+            from pptx import Presentation
+
+            prs = Presentation(io.BytesIO(file_bytes))
+        except (EmptyDocumentError, CorruptFileError, PageLimitExceededError):
+            raise
+        except Exception as exc:
+            raise CorruptFileError(f"Corrupt or invalid PPTX presentation: {exc}") from exc
+
+        slide_count = len(prs.slides)
+        if slide_count == 0:
+            raise EmptyDocumentError("PPTX presentation has 0 slides.")
+
+        if slide_count > self.max_slides:
+            raise PageLimitExceededError(
+                f"PPTX exceeds maximum slide limit of {self.max_slides} slides (found {slide_count} slides)."
+            )
+
+        pages: list[ExtractedPage] = []
+        has_any_text = False
+
+        for slide_idx, slide in enumerate(prs.slides, start=1):
+            slide_parts: list[str] = []
+
+            for shape in slide.shapes:
+                try:
+                    extracted_parts = self._extract_shape_text(shape, ocr_images=True)
+                    slide_parts.extend(extracted_parts)
+                except Exception as exc:
+                    logger.warning("Error extracting shape in slide %d: %s", slide_idx, exc)
+
+            # Speaker notes
+            if getattr(slide, "has_notes_slide", False) and slide.notes_slide:
+                try:
+                    notes_tf = getattr(slide.notes_slide, "notes_text_frame", None)
+                    if notes_tf and notes_tf.text.strip():
+                        notes_text = re.sub(r"[ \t]+", " ", notes_tf.text.strip())
+                        slide_parts.append(f"[Ghi chú slide]: {notes_text}")
+                except Exception as exc:
+                    logger.debug("Error extracting notes from slide %d: %s", slide_idx, exc)
+
+            slide_text = "\n".join(slide_parts).strip()
+            if slide_text:
+                has_any_text = True
+            pages.append(ExtractedPage(page_number=slide_idx, text=slide_text))
+
+        if not has_any_text:
+            raise EmptyDocumentError("PPTX presentation contains no extractable text.")
+
+        full_text = "\n\n".join(
+            f"--- Slide {p.page_number} ---\n{p.text}" for p in pages if p.text
+        ).strip()
+
+        return ExtractedDocument(
+            pages=pages,
+            total_pages=slide_count,
+            full_text=full_text,
+            file_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         )
 
 
@@ -396,10 +600,12 @@ class ExtractionService:
         self,
         pdf_extractor: PDFExtractor | None = None,
         docx_extractor: DocxExtractor | None = None,
+        pptx_extractor: PptxExtractor | None = None,
         image_extractor: ImageExtractor | None = None,
     ) -> None:
         self.pdf_extractor = pdf_extractor or PDFExtractor()
         self.docx_extractor = docx_extractor or DocxExtractor()
+        self.pptx_extractor = pptx_extractor or PptxExtractor()
         self.image_extractor = image_extractor or ImageExtractor()
 
     def extract(
@@ -436,6 +642,8 @@ class ExtractionService:
             extension_map = {
                 ".pdf": "application/pdf",
                 ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                ".ppt": "application/vnd.ms-powerpoint",
                 ".png": "image/png",
                 ".jpg": "image/jpeg",
                 ".jpeg": "image/jpeg",
@@ -464,6 +672,12 @@ class ExtractionService:
             "application/msword",
         ):
             return self.docx_extractor.extract(file_bytes)
+        elif mime in (
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/pptx",
+            "application/vnd.ms-powerpoint",
+        ):
+            return self.pptx_extractor.extract(file_bytes)
         elif mime.startswith("image/"):
             return self.image_extractor.extract(file_bytes, file_type=mime)
         elif mime.startswith("text/") or mime in (
@@ -518,6 +732,7 @@ __all__ = [
     "OCRHandler",
     "PDFExtractor",
     "PageLimitExceededError",
+    "PptxExtractor",
     "UnsupportedFileTypeError",
     "gemini_ocr_engine",
     "get_extraction_service",

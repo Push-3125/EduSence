@@ -11,6 +11,7 @@ if str(BACKEND_DIR) not in sys.path:
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.core.database import engine
 from app.core.seed_demo import run_demo_seed
 from app.main import app
 
@@ -18,59 +19,63 @@ from app.main import app
 @pytest.mark.asyncio
 async def test_study_plan_async_generation_contract() -> None:
     """Verify POST /api/v1/study-plans/generate returns 202 with job_id immediately (< 2s) and handles polling."""
-    await run_demo_seed()
+    await engine.dispose()
+    try:
+        await run_demo_seed()
 
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Authenticate demo student
-        login_res = await client.post(
-            "/api/v1/auth/login",
-            json={"email": "student@edusense.vn", "password": "Secret123!"},
-        )
-        assert login_res.status_code == 200
-        token = login_res.json()["data"]["access_token"]
-        headers = {"Authorization": f"Bearer {token}"}
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Authenticate demo student
+            login_res = await client.post(
+                "/api/v1/auth/login",
+                json={"email": "student@edusense.vn", "password": "Secret123!"},
+            )
+            assert login_res.status_code == 200
+            token = login_res.json()["data"]["access_token"]
+            headers = {"Authorization": f"Bearer {token}"}
 
-        # 1. Invalid date range should return 422 immediately
-        invalid_res = await client.post(
-            "/api/v1/study-plans/generate",
-            json={
-                "name": "Kế hoạch lỗi ngày",
-                "start_date": "2026-11-20",
-                "end_date": "2026-11-10",
-                "target_goals": "Mục tiêu test",
-            },
-            headers=headers,
-        )
-        assert invalid_res.status_code == 422
-        err_msg = invalid_res.json().get("error", {}).get("message", "") or invalid_res.json().get("detail", "")
-        assert "Invalid date range" in err_msg
+            # 1. Invalid date range should return 422 immediately
+            invalid_res = await client.post(
+                "/api/v1/study-plans/generate",
+                json={
+                    "name": "Kế hoạch lỗi ngày",
+                    "start_date": "2026-11-20",
+                    "end_date": "2026-11-10",
+                    "target_goals": "Mục tiêu test",
+                },
+                headers=headers,
+            )
+            assert invalid_res.status_code == 422
+            err_msg = invalid_res.json().get("error", {}).get("message", "") or invalid_res.json().get("detail", "")
+            assert "Invalid date range" in err_msg
 
-        # 2. Asynchronous generation (sync=false, default) must return 202 in < 2 seconds
-        t0 = time.perf_counter()
-        async_res = await client.post(
-            "/api/v1/study-plans/generate",
-            json={
-                "name": "Lộ trình ôn thi bất đồng bộ",
-                "start_date": "2026-11-12",
-                "end_date": "2026-11-25",
-                "target_goals": "Ôn tập kiến thức nền tảng",
-            },
-            headers=headers,
-        )
-        elapsed = time.perf_counter() - t0
-        assert elapsed < 2.0, f"Async generation took {elapsed:.2f}s, expected < 2.0s"
-        assert async_res.status_code == 202, f"Expected 202 Accepted, got {async_res.status_code}: {async_res.text}"
+            # 2. Asynchronous generation (sync=false, default) must return 202 in < 2 seconds
+            t0 = time.perf_counter()
+            async_res = await client.post(
+                "/api/v1/study-plans/generate",
+                json={
+                    "name": "Lộ trình ôn thi bất đồng bộ",
+                    "start_date": "2026-11-12",
+                    "end_date": "2026-11-25",
+                    "target_goals": "Ôn tập kiến thức nền tảng",
+                },
+                headers=headers,
+            )
+            elapsed = time.perf_counter() - t0
+            assert elapsed < 2.0, f"Async generation took {elapsed:.2f}s, expected < 2.0s"
+            assert async_res.status_code == 202, f"Expected 202 Accepted, got {async_res.status_code}: {async_res.text}"
 
-        data = async_res.json()["data"]
-        assert "job_id" in data
-        assert data["status"] == "pending"
-        job_id = data["job_id"]
+            data = async_res.json()["data"]
+            assert "job_id" in data
+            assert data["status"] == "pending"
+            job_id = data["job_id"]
 
-        # 3. Poll job status via GET /api/v1/jobs/{job_id}
-        job_res = await client.get(f"/api/v1/jobs/{job_id}", headers=headers)
-        assert job_res.status_code == 200
-        job_data = job_res.json()["data"]
-        assert job_data["id"] == job_id
-        assert job_data["job_type"] == "study_plan_generation"
-        assert job_data["status"] in ("queued", "running", "completed", "succeeded")
+            # 3. Poll job status via GET /api/v1/jobs/{job_id}
+            job_res = await client.get(f"/api/v1/jobs/{job_id}", headers=headers)
+            assert job_res.status_code == 200
+            job_data = job_res.json()["data"]
+            assert job_data["id"] == job_id
+            assert job_data["job_type"] == "study_plan_generation"
+            assert job_data["status"] in ("queued", "running", "completed", "succeeded")
+    finally:
+        await engine.dispose()

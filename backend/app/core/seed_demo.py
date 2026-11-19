@@ -94,7 +94,6 @@ async def seed_demo_accounts(session: AsyncSession) -> dict[str, Any]:
             user.password_hash = hashed_pw
             user.is_active = True
             user.is_email_verified = True
-            user.current_plan_code = plan_code
             await session.flush()
 
             # Ensure profile exists
@@ -129,8 +128,8 @@ async def seed_demo_accounts(session: AsyncSession) -> dict[str, Any]:
         await invalidate_cached_auth_user(user.id)
         return user
 
-    student_vn = await _upsert_user(DEMO_STUDENT_EMAIL, "Sinh viên Demo", student_role, "pro")
-    await _upsert_user(DEMO_STUDENT_EDU_EMAIL, "Sinh viên Demo Edu", student_role, "pro")
+    student_vn = await _upsert_user(DEMO_STUDENT_EMAIL, "Sinh viên Demo", student_role, "free")
+    await _upsert_user(DEMO_STUDENT_EDU_EMAIL, "Sinh viên Demo Edu", student_role, "free")
     admin_vn = await _upsert_user(DEMO_ADMIN_EMAIL, "Quản trị viên Demo", admin_role, "pro")
     await _upsert_user(DEMO_ADMIN_EDU_EMAIL, "Quản trị viên Demo Edu", admin_role, "pro")
 

@@ -17,12 +17,14 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     SmallInteger,
     String,
     Text,
     UniqueConstraint,
     func,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,7 +57,6 @@ class BackgroundJob(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
-        index=True,
     )
     job_type: Mapped[str] = mapped_column(String(50), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="queued", nullable=False)
@@ -64,7 +65,7 @@ class BackgroundJob(Base):
     error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     idempotency_key: Mapped[str] = mapped_column(
-        String(255), unique=True, nullable=False, default=lambda: str(uuid.uuid4())
+        String(255), nullable=False, default=lambda: str(uuid.uuid4())
     )
     attempt_count: Mapped[int] = mapped_column(SmallInteger, default=0, nullable=False)
     max_attempts: Mapped[int] = mapped_column(SmallInteger, default=3, nullable=False)
@@ -94,6 +95,8 @@ class BackgroundJob(Base):
 
     __table_args__ = (
         UniqueConstraint("idempotency_key", name="uq_background_jobs_idempotency_key"),
+        Index("idx_background_jobs_status_queued", "status", "queued_at"),
+        Index("idx_background_jobs_user_created", "user_id", text("created_at DESC")),
         CheckConstraint(
             "status IN ('queued', 'processing', 'succeeded', 'failed', 'cancelled')",
             name="ck_background_jobs_status",
@@ -123,6 +126,7 @@ class BackgroundJob(Base):
     def result_payload(self, value: dict[str, Any] | None) -> None:
         self.result = value
 
+
     @property
     def completed_at(self) -> datetime | None:
         """Alias property for finished_at column."""
@@ -136,6 +140,41 @@ class BackgroundJob(Base):
     def api_status(self) -> str:
         """Normalized status string for API consumers ('running', 'completed', etc.)."""
         return STATUS_TO_API.get(self.status, self.status)
+
+
+class TaskIdempotency(Base):
+    """PostgreSQL-backed idempotency state tracking for worker tasks (e.g. subscription downgrade)."""
+
+    __tablename__ = "task_idempotency"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    idempotency_key: Mapped[str] = mapped_column(
+        String(255), nullable=False
+    )
+    task_type: Mapped[str] = mapped_column(String(50), nullable=False)
+    state: Mapped[str] = mapped_column(String(20), default="in_progress", nullable=False)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_task_idempotency_key"),
+        CheckConstraint(
+            "state IN ('in_progress', 'done', 'failed')", name="ck_task_idempotency_state"
+        ),
+    )
 
 
 class JobRepository:

@@ -28,8 +28,10 @@ from app.services.auth_service import UserDTO
 from app.services.chat_service import (
     ChatResponseDTO,
     ChatService,
+    CitationDTO,
     ConversationDTO,
     ConversationNotFoundError,
+    CourseAccessDeniedError,
     InvalidMessageError,
     MessageDTO,
     QuotaExceededError,
@@ -107,6 +109,10 @@ class SendMessageRequest(BaseModel):
         default=None,
         description="Optional list of document UUIDs for scoping RAG retrieval",
     )
+    chapter_id: uuid.UUID | None = Field(
+        default=None,
+        description="Optional chapter UUID for scoping RAG retrieval to a specific chapter",
+    )
 
     @field_validator("content")
     @classmethod
@@ -125,6 +131,18 @@ class SendMessageRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+class CitationData(BaseModel):
+    """Standardized source citation metadata attached to AI chat responses."""
+
+    chunk_id: uuid.UUID
+    document_id: uuid.UUID
+    document_title: str
+    page_number: int | None = None
+    excerpt: str | None = None
+    relevance_score: float = 0.0
+    citation_order: int = 1
+
+
 class MessageData(BaseModel):
     """Data payload for an individual message exchange."""
 
@@ -137,6 +155,8 @@ class MessageData(BaseModel):
     completion_tokens: int = 0
     latency_ms: int | None = None
     created_at: datetime
+    citations: list[CitationData] = Field(default_factory=list)
+    provider: str | None = None
 
 
 class ConversationData(BaseModel):
@@ -168,6 +188,11 @@ class ChatResponseData(BaseModel):
     disclaimer: str = (
         "AI-Generated response. Please verify critical academic information."
     )
+    provider: str | None = None
+    citations: list[CitationData] = Field(default_factory=list)
+    degraded: bool = False
+    reason: str | None = None
+    degraded_message: str | None = None
 
 
 class ConversationResponse(BaseModel):
@@ -238,6 +263,19 @@ def _to_conversation_data(dto: ConversationDTO) -> ConversationData:
     )
 
 
+def _to_citation_data(dto: CitationDTO) -> CitationData:
+    """Map CitationDTO to presentation CitationData schema."""
+    return CitationData(
+        chunk_id=dto.chunk_id,
+        document_id=dto.document_id,
+        document_title=dto.document_title,
+        page_number=dto.page_number,
+        excerpt=dto.excerpt,
+        relevance_score=dto.relevance_score,
+        citation_order=dto.citation_order,
+    )
+
+
 def _to_message_data(dto: MessageDTO) -> MessageData:
     """Map MessageDTO to presentation MessageData schema."""
     return MessageData(
@@ -250,6 +288,8 @@ def _to_message_data(dto: MessageDTO) -> MessageData:
         completion_tokens=dto.completion_tokens,
         latency_ms=dto.latency_ms,
         created_at=dto.created_at,
+        citations=[_to_citation_data(c) for c in dto.citations],
+        provider=dto.provider,
     )
 
 
@@ -259,6 +299,11 @@ def _to_chat_response_data(dto: ChatResponseDTO) -> ChatResponseData:
         message=_to_message_data(dto.message),
         is_ai_generated=dto.is_ai_generated,
         disclaimer=dto.disclaimer,
+        provider=dto.provider,
+        citations=[_to_citation_data(c) for c in dto.citations],
+        degraded=dto.degraded,
+        reason=dto.reason,
+        degraded_message=dto.degraded_message,
     )
 
 
@@ -278,12 +323,18 @@ async def create_conversation(
     chat_service: Annotated[ChatService, Depends(get_chat_service)],
 ) -> ConversationResponse:
     """Create a new AI chat conversation for the authenticated student."""
-    dto = await chat_service.create_conversation(
-        user_id=current_user.id,
-        title=payload.title,
-        course_id=payload.course_id,
-        conversation_type=payload.conversation_type,
-    )
+    try:
+        dto = await chat_service.create_conversation(
+            user_id=current_user.id,
+            title=payload.title,
+            course_id=payload.course_id,
+            conversation_type=payload.conversation_type,
+        )
+    except CourseAccessDeniedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Course not found or access denied.",
+        ) from exc
     return ConversationResponse(
         success=True,
         data=_to_conversation_data(dto),
@@ -343,6 +394,11 @@ async def get_conversation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Conversation not found.",
         ) from exc
+    except CourseAccessDeniedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Course not found or access denied.",
+        ) from exc
 
     return ConversationDetailResponse(
         success=True,
@@ -376,6 +432,11 @@ async def update_conversation_title(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Conversation not found.",
+        ) from exc
+    except CourseAccessDeniedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Course not found or access denied.",
         ) from exc
     except InvalidMessageError as exc:
         raise HTTPException(
@@ -411,6 +472,11 @@ async def delete_conversation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Conversation not found.",
         ) from exc
+    except CourseAccessDeniedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Course not found or access denied.",
+        ) from exc
 
     return ChatActionResponse(
         success=True,
@@ -438,11 +504,17 @@ async def send_message(
             content=payload.content,
             plan_code=plan_code,
             document_ids=payload.document_ids,
+            chapter_id=payload.chapter_id,
         )
     except ConversationNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Conversation not found.",
+        ) from exc
+    except CourseAccessDeniedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Course not found or access denied.",
         ) from exc
     except InvalidMessageError as exc:
         raise HTTPException(
@@ -477,7 +549,7 @@ async def send_message(
     except GeminiAdapterError as exc:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"AI service error: {exc}",
+            detail="AI service failed to generate a response. Please try again shortly.",
         ) from exc
 
     return SendMessageResponse(
@@ -490,6 +562,7 @@ async def send_message(
 __all__ = [
     "ChatActionResponse",
     "ChatResponseData",
+    "CitationData",
     "ConversationCreateRequest",
     "ConversationData",
     "ConversationDetailResponse",

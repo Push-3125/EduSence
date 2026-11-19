@@ -13,16 +13,25 @@ import uuid
 from typing import Any
 
 from app.clients.storage_client import get_storage_client
+from app.core.config import settings
 from app.core.database import async_session_factory
 from app.providers.embedding_adapter import get_embedding_adapter
+from app.providers.gemini_adapter import get_gemini_adapter
+from app.providers.usage_logger import AIUsageLogger
+from app.repositories.ai_usage_repo import AIUsageRepository
+from app.repositories.chapter_repo import ChapterRepository
 from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.course_repo import CourseRepository
+from app.repositories.course_summary_repo import CourseSummaryRepository
 from app.repositories.document_repo import DocumentRepository
+from app.services.chapter_service import ChapterService
 from app.services.chunking_service import get_chunking_service
 from app.services.document_service import DocumentService
 from app.services.extraction_service import get_extraction_service
+from app.services.sanitizer import get_prompt_sanitizer
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
+from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
 
 logger = logging.getLogger("edusense.worker.documents")
 
@@ -84,7 +93,47 @@ def ingest_document_task(
                     user_id=resolved_user_uuid,
                     raise_on_error=True,
                 )
+                doc_role = getattr(processed_doc, "document_role", None) or "lecture"
+                if (
+                    processed_doc.status == "embedded"
+                    and isinstance(processed_doc.course_id, uuid.UUID)
+                    and doc_role == "syllabus"
+                ):
+                    chapter_service = ChapterService(
+                        course_repo=course_repo,
+                        chapter_repo=ChapterRepository(session),
+                        chunk_repo=chunk_repo,
+                        summary_repo=CourseSummaryRepository(session),
+                        gemini_adapter=get_gemini_adapter(),
+                        usage_logger=AIUsageLogger(repository=AIUsageRepository(session)),
+                        sanitizer=get_prompt_sanitizer(),
+                    )
+                    try:
+                        await chapter_service.process_document_post_ingestion(processed_doc)
+                    except Exception:
+                        logger.exception(
+                            "Post-ingestion syllabus processing failed for document %s",
+                            document_id,
+                        )
                 await session.commit()
+                if (
+                    processed_doc.status == "embedded"
+                    and isinstance(processed_doc.course_id, uuid.UUID)
+                    and settings.notebooklm_fallback_enabled
+                ):
+                    try:
+                        enqueue_notebooklm_sync(
+                            course_id=processed_doc.course_id,
+                            document_id=processed_doc.id,
+                            action="upsert",
+                            user_id=resolved_user_uuid,
+                            idempotency_suffix=uuid.uuid4().hex[:12],
+                        )
+                    except Exception:
+                        logger.warning(
+                            "Failed to enqueue NotebookLM sync after ingestion for document %s",
+                            document_id,
+                        )
                 return processed_doc.status
             except Exception:
                 await session.commit()

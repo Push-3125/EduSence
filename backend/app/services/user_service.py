@@ -194,6 +194,10 @@ class UserService:
         if not profile:
             raise NotFoundError(f"Profile for user {user_id} not found.")
 
+        from app.core.auth_cache import invalidate_cached_auth_user
+
+        await invalidate_cached_auth_user(user_id)
+
         email = profile.user.email if profile.user else ""
 
         return ProfileDTO(

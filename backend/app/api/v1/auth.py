@@ -1,14 +1,15 @@
 """Authentication API router: Registration, login, refresh, logout, password reset, and profile endpoints."""
 
+import ipaddress
 import logging
 import re
 import uuid
 from datetime import datetime
 from typing import Annotated, Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
-from urllib.parse import urlencode
 from pydantic import BaseModel, Field, field_validator
 from pydantic_core import PydanticCustomError
 
@@ -122,6 +123,7 @@ class UserData(BaseModel):
     is_active: bool
     is_email_verified: bool
     created_at: datetime
+    display_name: str | None = None
     avatar_url: str | None = None
 
 
@@ -152,6 +154,53 @@ class RegisterResponse(BaseModel):
     success: bool = True
     data: UserData
     message: str = "User registered successfully."
+    dev_otp: str | None = None
+
+
+class VerifyOtpRequest(BaseModel):
+    """Payload schema for verifying a 6-digit registration OTP code."""
+
+    email: str = Field(..., max_length=255, description="Registered account email")
+    otp: str = Field(..., min_length=6, max_length=6, description="6-digit numeric OTP code")
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_format(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not normalized or not EMAIL_REGEX.match(normalized):
+            raise PydanticCustomError("value_error", "Invalid email address format.")
+        return normalized
+
+    @field_validator("otp")
+    @classmethod
+    def validate_otp_digits(cls, value: str) -> str:
+        stripped = value.strip()
+        if len(stripped) != 6 or not stripped.isdigit():
+            raise PydanticCustomError("value_error", "OTP must be a 6-digit numeric code.")
+        return stripped
+
+
+class ResendOtpRequest(BaseModel):
+    """Payload schema for resending a 6-digit registration OTP code."""
+
+    email: str = Field(..., max_length=255, description="Registered account email")
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_format(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not normalized or not EMAIL_REGEX.match(normalized):
+            raise PydanticCustomError("value_error", "Invalid email address format.")
+        return normalized
+
+
+class ResendOtpResponse(BaseModel):
+    """Standardized response envelope for OTP resend requests."""
+
+    success: bool = True
+    data: dict[str, Any] = Field(default_factory=dict)
+    message: str = "If the account exists and is unverified, a new 6-digit OTP has been sent."
+    dev_otp: str | None = None
 
 
 class TokenResponseData(BaseModel):
@@ -268,24 +317,73 @@ class PasswordResetConfirmResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _dispatch_otp_email(
+    *,
+    to_email: str,
+    otp: str,
+    subject: str,
+    title: str,
+    intro: str,
+    expire_text: str,
+) -> None:
+    """Dispatch a 6-digit OTP email in the background if SMTP credentials are configured."""
+    if not (otp and settings.smtp_user and settings.smtp_password):
+        return
+    try:
+        from app.services.email_service import get_email_service
+
+        email_svc = get_email_service()
+        email_svc.send_email_background(
+            to_email=to_email,
+            subject=subject,
+            body_text=(
+                f"Xin chào,\n\n{intro}\nMã OTP 6 số của bạn là: {otp}\n"
+                f"Mã có hiệu lực trong vòng {expire_text}.\n\n"
+                "Trân trọng,\nĐội ngũ EduSense"
+            ),
+            body_html=(
+                "<div style='font-family: sans-serif; line-height: 1.6;'>"
+                f"<h2 style='color: #7c3aed;'>{title}</h2>"
+                "<p>Xin chào,</p>"
+                f"<p>{intro}</p>"
+                "<p>Mã OTP 6 số của bạn là:</p>"
+                f"<div style='padding: 12px 24px; background: #f3f4f6; border-radius: 8px; font-size: 24px; font-weight: bold; letter-spacing: 6px; display: inline-block; color: #1e293b;'>{otp}</div>"
+                f"<p style='color: #6b7280; font-size: 13px;'>Mã có hiệu lực trong vòng {expire_text}. Nếu bạn không thực hiện yêu cầu này, vui lòng bỏ qua email.</p>"
+                "</div>"
+            ),
+        )
+    except Exception as exc:
+        logger.warning("Failed to dispatch OTP email to %s: %s", to_email, exc)
+
+
 @router.post(
     "/register",
     status_code=status.HTTP_201_CREATED,
     response_model=RegisterResponse,
     summary="Register a new student account",
-    description="Create a new student account using email, password, and full name.",
+    description="Create a new student account and send a 6-digit email verification OTP.",
 )
 async def register(
     payload: RegisterRequest,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> RegisterResponse:
-    """Register a new student account and create their default profile and role."""
+    """Register a new student account, create verification OTP, and dispatch email."""
     try:
         user_dto = await auth_service.register_user(
             email=payload.email,
             password=payload.password,
             full_name=payload.full_name,
         )
+        otp = await auth_service.create_email_verification_otp(user_dto.id)
+        _dispatch_otp_email(
+            to_email=user_dto.email,
+            otp=otp,
+            subject="[EduSense] Mã OTP xác thực tài khoản",
+            title="EduSense - Xác thực tài khoản",
+            intro=f"Cảm ơn bạn đã đăng ký tài khoản EduSense cho email <b>{user_dto.email}</b>.",
+            expire_text="10 phút",
+        )
+        is_dev_mode = settings.debug and settings.app_env.strip().lower() != "production"
         return RegisterResponse(
             success=True,
             data=UserData(
@@ -297,9 +395,11 @@ async def register(
                 is_active=user_dto.is_active,
                 is_email_verified=user_dto.is_email_verified,
                 created_at=user_dto.created_at,
+                display_name=user_dto.display_name,
                 avatar_url=user_dto.avatar_url,
             ),
-            message="User registered successfully.",
+            dev_otp=otp if is_dev_mode else None,
+            message="User registered successfully. Please verify the 6-digit OTP sent to your email.",
         )
     except UserAlreadyExistsError as exc:
         raise HTTPException(
@@ -318,16 +418,89 @@ async def register(
         ) from exc
 
 
+def _parse_valid_ip(val: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Validate and parse an IP address string, rejecting invalid or non-IP strings."""
+    if not val or not isinstance(val, str):
+        return None
+    try:
+        return ipaddress.ip_address(val.strip())
+    except ValueError:
+        return None
+
+
+def _is_ip_in_networks(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    trusted_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    """Check if a validated IP address belongs to any of the trusted network CIDRs."""
+    return any(ip in net for net in trusted_networks)
+
+
 def get_client_ip(request: Request) -> str | None:
-    """Extract client IP address from X-Forwarded-For header or direct client connection."""
+    """Extract validated client IP address adhering strictly to the rightmost-untrusted algorithm.
+
+    1. Parse and validate direct peer IP (request.client.host).
+    2. Check if direct peer is within FORWARDED_ALLOW_IPS (trusted reverse proxy).
+       If NOT trusted:
+         Direct peer is the originating client. Ignore X-Forwarded-For to prevent IP spoofing.
+         Return validated direct peer IP string.
+    3. If direct peer IS trusted:
+       Inspect X-Forwarded-For from right to left (reverse order):
+       - Validate each IP. Skip invalid entries.
+       - If IP is trusted, continue left.
+       - The first IP from the right that is NOT in trusted networks is the true client (rightmost untrusted).
+       If all entries are trusted, return the leftmost valid entry.
+       Fallback to direct IP if no valid X-Forwarded-For entry exists.
+    """
+    raw_host = (
+        request.client.host.strip()
+        if (request.client and isinstance(request.client.host, str))
+        else None
+    )
+    direct_ip = _parse_valid_ip(raw_host)
+
+    raw_trusted = [p.strip() for p in settings.forwarded_allow_ips.split(",") if p.strip()]
+    wildcard_trusted = "*" in raw_trusted
+
+    trusted_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for raw in raw_trusted:
+        if raw == "*":
+            continue
+        try:
+            trusted_networks.append(ipaddress.ip_network(raw, strict=False))
+        except ValueError:
+            continue
+
     forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        client_ip = forwarded.split(",")[0].strip()
-        if client_ip:
-            return client_ip
-    if request.client and request.client.host:
-        return request.client.host
-    return None
+    forwarded_ips: list[str] = []
+    if forwarded and isinstance(forwarded, str):
+        forwarded_ips = [item.strip() for item in forwarded.split(",") if item.strip()]
+
+    # If direct connection is NOT from a trusted reverse proxy, ignore X-Forwarded-For
+    if direct_ip is not None and not wildcard_trusted and not _is_ip_in_networks(direct_ip, trusted_networks):
+        return str(direct_ip)
+
+    # Direct connection is trusted (or client was None/unspecified): parse X-Forwarded-For
+    if forwarded_ips:
+        valid_chain: list[tuple[str, ipaddress.IPv4Address | ipaddress.IPv6Address]] = []
+        for raw in forwarded_ips:
+            parsed = _parse_valid_ip(raw)
+            if parsed is not None:
+                valid_chain.append((raw, parsed))
+
+        if valid_chain:
+            if wildcard_trusted:
+                return str(valid_chain[0][1])
+
+            # Traverse from right to left (rightmost-untrusted algorithm)
+            for _raw_str, parsed_ip in reversed(valid_chain):
+                if not _is_ip_in_networks(parsed_ip, trusted_networks):
+                    return str(parsed_ip)
+
+            # If all IPs in chain are trusted, return leftmost valid IP
+            return str(valid_chain[0][1])
+
+    return str(direct_ip) if direct_ip is not None else (raw_host if raw_host else None)
 
 
 @router.post(
@@ -368,6 +541,7 @@ async def login(
                     is_active=token_dto.user.is_active,
                     is_email_verified=token_dto.user.is_email_verified,
                     created_at=token_dto.user.created_at,
+                    display_name=token_dto.user.display_name,
                     avatar_url=token_dto.user.avatar_url,
                 ),
             ),
@@ -483,6 +657,7 @@ async def get_me(
             is_active=current_user.is_active,
             is_email_verified=current_user.is_email_verified,
             created_at=current_user.created_at,
+            display_name=current_user.display_name,
             avatar_url=current_user.avatar_url,
         ),
         message="Current user profile retrieved successfully.",
@@ -599,6 +774,7 @@ async def google_callback(
                     is_active=token_dto.user.is_active,
                     is_email_verified=token_dto.user.is_email_verified,
                     created_at=token_dto.user.created_at,
+                    display_name=token_dto.user.display_name,
                     avatar_url=token_dto.user.avatar_url,
                 ),
             ),
@@ -623,46 +799,101 @@ async def google_callback(
 
 
 @router.post(
+    "/verify-otp",
+    status_code=status.HTTP_200_OK,
+    response_model=RegisterResponse,
+    summary="Verify 6-digit registration OTP",
+    description="Verify a 6-digit OTP code to mark the registered email address as verified.",
+)
+async def verify_otp(
+    payload: VerifyOtpRequest,
+    auth_service: Annotated[AuthService, Depends(get_auth_service)],
+) -> RegisterResponse:
+    """Verify the 6-digit email verification OTP."""
+    try:
+        user_dto = await auth_service.verify_registration_otp(
+            email=payload.email,
+            otp=payload.otp,
+        )
+        return RegisterResponse(
+            success=True,
+            data=UserData(
+                id=user_dto.id,
+                email=user_dto.email,
+                full_name=user_dto.full_name,
+                role=user_dto.role,
+                current_plan_code=user_dto.current_plan_code,
+                is_active=user_dto.is_active,
+                is_email_verified=user_dto.is_email_verified,
+                created_at=user_dto.created_at,
+                display_name=user_dto.display_name,
+                avatar_url=user_dto.avatar_url,
+            ),
+            message="Email verified successfully.",
+        )
+    except InvalidTokenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+
+@router.post(
+    "/resend-otp",
+    status_code=status.HTTP_200_OK,
+    response_model=ResendOtpResponse,
+    summary="Resend 6-digit registration OTP",
+    description="Issue and send a new 6-digit OTP to an unverified registered email.",
+)
+async def resend_otp(
+    payload: ResendOtpRequest,
+    auth_service: Annotated[AuthService, Depends(get_auth_service)],
+) -> ResendOtpResponse:
+    """Resend a new 6-digit email verification OTP."""
+    _found, otp = await auth_service.resend_registration_otp(email=payload.email)
+    if otp:
+        _dispatch_otp_email(
+            to_email=payload.email,
+            otp=otp,
+            subject="[EduSense] Mã OTP xác thực tài khoản",
+            title="EduSense - Xác thực tài khoản",
+            intro=f"Bạn đã yêu cầu gửi lại mã xác thực cho tài khoản <b>{payload.email}</b>.",
+            expire_text="10 phút",
+        )
+    is_dev_mode = settings.debug and settings.app_env.strip().lower() != "production"
+    dev_otp_val = otp if (otp and is_dev_mode) else None
+    return ResendOtpResponse(
+        success=True,
+        data={"dev_otp": dev_otp_val} if dev_otp_val else {},
+        dev_otp=dev_otp_val,
+        message="If the account exists and is unverified, a new 6-digit OTP has been sent.",
+    )
+
+
+@router.post(
     "/password-reset/request",
     status_code=status.HTTP_200_OK,
     response_model=PasswordResetRequestResponse,
-    summary="Request password reset",
-    description="Generate a single-use password reset verification token for the specified email.",
+    summary="Request password reset OTP",
+    description="Generate a single-use 6-digit password reset OTP for the specified email.",
 )
 async def request_password_reset(
     payload: PasswordResetRequest,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> PasswordResetRequestResponse:
-    """Request a password reset link/token."""
+    """Request a 6-digit password reset OTP."""
     _user_found, raw_token = await auth_service.request_password_reset(
         email=payload.email
     )
-    if raw_token and settings.smtp_user and settings.smtp_password:
-        try:
-            from app.services.email_service import get_email_service
-
-            email_svc = get_email_service()
-            email_svc.send_email_background(
-                to_email=payload.email,
-                subject="[EduSense] Mã xác nhận đặt lại mật khẩu",
-                body_text=(
-                    f"Xin chào,\n\nMã xác nhận đặt lại mật khẩu EduSense của bạn là: {raw_token}\n"
-                    f"Mã có hiệu lực trong vòng {settings.password_reset_token_expire_hours} giờ.\n\n"
-                    "Trân trọng,\nĐội ngũ EduSense"
-                ),
-                body_html=(
-                    "<div style='font-family: sans-serif; line-height: 1.6;'>"
-                    "<h2 style='color: #2563eb;'>EduSense - Đặt lại mật khẩu</h2>"
-                    f"<p>Xin chào,</p>"
-                    f"<p>Hệ thống nhận được yêu cầu đặt lại mật khẩu cho tài khoản <b>{payload.email}</b>.</p>"
-                    "<p>Mã xác nhận (Reset Token) của bạn là:</p>"
-                    f"<div style='padding: 12px 20px; background: #f3f4f6; border-radius: 6px; font-size: 18px; font-weight: bold; letter-spacing: 2px; display: inline-block;'>{raw_token}</div>"
-                    f"<p style='color: #6b7280; font-size: 13px;'>Mã có hiệu lực trong vòng {settings.password_reset_token_expire_hours} giờ. Nếu bạn không yêu cầu, vui lòng bỏ qua email.</p>"
-                    "</div>"
-                ),
-            )
-        except Exception as exc:
-            logger.warning("Failed to dispatch password reset email: %s", exc)
+    if raw_token:
+        _dispatch_otp_email(
+            to_email=payload.email,
+            otp=raw_token,
+            subject="[EduSense] Mã OTP đặt lại mật khẩu",
+            title="EduSense - Đặt lại mật khẩu",
+            intro=f"Hệ thống nhận được yêu cầu đặt lại mật khẩu cho tài khoản <b>{payload.email}</b>.",
+            expire_text=f"{settings.password_reset_token_expire_hours} giờ",
+        )
 
     is_dev_mode = settings.debug and settings.app_env.strip().lower() != "production"
     dev_token_val = raw_token if is_dev_mode else None
@@ -671,7 +902,7 @@ async def request_password_reset(
         success=True,
         data=data_dict,
         dev_token=dev_token_val,
-        message="If an account exists with this email, a password reset link has been sent.",
+        message="If an account exists with this email, a 6-digit OTP has been sent.",
     )
 
 
@@ -710,5 +941,53 @@ async def confirm_password_reset(
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+
+class ChangePasswordRequest(BaseModel):
+    """Payload schema for authenticated password change."""
+
+    current_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
+
+
+@router.post(
+    "/change-password",
+    status_code=status.HTTP_200_OK,
+    response_model=PasswordResetConfirmResponse,
+    summary="Change current user password",
+    description="Verify current password and set a new password for the authenticated user.",
+)
+async def change_password(
+    payload: ChangePasswordRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    auth_service: Annotated[AuthService, Depends(get_auth_service)],
+) -> PasswordResetConfirmResponse:
+    """Change the authenticated user's password."""
+    try:
+        await auth_service.change_password(
+            user_id=current_user.id,
+            current_password=payload.current_password,
+            new_password=payload.new_password,
+        )
+        return PasswordResetConfirmResponse(
+            success=True,
+            data={},
+            message="Mật khẩu đã được cập nhật thành công.",
+        )
+    except InvalidCredentialsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except WeakPasswordError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+    except InactiveUserError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
             detail=str(exc),
         ) from exc

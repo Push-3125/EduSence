@@ -310,6 +310,7 @@ async def test_reserve_quota_fails_closed_on_connection_error(
         await service.reserve_quota(user_id=user_id, plan_code="free")
 
     assert "AI quota service temporarily unavailable" in str(exc_info.value)
+    assert "Connection refused" not in str(exc_info.value)
 
 
 @pytest.mark.asyncio
@@ -324,6 +325,7 @@ async def test_reserve_quota_fails_closed_on_timeout_error(
         await service.reserve_quota(user_id=user_id, plan_code="free")
 
     assert "AI quota service temporarily unavailable" in str(exc_info.value)
+    assert "Redis timed out" not in str(exc_info.value)
 
 
 @pytest.mark.asyncio

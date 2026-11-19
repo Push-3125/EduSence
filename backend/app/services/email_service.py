@@ -180,6 +180,8 @@ def get_email_service(test_mode: bool = False) -> EmailService:
     global _email_service_instance
     if _email_service_instance is None:
         _email_service_instance = EmailService(test_mode=test_mode)
+    elif test_mode:
+        _email_service_instance.test_mode = True
     return _email_service_instance
 
 

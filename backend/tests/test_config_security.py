@@ -15,6 +15,7 @@ def test_config_production_requires_strong_secret_and_sepay_key() -> None:
             APP_ENV="production",
             SECRET_KEY="edusense-dev-secret-key-change-in-production-min32chars",
             SEPAY_API_KEY="valid-sepay-api-key",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
         )
     assert "SECRET_KEY must be a strong custom secret" in str(exc_secret.value)
 
@@ -24,6 +25,7 @@ def test_config_production_requires_strong_secret_and_sepay_key() -> None:
             APP_ENV="production",
             SECRET_KEY="short-key-under-32-chars",
             SEPAY_API_KEY="valid-sepay-api-key",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
         )
     assert "SECRET_KEY must be a strong custom secret" in str(exc_short.value)
 
@@ -33,19 +35,41 @@ def test_config_production_requires_strong_secret_and_sepay_key() -> None:
             APP_ENV="production",
             SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
             SEPAY_API_KEY="",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
         )
     assert "SEPAY_API_KEY must be configured when APP_ENV='production'" in str(exc_sepay.value)
 
-    # 4. Valid production settings succeed and enforce debug=False
+    # 4. Production with dummy or empty SEPAY_ACCOUNT_NUMBER is rejected
+    with pytest.raises(ValidationError) as exc_dummy_acc:
+        Settings(
+            APP_ENV="production",
+            SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
+            SEPAY_API_KEY="valid-sepay-key-12345",
+            SEPAY_ACCOUNT_NUMBER="0123456789",
+        )
+    assert "SEPAY_ACCOUNT_NUMBER must be configured" in str(exc_dummy_acc.value)
+
+    with pytest.raises(ValidationError) as exc_empty_acc:
+        Settings(
+            APP_ENV="production",
+            SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
+            SEPAY_API_KEY="valid-sepay-key-12345",
+            SEPAY_ACCOUNT_NUMBER="",
+        )
+    assert "SEPAY_ACCOUNT_NUMBER must be configured" in str(exc_empty_acc.value)
+
+    # 5. Valid production settings succeed, default PAYMENTS_ENABLED is False, and enforce debug=False
     prod = Settings(
         APP_ENV="production",
         SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
         SEPAY_API_KEY="valid-sepay-key-12345",
+        SEPAY_ACCOUNT_NUMBER="9876543210",
         DEBUG=True,  # attempted True
     )
     assert prod.debug is False
     assert prod.app_env == "production"
     assert prod.allow_insecure_webhook is False
+    assert prod.payments_enabled is False
 
 
 def test_config_allow_insecure_webhook_rejected_in_production_and_staging() -> None:
@@ -56,6 +80,7 @@ def test_config_allow_insecure_webhook_rejected_in_production_and_staging() -> N
             APP_ENV="production",
             SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
             SEPAY_API_KEY="valid-sepay-key-12345",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
             ALLOW_INSECURE_WEBHOOK=True,
         )
     assert "ALLOW_INSECURE_WEBHOOK must NOT be True when APP_ENV='production'" in str(exc_prod.value)
@@ -66,6 +91,7 @@ def test_config_allow_insecure_webhook_rejected_in_production_and_staging() -> N
             APP_ENV="staging",
             SECRET_KEY="a-very-strong-staging-secret-key-32-chars-long",
             SEPAY_API_KEY="valid-sepay-key-12345",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
             ALLOW_INSECURE_WEBHOOK=True,
         )
     assert "ALLOW_INSECURE_WEBHOOK must NOT be True when APP_ENV='staging'" in str(exc_staging.value)
@@ -76,6 +102,7 @@ def test_config_allow_insecure_webhook_rejected_in_production_and_staging() -> N
             APP_ENV="custom_cloud",
             SECRET_KEY="a-very-strong-staging-secret-key-32-chars-long",
             SEPAY_API_KEY="valid-sepay-key-12345",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
             ALLOW_INSECURE_WEBHOOK=True,
         )
     assert "ALLOW_INSECURE_WEBHOOK must NOT be True when APP_ENV='custom_cloud'" in str(exc_custom.value)
@@ -89,6 +116,7 @@ def test_config_staging_and_unrecognized_environments_require_strong_keys_and_di
             APP_ENV="staging",
             SECRET_KEY="edusense-dev-secret-key-change-in-production-min32chars",
             SEPAY_API_KEY="valid-sepay-api-key",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
         )
     assert "SECRET_KEY must be a strong custom secret" in str(exc_staging_secret.value)
 
@@ -98,6 +126,7 @@ def test_config_staging_and_unrecognized_environments_require_strong_keys_and_di
             APP_ENV="staging",
             SECRET_KEY="a-very-strong-staging-secret-key-32-chars-long",
             SEPAY_API_KEY="",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
         )
     assert "SEPAY_API_KEY must be configured when APP_ENV='staging'" in str(exc_staging_sepay.value)
 
@@ -107,6 +136,7 @@ def test_config_staging_and_unrecognized_environments_require_strong_keys_and_di
             APP_ENV="prodution",
             SECRET_KEY="a-very-strong-staging-secret-key-32-chars-long",
             SEPAY_API_KEY="",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
         )
     assert "SEPAY_API_KEY must be configured when APP_ENV='prodution'" in str(exc_typo.value)
 
@@ -115,6 +145,7 @@ def test_config_staging_and_unrecognized_environments_require_strong_keys_and_di
         APP_ENV="staging",
         SECRET_KEY="a-very-strong-staging-secret-key-32-chars-long",
         SEPAY_API_KEY="valid-sepay-key",
+        SEPAY_ACCOUNT_NUMBER="9876543210",
         DEBUG=True,  # explicitly attempted True
     )
     assert valid_staging.debug is False
@@ -134,6 +165,7 @@ def test_config_dev_environments_permit_insecure_flags() -> None:
         assert s.app_env == env
         assert s.allow_insecure_webhook is True
         assert s.debug is True
+        assert s.payments_enabled is False
 
 
 @pytest.mark.asyncio
@@ -148,6 +180,7 @@ async def test_lifespan_startup_enforces_production_guard(monkeypatch: pytest.Mo
         APP_ENV="development",
         SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
         SEPAY_API_KEY="",
+        SEPAY_ACCOUNT_NUMBER="9876543210",
     )
     object.__setattr__(dummy, "app_env", "production")
 
@@ -159,18 +192,39 @@ async def test_lifespan_startup_enforces_production_guard(monkeypatch: pytest.Mo
             pass
     assert "CRITICAL STARTUP ERROR: SEPAY_API_KEY must be configured" in str(exc_info.value)
 
-    # 2. Test weak secret key check in lifespan
+    # 2. Test dummy account number check in lifespan
     object.__setattr__(dummy, "sepay_api_key", "valid-key-32-chars-long-here")
+    object.__setattr__(dummy, "sepay_account_number", "0123456789")
+    with pytest.raises(RuntimeError) as exc_info_dummy_acc:
+        async with lifespan(app):
+            pass
+    assert "CRITICAL STARTUP ERROR: SEPAY_ACCOUNT_NUMBER must be configured" in str(exc_info_dummy_acc.value)
+
+    # 3. Test weak secret key check in lifespan
+    object.__setattr__(dummy, "sepay_account_number", "9876543210")
     object.__setattr__(dummy, "secret_key", "short")
     with pytest.raises(RuntimeError) as exc_info_weak:
         async with lifespan(app):
             pass
     assert "CRITICAL STARTUP ERROR: Insecure or default SECRET_KEY" in str(exc_info_weak.value)
 
-    # 3. Test allow_insecure_webhook check in lifespan
+    # 4. Test allow_insecure_webhook check in lifespan
     object.__setattr__(dummy, "secret_key", "a-very-strong-production-secret-key-32-chars-long")
     object.__setattr__(dummy, "allow_insecure_webhook", True)
     with pytest.raises(RuntimeError) as exc_info2:
         async with lifespan(app):
             pass
     assert "CRITICAL STARTUP ERROR: ALLOW_INSECURE_WEBHOOK must NOT be True" in str(exc_info2.value)
+
+
+def test_config_forwarded_allow_ips_wildcard_rejected_in_production() -> None:
+    """Verifies that FORWARDED_ALLOW_IPS='*' raises ValidationError in production."""
+    with pytest.raises(ValidationError) as exc_ips:
+        Settings(
+            APP_ENV="production",
+            SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
+            SEPAY_API_KEY="valid-sepay-key-12345",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
+            FORWARDED_ALLOW_IPS="*",
+        )
+    assert "FORWARDED_ALLOW_IPS must NOT be '*'" in str(exc_ips.value)
