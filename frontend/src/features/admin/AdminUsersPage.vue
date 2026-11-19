@@ -1,0 +1,678 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import {
+  Search,
+  Eye,
+  Lock,
+  Unlock,
+  Crown,
+  Users,
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+} from 'lucide-vue-next';
+import Card from '../../components/ui/Card.vue';
+import Button from '../../components/ui/Button.vue';
+import Badge from '../../components/ui/Badge.vue';
+import Input from '../../components/ui/Input.vue';
+import Modal from '../../components/ui/Modal.vue';
+import Skeleton from '../../components/ui/Skeleton.vue';
+import { useUIStore } from '../../stores/ui';
+import type { StudentListItemData } from '../../types/admin';
+import {
+  useAdminStudents,
+  useAdminStudentDetail,
+  useUpdateStudentStatus,
+  useOverrideStudentPlan,
+} from './composables';
+
+const uiStore = useUIStore();
+
+// Query filters for GET /admin/users
+const page = ref<number>(1);
+const pageSize = ref<number>(10);
+const searchTerm = ref<string>('');
+const activeFilter = ref<'all' | 'active' | 'locked'>('all');
+const planFilter = ref<'all' | 'free' | 'pro'>('all');
+
+// Detail Modal state
+const detailUserId = ref<string | null>(null);
+
+// Status Update Modal state
+const statusTarget = ref<StudentListItemData | null>(null);
+const statusReason = ref<string>('');
+
+// Plan Override Modal state
+const planTarget = ref<StudentListItemData | null>(null);
+const overridePlanCode = ref<string>('pro');
+const overrideDurationDays = ref<number>(30);
+const overrideReason = ref<string>('');
+
+const queryParams = computed(() => ({
+  page: page.value,
+  page_size: pageSize.value,
+  search: searchTerm.value.trim() ? searchTerm.value.trim() : null,
+  is_active:
+    activeFilter.value === 'active'
+      ? true
+      : activeFilter.value === 'locked'
+        ? false
+        : null,
+  plan_code: planFilter.value !== 'all' ? planFilter.value : null,
+}));
+
+const {
+  data: studentsResult,
+  isLoading,
+  isError,
+  refetch,
+} = useAdminStudents(queryParams);
+
+const {
+  data: studentDetail,
+  isLoading: isDetailLoading,
+} = useAdminStudentDetail(detailUserId);
+
+const updateStatusMutation = useUpdateStudentStatus();
+const overridePlanMutation = useOverrideStudentPlan();
+
+const students = computed(() => studentsResult.value?.data || []);
+const meta = computed(
+  () =>
+    studentsResult.value?.meta || {
+      page: page.value,
+      page_size: pageSize.value,
+      total_count: students.value.length,
+      total_pages: 1,
+    }
+);
+
+const handleSearchUpdate = (val: string) => {
+  searchTerm.value = val;
+  page.value = 1;
+};
+
+const handleActiveFilterChange = (event: Event) => {
+  activeFilter.value = (event.target as HTMLSelectElement).value as
+    | 'all'
+    | 'active'
+    | 'locked';
+  page.value = 1;
+};
+
+const handlePlanFilterChange = (event: Event) => {
+  planFilter.value = (event.target as HTMLSelectElement).value as
+    | 'all'
+    | 'free'
+    | 'pro';
+  page.value = 1;
+};
+
+const handlePageSizeChange = (event: Event) => {
+  pageSize.value = Number((event.target as HTMLSelectElement).value);
+  page.value = 1;
+};
+
+const openStatusModal = (student: StudentListItemData) => {
+  statusTarget.value = student;
+  statusReason.value = student.is_active
+    ? 'Tạm khóa theo yêu cầu kiểm tra quản trị'
+    : 'Kích hoạt lại tài khoản học viên';
+};
+
+const handleConfirmStatusUpdate = () => {
+  if (!statusTarget.value || !statusReason.value.trim()) return;
+  const target = statusTarget.value;
+  const nextActive = !target.is_active;
+
+  updateStatusMutation.mutate(
+    {
+      userId: target.id,
+      payload: {
+        is_active: nextActive,
+        reason: statusReason.value.trim(),
+      },
+    },
+    {
+      onSuccess: () => {
+        statusTarget.value = null;
+        statusReason.value = '';
+        uiStore.addToast({
+          title: nextActive ? 'Đã mở khóa tài khoản' : 'Đã khóa tài khoản',
+          description: `Tài khoản ${target.email} đã được cập nhật trạng thái.`,
+          variant: nextActive ? 'success' : 'warning',
+        });
+      },
+      onError: () => {
+        uiStore.addToast({
+          title: 'Lỗi cập nhật trạng thái',
+          description: 'Không thể cập nhật trạng thái tài khoản lúc này.',
+          variant: 'error',
+        });
+      },
+    }
+  );
+};
+
+const openPlanModal = (student: StudentListItemData) => {
+  planTarget.value = student;
+  overridePlanCode.value = student.current_plan_code === 'pro' ? 'free' : 'pro';
+  overrideDurationDays.value = 30;
+  overrideReason.value = 'Nâng cấp / điều chỉnh gói dịch vụ bởi Quản trị viên';
+};
+
+const handleConfirmPlanOverride = () => {
+  if (!planTarget.value) return;
+  const target = planTarget.value;
+
+  overridePlanMutation.mutate(
+    {
+      userId: target.id,
+      payload: {
+        plan_code: overridePlanCode.value,
+        duration_days:
+          overridePlanCode.value === 'pro'
+            ? Number(overrideDurationDays.value) || 30
+            : null,
+        reason: overrideReason.value.trim() || undefined,
+      },
+    },
+    {
+      onSuccess: () => {
+        planTarget.value = null;
+        uiStore.addToast({
+          title: 'Đã đổi gói dịch vụ thành công',
+          description: `Tài khoản ${target.email} đã chuyển sang gói ${overridePlanCode.value.toUpperCase()}.`,
+          variant: 'success',
+        });
+      },
+      onError: () => {
+        uiStore.addToast({
+          title: 'Không thể đổi gói dịch vụ',
+          description: 'Đã xảy ra lỗi khi cập nhật gói dịch vụ.',
+          variant: 'error',
+        });
+      },
+    }
+  );
+};
+
+const handleResetFilters = () => {
+  searchTerm.value = '';
+  activeFilter.value = 'all';
+  planFilter.value = 'all';
+  page.value = 1;
+};
+</script>
+
+<template>
+  <div class="space-y-6">
+    <!-- Header & Filters -->
+    <div class="bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-2xs space-y-4">
+      <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+        <div>
+          <div class="flex items-center gap-2.5">
+            <h1 class="text-xl sm:text-2xl font-extrabold text-[#334155] tracking-tight">
+              Quản lý Người học
+            </h1>
+            <Badge variant="lavender">{{ meta.total_count }} tài khoản</Badge>
+          </div>
+          <p class="text-xs sm:text-sm text-[#64748B] mt-1">
+            Danh sách tài khoản học viên, xem chi tiết hồ sơ, khóa/mở khóa và đổi gói dịch vụ thủ công.
+          </p>
+        </div>
+
+        <div class="w-full sm:w-72">
+          <Input
+            placeholder="Tìm theo tên hoặc email..."
+            :model-value="searchTerm"
+            @update:model-value="handleSearchUpdate"
+          >
+            <template #leftIcon>
+              <Search class="w-4 h-4" />
+            </template>
+          </Input>
+        </div>
+      </div>
+
+      <!-- Filter Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E5E7EB]">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <select
+            aria-label="Lọc theo trạng thái tài khoản"
+            :value="activeFilter"
+            class="px-3 py-2 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+            @change="handleActiveFilterChange"
+          >
+            <option value="all">Tất cả trạng thái</option>
+            <option value="active">Đang hoạt động</option>
+            <option value="locked">Đã khóa</option>
+          </select>
+
+          <select
+            aria-label="Lọc theo gói dịch vụ"
+            :value="planFilter"
+            class="px-3 py-2 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+            @change="handlePlanFilterChange"
+          >
+            <option value="all">Tất cả gói dịch vụ</option>
+            <option value="free">Gói Free</option>
+            <option value="pro">Gói Pro</option>
+          </select>
+
+          <select
+            aria-label="Số dòng mỗi trang"
+            :value="pageSize"
+            class="px-3 py-2 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+            @change="handlePageSizeChange"
+          >
+            <option :value="10">10 / trang</option>
+            <option :value="20">20 / trang</option>
+            <option :value="50">50 / trang</option>
+          </select>
+        </div>
+
+        <span class="text-xs font-mono text-[#64748B]">
+          Trang <strong>{{ meta.page }}</strong> / {{ meta.total_pages }} ({{ meta.total_count }} kết quả)
+        </span>
+      </div>
+    </div>
+
+    <!-- State 1: Loading -->
+    <div v-if="isLoading" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <Card v-for="n in 4" :key="n" class="p-5 space-y-3.5">
+        <div class="flex justify-between">
+          <Skeleton class-name="h-5 w-40" />
+          <Skeleton class-name="h-5 w-20" />
+        </div>
+        <Skeleton class-name="h-24 w-full rounded-xl" />
+        <div class="flex justify-end gap-2">
+          <Skeleton class-name="h-8 w-24 rounded-xl" />
+          <Skeleton class-name="h-8 w-24 rounded-xl" />
+        </div>
+      </Card>
+    </div>
+
+    <!-- State 2: Error -->
+    <Card
+      v-if="isError && !isLoading"
+      class="p-8 text-center space-y-3 border-red-200 bg-red-50/40"
+    >
+      <AlertCircle class="w-10 h-10 text-[#EF4444] mx-auto" />
+      <h2 class="text-base font-bold text-[#334155]">
+        Không thể tải danh sách người học
+      </h2>
+      <p class="text-xs text-[#64748B]">
+        Đã xảy ra lỗi khi truy vấn danh sách tài khoản học viên. Vui lòng thử lại.
+      </p>
+      <div>
+        <Button variant="primary" size="sm" @click="refetch()">
+          Thử tải lại
+        </Button>
+      </div>
+    </Card>
+
+    <!-- State 3: Empty -->
+    <Card
+      v-if="!isLoading && !isError && students.length === 0"
+      class="p-10 text-center space-y-3"
+    >
+      <Users class="w-10 h-10 text-[#7C3AED] mx-auto" />
+      <h2 class="text-base font-bold text-[#334155]">
+        Không tìm thấy tài khoản phù hợp
+      </h2>
+      <p class="text-xs text-[#64748B] max-w-md mx-auto">
+        Không có học viên nào khớp với từ khóa hoặc bộ lọc hiện tại.
+      </p>
+      <div class="pt-1">
+        <Button variant="outline" size="sm" @click="handleResetFilters">
+          <template #leftIcon>
+            <RotateCcw class="w-4 h-4" />
+          </template>
+          Đặt lại bộ lọc
+        </Button>
+      </div>
+    </Card>
+
+    <!-- State 4: Student Cards Grid -->
+    <template v-if="!isLoading && !isError && students.length > 0">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <Card
+          v-for="s in students"
+          :key="s.id"
+          hoverable
+          class="space-y-3.5 flex flex-col justify-between"
+        >
+          <div class="space-y-3.5">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="flex flex-wrap items-center gap-2 mb-1">
+                  <h2 class="text-base font-extrabold text-[#334155]">
+                    {{ s.full_name }}
+                  </h2>
+                  <Badge :variant="s.roles.includes('admin') ? 'primary' : 'neutral'">
+                    {{ s.roles.includes('admin') ? 'Quản trị' : 'Học viên' }}
+                  </Badge>
+                </div>
+                <p class="text-xs font-mono text-[#64748B]">{{ s.email }}</p>
+              </div>
+
+              <Badge :variant="s.is_active ? 'success' : 'danger'">
+                {{ s.is_active ? 'Hoạt động' : 'Đã khóa' }}
+              </Badge>
+            </div>
+
+            <div
+              class="bg-[#F8FAFC] p-3.5 rounded-xl border border-[#E5E7EB] text-xs space-y-1.5 text-[#334155]"
+            >
+              <div class="flex justify-between">
+                <span class="text-[#64748B]">Gói dịch vụ hiện tại:</span>
+                <span class="font-mono font-bold text-[#7C3AED] uppercase">
+                  {{ s.current_plan_code }}
+                </span>
+              </div>
+              <div class="flex justify-between">
+                <span class="text-[#64748B]">Đơn vị / Nền tảng học:</span>
+                <span class="font-semibold">
+                  {{ s.university || 'Chưa cập nhật' }}
+                </span>
+              </div>
+              <div class="flex justify-between">
+                <span class="text-[#64748B]">Chuyên ngành:</span>
+                <span class="font-semibold">{{ s.major || 'Chưa cập nhật' }}</span>
+              </div>
+              <div class="flex justify-between">
+                <span class="text-[#64748B]">Đăng nhập gần nhất:</span>
+                <span class="font-mono text-[#64748B]">
+                  {{
+                    s.last_login_at
+                      ? new Date(s.last_login_at).toLocaleDateString('vi-VN')
+                      : 'Chưa ghi nhận'
+                  }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="pt-1 flex flex-wrap items-center justify-end gap-2">
+            <Button variant="outline" size="sm" @click="detailUserId = s.id">
+              <template #leftIcon>
+                <Eye class="w-3.5 h-3.5" />
+              </template>
+              Chi tiết
+            </Button>
+            <Button variant="secondary" size="sm" @click="openPlanModal(s)">
+              <template #leftIcon>
+                <Crown class="w-3.5 h-3.5 text-[#7C3AED]" />
+              </template>
+              Đổi gói
+            </Button>
+            <Button
+              :variant="s.is_active ? 'outline' : 'primary'"
+              size="sm"
+              @click="openStatusModal(s)"
+            >
+              <template #leftIcon>
+                <Lock v-if="s.is_active" class="w-3.5 h-3.5 text-[#EF4444]" />
+                <Unlock v-else class="w-3.5 h-3.5" />
+              </template>
+              {{ s.is_active ? 'Khóa tài khoản' : 'Mở khóa' }}
+            </Button>
+          </div>
+        </Card>
+      </div>
+
+      <!-- Pagination -->
+      <div
+        class="bg-white p-4 rounded-xl border border-[#E5E7EB] flex flex-col sm:flex-row items-center justify-between gap-3"
+      >
+        <span class="text-xs text-[#64748B]">
+          Hiển thị trang <strong>{{ meta.page }}</strong> trên tổng số{{ ' ' }}
+          <strong>{{ meta.total_pages }}</strong> trang ({{ meta.total_count }} tài khoản)
+        </span>
+        <div class="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="meta.page <= 1"
+            @click="page = Math.max(1, page - 1)"
+          >
+            <template #leftIcon>
+              <ChevronLeft class="w-4 h-4" />
+            </template>
+            Trang trước
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="meta.page >= meta.total_pages"
+            @click="page = Math.min(meta.total_pages, page + 1)"
+          >
+            Trang sau
+            <template #rightIcon>
+              <ChevronRight class="w-4 h-4" />
+            </template>
+          </Button>
+        </div>
+      </div>
+    </template>
+
+    <!-- Modal 1: Chi tiết người dùng -->
+    <Modal
+      :is-open="Boolean(detailUserId)"
+      title="Chi tiết tài khoản Người học"
+      @close="detailUserId = null"
+    >
+      <div v-if="isDetailLoading || !studentDetail" class="space-y-3">
+        <Skeleton class-name="h-6 w-1/2" />
+        <Skeleton class-name="h-28 w-full rounded-xl" />
+        <Skeleton class-name="h-24 w-full rounded-xl" />
+      </div>
+      <div v-else class="space-y-4 text-xs text-[#334155]">
+        <div class="flex items-center justify-between pb-3 border-b border-[#E5E7EB]">
+          <div>
+            <h3 class="text-base font-extrabold text-[#334155]">
+              {{ studentDetail.full_name }}
+            </h3>
+            <p class="font-mono text-[#64748B]">{{ studentDetail.email }}</p>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <Badge :variant="studentDetail.is_active ? 'success' : 'danger'">
+              {{ studentDetail.is_active ? 'Hoạt động' : 'Đã khóa' }}
+            </Badge>
+            <Badge variant="primary">
+              {{ studentDetail.current_plan_code.toUpperCase() }}
+            </Badge>
+          </div>
+        </div>
+
+        <div class="bg-[#F8FAFC] p-4 rounded-xl border border-[#E5E7EB] space-y-2">
+          <p class="font-bold text-[#6D28D9] uppercase tracking-wider text-[11px]">
+            Hồ sơ cá nhân (Profile)
+          </p>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <span class="text-[#64748B] block">Tên hiển thị:</span>
+              <strong>{{
+                studentDetail.profile?.display_name || studentDetail.display_name || '—'
+              }}</strong>
+            </div>
+            <div>
+              <span class="text-[#64748B] block">Số điện thoại:</span>
+              <strong>{{ studentDetail.profile?.phone_number || '—' }}</strong>
+            </div>
+            <div>
+              <span class="text-[#64748B] block">Đơn vị / Nền tảng học:</span>
+              <strong>{{ studentDetail.profile?.university || '—' }}</strong>
+            </div>
+            <div>
+              <span class="text-[#64748B] block">Lĩnh vực / Cấp độ:</span>
+              <strong>
+                {{ studentDetail.profile?.major || '—' }}{{ ' ' }}
+                {{
+                  studentDetail.profile?.academic_year
+                    ? `(Cấp độ ${studentDetail.profile.academic_year})`
+                    : ''
+                }}
+              </strong>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="studentDetail.subscription"
+          class="bg-[#F8FAFC] p-4 rounded-xl border border-[#E5E7EB] space-y-2"
+        >
+          <p class="font-bold text-[#6D28D9] uppercase tracking-wider text-[11px]">
+            Thuê bao hiện tại (Subscription)
+          </p>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <span class="text-[#64748B] block">Tên gói:</span>
+              <strong>{{ studentDetail.subscription.plan_name }}</strong>
+            </div>
+            <div>
+              <span class="text-[#64748B] block">Trạng thái:</span>
+              <strong>{{ studentDetail.subscription.status }}</strong>
+            </div>
+            <div>
+              <span class="text-[#64748B] block">Số ngày còn lại:</span>
+              <strong>{{ studentDetail.subscription.days_remaining ?? 0 }} ngày</strong>
+            </div>
+            <div>
+              <span class="text-[#64748B] block">Xác thực Email:</span>
+              <strong>{{
+                studentDetail.is_email_verified ? 'Đã xác thực' : 'Chưa xác thực'
+              }}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex justify-end pt-2">
+          <Button variant="outline" size="sm" @click="detailUserId = null">
+            Đóng
+          </Button>
+        </div>
+      </div>
+    </Modal>
+
+    <!-- Modal 2: Khóa hoặc Mở khóa tài khoản -->
+    <Modal
+      :is-open="Boolean(statusTarget)"
+      :title="
+        statusTarget?.is_active
+          ? 'Khóa tài khoản người học'
+          : 'Mở khóa tài khoản người học'
+      "
+      @close="statusTarget = null"
+    >
+      <form
+        v-if="statusTarget"
+        class="space-y-4"
+        @submit.prevent="handleConfirmStatusUpdate"
+      >
+        <p class="text-xs text-[#64748B]">
+          Bạn đang thực hiện{{ ' ' }}
+          <strong>{{ statusTarget.is_active ? 'khóa' : 'mở khóa' }}</strong> tài khoản{{ ' ' }}
+          <strong class="text-[#334155]">{{ statusTarget.email }}</strong>.
+        </p>
+
+        <Input
+          v-model="statusReason"
+          label="Lý do thực hiện *"
+          placeholder="Nhập lý do khóa / mở khóa tài khoản..."
+          required
+        />
+
+        <div class="pt-2 flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            @click="statusTarget = null"
+          >
+            Hủy
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            :is-loading="updateStatusMutation.isPending.value"
+          >
+            Xác nhận {{ statusTarget.is_active ? 'khóa' : 'mở khóa' }}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+
+    <!-- Modal 3: Đổi gói thủ công -->
+    <Modal
+      :is-open="Boolean(planTarget)"
+      title="Đổi gói dịch vụ thủ công"
+      @close="planTarget = null"
+    >
+      <form
+        v-if="planTarget"
+        class="space-y-4"
+        @submit.prevent="handleConfirmPlanOverride"
+      >
+        <p class="text-xs text-[#64748B]">
+          Cập nhật gói cước cho học viên{{ ' ' }}
+          <strong class="text-[#334155]">{{ planTarget.full_name }}</strong> ({{
+            planTarget.email
+          }}).
+        </p>
+
+        <div class="space-y-1.5">
+          <label class="block text-sm font-medium text-[#334155]">
+            Gói dịch vụ mục tiêu *
+          </label>
+          <select
+            v-model="overridePlanCode"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] bg-white text-xs sm:text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+          >
+            <option value="free">Gói Miễn Phí (free)</option>
+            <option value="pro">Gói Nâng Cao (pro)</option>
+          </select>
+        </div>
+
+        <Input
+          v-if="overridePlanCode === 'pro'"
+          :model-value="String(overrideDurationDays)"
+          label="Số ngày hiệu lực (duration_days)"
+          type="number"
+          :min="1"
+          :max="365"
+          required
+          @update:model-value="overrideDurationDays = Number($event)"
+        />
+
+        <Input
+          v-model="overrideReason"
+          label="Ghi chú / Lý do"
+          placeholder="VD: Cấp học bổng trải nghiệm gói Pro 30 ngày"
+        />
+
+        <div class="pt-2 flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            @click="planTarget = null"
+          >
+            Hủy
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            :is-loading="overridePlanMutation.isPending.value"
+          >
+            Lưu gói dịch vụ
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  </div>
+</template>

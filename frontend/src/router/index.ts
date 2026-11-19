@@ -25,8 +25,14 @@ const AssignmentsPage = () => import('../features/assignments/AssignmentsPage.vu
 const ExamsPage = () => import('../features/exams/ExamsPage.vue');
 const CalendarPage = () => import('../features/calendar/CalendarPage.vue');
 const StudyPlansPage = () => import('../features/studyPlans/StudyPlansPage.vue');
+const PricingPage = () => import('../features/pricing/PricingPage.vue');
+const ProfilePage = () => import('../features/profile/ProfilePage.vue');
+const SettingsPage = () => import('../features/settings/SettingsPage.vue');
+const NotificationsPage = () => import('../features/notifications/NotificationsPage.vue');
+const AdminUsersPage = () => import('../features/admin/AdminUsersPage.vue');
+const AdminStatsPage = () => import('../features/admin/AdminStatsPage.vue');
+const AdminQuotasPage = () => import('../features/admin/AdminQuotasPage.vue');
 
-const RouteStubPage = () => import('../features/common/RouteStubPage.vue');
 const ForbiddenPage = () => import('../features/common/ForbiddenPage.vue');
 const NotFoundPage = () => import('../features/common/NotFoundPage.vue');
 
@@ -118,10 +124,10 @@ const routes: RouteRecordRaw[] = [
       },
       { path: 'question-bank', name: 'question-bank', component: QuestionBankPage, meta: { title: 'QuestionBankPage' } },
       { path: 'study-plans', name: 'study-plans', component: StudyPlansPage, meta: { title: 'StudyPlansPage' } },
-      { path: 'pricing', name: 'pricing', component: RouteStubPage, meta: { title: 'PricingPage' } },
-      { path: 'profile', name: 'profile', component: RouteStubPage, meta: { title: 'ProfilePage' } },
-      { path: 'settings', name: 'settings', component: RouteStubPage, meta: { title: 'SettingsPage' } },
-      { path: 'notifications', name: 'notifications', component: RouteStubPage, meta: { title: 'NotificationsPage' } },
+      { path: 'pricing', name: 'pricing', component: PricingPage, meta: { title: 'PricingPage' } },
+      { path: 'profile', name: 'profile', component: ProfilePage, meta: { title: 'ProfilePage' } },
+      { path: 'settings', name: 'settings', component: SettingsPage, meta: { title: 'SettingsPage' } },
+      { path: 'notifications', name: 'notifications', component: NotificationsPage, meta: { title: 'NotificationsPage' } },
     ],
   },
 
@@ -132,9 +138,9 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAdmin: true },
     children: [
       { path: '', redirect: '/admin/users' },
-      { path: 'users', name: 'admin-users', component: RouteStubPage, meta: { title: 'AdminUsersPage' } },
-      { path: 'stats', name: 'admin-stats', component: RouteStubPage, meta: { title: 'AdminStatsPage' } },
-      { path: 'quotas', name: 'admin-quotas', component: RouteStubPage, meta: { title: 'AdminQuotasPage' } },
+      { path: 'users', name: 'admin-users', component: AdminUsersPage, meta: { title: 'AdminUsersPage' } },
+      { path: 'stats', name: 'admin-stats', component: AdminStatsPage, meta: { title: 'AdminStatsPage' } },
+      { path: 'quotas', name: 'admin-quotas', component: AdminQuotasPage, meta: { title: 'AdminQuotasPage' } },
     ],
   },
 
