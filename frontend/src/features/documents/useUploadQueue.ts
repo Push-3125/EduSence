@@ -1,5 +1,5 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { computed, onUnmounted, ref } from 'vue';
+import { useQueryClient } from '@tanstack/vue-query';
 import { uploadDocument, getDocument } from '../../api/documents';
 import { useUIStore } from '../../stores/ui';
 import type { DocumentData, DocumentRole } from '../../types';
@@ -25,7 +25,7 @@ export interface UploadQueueItem {
   courseId?: string | null;
   documentRole?: DocumentRole;
   status: 'pending' | 'uploading' | 'processing' | 'completed' | 'failed' | 'aborted';
-  progress: number; // 0 to 100
+  progress: number;
   docId?: string;
   error?: string;
   abortController?: AbortController;
@@ -61,108 +61,91 @@ export function getFileTypeBadge(filename: string): { label: string; color: stri
 }
 
 export function useUploadQueue() {
-  const [items, setItems] = useState<UploadQueueItem[]>([]);
-  const itemsRef = useRef<UploadQueueItem[]>([]);
-  itemsRef.current = items;
-
+  const items = ref<UploadQueueItem[]>([]);
   const queryClient = useQueryClient();
-  const addToast = useUIStore((state) => state.addToast);
+  const uiStore = useUIStore();
 
-  // Active polling intervals mapped by docId
-  const pollingTimeoutsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const pollingTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
 
-  // Clean up polling intervals on unmount
-  useEffect(() => {
-    return () => {
-      pollingTimeoutsRef.current.forEach((timeoutId) => clearTimeout(timeoutId));
-      pollingTimeoutsRef.current.clear();
-    };
-  }, []);
+  onUnmounted(() => {
+    pollingTimeouts.forEach((timeoutId) => clearTimeout(timeoutId));
+    pollingTimeouts.clear();
+  });
 
-  const updateItem = useCallback((id: string, patch: Partial<UploadQueueItem>) => {
-    setItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...patch } : item))
-    );
-  }, []);
+  const updateItem = (id: string, patch: Partial<UploadQueueItem>) => {
+    items.value = items.value.map((item) => (item.id === id ? { ...item, ...patch } : item));
+  };
 
-  // Poll Celery document embedding status until 'embedded' or 'failed'
-  const startCeleryPolling = useCallback(
-    (queueItemId: string, docId: string, filename: string) => {
-      const startTime = Date.now();
-      const MAX_POLL_MS = 180_000; // 3 minutes timeout
+  const startCeleryPolling = (queueItemId: string, docId: string, filename: string) => {
+    const startTime = Date.now();
+    const MAX_POLL_MS = 180_000;
 
-      const poll = async () => {
-        try {
-          const doc: DocumentData = await getDocument(docId);
+    const poll = async () => {
+      try {
+        const doc: DocumentData = await getDocument(docId);
 
-          if (doc.status === 'embedded') {
-            updateItem(queueItemId, {
-              status: 'completed',
-              progress: 100,
-            });
-            queryClient.invalidateQueries({ queryKey: ['documents'] });
-            queryClient.invalidateQueries({ queryKey: ['course-materials'] });
-            queryClient.invalidateQueries({ queryKey: ['courses'] });
-            addToast({
-              title: 'Xử lý hoàn tất',
-              description: `Tài liệu "${filename}" đã được trích xuất và sẵn sàng hỏi đáp AI.`,
-              variant: 'success',
-            });
-            pollingTimeoutsRef.current.delete(docId);
-            return;
-          }
-
-          if (doc.status === 'failed') {
-            updateItem(queueItemId, {
-              status: 'failed',
-              error: doc.processing_error_code || 'Bóc tách và tạo embedding thất bại.',
-            });
-            queryClient.invalidateQueries({ queryKey: ['documents'] });
-            addToast({
-              title: 'Bóc tách thất bại',
-              description: `Tài liệu "${filename}" gặp lỗi khi trích xuất.`,
-              variant: 'error',
-            });
-            pollingTimeoutsRef.current.delete(docId);
-            return;
-          }
-
-          // Continue polling if still processing and within timeout limit
-          if (Date.now() - startTime < MAX_POLL_MS) {
-            const timer = setTimeout(poll, 2500);
-            pollingTimeoutsRef.current.set(docId, timer);
-          } else {
-            updateItem(queueItemId, {
-              status: 'failed',
-              error: 'Quá thời gian chờ xử lý từ Celery (Timeout 3 phút).',
-            });
-            pollingTimeoutsRef.current.delete(docId);
-          }
-        } catch (err) {
-          // If transient error, retry a few times
-          if (Date.now() - startTime < MAX_POLL_MS) {
-            const timer = setTimeout(poll, 3000);
-            pollingTimeoutsRef.current.set(docId, timer);
-          } else {
-            updateItem(queueItemId, {
-              status: 'failed',
-              error: 'Không thể kiểm tra trạng thái xử lý.',
-            });
-            pollingTimeoutsRef.current.delete(docId);
-          }
+        if (doc.status === 'embedded') {
+          updateItem(queueItemId, {
+            status: 'completed',
+            progress: 100,
+          });
+          void queryClient.invalidateQueries({ queryKey: ['documents'] });
+          void queryClient.invalidateQueries({ queryKey: ['course-materials'] });
+          void queryClient.invalidateQueries({ queryKey: ['courses'] });
+          uiStore.addToast({
+            title: 'Xử lý hoàn tất',
+            description: `Tài liệu "${filename}" đã được trích xuất và sẵn sàng hỏi đáp AI.`,
+            variant: 'success',
+          });
+          pollingTimeouts.delete(docId);
+          return;
         }
-      };
 
-      // Start initial poll after 1.5s
-      const timer = setTimeout(poll, 1500);
-      pollingTimeoutsRef.current.set(docId, timer);
-    },
-    [addToast, queryClient, updateItem]
-  );
+        if (doc.status === 'failed') {
+          updateItem(queueItemId, {
+            status: 'failed',
+            error: doc.processing_error_code || 'Bóc tách và tạo embedding thất bại.',
+          });
+          void queryClient.invalidateQueries({ queryKey: ['documents'] });
+          uiStore.addToast({
+            title: 'Bóc tách thất bại',
+            description: `Tài liệu "${filename}" gặp lỗi khi trích xuất.`,
+            variant: 'error',
+          });
+          pollingTimeouts.delete(docId);
+          return;
+        }
 
-  // Trigger next pending uploads respecting MAX_CONCURRENT_UPLOADS
-  const triggerNextUploads = useCallback(() => {
-    const currentList = itemsRef.current;
+        if (Date.now() - startTime < MAX_POLL_MS) {
+          const timer = setTimeout(poll, 2500);
+          pollingTimeouts.set(docId, timer);
+        } else {
+          updateItem(queueItemId, {
+            status: 'failed',
+            error: 'Quá thời gian chờ xử lý từ Celery (Timeout 3 phút).',
+          });
+          pollingTimeouts.delete(docId);
+        }
+      } catch {
+        if (Date.now() - startTime < MAX_POLL_MS) {
+          const timer = setTimeout(poll, 3000);
+          pollingTimeouts.set(docId, timer);
+        } else {
+          updateItem(queueItemId, {
+            status: 'failed',
+            error: 'Không thể kiểm tra trạng thái xử lý.',
+          });
+          pollingTimeouts.delete(docId);
+        }
+      }
+    };
+
+    const timer = setTimeout(poll, 1500);
+    pollingTimeouts.set(docId, timer);
+  };
+
+  const triggerNextUploads = () => {
+    const currentList = items.value;
     const uploadingCount = currentList.filter((item) => item.status === 'uploading').length;
     const availableSlots = MAX_CONCURRENT_UPLOADS - uploadingCount;
 
@@ -179,16 +162,13 @@ export function useUploadQueue() {
         abortController: controller,
       });
 
-      // Simulate smooth progress ramp while waiting for API
       const progressInterval = setInterval(() => {
-        setItems((prev) =>
-          prev.map((it) => {
-            if (it.id === item.id && it.status === 'uploading' && it.progress < 85) {
-              return { ...it, progress: it.progress + 15 };
-            }
-            return it;
-          })
-        );
+        items.value = items.value.map((it) => {
+          if (it.id === item.id && it.status === 'uploading' && it.progress < 85) {
+            return { ...it, progress: it.progress + 15 };
+          }
+          return it;
+        });
       }, 400);
 
       uploadDocument(
@@ -198,7 +178,7 @@ export function useUploadQueue() {
           course_id: item.courseId,
           document_role: item.documentRole,
         },
-        { signal: controller.signal }
+        { signal: controller.signal },
       )
         .then((doc) => {
           clearInterval(progressInterval);
@@ -208,10 +188,9 @@ export function useUploadQueue() {
             docId: doc.id,
           });
 
-          // Invalidate list so newly uploaded doc appears in pending/processing state
-          queryClient.invalidateQueries({ queryKey: ['documents'] });
-          queryClient.invalidateQueries({ queryKey: ['course-materials'] });
-          queryClient.invalidateQueries({ queryKey: ['courses'] });
+          void queryClient.invalidateQueries({ queryKey: ['documents'] });
+          void queryClient.invalidateQueries({ queryKey: ['course-materials'] });
+          void queryClient.invalidateQueries({ queryKey: ['courses'] });
 
           if (doc.status === 'embedded') {
             updateItem(item.id, {
@@ -222,7 +201,7 @@ export function useUploadQueue() {
             startCeleryPolling(item.id, doc.id, item.file.name);
           }
         })
-        .catch((err: any) => {
+        .catch((err: unknown) => {
           clearInterval(progressInterval);
           if (controller.signal.aborted) {
             updateItem(item.id, {
@@ -230,121 +209,107 @@ export function useUploadQueue() {
               error: 'Đã hủy tải lên.',
             });
           } else {
+            const msg = err instanceof Error ? err.message : undefined;
             updateItem(item.id, {
               status: 'failed',
-              error: err?.message || 'Tải lên thất bại. Vui lòng thử lại.',
+              error: msg || 'Tải lên thất bại. Vui lòng thử lại.',
             });
           }
         })
         .finally(() => {
-          // Immediately try to start next queued item
           setTimeout(triggerNextUploads, 100);
         });
     });
-  }, [queryClient, startCeleryPolling, updateItem]);
+  };
 
-  // Enqueue multiple files
-  const enqueueFiles = useCallback(
-    (files: File[], courseId?: string | null, documentRole?: DocumentRole) => {
-      if (!files || files.length === 0) return;
+  const enqueueFiles = (files: File[], courseId?: string | null, documentRole?: DocumentRole) => {
+    if (!files || files.length === 0) return;
 
-      const newItems: UploadQueueItem[] = files.map((file) => {
-        const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
-        const isSupported = SUPPORTED_EXTENSIONS.includes(ext);
-        const isTooLarge = file.size > MAX_FILE_SIZE_BYTES;
+    const newItems: UploadQueueItem[] = files.map((file) => {
+      const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+      const isSupported = SUPPORTED_EXTENSIONS.includes(ext);
+      const isTooLarge = file.size > MAX_FILE_SIZE_BYTES;
 
-        let status: UploadQueueItem['status'] = 'pending';
-        let error: string | undefined = undefined;
+      let status: UploadQueueItem['status'] = 'pending';
+      let error: string | undefined;
 
-        if (!isSupported) {
-          status = 'failed';
-          error = `Định dạng '${ext}' không hỗ trợ. Cho phép: PDF, Word, Slide (.pptx), TXT, Ảnh.`;
-        } else if (isTooLarge) {
-          status = 'failed';
-          error = `Dung lượng ${formatFileSize(file.size)} vượt quá giới hạn 20MB.`;
-        }
-
-        return {
-          id: `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-          file,
-          title: file.name,
-          courseId,
-          documentRole,
-          status,
-          progress: 0,
-          error,
-          createdAt: Date.now(),
-        };
-      });
-
-      setItems((prev) => [...prev, ...newItems]);
-      // Trigger execution on next tick
-      setTimeout(triggerNextUploads, 50);
-    },
-    [triggerNextUploads]
-  );
-
-  const removeItem = useCallback((id: string) => {
-    setItems((prev) => {
-      const item = prev.find((it) => it.id === id);
-      if (item?.abortController) {
-        item.abortController.abort();
+      if (!isSupported) {
+        status = 'failed';
+        error = `Định dạng '${ext}' không hỗ trợ. Cho phép: PDF, Word, Slide (.pptx), TXT, Ảnh.`;
+      } else if (isTooLarge) {
+        status = 'failed';
+        error = `Dung lượng ${formatFileSize(file.size)} vượt quá giới hạn 20MB.`;
       }
-      if (item?.docId) {
-        const timer = pollingTimeoutsRef.current.get(item.docId);
-        if (timer) {
-          clearTimeout(timer);
-          pollingTimeoutsRef.current.delete(item.docId);
-        }
-      }
-      return prev.filter((it) => it.id !== id);
+
+      return {
+        id: `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+        file,
+        title: file.name,
+        courseId,
+        documentRole,
+        status,
+        progress: 0,
+        error,
+        createdAt: Date.now(),
+      };
     });
-  }, []);
 
-  const cancelItem = useCallback(
-    (id: string) => {
-      setItems((prev) =>
-        prev.map((it) => {
-          if (it.id === id && it.abortController) {
-            it.abortController.abort();
-            return { ...it, status: 'aborted', error: 'Người dùng đã hủy.' };
-          }
-          return it;
-        })
-      );
-      setTimeout(triggerNextUploads, 100);
-    },
-    [triggerNextUploads]
+    items.value = [...items.value, ...newItems];
+    setTimeout(triggerNextUploads, 50);
+  };
+
+  const removeItem = (id: string) => {
+    const item = items.value.find((it) => it.id === id);
+    if (item?.abortController) {
+      item.abortController.abort();
+    }
+    if (item?.docId) {
+      const timer = pollingTimeouts.get(item.docId);
+      if (timer) {
+        clearTimeout(timer);
+        pollingTimeouts.delete(item.docId);
+      }
+    }
+    items.value = items.value.filter((it) => it.id !== id);
+  };
+
+  const cancelItem = (id: string) => {
+    items.value = items.value.map((it) => {
+      if (it.id === id && it.abortController) {
+        it.abortController.abort();
+        return { ...it, status: 'aborted', error: 'Người dùng đã hủy.' };
+      }
+      return it;
+    });
+    setTimeout(triggerNextUploads, 100);
+  };
+
+  const retryItem = (id: string) => {
+    items.value = items.value.map((it) => {
+      if (it.id === id) {
+        return {
+          ...it,
+          status: 'pending',
+          progress: 0,
+          error: undefined,
+          abortController: undefined,
+        };
+      }
+      return it;
+    });
+    setTimeout(triggerNextUploads, 50);
+  };
+
+  const clearCompleted = () => {
+    items.value = items.value.filter((it) => it.status !== 'completed');
+  };
+
+  const activeCount = computed(
+    () =>
+      items.value.filter(
+        (it) => it.status === 'uploading' || it.status === 'processing' || it.status === 'pending',
+      ).length,
   );
-
-  const retryItem = useCallback(
-    (id: string) => {
-      setItems((prev) =>
-        prev.map((it) => {
-          if (it.id === id) {
-            return {
-              ...it,
-              status: 'pending',
-              progress: 0,
-              error: undefined,
-              abortController: undefined,
-            };
-          }
-          return it;
-        })
-      );
-      setTimeout(triggerNextUploads, 50);
-    },
-    [triggerNextUploads]
-  );
-
-  const clearCompleted = useCallback(() => {
-    setItems((prev) => prev.filter((it) => it.status !== 'completed'));
-  }, []);
-
-  const activeCount = items.filter(
-    (it) => it.status === 'uploading' || it.status === 'processing' || it.status === 'pending'
-  ).length;
 
   return {
     items,

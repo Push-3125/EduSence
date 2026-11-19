@@ -32,8 +32,6 @@
     "**/*.tsx",
     "src/main.tsx",
     "src/features/**/hooks.ts",
-    "src/features/documents/useUploadQueue.ts",
-    "src/features/documents/uploadQueue.test.ts",
     "src/features/chat/chatCitationsAndDegradation.test.ts",
     "src/features/courses/chaptersAndBreadcrumb.test.ts",
     "src/features/practice/questionBankAndModes.test.ts"

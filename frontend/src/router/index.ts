@@ -12,6 +12,12 @@ const ForgotPasswordPage = () => import('../features/auth/ForgotPasswordPage.vue
 const ResetPasswordPage = () => import('../features/auth/ResetPasswordPage.vue');
 const GoogleCallbackPage = () => import('../features/auth/GoogleCallbackPage.vue');
 
+const DashboardPage = () => import('../features/dashboard/DashboardPage.vue');
+const CoursesPage = () => import('../features/courses/CoursesPage.vue');
+const CourseDetailPage = () => import('../features/courses/CourseDetailPage.vue');
+const ChapterDetailPage = () => import('../features/courses/ChapterDetailPage.vue');
+const DocumentsPage = () => import('../features/documents/DocumentsPage.vue');
+
 const RouteStubPage = () => import('../features/common/RouteStubPage.vue');
 const ForbiddenPage = () => import('../features/common/ForbiddenPage.vue');
 const NotFoundPage = () => import('../features/common/NotFoundPage.vue');
@@ -75,19 +81,19 @@ const routes: RouteRecordRaw[] = [
     component: LearnerLayout,
     meta: { requiresAuth: true },
     children: [
-      { path: 'dashboard', name: 'dashboard', component: RouteStubPage, meta: { title: 'DashboardPage' } },
-      { path: 'courses', name: 'courses', component: RouteStubPage, meta: { title: 'CoursesPage' } },
-      { path: 'courses/:id', name: 'course-detail', component: RouteStubPage, meta: { title: 'CourseDetailPage' } },
+      { path: 'dashboard', name: 'dashboard', component: DashboardPage, meta: { title: 'DashboardPage' } },
+      { path: 'courses', name: 'courses', component: CoursesPage, meta: { title: 'CoursesPage' } },
+      { path: 'courses/:id', name: 'course-detail', component: CourseDetailPage, meta: { title: 'CourseDetailPage' } },
       {
         path: 'courses/:courseId/chapters/:chapterId',
         name: 'chapter-detail',
-        component: RouteStubPage,
+        component: ChapterDetailPage,
         meta: { title: 'ChapterDetailPage' },
       },
       { path: 'assignments', name: 'assignments', component: RouteStubPage, meta: { title: 'AssignmentsPage' } },
       { path: 'exams', name: 'exams', component: RouteStubPage, meta: { title: 'ExamsPage' } },
       { path: 'calendar', name: 'calendar', component: RouteStubPage, meta: { title: 'CalendarPage' } },
-      { path: 'documents', name: 'documents', component: RouteStubPage, meta: { title: 'DocumentsPage' } },
+      { path: 'documents', name: 'documents', component: DocumentsPage, meta: { title: 'DocumentsPage' } },
       { path: 'chat', name: 'chat', component: RouteStubPage, meta: { title: 'ChatPage' } },
       {
         path: 'chat/:conversationId',
