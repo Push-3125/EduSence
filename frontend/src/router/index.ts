@@ -1,6 +1,17 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router';
 import { useAuthStore } from '../stores/auth';
 
+const GuestLayout = () => import('../components/layout/GuestLayout.vue');
+const LearnerLayout = () => import('../components/layout/LearnerLayout.vue');
+const AdminLayout = () => import('../components/layout/AdminLayout.vue');
+
+const LandingPage = () => import('../features/landing/LandingPage.vue');
+const LoginPage = () => import('../features/auth/LoginPage.vue');
+const RegisterPage = () => import('../features/auth/RegisterPage.vue');
+const ForgotPasswordPage = () => import('../features/auth/ForgotPasswordPage.vue');
+const ResetPasswordPage = () => import('../features/auth/ResetPasswordPage.vue');
+const GoogleCallbackPage = () => import('../features/auth/GoogleCallbackPage.vue');
+
 const RouteStubPage = () => import('../features/common/RouteStubPage.vue');
 const ForbiddenPage = () => import('../features/common/ForbiddenPage.vue');
 const NotFoundPage = () => import('../features/common/NotFoundPage.vue');
@@ -10,187 +21,114 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/',
     name: 'landing',
-    component: RouteStubPage,
+    component: LandingPage,
     meta: { publicOnly: true, title: 'LandingPage' },
   },
   {
     path: '/welcome',
     name: 'welcome',
-    component: RouteStubPage,
+    component: LandingPage,
     meta: { publicOnly: true, title: 'LandingPage' },
   },
 
   // Phân vùng Khách (Guest / Public)
   {
-    path: '/login',
-    name: 'login',
-    component: RouteStubPage,
-    meta: { publicOnly: true, layout: 'guest', title: 'LoginPage' },
-  },
-  {
-    path: '/register',
-    name: 'register',
-    component: RouteStubPage,
-    meta: { publicOnly: true, layout: 'guest', title: 'RegisterPage' },
-  },
-  {
-    path: '/forgot-password',
-    name: 'forgot-password',
-    component: RouteStubPage,
-    meta: { publicOnly: true, layout: 'guest', title: 'ForgotPasswordPage' },
-  },
-  {
-    path: '/reset-password',
-    name: 'reset-password',
-    component: RouteStubPage,
-    meta: { publicOnly: true, layout: 'guest', title: 'ResetPasswordPage' },
-  },
-  {
-    path: '/auth/google/callback',
-    name: 'google-callback',
-    component: RouteStubPage,
-    meta: { layout: 'guest', title: 'GoogleCallbackPage' },
+    path: '/',
+    component: GuestLayout,
+    children: [
+      {
+        path: 'login',
+        name: 'login',
+        component: LoginPage,
+        meta: { publicOnly: true, title: 'LoginPage' },
+      },
+      {
+        path: 'register',
+        name: 'register',
+        component: RegisterPage,
+        meta: { publicOnly: true, title: 'RegisterPage' },
+      },
+      {
+        path: 'forgot-password',
+        name: 'forgot-password',
+        component: ForgotPasswordPage,
+        meta: { publicOnly: true, title: 'ForgotPasswordPage' },
+      },
+      {
+        path: 'reset-password',
+        name: 'reset-password',
+        component: ResetPasswordPage,
+        meta: { publicOnly: true, title: 'ResetPasswordPage' },
+      },
+      {
+        path: 'auth/google/callback',
+        name: 'google-callback',
+        component: GoogleCallbackPage,
+        meta: { title: 'GoogleCallbackPage' },
+      },
+    ],
   },
 
   // Phân vùng Người học (Learner / Authenticated)
   {
-    path: '/dashboard',
-    name: 'dashboard',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'DashboardPage' },
-  },
-  {
-    path: '/courses',
-    name: 'courses',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'CoursesPage' },
-  },
-  {
-    path: '/courses/:id',
-    name: 'course-detail',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'CourseDetailPage' },
-  },
-  {
-    path: '/courses/:courseId/chapters/:chapterId',
-    name: 'chapter-detail',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'ChapterDetailPage' },
-  },
-  {
-    path: '/assignments',
-    name: 'assignments',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'AssignmentsPage' },
-  },
-  {
-    path: '/exams',
-    name: 'exams',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'ExamsPage' },
-  },
-  {
-    path: '/calendar',
-    name: 'calendar',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'CalendarPage' },
-  },
-  {
-    path: '/documents',
-    name: 'documents',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'DocumentsPage' },
-  },
-  {
-    path: '/chat',
-    name: 'chat',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'ChatPage' },
-  },
-  {
-    path: '/chat/:conversationId',
-    name: 'chat-conversation',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'ChatPage' },
-  },
-  {
-    path: '/practice',
-    name: 'practice',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'PracticePage' },
-  },
-  {
-    path: '/practice/:bankId/attempt',
-    name: 'practice-attempt',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'PracticeAttemptPage' },
-  },
-  {
-    path: '/question-bank',
-    name: 'question-bank',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'QuestionBankPage' },
-  },
-  {
-    path: '/study-plans',
-    name: 'study-plans',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'StudyPlansPage' },
-  },
-  {
-    path: '/pricing',
-    name: 'pricing',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'PricingPage' },
-  },
-  {
-    path: '/profile',
-    name: 'profile',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'ProfilePage' },
-  },
-  {
-    path: '/settings',
-    name: 'settings',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'SettingsPage' },
-  },
-  {
-    path: '/notifications',
-    name: 'notifications',
-    component: RouteStubPage,
-    meta: { requiresAuth: true, layout: 'learner', title: 'NotificationsPage' },
+    path: '/',
+    component: LearnerLayout,
+    meta: { requiresAuth: true },
+    children: [
+      { path: 'dashboard', name: 'dashboard', component: RouteStubPage, meta: { title: 'DashboardPage' } },
+      { path: 'courses', name: 'courses', component: RouteStubPage, meta: { title: 'CoursesPage' } },
+      { path: 'courses/:id', name: 'course-detail', component: RouteStubPage, meta: { title: 'CourseDetailPage' } },
+      {
+        path: 'courses/:courseId/chapters/:chapterId',
+        name: 'chapter-detail',
+        component: RouteStubPage,
+        meta: { title: 'ChapterDetailPage' },
+      },
+      { path: 'assignments', name: 'assignments', component: RouteStubPage, meta: { title: 'AssignmentsPage' } },
+      { path: 'exams', name: 'exams', component: RouteStubPage, meta: { title: 'ExamsPage' } },
+      { path: 'calendar', name: 'calendar', component: RouteStubPage, meta: { title: 'CalendarPage' } },
+      { path: 'documents', name: 'documents', component: RouteStubPage, meta: { title: 'DocumentsPage' } },
+      { path: 'chat', name: 'chat', component: RouteStubPage, meta: { title: 'ChatPage' } },
+      {
+        path: 'chat/:conversationId',
+        name: 'chat-conversation',
+        component: RouteStubPage,
+        meta: { title: 'ChatPage' },
+      },
+      { path: 'practice', name: 'practice', component: RouteStubPage, meta: { title: 'PracticePage' } },
+      {
+        path: 'practice/:bankId/attempt',
+        name: 'practice-attempt',
+        component: RouteStubPage,
+        meta: { title: 'PracticeAttemptPage' },
+      },
+      { path: 'question-bank', name: 'question-bank', component: RouteStubPage, meta: { title: 'QuestionBankPage' } },
+      { path: 'study-plans', name: 'study-plans', component: RouteStubPage, meta: { title: 'StudyPlansPage' } },
+      { path: 'pricing', name: 'pricing', component: RouteStubPage, meta: { title: 'PricingPage' } },
+      { path: 'profile', name: 'profile', component: RouteStubPage, meta: { title: 'ProfilePage' } },
+      { path: 'settings', name: 'settings', component: RouteStubPage, meta: { title: 'SettingsPage' } },
+      { path: 'notifications', name: 'notifications', component: RouteStubPage, meta: { title: 'NotificationsPage' } },
+    ],
   },
 
   // Phân vùng Quản trị (Admin)
   {
     path: '/admin',
-    redirect: '/admin/users',
+    component: AdminLayout,
     meta: { requiresAdmin: true },
+    children: [
+      { path: '', redirect: '/admin/users' },
+      { path: 'users', name: 'admin-users', component: RouteStubPage, meta: { title: 'AdminUsersPage' } },
+      { path: 'stats', name: 'admin-stats', component: RouteStubPage, meta: { title: 'AdminStatsPage' } },
+      { path: 'quotas', name: 'admin-quotas', component: RouteStubPage, meta: { title: 'AdminQuotasPage' } },
+    ],
   },
-  {
-    path: '/admin/users',
-    name: 'admin-users',
-    component: RouteStubPage,
-    meta: { requiresAdmin: true, layout: 'admin', title: 'AdminUsersPage' },
-  },
-  {
-    path: '/admin/stats',
-    name: 'admin-stats',
-    component: RouteStubPage,
-    meta: { requiresAdmin: true, layout: 'admin', title: 'AdminStatsPage' },
-  },
-  {
-    path: '/admin/quotas',
-    name: 'admin-quotas',
-    component: RouteStubPage,
-    meta: { requiresAdmin: true, layout: 'admin', title: 'AdminQuotasPage' },
-  },
+
   {
     path: '/admin/forbidden',
     name: 'admin-forbidden',
     component: ForbiddenPage,
-    meta: { requiresAuthOnly: true, title: 'ForbiddenPage' },
+    meta: { title: 'ForbiddenPage' },
   },
 
   // 404 Không tìm thấy trang

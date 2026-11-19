@@ -1,19 +1,27 @@
 <script setup lang="ts">
-import { ShieldAlert } from 'lucide-vue-next';
+import { RouterLink } from 'vue-router';
+import { Compass, Home } from 'lucide-vue-next';
+import Card from '../../components/ui/Card.vue';
+import Button from '../../components/ui/Button.vue';
 </script>
 
 <template>
   <div class="min-h-screen bg-[#F3F4F6] flex items-center justify-center p-6">
-    <div class="max-w-md w-full text-center bg-surface rounded-2xl border border-border p-6 shadow-[var(--elevation-card)]">
-      <ShieldAlert class="w-12 h-12 text-primary-text mx-auto mb-3" :stroke-width="2" aria-hidden="true" />
-      <h1 class="text-lg font-bold text-text-primary mb-1">Không tìm thấy trang</h1>
-      <p class="text-sm text-text-secondary mb-5">Đường dẫn bạn truy cập không tồn tại hoặc đã được di chuyển.</p>
-      <RouterLink
-        to="/dashboard"
-        class="inline-flex items-center justify-center rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white"
-      >
-        Về trang chủ
+    <Card class="max-w-md w-full text-center p-8">
+      <Compass class="w-16 h-16 text-[#6D28D9] mx-auto mb-4" :stroke-width="1.8" />
+      <h1 class="text-3xl font-extrabold text-[#334155] mb-2">404</h1>
+      <h2 class="text-base font-bold text-[#334155] mb-2">Không tìm thấy trang</h2>
+      <p class="text-xs sm:text-sm text-[#94A3B8] mb-6">
+        Đường dẫn bạn yêu cầu không tồn tại hoặc đã được thay đổi trong hệ thống EduSense.
+      </p>
+      <RouterLink to="/dashboard">
+        <Button variant="primary" class="w-full">
+          <template #leftIcon>
+            <Home class="w-4 h-4" />
+          </template>
+          Quay về Bảng điều khiển
+        </Button>
       </RouterLink>
-    </div>
+    </Card>
   </div>
 </template>
