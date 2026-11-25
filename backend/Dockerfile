@@ -25,6 +25,12 @@ RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
 # Stage 2: Minimal runtime image with unprivileged user
 FROM python:3.12-slim AS runner
 
+# Install Unicode fonts (Noto Sans & DejaVu Sans) for Vietnamese & Math PDF/DOCX export
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    fonts-noto-core \
+    fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
 # Environment optimizations
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \

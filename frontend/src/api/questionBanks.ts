@@ -6,6 +6,8 @@ import type {
   CreateQuestionRequest,
   CreateQuizFromBankData,
   CreateQuizFromBankRequest,
+  DownloadedExportFile,
+  ExportFileFormat,
   GenerateCourseQuestionsRequest,
   GenerateCustomQuestionsRequest,
   GenerateQuestionsRequest,
@@ -14,10 +16,11 @@ import type {
   PersonalQuestionBankQueryParams,
   PracticeQuestionBankDTO,
   PracticeQuestionDTO,
+  QuestionBankExportMode,
   QuestionBankListQueryParams,
   QuestionBankResponse,
 } from '../types';
-import { requestData, requestDataWithMeta, requestEnvelope } from './httpClient';
+import { requestBlob, requestData, requestDataWithMeta, requestEnvelope } from './httpClient';
 
 export function unwrapBankWithFallback(raw: QuestionBankResponse | PracticeQuestionBankDTO): PracticeQuestionBankDTO {
   if (raw && typeof raw === 'object' && 'data' in raw && raw.data) {
@@ -180,4 +183,22 @@ export async function createQuizFromPersonalBank(
     method: 'POST',
     body: payload,
   });
+}
+
+export async function exportQuestionBank(
+  bank_id: string,
+  params: { format: ExportFileFormat; mode: QuestionBankExportMode }
+): Promise<DownloadedExportFile> {
+  const fallback = `De-on-tap-${params.mode === 'with_answers' ? 'Kem-dap-an' : 'De-bai'}.${params.format}`;
+  return requestBlob(
+    `/api/v1/question-banks/${bank_id}/export`,
+    {
+      method: 'GET',
+      query: {
+        format: params.format,
+        mode: params.mode,
+      },
+    },
+    fallback
+  );
 }

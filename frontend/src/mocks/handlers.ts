@@ -1,4 +1,8 @@
 import { tokenStorage } from '../api/tokenStorage';
+import {
+  buildAttemptExportFile,
+  buildQuestionBankExportFile,
+} from '../utils/clientDocumentExporter';
 import type {
   AnswerResultDTO,
   ApiSuccessEnvelope,
@@ -1076,6 +1080,28 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
     });
   }
 
+  const bankExportMatch = cleanPath.match(/^\/api\/v1\/question-banks\/([^/]+)\/export$/);
+  if (bankExportMatch && method === 'GET') {
+    const bankId = bankExportMatch[1];
+    const qp = new URLSearchParams((ctx.queryString || '').replace(/^\?/, ''));
+    const fmt = qp.get('format') === 'docx' ? 'docx' : 'pdf';
+    const mode = qp.get('mode') === 'with_answers' ? 'with_answers' : 'questions_only';
+    const bank =
+      dynamicQuestionBanks.find((b) => b.id === bankId) ?? {
+        ...MOCK_QUESTION_BANKS[0],
+        id: bankId,
+      };
+    const course = bank.course_id
+      ? dynamicCourses.find((c) => c.id === bank.course_id)
+      : undefined;
+    return buildQuestionBankExportFile({
+      bank,
+      course,
+      format: fmt,
+      mode,
+    });
+  }
+
   const singleBankMatch = cleanPath.match(/^\/api\/v1\/question-banks\/([^/]+)$/);
   if (singleBankMatch) {
     const bankId = singleBankMatch[1];
@@ -1141,6 +1167,30 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
       attempts = attempts.filter((a) => a.bank_id === bankIdParam);
     }
     return envelope(attempts, 'Practice attempts retrieved successfully.', null);
+  }
+
+  const attemptExportMatch = cleanPath.match(/^\/api\/v1\/practice\/attempts\/([^/]+)\/export$/);
+  if (attemptExportMatch && method === 'GET') {
+    const attemptId = attemptExportMatch[1];
+    const qp = new URLSearchParams((ctx.queryString || '').replace(/^\?/, ''));
+    const fmt = qp.get('format') === 'docx' ? 'docx' : 'pdf';
+    const attempt =
+      dynamicAttempts.find((a) => a.id === attemptId) ?? {
+        ...MOCK_ATTEMPTS[0],
+        id: attemptId,
+      };
+    const bank = dynamicQuestionBanks.find((b) => b.id === attempt.bank_id);
+    const course = bank?.course_id
+      ? dynamicCourses.find((c) => c.id === bank.course_id)
+      : undefined;
+    const activeUser = getActiveMockUser();
+    return buildAttemptExportFile({
+      attempt,
+      bank,
+      course,
+      studentName: activeUser.full_name,
+      format: fmt,
+    });
   }
 
   const submitAttemptMatch = cleanPath.match(/^\/api\/v1\/practice\/attempts\/([^/]+)\/submit$/);

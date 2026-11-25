@@ -22,6 +22,14 @@ from app.providers.gemini_adapter import (
     GeminiTimeoutError,
 )
 from app.services.auth_service import UserDTO
+from app.services.export_service import (
+    DOCX_MEDIA_TYPE,
+    PDF_MEDIA_TYPE,
+    AttemptNotReadyForExportError,
+    ExportFormat,
+    ExportService,
+    get_export_service,
+)
 from app.services.grading_service import (
     AnswerSubmissionDTO,
     AttemptAlreadyGradedError,
@@ -179,6 +187,49 @@ async def list_attempts(
         message="Practice attempts retrieved successfully.",
         meta={"total": total, "skip": skip, "limit": limit},
     )
+
+
+@router.get(
+    "/attempts/{attempt_id}/export",
+    summary="Export graded practice attempt review to PDF or DOCX",
+    responses={
+        200: {
+            "content": {
+                PDF_MEDIA_TYPE: {},
+                DOCX_MEDIA_TYPE: {},
+            },
+            "description": "Binary PDF or DOCX attempt review report",
+        },
+        404: {"description": "Practice attempt not found or user lacks ownership"},
+        409: {"description": "Practice attempt has not finished grading yet"},
+    },
+)
+async def export_practice_attempt(
+    attempt_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    export_service: Annotated[ExportService, Depends(get_export_service)],
+    export_format: Annotated[
+        ExportFormat,
+        Query(alias="format", description="Output file format: 'pdf' or 'docx'"),
+    ] = "pdf",
+) -> Response:
+    """Export a graded/submitted practice attempt including student answers, scores, AI feedback, and rubric."""
+    try:
+        exported = await export_service.export_attempt_review(
+            user_id=current_user.id,
+            attempt_id=attempt_id,
+            export_format=export_format,
+            student_name=current_user.full_name,
+        )
+        return Response(
+            content=exported.content,
+            media_type=exported.media_type,
+            headers={"Content-Disposition": exported.content_disposition},
+        )
+    except AttemptNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AttemptNotReadyForExportError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.get(

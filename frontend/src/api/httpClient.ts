@@ -4,11 +4,13 @@ import { resolveMockRequest } from '../mocks/handlers';
 import {
   ApiError,
   type ApiSuccessEnvelope,
+  type DownloadedExportFile,
   type HTTPValidationError,
   type PaginatedResult,
   type RefreshTokenData,
   type RuntimeErrorEnvelope,
 } from '../types';
+import { parseFilenameFromContentDisposition } from '../utils/download';
 import { tokenStorage } from './tokenStorage';
 
 export interface RequestOptions {
@@ -265,4 +267,88 @@ export async function requestDataWithMeta<T, M = Record<string, unknown> | null>
 export async function requestEnvelope<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const raw = await executeRawRequest(path, options);
   return raw as T;
+}
+
+export async function requestBlob(
+  path: string,
+  options: RequestOptions = {},
+  fallbackFilename = 'bai-on-tap.pdf',
+  overrideAccessToken?: string,
+): Promise<DownloadedExportFile> {
+  const method = options.method ?? 'GET';
+  const queryString = buildQueryString(options.query);
+  const fullPath = `${path}${queryString}`;
+
+  if (isMockEnabled()) {
+    const mockRes = (await resolveMockRequest({
+      method,
+      path,
+      queryString,
+      body: options.body,
+    })) as { blob?: Blob; filename?: string } | null;
+    if (mockRes && mockRes.blob instanceof Blob) {
+      return {
+        blob: mockRes.blob,
+        filename: mockRes.filename || fallbackFilename,
+      };
+    }
+    return {
+      blob: new Blob(['%PDF-1.4 EduSense Mock Export'], { type: 'application/pdf' }),
+      filename: fallbackFilename,
+    };
+  }
+
+  const headers: Record<string, string> = {
+    ...(options.headers ?? {}),
+  };
+  if (options.requiresAuth !== false) {
+    const token = overrideAccessToken ?? tokenStorage.getAccessToken();
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+  }
+
+  const response = await fetch(`${getApiBaseUrl()}${fullPath}`, {
+    method,
+    headers,
+    signal: options.signal,
+  });
+
+  if (response.status === 401 && !options.skipAuthRefresh && options.requiresAuth !== false) {
+    if (isRefreshing) {
+      return new Promise<string>((resolve, reject) => {
+        failedQueue.push({ resolve, reject });
+      }).then((newToken) =>
+        requestBlob(path, { ...options, skipAuthRefresh: true }, fallbackFilename, newToken),
+      );
+    }
+
+    isRefreshing = true;
+    try {
+      const newAccessToken = await performTokenRefresh();
+      processQueue(null, newAccessToken);
+      return await requestBlob(
+        path,
+        { ...options, skipAuthRefresh: true },
+        fallbackFilename,
+        newAccessToken,
+      );
+    } catch (refreshError) {
+      processQueue(refreshError, null);
+      redirectToLoginOnAuthFailure();
+      throw refreshError;
+    } finally {
+      isRefreshing = false;
+    }
+  }
+
+  if (!response.ok) {
+    const errJson = await response.json().catch(() => null);
+    throw normalizeApiError(response.status, errJson);
+  }
+
+  const blob = await response.blob();
+  const contentDisp = response.headers.get('Content-Disposition');
+  const filename = parseFilenameFromContentDisposition(contentDisp, fallbackFilename);
+  return { blob, filename };
 }

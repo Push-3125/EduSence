@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any, Literal, NoReturn, Self
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, model_validator
 from pydantic_core import PydanticCustomError
 
@@ -25,7 +25,16 @@ from app.providers.gemini_adapter import (
     GeminiTimeoutError,
 )
 from app.services.auth_service import UserDTO
-from app.services.practice_service import PracticeService, get_practice_service
+from app.services.export_service import (
+    DOCX_MEDIA_TYPE,
+    PDF_MEDIA_TYPE,
+    EmptyQuestionBankExportError,
+    ExportFormat,
+    ExportMode,
+    ExportService,
+    get_export_service,
+)
+from app.services.practice_service import ExamLockedError, PracticeService, get_practice_service
 from app.services.question_generation_service import (
     CourseNotFoundError,
     CourseQuestionBankDTO,
@@ -253,6 +262,9 @@ class CreateQuestionRequest(BaseModel):
     chapter_name: str | None = Field(default=None, description="Optional chapter title")
     taxonomy_level: str | None = Field(
         default="comprehension", description="Optional Bloom taxonomy level"
+    )
+    clo_codes: list[str] | None = Field(
+        default=None, description="Optional Course Learning Outcome tags (e.g. ['CLO1'])"
     )
 
 
@@ -709,6 +721,56 @@ async def get_course_question_bank(
 
 
 @router.get(
+    "/question-banks/{bank_id}/export",
+    summary="Export question bank to PDF or DOCX (0 AI tokens)",
+    responses={
+        200: {
+            "content": {
+                PDF_MEDIA_TYPE: {},
+                DOCX_MEDIA_TYPE: {},
+            },
+            "description": "Binary PDF or DOCX file stream",
+        },
+        400: {"description": "Question bank is empty"},
+        403: {"description": "Midterm/Final exam is locked until prerequisite chapter quizzes are completed"},
+        404: {"description": "Question bank not found or user lacks ownership"},
+    },
+)
+async def export_question_bank(
+    bank_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    export_service: Annotated[ExportService, Depends(get_export_service)],
+    export_format: Annotated[
+        ExportFormat,
+        Query(alias="format", description="Output file format: 'pdf' or 'docx'"),
+    ] = "pdf",
+    mode: Annotated[
+        ExportMode,
+        Query(description="Export mode: 'questions_only' or 'with_answers'"),
+    ] = "questions_only",
+) -> Response:
+    """Export a question bank (chapter quiz, weak-chapter set, midterm, or final) as PDF or DOCX."""
+    try:
+        exported = await export_service.export_question_bank(
+            user_id=current_user.id,
+            bank_id=bank_id,
+            export_format=export_format,
+            mode=mode,
+        )
+        return Response(
+            content=exported.content,
+            media_type=exported.media_type,
+            headers={"Content-Disposition": exported.content_disposition},
+        )
+    except QuestionBankNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ExamLockedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except EmptyQuestionBankExportError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
     "/question-banks/{bank_id}",
     response_model=QuestionBankResponse,
     summary="Get question bank details with questions",
@@ -785,6 +847,7 @@ async def add_question_to_bank(
             chapter_index=body.chapter_index,
             chapter_name=body.chapter_name,
             taxonomy_level=body.taxonomy_level,
+            clo_codes=body.clo_codes,
         )
         return QuestionResponse(
             success=True,

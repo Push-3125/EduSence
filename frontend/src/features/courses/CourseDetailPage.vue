@@ -37,6 +37,7 @@ import { useUIStore } from '../../stores/ui';
 import { useUploadQueue } from '../documents/useUploadQueue';
 import UploadQueueTray from '../documents/UploadQueueTray.vue';
 import DropzoneArea from '../documents/DropzoneArea.vue';
+import ExportExamModal from '../practice/components/ExportExamModal.vue';
 import {
   useCourse,
   useCourseChapters,
@@ -104,6 +105,7 @@ const docToDelete = ref<DocumentData | null>(null);
 const isSubmitting = ref(false);
 const showAllConcepts = ref(false);
 const expandedPracticeGroup = ref<'chapter' | 'midterm' | 'final' | 'other' | null>(null);
+const exportTargetBank = ref<{ id: string; title: string } | null>(null);
 
 // Reset state cục bộ khi chuyển sang môn học khác
 watch(id, () => {
@@ -1081,23 +1083,43 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
                       <span>Đã hoàn thành</span>
                     </span>
                   </button>
-                  <Button
-                    :variant="getExamUnlockStatus(bank, questionBanks, completedBankIds).isLocked ? 'ghost' : 'outline'"
-                    size="sm"
-                    :disabled="getExamUnlockStatus(bank, questionBanks, completedBankIds).isLocked"
-                    :title="getExamUnlockStatus(bank, questionBanks, completedBankIds).lockReason || undefined"
-                    class="shrink-0 min-w-[96px] max-sm:min-h-[44px]"
-                    @click="handleStartPractice(bank)"
-                  >
-                    <template #leftIcon>
-                      <Lock
-                        v-if="getExamUnlockStatus(bank, questionBanks, completedBankIds).isLocked"
-                        class="w-3.5 h-3.5"
-                      />
-                      <Play v-else class="w-3.5 h-3.5" />
-                    </template>
-                    {{ getExamUnlockStatus(bank, questionBanks, completedBankIds).isLocked ? 'Khóa' : 'Làm bài' }}
-                  </Button>
+                  <div class="flex items-center gap-2 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      :disabled="getExamUnlockStatus(bank, questionBanks, completedBankIds).isLocked"
+                      :aria-label="`Xuất đề ${formatCourseBankTitle(bank)}`"
+                      class="max-sm:min-h-[44px]"
+                      @click="
+                        exportTargetBank = {
+                          id: bank.id,
+                          title: formatCourseBankTitle(bank),
+                        }
+                      "
+                    >
+                      <template #leftIcon>
+                        <Download class="w-3.5 h-3.5" />
+                      </template>
+                      Xuất đề
+                    </Button>
+                    <Button
+                      :variant="getExamUnlockStatus(bank, questionBanks, completedBankIds).isLocked ? 'ghost' : 'outline'"
+                      size="sm"
+                      :disabled="getExamUnlockStatus(bank, questionBanks, completedBankIds).isLocked"
+                      :title="getExamUnlockStatus(bank, questionBanks, completedBankIds).lockReason || undefined"
+                      class="shrink-0 min-w-[96px] max-sm:min-h-[44px]"
+                      @click="handleStartPractice(bank)"
+                    >
+                      <template #leftIcon>
+                        <Lock
+                          v-if="getExamUnlockStatus(bank, questionBanks, completedBankIds).isLocked"
+                          class="w-3.5 h-3.5"
+                        />
+                        <Play v-else class="w-3.5 h-3.5" />
+                      </template>
+                      {{ getExamUnlockStatus(bank, questionBanks, completedBankIds).isLocked ? 'Khóa' : 'Làm bài' }}
+                    </Button>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1285,8 +1307,24 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
           </span>
         </div>
 
-        <div class="pt-2 flex justify-end gap-2">
+        <div class="pt-2 flex flex-wrap justify-end gap-2">
           <Button variant="outline" size="md" @click="selectedBank = null">Đóng</Button>
+          <Button
+            variant="secondary"
+            size="md"
+            @click="
+              exportTargetBank = {
+                id: selectedBank.id,
+                title: formatCourseBankTitle(selectedBank),
+              };
+              selectedBank = null;
+            "
+          >
+            <template #leftIcon>
+              <Download class="w-3.5 h-3.5" />
+            </template>
+            Xuất bài ôn tập
+          </Button>
           <Button
             variant="primary"
             size="md"
@@ -1301,6 +1339,15 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         </div>
       </div>
     </Modal>
+
+    <!-- Modal Xuất bài ôn tập (PDF / DOCX) -->
+    <ExportExamModal
+      :is-open="Boolean(exportTargetBank)"
+      export-kind="bank"
+      :target-id="exportTargetBank?.id"
+      :target-title="exportTargetBank?.title"
+      @close="exportTargetBank = null"
+    />
 
     <!-- Modal chi tiết Đồ án -->
     <Modal

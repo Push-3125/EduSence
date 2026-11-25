@@ -207,6 +207,7 @@ Tất cả endpoints bảo vệ đều yêu cầu Header: `Authorization: Bearer
 | `POST` | `/api/v1/practice/banks/{bank_id}/attempts` | Start a new practice attempt | 🔒 Bearer JWT |
 | `GET` | `/api/v1/practice/attempts` | List student's practice attempts | 🔒 Bearer JWT |
 | `GET` | `/api/v1/practice/attempts/{attempt_id}` | Get practice attempt details with questions and results | 🔒 Bearer JWT |
+| `GET` | `/api/v1/practice/attempts/{attempt_id}/export` | Export graded practice attempt review (PDF or DOCX) | 🔒 Bearer JWT |
 | `POST` | `/api/v1/practice/attempts/{attempt_id}/submit` | Submit answers and receive graded evaluation | 🔒 Bearer JWT |
 | `GET` | `/api/v1/practice/banks/{bank_id}/statistics` | Get question bank practice statistics | 🔒 Bearer JWT |
 
@@ -230,6 +231,7 @@ Tất cả endpoints bảo vệ đều yêu cầu Header: `Authorization: Bearer
 | `POST` | `/api/v1/question-banks` | Create an empty question bank manually | 🔒 Bearer JWT |
 | `GET` | `/api/v1/question-banks` | List student's question banks | 🔒 Bearer JWT |
 | `GET` | `/api/v1/question-banks/{bank_id}` | Get question bank details with questions | 🔒 Bearer JWT |
+| `GET` | `/api/v1/question-banks/{bank_id}/export` | Export question bank to PDF or DOCX (`questions_only` / `with_answers`) | 🔒 Bearer JWT |
 | `DELETE` | `/api/v1/question-banks/{bank_id}` | Delete a question bank and its questions | 🔒 Bearer JWT |
 | `POST` | `/api/v1/question-banks/{bank_id}/questions` | Add a question manually to a question bank | 🔒 Bearer JWT |
 | `DELETE` | `/api/v1/question-banks/{bank_id}/questions/{question_id}` | Delete a question from a question bank | 🔒 Bearer JWT |

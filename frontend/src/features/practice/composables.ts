@@ -11,14 +11,17 @@ import type {
   CourseQuestionBankQueryParams,
   CreateQuizFromBankRequest,
   DocumentListData,
+  ExportFileFormat,
   GenerateCourseQuestionsRequest,
   GenerateCustomQuestionsRequest,
   GenerateQuestionsRequest,
   PersonalQuestionBankListData,
   PersonalQuestionBankQueryParams,
+  QuestionBankExportMode,
   QuestionBankListQueryParams,
   SubmitAttemptRequest,
 } from '../../types';
+import { downloadBlob } from '../../utils/download';
 
 export function useQuestionBanks(params?: MaybeRefOrGetter<QuestionBankListQueryParams | undefined>) {
   const resolved = computed(() => toValue(params));
@@ -258,6 +261,40 @@ export function useCreateQuizFromPersonalBank() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['question-banks'] });
       void queryClient.invalidateQueries({ queryKey: ['practice', 'attempts'] });
+    },
+  });
+}
+
+export function useExportQuestionBank() {
+  return useMutation({
+    mutationFn: async ({
+      bankId,
+      format,
+      mode,
+    }: {
+      bankId: string;
+      format: ExportFileFormat;
+      mode: QuestionBankExportMode;
+    }) => {
+      const result = await questionBanksApi.exportQuestionBank(bankId, { format, mode });
+      downloadBlob(result.blob, result.filename);
+      return result;
+    },
+  });
+}
+
+export function useExportPracticeAttempt() {
+  return useMutation({
+    mutationFn: async ({
+      attemptId,
+      format,
+    }: {
+      attemptId: string;
+      format: ExportFileFormat;
+    }) => {
+      const result = await practiceApi.exportPracticeAttempt(attemptId, { format });
+      downloadBlob(result.blob, result.filename);
+      return result;
     },
   });
 }

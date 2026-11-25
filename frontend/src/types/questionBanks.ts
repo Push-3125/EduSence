@@ -2,6 +2,13 @@ export type BackendQuizPreset = 'chapter_review' | 'midterm' | 'final';
 export type FrontendQuizPreset = 'chapter_quiz' | 'midterm_exam' | 'final_exam' | BackendQuizPreset;
 export type QuestionType = 'multiple_choice' | 'short_answer' | 'essay';
 export type DifficultyLevel = 'easy' | 'medium' | 'hard';
+export type ExportFileFormat = 'pdf' | 'docx';
+export type QuestionBankExportMode = 'questions_only' | 'with_answers';
+
+export interface DownloadedExportFile {
+  blob: Blob;
+  filename: string;
+}
 
 export const QUIZ_PRESET_MAP: Record<string, BackendQuizPreset> = {
   chapter_quiz: 'chapter_review',

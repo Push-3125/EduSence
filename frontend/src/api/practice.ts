@@ -3,11 +3,13 @@ import type {
   AttemptListQueryParams,
   AttemptResultDTO,
   BankStatisticsDTO,
+  DownloadedExportFile,
+  ExportFileFormat,
   PaginatedResult,
   StartAttemptDTO,
   SubmitAttemptRequest,
 } from '../types';
-import { requestData, requestDataWithMeta } from './httpClient';
+import { requestBlob, requestData, requestDataWithMeta } from './httpClient';
 
 export async function startAttempt(bank_id: string): Promise<StartAttemptDTO> {
   return requestData<StartAttemptDTO>(`/api/v1/practice/banks/${bank_id}/attempts`, {
@@ -57,4 +59,20 @@ export async function getBankStatistics(bank_id: string): Promise<BankStatistics
   return requestData<BankStatisticsDTO>(`/api/v1/practice/banks/${bank_id}/statistics`, {
     method: 'GET',
   });
+}
+
+export async function exportPracticeAttempt(
+  attempt_id: string,
+  params: { format: ExportFileFormat }
+): Promise<DownloadedExportFile> {
+  return requestBlob(
+    `/api/v1/practice/attempts/${attempt_id}/export`,
+    {
+      method: 'GET',
+      query: {
+        format: params.format,
+      },
+    },
+    `Xem-lai-bai-lam.${params.format}`
+  );
 }

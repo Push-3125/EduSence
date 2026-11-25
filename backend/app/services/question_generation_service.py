@@ -165,6 +165,10 @@ class GeneratedQuestionItem(BaseModel):
         default=None,
         description="Associated chapter name if applicable",
     )
+    clo_codes: list[str] | None = Field(
+        default=None,
+        description="Optional aligned Course Learning Outcome codes (e.g. ['CLO1', 'CLO2'])",
+    )
 
 
 class GeneratedQuestionSet(BaseModel):
@@ -650,6 +654,10 @@ class QuestionGenerationService:
             payload["course_id"] = course_id
         if resolved_chapter_id is not None:
             payload["chapter_id"] = resolved_chapter_id
+        if item.clo_codes:
+            clean_clos = [str(c).strip() for c in item.clo_codes if str(c).strip()]
+            if clean_clos:
+                payload["citation_metadata"] = {"clo_codes": clean_clos}
         return payload
 
     @staticmethod
@@ -1015,7 +1023,10 @@ class QuestionGenerationService:
             return tracked
 
         for idx, q_dict in enumerate(questions_data):
-            if q_dict.get("citation_metadata"):
+            existing_meta = q_dict.get("citation_metadata")
+            if isinstance(existing_meta, dict) and (
+                existing_meta.get("document_name") or existing_meta.get("quote_snippet")
+            ):
                 continue
             available = [
                 r for r in chunk_records if r.get("chunk_id") is None or r["chunk_id"] not in tracked
@@ -1027,12 +1038,18 @@ class QuestionGenerationService:
                 tracked.add(c_id)
             snippet_raw = (rec.get("content") or "").strip()
             quote_snippet = snippet_raw[:300] if snippet_raw else None
-            q_dict["citation_metadata"] = {
-                "chunk_id": str(c_id) if c_id is not None else None,
-                "document_name": rec.get("document_name"),
-                "page_number": rec.get("page_number"),
-                "quote_snippet": quote_snippet,
-            }
+            merged_meta: dict[str, Any] = (
+                dict(existing_meta) if isinstance(existing_meta, dict) else {}
+            )
+            merged_meta.update(
+                {
+                    "chunk_id": str(c_id) if c_id is not None else None,
+                    "document_name": rec.get("document_name"),
+                    "page_number": rec.get("page_number"),
+                    "quote_snippet": quote_snippet,
+                }
+            )
+            q_dict["citation_metadata"] = merged_meta
         return tracked
 
     async def _resolve_or_create_bank(
@@ -2642,6 +2659,7 @@ class QuestionGenerationService:
         chapter_index: int | None = None,
         chapter_name: str | None = None,
         taxonomy_level: str | None = "comprehension",
+        clo_codes: list[str] | None = None,
     ) -> QuestionDTO:
         """Manually add a single question to an existing bank.
 
@@ -2716,6 +2734,10 @@ class QuestionGenerationService:
             q_payload["chapter_index"] = chapter_index
         if chapter_name is not None:
             q_payload["chapter_name"] = chapter_name
+        if clo_codes:
+            clean_clos = [str(c).strip() for c in clo_codes if str(c).strip()]
+            if clean_clos:
+                q_payload["citation_metadata"] = {"clo_codes": clean_clos}
 
         questions = await self.question_repo.add_questions(
             bank_id=bank_id,

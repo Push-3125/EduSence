@@ -10,12 +10,14 @@ import {
   HelpCircle,
   FileCheck,
   RotateCcw,
+  Download,
 } from 'lucide-vue-next';
 import Card from '../../components/ui/Card.vue';
 import Button from '../../components/ui/Button.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import AIMarkdown from '../../components/ui/AIMarkdown.vue';
+import ExportExamModal from './components/ExportExamModal.vue';
 import { useUIStore } from '../../stores/ui';
 import {
   useAttemptDetail,
@@ -43,6 +45,7 @@ const attemptId = ref<string | null>(attemptIdParam.value);
 const userAnswers = ref<Record<string, string>>({});
 // Trạng thái đang đợi chấm polling
 const isWaitingForGrading = ref(false);
+const exportModalMode = ref<'bank' | 'attempt' | null>(null);
 
 // Reset local state when switching bankId on the same route
 watch(bankId, (newId, oldId) => {
@@ -456,19 +459,33 @@ const questionCards = computed(() =>
         Quay lại Ngân hàng đề
       </RouterLink>
 
-      <div
-        class="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white border border-[#E5E7EB] text-xs font-mono font-bold text-[#6D28D9] tabular-nums shadow-xs"
-      >
-        <Clock class="w-3.5 h-3.5" />
-        <span>
-          {{
-            isGraded
-              ? 'Đã hoàn thành'
-              : isWaitingForGrading
-                ? 'Đang chấm điểm'
-                : 'Thời gian: Tự do'
-          }}
-        </span>
+      <div class="flex items-center gap-2">
+        <Button
+          v-if="!isGraded && !isWaitingForGrading && bankId"
+          variant="outline"
+          size="sm"
+          @click="exportModalMode = 'bank'"
+        >
+          <template #leftIcon>
+            <Download class="w-3.5 h-3.5" />
+          </template>
+          Xuất đề giấy
+        </Button>
+
+        <div
+          class="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-surface border border-border text-xs font-mono font-bold text-primary-text tabular-nums shadow-xs"
+        >
+          <Clock class="w-3.5 h-3.5" />
+          <span>
+            {{
+              isGraded
+                ? 'Đã hoàn thành'
+                : isWaitingForGrading
+                  ? 'Đang chấm điểm'
+                  : 'Thời gian: Tự do'
+            }}
+          </span>
+        </div>
       </div>
     </div>
 
@@ -530,17 +547,32 @@ const questionCards = computed(() =>
         </p>
       </div>
 
-      <!-- Điểm tổng kết khi đã chấm -->
+      <!-- Điểm tổng kết & Xuất bản xem lại khi đã chấm -->
       <div
         v-if="isGraded"
-        class="px-5 py-3 rounded-2xl bg-[#EDE9FE] border border-[#DDD6FE] text-right shrink-0"
+        class="flex flex-wrap items-center gap-3 shrink-0"
       >
-        <span class="text-[10px] font-mono font-bold uppercase text-[#6D28D9] block">
-          Điểm tổng kết
-        </span>
-        <span class="text-2xl font-mono font-extrabold text-[#7C3AED] tabular-nums">
-          {{ formattedFinalScore }}
-        </span>
+        <Button
+          v-if="attemptId"
+          variant="secondary"
+          size="sm"
+          @click="exportModalMode = 'attempt'"
+        >
+          <template #leftIcon>
+            <Download class="w-3.5 h-3.5" />
+          </template>
+          Xuất bản xem lại
+        </Button>
+        <div
+          class="px-5 py-3 rounded-2xl bg-primary-container border border-primary-border text-right shrink-0"
+        >
+          <span class="text-[10px] font-mono font-bold uppercase text-on-primary-container block">
+            Điểm tổng kết
+          </span>
+          <span class="text-2xl font-mono font-extrabold text-primary-text tabular-nums">
+            {{ formattedFinalScore }}
+          </span>
+        </div>
       </div>
     </div>
 
@@ -826,7 +858,18 @@ const questionCards = computed(() =>
         </Button>
       </div>
 
-      <div v-else-if="isGraded" class="flex items-center gap-3">
+      <div v-else-if="isGraded" class="flex flex-wrap items-center gap-3">
+        <Button
+          v-if="attemptId"
+          variant="secondary"
+          size="md"
+          @click="exportModalMode = 'attempt'"
+        >
+          <template #leftIcon>
+            <Download class="w-4 h-4" />
+          </template>
+          Xuất bản xem lại (PDF / DOCX)
+        </Button>
         <Button variant="outline" size="md" @click="handleRetake">
           <template #leftIcon>
             <RotateCcw class="w-4 h-4" />
@@ -852,5 +895,15 @@ const questionCards = computed(() =>
         Nộp bài &amp; Chấm điểm AI
       </Button>
     </div>
+
+    <!-- Modal Xuất đề giấy hoặc Xuất bản xem lại bài đã làm -->
+    <ExportExamModal
+      :is-open="Boolean(exportModalMode)"
+      :export-kind="exportModalMode === 'attempt' ? 'attempt' : 'bank'"
+      :target-id="exportModalMode === 'attempt' ? attemptId : bankId"
+      :target-title="attemptData?.bank_name || bankData?.name || 'Bài Luyện Tập'"
+      :lock-to-questions-only="exportModalMode === 'bank'"
+      @close="exportModalMode = null"
+    />
   </div>
 </template>

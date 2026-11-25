@@ -10,12 +10,14 @@ import {
   AlertCircle,
   Check,
   Lock,
+  Download,
 } from 'lucide-vue-next';
 import Card from '../../components/ui/Card.vue';
 import Button from '../../components/ui/Button.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import Modal from '../../components/ui/Modal.vue';
+import ExportExamModal from './components/ExportExamModal.vue';
 import { useUIStore } from '../../stores/ui';
 import {
   useQuestionBanks,
@@ -70,6 +72,7 @@ const fallbackNotice = ref<string | null>(null);
 const createdBank = ref<PracticeQuestionBankDTO | null>(null);
 const regeneratingBankId = ref<string | null>(null);
 const bankFilter = ref<BankFilterKey>('all');
+const exportTargetBank = ref<{ id: string; title: string } | null>(null);
 
 // Queries & Mutations
 const {
@@ -1268,7 +1271,7 @@ const handleStartCreatedBank = () => {
           </div>
 
           <!-- Action Button -->
-          <div class="shrink-0 flex md:justify-end">
+          <div class="shrink-0 flex flex-wrap items-center gap-2 md:justify-end">
             <Button
               v-if="row.qCount === 0"
               type="button"
@@ -1279,22 +1282,37 @@ const handleStartCreatedBank = () => {
             >
               Sinh lại
             </Button>
-            <Button
-              v-else
-              type="button"
-              :variant="row.unlock.isLocked ? 'ghost' : 'primary'"
-              size="sm"
-              :disabled="row.unlock.isLocked"
-              :title="row.unlock.lockReason || undefined"
-              :is-loading="startAttemptMutation.isPending.value"
-              class="min-w-[96px]"
-              @click="handleStartPractice(row.bank.id)"
-            >
-              <template v-if="row.unlock.isLocked" #leftIcon>
-                <Lock class="w-3.5 h-3.5" />
-              </template>
-              {{ row.unlock.isLocked ? 'Khóa' : 'Làm bài' }}
-            </Button>
+            <template v-else>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                :disabled="row.unlock.isLocked"
+                :aria-label="`Xuất đề ${row.displayTitle}`"
+                @click="exportTargetBank = { id: row.bank.id, title: row.displayTitle }"
+              >
+                <template #leftIcon>
+                  <Lock v-if="row.unlock.isLocked" class="w-3.5 h-3.5" />
+                  <Download v-else class="w-3.5 h-3.5" />
+                </template>
+                Xuất đề
+              </Button>
+              <Button
+                type="button"
+                :variant="row.unlock.isLocked ? 'ghost' : 'primary'"
+                size="sm"
+                :disabled="row.unlock.isLocked"
+                :title="row.unlock.lockReason || undefined"
+                :is-loading="startAttemptMutation.isPending.value"
+                class="min-w-[96px]"
+                @click="handleStartPractice(row.bank.id)"
+              >
+                <template v-if="row.unlock.isLocked" #leftIcon>
+                  <Lock class="w-3.5 h-3.5" />
+                </template>
+                {{ row.unlock.isLocked ? 'Khóa' : 'Làm bài' }}
+              </Button>
+            </template>
           </div>
         </div>
       </div>
@@ -1354,9 +1372,22 @@ const handleStartCreatedBank = () => {
           </div>
         </div>
 
-        <div class="flex justify-end gap-2 pt-2">
+        <div class="flex flex-wrap justify-end gap-2 pt-2">
           <Button variant="outline" size="md" @click="createdBank = null">
             Để sau
+          </Button>
+          <Button
+            variant="secondary"
+            size="md"
+            @click="
+              exportTargetBank = { id: createdBank.id, title: createdBank.name };
+              createdBank = null;
+            "
+          >
+            <template #leftIcon>
+              <Download class="w-4 h-4" />
+            </template>
+            Xuất đề
           </Button>
           <Button variant="primary" size="md" @click="handleStartCreatedBank">
             <template #leftIcon>
@@ -1367,5 +1398,14 @@ const handleStartCreatedBank = () => {
         </div>
       </div>
     </Modal>
+
+    <!-- Modal Xuất bài ôn tập (PDF / DOCX) -->
+    <ExportExamModal
+      :is-open="Boolean(exportTargetBank)"
+      export-kind="bank"
+      :target-id="exportTargetBank?.id"
+      :target-title="exportTargetBank?.title"
+      @close="exportTargetBank = null"
+    />
   </div>
 </template>
