@@ -161,6 +161,8 @@ export interface PracticeQuestionDTO {
   citation?: QuestionCitationMetadata | null;
   source_metadata?: QuestionCitationMetadata | null;
   metadata?: Record<string, unknown> | null;
+  clo_ids?: string[];
+  clo_codes?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -308,6 +310,8 @@ export interface PersonalQuestionBankItemDTO {
   options?: unknown[] | null;
   correct_answer?: string | null;
   explanation?: string | null;
+  clo_ids?: string[];
+  clo_codes?: string[];
   usage_count: number;
   created_at: string;
 }

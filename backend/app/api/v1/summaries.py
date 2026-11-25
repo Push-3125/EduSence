@@ -1,4 +1,4 @@
-"""Summaries API router for document AI summarization (US 2.14 / US 2.15).
+"""Summaries API router for progress-scoped summarization & inline editing (YC 1, YC 4, YC 5).
 
 Adheres strictly to:
 - Invariant 2: Router stays thin; delegates all logic to SummaryService. Never imports repositories.
@@ -25,13 +25,14 @@ from app.services.auth_service import UserDTO
 from app.services.summary_service import (
     DocumentNotFoundError,
     EmptyDocumentError,
-    InvalidSummaryTypeError,
+    InvalidSummaryScopeError,
     JobDTO,
     QuotaExceededError,
     QuotaServiceUnavailableError,
     SummaryDTO,
     SummaryNotFoundError,
     SummaryService,
+    SummaryValidationError,
     get_summary_service,
 )
 
@@ -44,12 +45,29 @@ router = APIRouter(prefix="/api/v1", tags=["summaries"])
 
 
 class SummaryCreateRequest(BaseModel):
-    """Optional request body schema for creating a summary."""
+    """Request body schema for progress-scoped summary generation (YC 4)."""
 
-    summary_type: str | None = Field(
+    summary_scope_mode: str | None = Field(
         default=None,
-        description="Depth type of summary ('brief', 'general', 'detailed')",
+        description=(
+            "Progress scope mode: 'chapter_current' (default), 'chapter_cluster', "
+            "or 'document_outline'. Full-document summarization is removed."
+        ),
     )
+    chapter_id: uuid.UUID | None = Field(
+        default=None,
+        description="Target chapter UUID when summary_scope_mode='chapter_current'",
+    )
+    chapter_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="Target chapter UUIDs when summary_scope_mode='chapter_cluster'",
+    )
+
+
+class SummaryUpdateRequest(BaseModel):
+    """Payload schema for inline summary editing (YC 1)."""
+
+    content: str = Field(..., min_length=1, description="Updated Markdown/plain-text summary content")
 
 
 class SummaryResponse(BaseModel):
@@ -92,7 +110,7 @@ class DeleteSummaryResponse(BaseModel):
 @router.post(
     "/documents/{document_id}/summaries",
     response_model=SummaryResponse | JobResponse,
-    summary="Generate document summary (Sync or Async Job)",
+    summary="Generate progress-scoped summary (Sync or Async Job)",
 )
 async def create_document_summary(
     document_id: uuid.UUID,
@@ -102,20 +120,27 @@ async def create_document_summary(
     async_mode: bool = Query(
         False, description="Whether to queue processing in background Celery worker"
     ),
-    summary_type: str = Query(
-        "general", description="Depth level ('brief', 'general', or 'detailed')"
+    summary_scope_mode: str = Query(
+        "chapter_current",
+        description="Scope mode: 'chapter_current', 'chapter_cluster', or 'document_outline'",
     ),
     body: SummaryCreateRequest | None = None,
 ) -> SummaryResponse | JobResponse:
-    """Generate or queue an AI-powered summary for a university study document."""
-    resolved_type = (body.summary_type if body and body.summary_type else summary_type).strip().lower()
+    """Generate or queue a progress-scoped exam-focused summary (YC 4)."""
+    resolved_scope = (
+        body.summary_scope_mode if body and body.summary_scope_mode else summary_scope_mode
+    ).strip().lower()
+    chapter_id = body.chapter_id if body else None
+    chapter_ids = body.chapter_ids if body else None
 
     try:
         if async_mode:
             job = await summary_service.create_async_summary_job(
                 user_id=current_user.id,
                 document_id=document_id,
-                summary_type=resolved_type,
+                summary_scope_mode=resolved_scope,
+                chapter_id=chapter_id,
+                chapter_ids=chapter_ids,
                 plan_code=current_user.current_plan_code,
             )
             response.status_code = status.HTTP_202_ACCEPTED
@@ -128,7 +153,9 @@ async def create_document_summary(
         summary = await summary_service.generate_summary(
             user_id=current_user.id,
             document_id=document_id,
-            summary_type=resolved_type,
+            summary_scope_mode=resolved_scope,
+            chapter_id=chapter_id,
+            chapter_ids=chapter_ids,
             plan_code=current_user.current_plan_code,
         )
         response.status_code = status.HTTP_201_CREATED
@@ -139,7 +166,7 @@ async def create_document_summary(
         )
     except DocumentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except InvalidSummaryTypeError as exc:
+    except InvalidSummaryScopeError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except EmptyDocumentError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -216,6 +243,35 @@ async def get_summary(
             data=summary,
             message="Summary retrieved successfully.",
         )
+    except SummaryNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.patch(
+    "/summaries/{summary_id}",
+    response_model=SummaryResponse,
+    summary="Inline edit a document summary (YC 1)",
+)
+async def update_summary(
+    summary_id: uuid.UUID,
+    payload: SummaryUpdateRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[SummaryService, Depends(get_summary_service)],
+) -> SummaryResponse:
+    """Overwrite summary content directly, setting is_edited=True and updated_at=NOW()."""
+    try:
+        summary = await summary_service.update_summary_content(
+            user_id=current_user.id,
+            summary_id=summary_id,
+            content=payload.content,
+        )
+        return SummaryResponse(
+            success=True,
+            data=summary,
+            message="Summary updated successfully.",
+        )
+    except SummaryValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except SummaryNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 

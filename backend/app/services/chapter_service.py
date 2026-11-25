@@ -30,12 +30,19 @@ from app.repositories.chunk_repo import (
     DocumentChunkRepository,
     get_chunk_repo,
 )
+from app.repositories.clo_repo import CLORepository, CourseCLO, get_clo_repo
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
 from app.repositories.course_summary_repo import (
     CourseSummaryRepository,
     get_course_summary_repo,
 )
-from app.repositories.document_repo import Document
+from app.repositories.document_repo import Document, DocumentRepository, get_document_repo
+from app.services.clo_service import (
+    NO_CLO_PROMPT_GUARD,
+    CLOService,
+    format_chapter_clo_prompt_block,
+    sanitize_summary_clo_tags,
+)
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 
 logger = logging.getLogger("edusense.services.chapters")
@@ -65,6 +72,10 @@ class ChapterCourseNotFoundError(ChapterServiceError):
 
 class ChapterNotFoundError(ChapterServiceError):
     """Raised when the target chapter does not exist or is not owned by the user."""
+
+
+class ChapterValidationError(ChapterServiceError):
+    """Raised when chapter update payload is invalid."""
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +109,11 @@ class ChapterSummaryDTO:
     source_mode: str
     status: str
     updated_at: datetime
+    is_edited: bool = False
+    has_summary: bool = True
+    clo_ids: list[str] = field(default_factory=list)
+    clo_codes: list[str] = field(default_factory=list)
+    summary_scope_mode: str = "chapter_current"
 
 
 @dataclass
@@ -122,6 +138,11 @@ class ChapterDetailDTO:
     status: str
     created_at: datetime
     updated_at: datetime
+    is_edited: bool = False
+    has_summary: bool = True
+    clo_ids: list[str] = field(default_factory=list)
+    clo_codes: list[str] = field(default_factory=list)
+    summary_scope_mode: str = "chapter_current"
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +211,8 @@ class ChapterService:
         gemini_adapter: GeminiAdapter | None = None,
         usage_logger: AIUsageLogger | None = None,
         sanitizer: PromptSanitizer | None = None,
+        clo_repo: CLORepository | None = None,
+        document_repo: DocumentRepository | None = None,
     ) -> None:
         self.course_repo = course_repo
         self.chapter_repo = chapter_repo
@@ -198,6 +221,8 @@ class ChapterService:
         self.gemini_adapter = gemini_adapter
         self.usage_logger = usage_logger
         self.sanitizer = sanitizer
+        self.clo_repo = clo_repo
+        self.document_repo = document_repo
 
     @staticmethod
     def build_syllabus_metadata(course: Course) -> CourseSyllabusMetadataDTO:
@@ -241,67 +266,103 @@ class ChapterService:
         if not course:
             raise ChapterCourseNotFoundError(f"Course {course_id} not found.")
 
+        await self.ensure_unlinked_study_documents_have_chapters(
+            user_id=user_id,
+            course_id=course_id,
+        )
+
         chapters = await self.chapter_repo.list_by_course(course_id=course_id, user_id=user_id)
         metadata = self.build_syllabus_metadata(course)
-        items = [
-            ChapterSummaryDTO(
-                id=ch.id,
-                course_id=ch.course_id,
-                chapter_index=ch.chapter_index,
-                title=ch.title,
-                short_description=ch.short_description,
-                source_document_id=ch.source_document_id,
-                start_page=ch.start_page,
-                end_page=ch.end_page,
-                source_mode=ch.source_mode,
-                status=ch.status,
-                updated_at=ch.updated_at,
+        clos_by_chapter: dict[uuid.UUID, list[CourseCLO]] = {}
+        if self.clo_repo is not None and chapters:
+            clos_by_chapter = await self.clo_repo.list_clos_for_chapters(
+                chapter_ids=[ch.id for ch in chapters],
+                user_id=user_id,
             )
-            for ch in chapters
-        ]
+
+        items: list[ChapterSummaryDTO] = []
+        for ch in chapters:
+            mapped_clos = clos_by_chapter.get(ch.id, [])
+            ch_clo_ids = (
+                [str(c.id) for c in mapped_clos]
+                if mapped_clos
+                else [str(cid) for cid in (getattr(ch, "clo_ids", None) or [])]
+            )
+            ch_clo_codes = [c.code for c in mapped_clos]
+            items.append(
+                ChapterSummaryDTO(
+                    id=ch.id,
+                    course_id=ch.course_id,
+                    chapter_index=ch.chapter_index,
+                    title=ch.title,
+                    short_description=ch.short_description,
+                    source_document_id=ch.source_document_id,
+                    start_page=ch.start_page,
+                    end_page=ch.end_page,
+                    source_mode=ch.source_mode,
+                    status=ch.status,
+                    updated_at=ch.updated_at,
+                    is_edited=bool(getattr(ch, "is_edited", False) or False),
+                    has_summary=bool((getattr(ch, "detailed_summary", None) or "").strip()),
+                    clo_ids=ch_clo_ids,
+                    clo_codes=ch_clo_codes,
+                    summary_scope_mode=str(
+                        getattr(ch, "summary_scope_mode", None) or "chapter_current"
+                    ),
+                )
+            )
         return items, metadata
 
-    async def get_chapter_detail(
+    async def _resolve_chapter(
         self,
+        *,
         user_id: uuid.UUID,
         course_id: uuid.UUID,
         chapter_identifier: str | uuid.UUID,
-    ) -> ChapterDetailDTO:
-        """Fetch full cached chapter detail by UUID or integer chapter_index (0 AI tokens)."""
-        course = await self.course_repo.get_by_id_and_user(course_id=course_id, user_id=user_id)
-        if not course:
-            raise ChapterCourseNotFoundError(f"Course {course_id} not found.")
-
-        chapter: CourseChapter | None = None
+    ) -> CourseChapter | None:
+        """Resolve a chapter by UUID or integer chapter_index within a course."""
         if isinstance(chapter_identifier, uuid.UUID):
-            chapter = await self.chapter_repo.get_by_course_and_id(
+            return await self.chapter_repo.get_by_course_and_id(
                 course_id=course_id,
                 chapter_id=chapter_identifier,
                 user_id=user_id,
             )
-        else:
-            raw_id = str(chapter_identifier).strip()
-            try:
-                parsed_uuid = uuid.UUID(raw_id)
-            except ValueError:
-                if raw_id.isdigit():
-                    chapter = await self.chapter_repo.get_by_course_and_index(
-                        course_id=course_id,
-                        chapter_index=int(raw_id),
-                        user_id=user_id,
-                    )
-            else:
-                chapter = await self.chapter_repo.get_by_course_and_id(
+        raw_id = str(chapter_identifier).strip()
+        try:
+            parsed_uuid = uuid.UUID(raw_id)
+        except ValueError:
+            if raw_id.isdigit():
+                return await self.chapter_repo.get_by_course_and_index(
                     course_id=course_id,
-                    chapter_id=parsed_uuid,
+                    chapter_index=int(raw_id),
                     user_id=user_id,
                 )
+            return None
+        return await self.chapter_repo.get_by_course_and_id(
+            course_id=course_id,
+            chapter_id=parsed_uuid,
+            user_id=user_id,
+        )
 
-        if not chapter:
-            raise ChapterNotFoundError(
-                f"Chapter '{chapter_identifier}' not found in course '{course_id}'."
+    async def _build_chapter_detail_dto(
+        self,
+        *,
+        chapter: CourseChapter,
+        course: Course,
+        user_id: uuid.UUID,
+    ) -> ChapterDetailDTO:
+        mapped_clos: list[CourseCLO] = []
+        if self.clo_repo is not None:
+            mapped_clos = await self.clo_repo.list_clos_for_chapter(
+                chapter_id=chapter.id,
+                user_id=user_id,
             )
-
+        ch_clo_ids = (
+            [str(c.id) for c in mapped_clos]
+            if mapped_clos
+            else [str(cid) for cid in (getattr(chapter, "clo_ids", None) or [])]
+        )
+        ch_clo_codes = [c.code for c in mapped_clos]
         return ChapterDetailDTO(
             id=chapter.id,
             course_id=chapter.course_id,
@@ -321,11 +382,317 @@ class ChapterService:
             status=chapter.status,
             created_at=chapter.created_at,
             updated_at=chapter.updated_at,
+            is_edited=bool(getattr(chapter, "is_edited", False) or False),
+            has_summary=bool((getattr(chapter, "detailed_summary", None) or "").strip()),
+            clo_ids=ch_clo_ids,
+            clo_codes=ch_clo_codes,
+            summary_scope_mode=str(
+                getattr(chapter, "summary_scope_mode", None) or "chapter_current"
+            ),
+        )
+
+    async def get_chapter_detail(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        chapter_identifier: str | uuid.UUID,
+    ) -> ChapterDetailDTO:
+        """Fetch full cached chapter detail by UUID or integer chapter_index (0 AI tokens)."""
+        course = await self.course_repo.get_by_id_and_user(course_id=course_id, user_id=user_id)
+        if not course:
+            raise ChapterCourseNotFoundError(f"Course {course_id} not found.")
+
+        chapter = await self._resolve_chapter(
+            user_id=user_id,
+            course_id=course_id,
+            chapter_identifier=chapter_identifier,
+        )
+        if not chapter:
+            raise ChapterNotFoundError(
+                f"Chapter '{chapter_identifier}' not found in course '{course_id}'."
+            )
+
+        return await self._build_chapter_detail_dto(
+            chapter=chapter,
+            course=course,
+            user_id=user_id,
+        )
+
+    async def update_chapter_summary(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        chapter_identifier: str | uuid.UUID,
+        content: str,
+    ) -> ChapterDetailDTO:
+        """Directly overwrite chapter detailed_summary, mark is_edited=True, and update timestamp (YC 1)."""
+        if not (content or "").strip():
+            raise ChapterValidationError("Nội dung tóm tắt chương không được để trống.")
+
+        course = await self.course_repo.get_by_id_and_user(course_id=course_id, user_id=user_id)
+        if not course:
+            raise ChapterCourseNotFoundError(f"Course {course_id} not found.")
+
+        chapter = await self._resolve_chapter(
+            user_id=user_id,
+            course_id=course_id,
+            chapter_identifier=chapter_identifier,
+        )
+        if not chapter:
+            raise ChapterNotFoundError(
+                f"Chapter '{chapter_identifier}' not found in course '{course_id}'."
+            )
+
+        if hasattr(self.chapter_repo, "update_summary_content"):
+            updated = await self.chapter_repo.update_summary_content(chapter, content)
+        else:
+            updated = await self.chapter_repo.update(
+                chapter,
+                detailed_summary=content,
+                is_edited=True,
+            )
+
+        return await self._build_chapter_detail_dto(
+            chapter=updated,
+            course=course,
+            user_id=user_id,
         )
 
     # -----------------------------------------------------------------------
     # Background Ingestion Pipeline: Syllabus Extraction & Chapter Splitting
     # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _clean_document_chapter_title(raw_title: str) -> str:
+        """Strip common document file extensions to form a clean chapter title."""
+        cleaned = re.sub(
+            r"\.(?:pdf|pptx|ppt|docx|doc|txt|md)$",
+            "",
+            (raw_title or "").strip(),
+            flags=re.IGNORECASE,
+        ).strip()
+        return cleaned or (raw_title or "Tài liệu học tập").strip()
+
+    async def register_document_chapter_skeletons(
+        self,
+        document: Document,
+    ) -> list[CourseChapter]:
+        """Register 0-token chapter skeleton(s) for an embedded lecture/textbook document.
+
+        Idempotent: if the document already has linked chapter(s) in `course_chapters`,
+        returns them untouched without overwriting summaries or `is_edited` flags.
+        """
+        if document.course_id is None or document.status != "embedded":
+            return []
+
+        doc_role = getattr(document, "document_role", None) or "lecture"
+        if doc_role not in ("lecture", "textbook"):
+            return []
+
+        if self.chunk_repo is None:
+            return []
+
+        existing_doc_chapters = await self.chapter_repo.list_by_source_document(
+            source_document_id=document.id,
+            user_id=document.user_id,
+        )
+        if existing_doc_chapters:
+            return existing_doc_chapters
+
+        chunks = await self.chunk_repo.get_text_chunks_by_document(document.id)
+        if not chunks:
+            return []
+
+        clean_title = self._clean_document_chapter_title(document.title)
+
+        if doc_role == "textbook":
+            raw_entries = self._fallback_split_textbook(chunks, clean_title)
+            normalized_entries = self._normalize_toc_entries(raw_entries, chunks)
+            next_idx = await self.chapter_repo.get_next_chapter_index(
+                course_id=document.course_id,
+                user_id=document.user_id,
+            )
+            created: list[CourseChapter] = []
+            for offset, entry in enumerate(normalized_entries):
+                slice_chunks = [
+                    c
+                    for c in chunks
+                    if entry.start_chunk_index <= c.chunk_index <= entry.end_chunk_index
+                ]
+                if not slice_chunks:
+                    continue
+                pages = [c.page_number for c in slice_chunks if c.page_number is not None]
+                start_page = (
+                    entry.start_page
+                    if entry.start_page is not None
+                    else (min(pages) if pages else None)
+                )
+                end_page = (
+                    entry.end_page
+                    if entry.end_page is not None
+                    else (max(pages) if pages else None)
+                )
+                chapter = await self.chapter_repo.upsert_chapter(
+                    course_id=document.course_id,
+                    user_id=document.user_id,
+                    chapter_index=next_idx + offset,
+                    title=entry.title or clean_title,
+                    source_document_id=document.id,
+                    short_description="",
+                    detailed_summary="",
+                    key_topics=[],
+                    key_concepts=[],
+                    start_page=start_page,
+                    end_page=end_page,
+                    start_chunk_index=entry.start_chunk_index,
+                    end_chunk_index=entry.end_chunk_index,
+                    source_mode="textbook_toc",
+                    status="ready",
+                    is_edited=False,
+                    summary_scope_mode="chapter_current",
+                )
+                if hasattr(self.chunk_repo, "assign_chapter_to_document_chunks"):
+                    await self.chunk_repo.assign_chapter_to_document_chunks(
+                        document_id=document.id,
+                        chapter_id=chapter.id,
+                        start_chunk_index=entry.start_chunk_index,
+                        end_chunk_index=entry.end_chunk_index,
+                    )
+                created.append(chapter)
+            await self._auto_map_existing_course_clos_to_new_chapters(
+                user_id=document.user_id,
+                course_id=document.course_id,
+                new_chapters=created,
+            )
+            return created
+
+        # Default: lecture 1-to-1 skeleton (0 AI tokens)
+        chapter_index = await self.chapter_repo.get_next_chapter_index(
+            course_id=document.course_id,
+            user_id=document.user_id,
+        )
+        pages = [c.page_number for c in chunks if c.page_number is not None]
+        start_page = min(pages) if pages else None
+        end_page = max(pages) if pages else None
+        start_chunk = min(c.chunk_index for c in chunks)
+        end_chunk = max(c.chunk_index for c in chunks)
+
+        chapter = await self.chapter_repo.upsert_chapter(
+            course_id=document.course_id,
+            user_id=document.user_id,
+            chapter_index=chapter_index,
+            title=clean_title,
+            source_document_id=document.id,
+            short_description="",
+            detailed_summary="",
+            key_topics=[],
+            key_concepts=[],
+            start_page=start_page,
+            end_page=end_page,
+            start_chunk_index=start_chunk,
+            end_chunk_index=end_chunk,
+            source_mode="lecture_1to1",
+            status="ready",
+            is_edited=False,
+            summary_scope_mode="chapter_current",
+        )
+        if hasattr(self.chunk_repo, "assign_chapter_to_document_chunks"):
+            await self.chunk_repo.assign_chapter_to_document_chunks(
+                document_id=document.id,
+                chapter_id=chapter.id,
+            )
+        await self._auto_map_existing_course_clos_to_new_chapters(
+            user_id=document.user_id,
+            course_id=document.course_id,
+            new_chapters=[chapter],
+        )
+        return [chapter]
+
+    async def _auto_map_existing_course_clos_to_new_chapters(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        new_chapters: list[CourseChapter],
+    ) -> None:
+        """If the course already has CLOs, auto-map them to newly created chapter skeletons."""
+        if self.clo_repo is None or not new_chapters:
+            return
+        course_clos = await self.clo_repo.list_by_course(
+            course_id=course_id,
+            user_id=user_id,
+        )
+        if not course_clos:
+            return
+        clo_svc = CLOService(
+            clo_repo=self.clo_repo,
+            course_repo=self.course_repo,
+            chapter_repo=self.chapter_repo,
+            chunk_repo=self.chunk_repo,
+            gemini_adapter=self.gemini_adapter,
+            sanitizer=self.sanitizer,
+        )
+        await clo_svc.auto_map_clos_to_chapters(
+            user_id=user_id,
+            course_id=course_id,
+            clos=course_clos,
+            chapters=new_chapters,
+            read_chunks=True,
+        )
+
+    async def ensure_unlinked_study_documents_have_chapters(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+    ) -> list[CourseChapter]:
+        """Backfill 0-token chapter skeletons for any embedded study docs lacking chapters."""
+        if self.document_repo is None or self.chunk_repo is None:
+            return []
+        if not callable(getattr(self.chapter_repo, "list_by_source_document", None)):
+            return []
+        if not callable(getattr(self.chapter_repo, "get_next_chapter_index", None)):
+            return []
+
+        docs, _ = await self.document_repo.list_documents(
+            user_id=user_id,
+            course_id=course_id,
+            status="embedded",
+            limit=100,
+        )
+        study_docs = [
+            d
+            for d in docs
+            if (getattr(d, "document_role", None) or "lecture") in ("lecture", "textbook")
+        ]
+        if not study_docs:
+            return []
+
+        study_docs.sort(key=lambda d: (d.created_at, (d.original_file_name or d.title or "").lower()))
+        existing_chapters = await self.chapter_repo.list_by_course(
+            course_id=course_id,
+            user_id=user_id,
+        )
+        linked_doc_ids = {
+            ch.source_document_id
+            for ch in existing_chapters
+            if ch.source_document_id is not None
+        }
+
+        created_all: list[CourseChapter] = []
+        for doc in study_docs:
+            if doc.id in linked_doc_ids:
+                continue
+            created = await self.register_document_chapter_skeletons(doc)
+            if created:
+                created_all.extend(created)
+                linked_doc_ids.add(doc.id)
+
+        if created_all:
+            sess = getattr(self.chapter_repo, "session", None)
+            if sess is not None and hasattr(sess, "commit"):
+                await sess.commit()
+        return created_all
 
     async def process_document_post_ingestion(
         self,
@@ -447,6 +814,21 @@ class ChapterService:
             has_syllabus=True,
             reference_mode="syllabus",
         )
+        # YC 5: Persist extracted CLOs into normalized course_clos & auto-map to existing chapters
+        if self.clo_repo is not None and clos_payload:
+            clo_svc = CLOService(
+                clo_repo=self.clo_repo,
+                course_repo=self.course_repo,
+                chapter_repo=self.chapter_repo,
+                chunk_repo=self.chunk_repo,
+                gemini_adapter=self.gemini_adapter,
+                sanitizer=self.sanitizer,
+            )
+            await clo_svc.persist_extracted_clos_and_map(
+                user_id=document.user_id,
+                course_id=course.id,
+                clos_payload=clos_payload,
+            )
 
     async def _process_lecture_document(
         self,
@@ -776,6 +1158,7 @@ class ChapterService:
         default_title: str,
         chunks: list[DocumentChunk],
         user_id: uuid.UUID,
+        chapter_clos: list[CourseCLO] | None = None,
     ) -> tuple[GeneratedChapterContent, str]:
         """Generate and return cached chapter summary content via Gemini once."""
         chunk_texts = [
@@ -796,21 +1179,29 @@ class ChapterService:
                 "ready" if chunk_texts else "failed",
             )
 
-        has_syllabus = bool(getattr(course, "has_syllabus", False) or False)
-        clos = list(getattr(course, "syllabus_clos", None) or [])
-        syllabus_guidance = (
-            f"Môn học đã có Chuẩn đầu ra (CLOs): {clos[:10]}. Hãy đối chiếu nội dung chương với các CLOs liên quan."
-            if has_syllabus and clos
-            else "Môn học chưa có Đề cương riêng — hãy bám sát nội dung gốc của tài liệu và trích xuất đầy đủ khái niệm cốt lõi (key_concepts) làm khung tham chiếu."
-        )
+        if chapter_clos:
+            syllabus_guidance = format_chapter_clo_prompt_block(chapter_clos)
+            clo_detail_hint = "tiêu đề mục gắn đúng mã CLO từ danh sách trên, "
+        else:
+            has_syllabus = bool(getattr(course, "has_syllabus", False) or False)
+            clos = list(getattr(course, "syllabus_clos", None) or [])
+            if has_syllabus and clos and self.clo_repo is None:
+                syllabus_guidance = (
+                    f"Môn học đã có Chuẩn đầu ra (CLOs): {clos[:10]}. Hãy đối chiếu nội dung chương với các CLOs liên quan."
+                )
+                clo_detail_hint = ""
+            else:
+                syllabus_guidance = NO_CLO_PROMPT_GUARD
+                clo_detail_hint = ""
 
         system_base = (
             f"Bạn là chuyên gia sư phạm của hệ thống EduSense cho môn học '{course.name}' (dành cho học viên tự học ở mọi đối tượng). "
+            f"Định dạng đầu ra CỐ ĐỊNH: **Chi tiết + Trọng tâm ôn tập (thi, kiểm tra)**.\n"
             f"{syllabus_guidance}\n"
             f"Nhiệm vụ: Tạo bản tóm tắt kiến thức chuyên sâu cho 1 chương học để lưu cache:\n"
             f"1. 'title': Tên chương rõ ràng, chuẩn học thuật (dựa theo '{default_title}').\n"
             f"2. 'short_description': Đoạn giới thiệu 3-4 câu khái quát nội dung kiến thức trọng tâm của chương.\n"
-            f"3. 'detailed_summary': Bản tóm tắt chi tiết, đầy đủ toàn bộ kiến thức cốt lõi của chương bằng Markdown (tiêu đề mục, giải thích sâu các khái niệm/nguyên lý, công thức/ví dụ minh họa, điểm cần ghi nhớ) để học viên tự học hiệu quả — KHÔNG viết sơ sài vài dòng.\n"
+            f"3. 'detailed_summary': Bản tóm tắt chi tiết, đầy đủ toàn bộ kiến thức cốt lõi của chương theo cấu trúc trọng tâm ôn thi/kiểm tra bằng Markdown ({clo_detail_hint}giải thích sâu các khái niệm/nguyên lý, công thức/ví dụ minh họa, điểm dễ nhầm và câu hỏi thường gặp).\n"
             f"4. 'key_topics': Danh sách 3-8 chủ đề trọng tâm.\n"
             f"5. 'key_concepts': Danh sách khái niệm cốt lõi kèm định nghĩa đầy đủ.\n"
             f"TUYỆT ĐỐI KHÔNG nhắc lại thông tin hành chính (mã môn, số tín chỉ, giờ giảng, chuyên cần, nhà xuất bản). Luôn gọi người học là 'học viên'.\n"
@@ -836,6 +1227,18 @@ class ChapterService:
                 feature="chapter_summary_cache",
                 latency_ms=int((time.monotonic() - start_time) * 1000),
                 status="success",
+            )
+            generated = generated.model_copy(
+                update={
+                    "short_description": sanitize_summary_clo_tags(
+                        generated.short_description,
+                        allowed_clos=chapter_clos,
+                    ),
+                    "detailed_summary": sanitize_summary_clo_tags(
+                        generated.detailed_summary,
+                        allowed_clos=chapter_clos,
+                    ),
+                }
             )
             return generated, "ready"
         except (GeminiAdapterError, Exception) as exc:
@@ -939,11 +1342,22 @@ class ChapterService:
 def get_chapter_read_service(
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
     chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
+    clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
+    document_repo: Annotated[DocumentRepository, Depends(get_document_repo)],
+    chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
 ) -> ChapterService:
     """FastAPI dependency provider for 0-token chapter and syllabus metadata reads."""
+    # Avoid leaking real DB repos when unit tests override course_repo/chapter_repo with in-memory fakes
+    use_aux = (
+        getattr(course_repo, "session", None) is not None
+        and getattr(chapter_repo, "session", None) is not None
+    )
     return ChapterService(
         course_repo=course_repo,
         chapter_repo=chapter_repo,
+        clo_repo=clo_repo if use_aux or getattr(clo_repo, "session", None) is None else None,
+        document_repo=document_repo if use_aux else None,
+        chunk_repo=chunk_repo if use_aux else None,
     )
 
 
@@ -955,6 +1369,8 @@ def get_chapter_service(
     gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
     usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
+    clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
+    document_repo: Annotated[DocumentRepository, Depends(get_document_repo)],
 ) -> ChapterService:
     """FastAPI dependency provider for full ChapterService."""
     return ChapterService(
@@ -965,6 +1381,8 @@ def get_chapter_service(
         gemini_adapter=gemini_adapter,
         usage_logger=usage_logger,
         sanitizer=sanitizer,
+        clo_repo=clo_repo,
+        document_repo=document_repo,
     )
 
 
@@ -976,6 +1394,7 @@ __all__ = [
     "ChapterService",
     "ChapterServiceError",
     "ChapterSummaryDTO",
+    "ChapterValidationError",
     "CourseSyllabusMetadataDTO",
     "ExtractedCLOItem",
     "ExtractedSyllabusCLOs",

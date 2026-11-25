@@ -9,6 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,6 +58,18 @@ class CourseSummary(Base):
     source_document_ids: Mapped[Any] = mapped_column(
         JSONB, server_default="[]", default=list, nullable=False
     )
+    is_edited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    clo_ids: Mapped[list[Any]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    summary_scope_mode: Mapped[str] = mapped_column(
+        String(30),
+        default="document_outline",
+        server_default="document_outline",
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -71,6 +85,10 @@ class CourseSummary(Base):
         CheckConstraint(
             "status IN ('pending', 'processing', 'completed', 'failed')",
             name="ck_course_summaries_status",
+        ),
+        CheckConstraint(
+            "summary_scope_mode IN ('chapter_current', 'chapter_cluster', 'document_outline')",
+            name="ck_course_summaries_scope_mode",
         ),
         Index("idx_course_summaries_user_id", "user_id"),
         Index("idx_course_summaries_course_id", "course_id"),
@@ -92,9 +110,27 @@ class CourseSummaryDTO:
     source_document_ids: list[str]
     created_at: datetime
     updated_at: datetime
+    is_edited: bool = False
+    clo_ids: list[str] | None = None
+    clo_codes: list[str] | None = None
+    summary_scope_mode: str = "document_outline"
 
     @classmethod
-    def from_orm(cls, summary: CourseSummary) -> CourseSummaryDTO:
+    def from_orm(
+        cls,
+        summary: CourseSummary,
+        *,
+        clo_codes: list[str] | None = None,
+    ) -> CourseSummaryDTO:
+        raw_clo_ids = getattr(summary, "clo_ids", None)
+        resolved_clo_ids = [str(cid) for cid in raw_clo_ids] if isinstance(raw_clo_ids, list) else []
+        raw_scope = getattr(summary, "summary_scope_mode", None)
+        resolved_scope = (
+            raw_scope
+            if isinstance(raw_scope, str)
+            and raw_scope in ("chapter_current", "chapter_cluster", "document_outline")
+            else "document_outline"
+        )
         return cls(
             id=summary.id,
             course_id=summary.course_id,
@@ -105,6 +141,10 @@ class CourseSummaryDTO:
             status=summary.status,
             model_name=summary.model_name,
             source_document_ids=[str(doc_id) for doc_id in (summary.source_document_ids or [])],
+            is_edited=bool(getattr(summary, "is_edited", False) or False),
+            clo_ids=resolved_clo_ids,
+            clo_codes=list(clo_codes) if clo_codes is not None else [],
+            summary_scope_mode=resolved_scope,
             created_at=summary.created_at,
             updated_at=summary.updated_at,
         )
@@ -127,6 +167,22 @@ class CourseSummaryRepository:
         result = await self.session.execute(stmt)
         return result.scalars().first()
 
+    async def update_overview_content(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        content: str,
+    ) -> CourseSummary | None:
+        """Overwrite course summary overview directly and mark is_edited=True (YC 1)."""
+        existing = await self.get_by_course_id(course_id=course_id, user_id=user_id)
+        if not existing:
+            return None
+        existing.overview = content
+        existing.is_edited = True
+        existing.updated_at = datetime.now(UTC)
+        await self.session.flush()
+        return existing
+
     async def upsert_summary(
         self,
         course_id: uuid.UUID,
@@ -137,8 +193,12 @@ class CourseSummaryRepository:
         source_document_ids: list[uuid.UUID],
         model_name: str | None = None,
         status: str = "completed",
+        is_edited: bool = False,
+        clo_ids: list[str] | None = None,
+        summary_scope_mode: str = "document_outline",
     ) -> CourseSummary:
         """Create or update course summary record."""
+        clean_clo_ids = [str(cid) for cid in (clo_ids or [])]
         existing = await self.get_by_course_id(course_id=course_id, user_id=user_id)
         if existing:
             existing.overview = overview
@@ -147,6 +207,9 @@ class CourseSummaryRepository:
             existing.source_document_ids = [str(d) for d in source_document_ids]
             existing.model_name = model_name
             existing.status = status
+            existing.is_edited = is_edited
+            existing.clo_ids = clean_clo_ids
+            existing.summary_scope_mode = summary_scope_mode
             existing.updated_at = datetime.now(UTC)
             await self.session.flush()
             return existing
@@ -166,6 +229,9 @@ class CourseSummaryRepository:
                     source_document_ids=[str(d) for d in source_document_ids],
                     model_name=model_name,
                     status=status,
+                    is_edited=is_edited,
+                    clo_ids=clean_clo_ids,
+                    summary_scope_mode=summary_scope_mode,
                 )
                 .on_conflict_do_update(
                     constraint="uq_course_summaries_course",
@@ -177,6 +243,9 @@ class CourseSummaryRepository:
                         "source_document_ids": [str(d) for d in source_document_ids],
                         "model_name": model_name,
                         "status": status,
+                        "is_edited": is_edited,
+                        "clo_ids": clean_clo_ids,
+                        "summary_scope_mode": summary_scope_mode,
                         "updated_at": datetime.now(UTC),
                     },
                 )
@@ -194,6 +263,9 @@ class CourseSummaryRepository:
             source_document_ids=[str(d) for d in source_document_ids],
             model_name=model_name,
             status=status,
+            is_edited=is_edited,
+            clo_ids=clean_clo_ids,
+            summary_scope_mode=summary_scope_mode,
         )
         self.session.add(summary)
         await self.session.flush()

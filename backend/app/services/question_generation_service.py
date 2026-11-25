@@ -38,6 +38,7 @@ from app.providers.gemini_adapter import (
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
 from app.repositories.chapter_repo import ChapterRepository, CourseChapter, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
+from app.repositories.clo_repo import CLORepository, CourseCLO, get_clo_repo
 from app.repositories.course_repo import CourseRepository, get_course_repo
 from app.repositories.document_repo import DocumentRepository, get_document_repo
 from app.repositories.question_repo import (
@@ -46,6 +47,8 @@ from app.repositories.question_repo import (
     QuestionRepository,
     get_question_repo,
 )
+from app.repositories.summary_repo import SummaryRepository, get_summary_repo
+from app.services.clo_service import format_chapter_clo_prompt_block, normalize_clo_code_key
 from app.services.quota_service import (
     AIQuotaService,
     QuotaExceededError,
@@ -165,6 +168,10 @@ class GeneratedQuestionItem(BaseModel):
         default=None,
         description="Associated chapter name if applicable",
     )
+    clo_codes: list[str] = Field(
+        default_factory=list,
+        description="Matching CLO codes from the provided chapter CLOs (e.g. ['CLO1'])",
+    )
 
 
 class GeneratedQuestionSet(BaseModel):
@@ -211,14 +218,28 @@ class QuestionDTO(BaseModel):
     document_name: str | None = None
     page_number: int | None = None
     quote_snippet: str | None = None
+    clo_ids: list[str] = Field(default_factory=list)
+    clo_codes: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
     @classmethod
-    def from_orm(cls, q: Question) -> QuestionDTO:
+    def from_orm(
+        cls,
+        q: Question,
+        *,
+        clo_code_map: dict[str, str] | None = None,
+    ) -> QuestionDTO:
         """Create QuestionDTO from SQLAlchemy Question model."""
         raw_meta = getattr(q, "citation_metadata", None)
         meta = raw_meta if isinstance(raw_meta, dict) else None
+        raw_clo_ids = getattr(q, "clo_ids", None)
+        resolved_clo_ids = [str(cid) for cid in raw_clo_ids] if isinstance(raw_clo_ids, list) else []
+        resolved_clo_codes = (
+            [clo_code_map[cid] for cid in resolved_clo_ids if cid in clo_code_map]
+            if clo_code_map
+            else []
+        )
         return cls(
             id=q.id,
             question_bank_id=q.question_bank_id,
@@ -237,6 +258,8 @@ class QuestionDTO(BaseModel):
             document_name=meta.get("document_name") if meta else None,
             page_number=meta.get("page_number") if meta else None,
             quote_snippet=meta.get("quote_snippet") if meta else None,
+            clo_ids=resolved_clo_ids,
+            clo_codes=resolved_clo_codes,
             created_at=q.created_at,
             updated_at=q.updated_at,
         )
@@ -262,14 +285,28 @@ class PracticeQuestionDTO(BaseModel):
     document_name: str | None = None
     page_number: int | None = None
     quote_snippet: str | None = None
+    clo_ids: list[str] = Field(default_factory=list)
+    clo_codes: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
     @classmethod
-    def from_orm(cls, q: Question) -> PracticeQuestionDTO:
+    def from_orm(
+        cls,
+        q: Question,
+        *,
+        clo_code_map: dict[str, str] | None = None,
+    ) -> PracticeQuestionDTO:
         """Create PracticeQuestionDTO from SQLAlchemy Question model without answer key fields."""
         raw_meta = getattr(q, "citation_metadata", None)
         meta = raw_meta if isinstance(raw_meta, dict) else None
+        raw_clo_ids = getattr(q, "clo_ids", None)
+        resolved_clo_ids = [str(cid) for cid in raw_clo_ids] if isinstance(raw_clo_ids, list) else []
+        resolved_clo_codes = (
+            [clo_code_map[cid] for cid in resolved_clo_ids if cid in clo_code_map]
+            if clo_code_map
+            else []
+        )
         return cls(
             id=q.id,
             question_bank_id=q.question_bank_id,
@@ -286,6 +323,8 @@ class PracticeQuestionDTO(BaseModel):
             document_name=meta.get("document_name") if meta else None,
             page_number=meta.get("page_number") if meta else None,
             quote_snippet=meta.get("quote_snippet") if meta else None,
+            clo_ids=resolved_clo_ids,
+            clo_codes=resolved_clo_codes,
             created_at=q.created_at,
             updated_at=q.updated_at,
         )
@@ -309,6 +348,8 @@ class PracticeQuestionDTO(BaseModel):
             document_name=q.document_name,
             page_number=q.page_number,
             quote_snippet=q.quote_snippet,
+            clo_ids=list(q.clo_ids or []),
+            clo_codes=list(q.clo_codes or []),
             created_at=q.created_at,
             updated_at=q.updated_at,
         )
@@ -400,6 +441,8 @@ class PersonalQuestionBankItemDTO(BaseModel):
     options: list[Any] | None = None
     correct_answer: str | None = None
     explanation: str | None = None
+    clo_ids: list[str] = Field(default_factory=list)
+    clo_codes: list[str] = Field(default_factory=list)
     usage_count: int = 1
     created_at: datetime
 
@@ -524,6 +567,8 @@ class QuestionGenerationService:
         course_repo: CourseRepository | None = None,
         embedding_adapter: EmbeddingAdapter | None = None,
         chapter_repo: ChapterRepository | None = None,
+        clo_repo: CLORepository | None = None,
+        summary_repo: SummaryRepository | None = None,
     ) -> None:
         self.question_repo = question_repo
         self.document_repo = document_repo
@@ -535,6 +580,8 @@ class QuestionGenerationService:
         self.course_repo = course_repo
         self.embedding_adapter = embedding_adapter
         self.chapter_repo = chapter_repo
+        self.clo_repo = clo_repo
+        self.summary_repo = summary_repo
 
     @staticmethod
     def _can_use_repo_method(repo: Any, method_name: str, base_cls: type[Any]) -> bool:
@@ -589,6 +636,8 @@ class QuestionGenerationService:
         default_chapter_name: str | None = None,
         chapter_by_index: dict[int, CourseChapter] | None = None,
         fallback_title: str = "Tài liệu học tập",
+        scoped_clos: list[CourseCLO] | None = None,
+        clos_by_chapter: dict[uuid.UUID, list[CourseCLO]] | None = None,
     ) -> dict[str, Any]:
         """Normalize a GeneratedQuestionItem into a DB-ready dict with full enrichment."""
         raw_type = (item.question_type or "multiple_choice").strip().lower()
@@ -635,6 +684,23 @@ class QuestionGenerationService:
             resolved_chapter_index = matched_ch.chapter_index
             resolved_chapter_name = matched_ch.title
 
+        # YC 5: Resolve valid CLO UUIDs for this question from chapter-scoped CLOs
+        allowed_clos: list[CourseCLO] = []
+        if clos_by_chapter and resolved_chapter_id is not None and resolved_chapter_id in clos_by_chapter:
+            allowed_clos = list(clos_by_chapter[resolved_chapter_id])
+        elif scoped_clos:
+            allowed_clos = list(scoped_clos)
+
+        clo_by_code = {normalize_clo_code_key(c.code): str(c.id) for c in allowed_clos}
+        resolved_clo_ids: list[str] = []
+        for raw_code in getattr(item, "clo_codes", None) or []:
+            norm_code = normalize_clo_code_key(str(raw_code))
+            if norm_code in clo_by_code and clo_by_code[norm_code] not in resolved_clo_ids:
+                resolved_clo_ids.append(clo_by_code[norm_code])
+        if not resolved_clo_ids and allowed_clos:
+            # Default to the chapter's mapped CLOs when LLM did not emit clo_codes explicitly
+            resolved_clo_ids = [str(c.id) for c in allowed_clos[:2]]
+
         payload: dict[str, Any] = {
             "question_type": q_type,
             "content": q_content,
@@ -645,6 +711,7 @@ class QuestionGenerationService:
             "taxonomy_level": q_tax,
             "chapter_index": resolved_chapter_index,
             "chapter_name": resolved_chapter_name,
+            "clo_ids": resolved_clo_ids,
         }
         if course_id is not None:
             payload["course_id"] = course_id
@@ -869,6 +936,119 @@ class QuestionGenerationService:
                 + "\n".join(topic_lines)
             )
         return ""
+
+    async def _resolve_scoped_clos_and_instructions(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course: Any,
+        chapters: list[CourseChapter],
+    ) -> tuple[list[CourseCLO], dict[uuid.UUID, list[CourseCLO]], str]:
+        """YC 5: Load ONLY CLOs mapped to target chapters (`chapter_clo_mappings`) for prompt injection."""
+        if self.clo_repo is not None and chapters and self._can_use_repo_method(
+            self.clo_repo, "list_clos_for_chapters", CLORepository
+        ):
+            grouped = await self._safe_await(
+                self.clo_repo.list_clos_for_chapters(
+                    chapter_ids=[ch.id for ch in chapters],
+                    user_id=user_id,
+                )
+            )
+            if isinstance(grouped, dict):
+                scoped_clos: list[CourseCLO] = []
+                seen: set[uuid.UUID] = set()
+                for ch in chapters:
+                    for clo in grouped.get(ch.id, []):
+                        if clo.id not in seen:
+                            seen.add(clo.id)
+                            scoped_clos.append(clo)
+                if scoped_clos:
+                    return scoped_clos, grouped, format_chapter_clo_prompt_block(scoped_clos)
+                # No CLOs mapped to these chapters: fall back to chapter topics/concepts (do NOT leak unrelated CLOs)
+                content_only_course = type("_ContentOnlyCourse", (), {"has_syllabus": False, "syllabus_clos": []})()
+                return (
+                    [],
+                    grouped,
+                    self._resolve_course_objective_instructions(
+                        course=content_only_course, chapters=chapters
+                    ),
+                )
+
+        fallback_instructions = self._resolve_course_objective_instructions(
+            course=course, chapters=chapters
+        )
+        return [], {}, fallback_instructions
+
+    @staticmethod
+    def _build_chapter_summary_contexts(
+        chapters: list[CourseChapter],
+        *,
+        include_all_summaries: bool = False,
+    ) -> list[str]:
+        """YC 1: Collect latest chapter summaries (always prioritizing hand-edited `is_edited=True` summaries)."""
+        summary_contexts: list[str] = []
+        for ch in chapters:
+            body = (getattr(ch, "detailed_summary", None) or "").strip()
+            if not body:
+                continue
+            is_edited = bool(getattr(ch, "is_edited", False) or False)
+            if is_edited:
+                summary_contexts.append(
+                    f"[Tóm tắt Chương {ch.chapter_index}: {ch.title} — Bản đã chỉnh sửa bởi học viên (NGUỒN ƯU TIÊN)]\n{body}"
+                )
+            elif include_all_summaries:
+                summary_contexts.append(
+                    f"[Tóm tắt Chương {ch.chapter_index}: {ch.title}]\n{body}"
+                )
+        return summary_contexts
+
+    async def _resolve_clo_code_map(
+        self,
+        user_id: uuid.UUID,
+        clo_id_lists: list[list[str]],
+    ) -> dict[str, str]:
+        """Resolve CLO UUID strings -> CLO codes (e.g. 'CLO1') for display badges."""
+        if self.clo_repo is None or not self._can_use_repo_method(
+            self.clo_repo, "list_by_ids", CLORepository
+        ):
+            return {}
+        unique_uuids: list[uuid.UUID] = []
+        seen: set[uuid.UUID] = set()
+        for lst in clo_id_lists:
+            for raw in lst or []:
+                try:
+                    parsed = uuid.UUID(str(raw))
+                except ValueError:
+                    continue
+                if parsed not in seen:
+                    seen.add(parsed)
+                    unique_uuids.append(parsed)
+        if not unique_uuids:
+            return {}
+        clos = await self._safe_await(
+            self.clo_repo.list_by_ids(clo_ids=unique_uuids, user_id=user_id)
+        )
+        if not isinstance(clos, list):
+            return {}
+        return {str(c.id): c.code for c in clos}
+
+    async def _enrich_bank_dto_clo_codes(
+        self,
+        user_id: uuid.UUID,
+        bank_dto: QuestionBankDTO,
+    ) -> QuestionBankDTO:
+        """Populate clo_codes on all questions inside a QuestionBankDTO."""
+        if not bank_dto.questions:
+            return bank_dto
+        code_map = await self._resolve_clo_code_map(
+            user_id=user_id,
+            clo_id_lists=[q.clo_ids for q in bank_dto.questions],
+        )
+        if not code_map:
+            return bank_dto
+        for q in bank_dto.questions:
+            q.clo_codes = [code_map[cid] for cid in q.clo_ids if cid in code_map]
+        return bank_dto
 
     async def _collect_chunks_for_chapters(
         self,
@@ -1411,6 +1591,27 @@ class QuestionGenerationService:
                 f"Document {document_id} has no text content available for question generation."
             )
 
+        # YC 1: Prepend latest hand-edited document summary if available
+        if self.summary_repo is not None and self._can_use_repo_method(
+            self.summary_repo, "list_summaries_by_document", SummaryRepository
+        ):
+            doc_summaries = await self._safe_await(
+                self.summary_repo.list_summaries_by_document(
+                    user_id=user_id,
+                    document_id=document_id,
+                )
+            )
+            if isinstance(doc_summaries, list):
+                edited_summary = next(
+                    (s for s in doc_summaries if bool(getattr(s, "is_edited", False)) and (s.content or "").strip()),
+                    None,
+                )
+                if edited_summary is not None:
+                    valid_chunks = [
+                        f"[Tóm tắt tài liệu đã chỉnh sửa bởi học viên (NGUỒN ƯU TIÊN)]\n{edited_summary.content.strip()}",
+                        *valid_chunks,
+                    ]
+
         chunk_chapter_ids = {
             getattr(c, "chapter_id", None)
             for c in chunks
@@ -1572,7 +1773,10 @@ class QuestionGenerationService:
         reloaded_bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
         if reloaded_bank is None:
             raise QuestionBankNotFoundError(f"Failed to reload question bank {bank.id}.")
-        return QuestionBankDTO.from_orm(reloaded_bank)
+        return await self._enrich_bank_dto_clo_codes(
+            user_id=user_id,
+            bank_dto=QuestionBankDTO.from_orm(reloaded_bank),
+        )
 
     async def generate_custom_question_bank(
         self,
@@ -1792,14 +1996,22 @@ class QuestionGenerationService:
                         )
 
         all_chunks = [r["formatted"] for r in chunk_records]
+        # YC 1: Include latest edited chapter summaries first so user edits drive downstream question gen
+        edited_summary_contexts = self._build_chapter_summary_contexts(
+            selected_chapters, include_all_summaries=False
+        )
+        if edited_summary_contexts:
+            all_chunks = [*edited_summary_contexts, *all_chunks]
         if not all_chunks:
             raise EmptyDocumentError(
                 "Không tìm thấy nội dung văn bản trong phạm vi tài liệu/chương đã chọn."
             )
 
         sampled_chunks = all_chunks[:60]
-        objective_instructions = self._resolve_course_objective_instructions(
-            course=course, chapters=selected_chapters
+        scoped_clos, clos_by_chapter, objective_instructions = (
+            await self._resolve_scoped_clos_and_instructions(
+                user_id=user_id, course=course, chapters=selected_chapters
+            )
         )
 
         # Build isolated prompt ONLY for the delta (total_deficit = N - K)
@@ -1895,6 +2107,8 @@ class QuestionGenerationService:
                 default_chapter_name=single_chapter.title if single_chapter else None,
                 chapter_by_index=chapter_by_index,
                 fallback_title=course.name,
+                scoped_clos=scoped_clos,
+                clos_by_chapter=clos_by_chapter,
             )
             q_t = norm["question_type"]
             if len(normalized_by_type[q_t]) < deficit_counts[q_t]:
@@ -2011,7 +2225,10 @@ class QuestionGenerationService:
         reloaded_bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
         if reloaded_bank is None:
             raise QuestionBankNotFoundError(f"Failed to reload question bank {bank.id}.")
-        return QuestionBankDTO.from_orm(reloaded_bank)
+        return await self._enrich_bank_dto_clo_codes(
+            user_id=user_id,
+            bank_dto=QuestionBankDTO.from_orm(reloaded_bank),
+        )
 
     async def generate_questions_for_course(
         self,
@@ -2141,12 +2358,22 @@ class QuestionGenerationService:
                     if c.content and c.content.strip():
                         all_chunks.append(f"[{doc.title}] {c.content.strip()}")
 
+        # YC 1: Prepend latest edited chapter summaries (and for final exam, reuse all chapter summaries)
+        summary_contexts = self._build_chapter_summary_contexts(
+            target_chapters,
+            include_all_summaries=(clean_preset == "final"),
+        )
+        if summary_contexts:
+            all_chunks = [*summary_contexts, *all_chunks]
+
         if not all_chunks:
             raise EmptyDocumentError("Không tìm thấy nội dung văn bản trong các tài liệu của môn học.")
 
         sampled_chunks = all_chunks if clean_preset == "chapter_review" else all_chunks[:60]
-        objective_instructions = self._resolve_course_objective_instructions(
-            course=course, chapters=target_chapters
+        scoped_clos, clos_by_chapter, objective_instructions = (
+            await self._resolve_scoped_clos_and_instructions(
+                user_id=user_id, course=course, chapters=target_chapters
+            )
         )
 
         # 4. Build isolated prompt
@@ -2263,6 +2490,8 @@ class QuestionGenerationService:
                 default_chapter_name=resolved_chapter_name,
                 chapter_by_index=chapter_by_index,
                 fallback_title=course.name,
+                scoped_clos=scoped_clos,
+                clos_by_chapter=clos_by_chapter,
             )
             for idx, item in enumerate(raw_items[: preset_info["total_questions"]])
         ]
@@ -2324,7 +2553,10 @@ class QuestionGenerationService:
 
         full_bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
         assert full_bank is not None
-        return QuestionBankDTO.from_orm(full_bank)
+        return await self._enrich_bank_dto_clo_codes(
+            user_id=user_id,
+            bank_dto=QuestionBankDTO.from_orm(full_bank),
+        )
 
     async def get_course_question_bank(
         self,
@@ -2369,9 +2601,13 @@ class QuestionGenerationService:
             skip=skip,
             limit=limit,
         )
+        code_map = await self._resolve_clo_code_map(
+            user_id=user_id,
+            clo_id_lists=[list(getattr(q, "clo_ids", None) or []) for q in questions],
+        )
         return CourseQuestionBankDTO(
             course_id=course_id,
-            items=[PracticeQuestionDTO.from_orm(q) for q in questions],
+            items=[PracticeQuestionDTO.from_orm(q, clo_code_map=code_map) for q in questions],
             total=total,
             counts_by_type=counts,
         )
@@ -2569,7 +2805,10 @@ class QuestionGenerationService:
             raise QuestionBankNotFoundError(
                 f"Question bank {bank_id} not found or access denied."
             )
-        return QuestionBankDTO.from_orm(bank)
+        return await self._enrich_bank_dto_clo_codes(
+            user_id=user_id,
+            bank_dto=QuestionBankDTO.from_orm(bank),
+        )
 
     async def list_banks(
         self,
@@ -2781,6 +3020,10 @@ class QuestionGenerationService:
             skip=skip,
             limit=limit,
         )
+        code_map = await self._resolve_clo_code_map(
+            user_id=user_id,
+            clo_id_lists=[list(getattr(question, "clo_ids", None) or []) for question, _, _ in rows],
+        )
         items = [
             PersonalQuestionBankItemDTO(
                 id=question.id,
@@ -2795,6 +3038,12 @@ class QuestionGenerationService:
                 options=question.options,
                 correct_answer=question.correct_answer,
                 explanation=question.explanation,
+                clo_ids=[str(cid) for cid in (getattr(question, "clo_ids", None) or [])],
+                clo_codes=[
+                    code_map[str(cid)]
+                    for cid in (getattr(question, "clo_ids", None) or [])
+                    if str(cid) in code_map
+                ],
                 usage_count=getattr(question, "usage_count", 1) or 1,
                 created_at=question.created_at,
             )
@@ -2864,6 +3113,20 @@ class QuestionGenerationService:
 # ---------------------------------------------------------------------------
 
 
+def _resolve_auxiliary_repo(primary_repo: Any, candidate_repo: Any, base_cls: type[Any]) -> Any:
+    """Avoid pairing a real DB-backed auxiliary repo with an in-memory fake primary repo."""
+    if candidate_repo is None:
+        return None
+    primary_has_db = getattr(primary_repo, "session", None) is not None
+    candidate_is_default_db = (
+        type(candidate_repo) is base_cls
+        and getattr(candidate_repo, "session", None) is not None
+    )
+    if candidate_is_default_db and not primary_has_db:
+        return None
+    return candidate_repo
+
+
 def get_question_service(
     question_repo: Annotated[QuestionRepository, Depends(get_question_repo)],
     document_repo: Annotated[DocumentRepository, Depends(get_document_repo)],
@@ -2875,6 +3138,8 @@ def get_question_service(
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
     embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
     chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
+    clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
+    summary_repo: Annotated[SummaryRepository, Depends(get_summary_repo)],
 ) -> QuestionGenerationService:
     """FastAPI dependency yielding a configured QuestionGenerationService instance."""
     return QuestionGenerationService(
@@ -2888,4 +3153,6 @@ def get_question_service(
         course_repo=course_repo,
         embedding_adapter=embedding_adapter,
         chapter_repo=chapter_repo,
+        clo_repo=_resolve_auxiliary_repo(question_repo, clo_repo, CLORepository),
+        summary_repo=_resolve_auxiliary_repo(question_repo, summary_repo, SummaryRepository),
     )

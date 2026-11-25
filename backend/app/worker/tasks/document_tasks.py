@@ -21,6 +21,7 @@ from app.providers.usage_logger import AIUsageLogger
 from app.repositories.ai_usage_repo import AIUsageRepository
 from app.repositories.chapter_repo import ChapterRepository
 from app.repositories.chunk_repo import DocumentChunkRepository
+from app.repositories.clo_repo import CLORepository
 from app.repositories.course_repo import CourseRepository
 from app.repositories.course_summary_repo import CourseSummaryRepository
 from app.repositories.document_repo import DocumentRepository
@@ -93,38 +94,54 @@ def ingest_document_task(
                     user_id=resolved_user_uuid,
                     raise_on_error=True,
                 )
+                doc_status = processed_doc.status
+                doc_course_id = processed_doc.course_id
                 doc_role = getattr(processed_doc, "document_role", None) or "lecture"
+                # Commit embedded status & chunks first so any post-ingestion AI/logging error
+                # can never roll back a successfully embedded document.
+                await session.commit()
+
                 if (
-                    processed_doc.status == "embedded"
-                    and isinstance(processed_doc.course_id, uuid.UUID)
-                    and doc_role == "syllabus"
+                    doc_status == "embedded"
+                    and isinstance(doc_course_id, uuid.UUID)
+                    and doc_role in ("syllabus", "lecture", "textbook")
                 ):
+                    await session.refresh(processed_doc)
                     chapter_service = ChapterService(
                         course_repo=course_repo,
                         chapter_repo=ChapterRepository(session),
                         chunk_repo=chunk_repo,
                         summary_repo=CourseSummaryRepository(session),
-                        gemini_adapter=get_gemini_adapter(),
+                        gemini_adapter=get_gemini_adapter() if doc_role == "syllabus" else None,
                         usage_logger=AIUsageLogger(repository=AIUsageRepository(session)),
                         sanitizer=get_prompt_sanitizer(),
+                        clo_repo=CLORepository(session),
+                        document_repo=doc_repo,
                     )
                     try:
-                        await chapter_service.process_document_post_ingestion(processed_doc)
+                        if doc_role == "syllabus":
+                            await chapter_service.process_document_post_ingestion(processed_doc)
+                        else:
+                            # 0-token chapter skeleton registration so newly uploaded docs
+                            # are immediately linked to chapters & chunks without consuming AI quota.
+                            await chapter_service.register_document_chapter_skeletons(processed_doc)
+                        await session.commit()
                     except Exception:
+                        await session.rollback()
                         logger.exception(
-                            "Post-ingestion syllabus processing failed for document %s",
+                            "Post-ingestion %s processing failed for document %s",
+                            doc_role,
                             document_id,
                         )
-                await session.commit()
                 if (
-                    processed_doc.status == "embedded"
-                    and isinstance(processed_doc.course_id, uuid.UUID)
+                    doc_status == "embedded"
+                    and isinstance(doc_course_id, uuid.UUID)
                     and settings.notebooklm_fallback_enabled
                 ):
                     try:
                         enqueue_notebooklm_sync(
-                            course_id=processed_doc.course_id,
-                            document_id=processed_doc.id,
+                            course_id=doc_course_id,
+                            document_id=doc_uuid,
                             action="upsert",
                             user_id=resolved_user_uuid,
                             idempotency_suffix=uuid.uuid4().hex[:12],
@@ -134,9 +151,12 @@ def ingest_document_task(
                             "Failed to enqueue NotebookLM sync after ingestion for document %s",
                             document_id,
                         )
-                return processed_doc.status
+                return doc_status
             except Exception:
-                await session.commit()
+                try:
+                    await session.commit()
+                except Exception:
+                    await session.rollback()
                 raise
 
     try:

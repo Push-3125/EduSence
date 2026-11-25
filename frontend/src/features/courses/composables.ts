@@ -11,12 +11,16 @@ import type {
   AttemptDetailDTO,
   Body_upload_document_api_v1_documents_upload_post,
   ChapterDetailData,
+  CLOCreateRequest,
+  CLOUpdateRequest,
   CourseChapterListData,
+  CourseCLOListData,
   CourseCreateRequest,
   CourseData,
   CourseListData,
   CourseListQueryParams,
   CourseSummaryData,
+  CourseSummaryRequest,
   CourseUpdateRequest,
   DocumentListData,
   ExamListData,
@@ -159,11 +163,21 @@ export function useGenerateCourseSummary() {
     retry: false,
     mutationFn: ({
       courseId,
-      force_refresh = false,
+      force_refresh = true,
+      summary_scope_mode = 'document_outline',
+      chapter_id = null,
+      chapter_ids = null,
+      confirm_overwrite = false,
     }: {
       courseId: string;
-      force_refresh?: boolean;
-    }) => coursesApi.generateCourseSummary(courseId, { force_refresh }),
+    } & CourseSummaryRequest) =>
+      coursesApi.generateCourseSummary(courseId, {
+        force_refresh,
+        summary_scope_mode,
+        chapter_id,
+        chapter_ids,
+        confirm_overwrite,
+      }),
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
         queryKey: ['courses', variables.courseId, 'summary'],
@@ -171,6 +185,163 @@ export function useGenerateCourseSummary() {
       void queryClient.invalidateQueries({
         queryKey: ['courses', variables.courseId, 'chapters'],
       });
+    },
+  });
+}
+
+export function useUpdateCourseSummaryInline() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ courseId, content }: { courseId: string; content: string }) =>
+      coursesApi.updateCourseSummaryInline(courseId, { content }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary'],
+      });
+    },
+  });
+}
+
+export function useUpdateChapterSummaryInline() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      courseId,
+      chapterId,
+      content,
+    }: {
+      courseId: string;
+      chapterId: string;
+      content: string;
+    }) => coursesApi.updateChapterSummaryInline(courseId, chapterId, { content }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters', variables.chapterId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary'],
+      });
+    },
+  });
+}
+
+export function useSummarizeChapterCurrent() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    retry: false,
+    mutationFn: ({
+      courseId,
+      chapterId,
+      confirm_overwrite = false,
+    }: {
+      courseId: string;
+      chapterId: string;
+      confirm_overwrite?: boolean;
+    }) => coursesApi.summarizeChapterCurrent(courseId, chapterId, { confirm_overwrite }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters', variables.chapterId],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary'],
+      });
+    },
+  });
+}
+
+export function useCourseCLOs(courseId: MaybeRefOrGetter<string | undefined>) {
+  const resolvedId = computed(() => toValue(courseId));
+  return useQuery<CourseCLOListData>({
+    queryKey: computed(() => ['courses', resolvedId.value, 'clos']),
+    queryFn: () => coursesApi.listCourseCLOs(resolvedId.value!),
+    enabled: computed(() => Boolean(resolvedId.value)),
+    staleTime: 30 * 1000,
+  });
+}
+
+export function useCreateCourseCLO() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ courseId, payload }: { courseId: string; payload: CLOCreateRequest }) =>
+      coursesApi.createCourseCLO(courseId, payload),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'clos'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'chapters'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId] });
+    },
+  });
+}
+
+export function useUpdateCourseCLO() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      courseId,
+      cloId,
+      payload,
+    }: {
+      courseId: string;
+      cloId: string;
+      payload: CLOUpdateRequest;
+    }) => coursesApi.updateCourseCLO(courseId, cloId, payload),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'clos'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'chapters'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId] });
+    },
+  });
+}
+
+export function useDeleteCourseCLO() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ courseId, cloId }: { courseId: string; cloId: string }) =>
+      coursesApi.deleteCourseCLO(courseId, cloId),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'clos'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'chapters'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId] });
+    },
+  });
+}
+
+export function useExtractCourseCLOs() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ courseId, documentId }: { courseId: string; documentId?: string | null }) =>
+      coursesApi.extractCourseCLOs(courseId, { document_id: documentId ?? null }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'clos'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'chapters'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId] });
+    },
+  });
+}
+
+export function useSetChapterCLOs() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      courseId,
+      chapterId,
+      cloIds,
+    }: {
+      courseId: string;
+      chapterId: string;
+      cloIds: string[];
+    }) => coursesApi.setChapterCLOs(courseId, chapterId, { clo_ids: cloIds }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters', variables.chapterId],
+      });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'chapters'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', variables.courseId, 'clos'] });
     },
   });
 }

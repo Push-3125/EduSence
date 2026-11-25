@@ -21,6 +21,7 @@ from app.services.chapter_service import (
     ChapterCourseNotFoundError,
     ChapterNotFoundError,
     ChapterService,
+    ChapterValidationError,
     CourseSyllabusMetadataDTO,
     get_chapter_read_service,
 )
@@ -34,9 +35,14 @@ from app.services.course_service import (
     get_course_service,
 )
 from app.services.course_summary_service import (
+    CourseChapterNotFoundError,
     CourseSummaryDTO,
     CourseSummaryError,
+    CourseSummaryNotFoundError,
     CourseSummaryService,
+    CourseSummaryValidationError,
+    EditedSummaryOverwriteRequiredError,
+    InvalidSummaryScopeError,
     NoEmbeddedDocumentsError,
     get_course_summary_service,
 )
@@ -200,11 +206,45 @@ class CourseActionResponse(BaseModel):
 
 
 class CourseSummaryRequest(BaseModel):
-    """Payload schema for generating course summary."""
+    """Payload schema for progress-scoped course summarization (YC 4)."""
 
     force_refresh: bool = Field(
         default=True,
         description="Whether to force regeneration of summary even if one already exists",
+    )
+    summary_scope_mode: str = Field(
+        default="document_outline",
+        description=(
+            "Progress scope mode: 'chapter_current', 'chapter_cluster', or 'document_outline'. "
+            "Full-document summarization is removed."
+        ),
+    )
+    chapter_id: uuid.UUID | None = Field(
+        default=None,
+        description="Target chapter UUID when summary_scope_mode='chapter_current'",
+    )
+    chapter_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="Target chapter UUIDs when summary_scope_mode='chapter_cluster'",
+    )
+    confirm_overwrite: bool = Field(
+        default=False,
+        description="Set True to confirm overwriting a hand-edited (is_edited=True) chapter summary",
+    )
+
+
+class SummaryInlineEditRequest(BaseModel):
+    """Payload schema for inline summary editing (YC 1)."""
+
+    content: str = Field(..., min_length=1, description="Updated Markdown/plain-text summary content")
+
+
+class ChapterSummarizeRequest(BaseModel):
+    """Payload schema for summarizing/re-summarizing a single chapter (YC 4)."""
+
+    confirm_overwrite: bool = Field(
+        default=False,
+        description="Must be True to overwrite an edited chapter summary (is_edited=True)",
     )
 
 
@@ -218,6 +258,10 @@ class CourseSummaryData(BaseModel):
     key_concepts: list[dict[str, Any]]
     status: str
     source_document_ids: list[str]
+    is_edited: bool = False
+    clo_ids: list[str] = Field(default_factory=list)
+    clo_codes: list[str] = Field(default_factory=list)
+    summary_scope_mode: str = "document_outline"
     has_syllabus: bool = False
     reference_mode: str = "content_driven"
     syllabus_status_message: str | None = None
@@ -248,6 +292,11 @@ class ChapterListItemData(BaseModel):
     end_page: int | None = None
     source_mode: str = "lecture_1to1"
     status: str = "ready"
+    is_edited: bool = False
+    has_summary: bool = True
+    clo_ids: list[str] = Field(default_factory=list)
+    clo_codes: list[str] = Field(default_factory=list)
+    summary_scope_mode: str = "chapter_current"
     updated_at: datetime
 
 
@@ -288,6 +337,11 @@ class ChapterDetailData(BaseModel):
     end_chunk_index: int | None = None
     source_mode: str = "lecture_1to1"
     status: str = "ready"
+    is_edited: bool = False
+    has_summary: bool = True
+    clo_ids: list[str] = Field(default_factory=list)
+    clo_codes: list[str] = Field(default_factory=list)
+    summary_scope_mode: str = "chapter_current"
     created_at: datetime
     updated_at: datetime
 
@@ -344,6 +398,10 @@ def _to_summary_data(
         key_concepts=dto.key_concepts,
         status=dto.status,
         source_document_ids=dto.source_document_ids,
+        is_edited=bool(getattr(dto, "is_edited", False)),
+        clo_ids=list(getattr(dto, "clo_ids", None) or []),
+        clo_codes=list(getattr(dto, "clo_codes", None) or []),
+        summary_scope_mode=str(getattr(dto, "summary_scope_mode", None) or "document_outline"),
         has_syllabus=has_syllabus,
         reference_mode=reference_mode,
         syllabus_status_message=syllabus_status_message,
@@ -709,9 +767,17 @@ async def generate_course_summary(
             course_id=course_id,
             plan_code=current_user.current_plan_code or "free",
             force_refresh=payload.force_refresh,
+            summary_scope_mode=payload.summary_scope_mode,
+            chapter_id=payload.chapter_id,
+            chapter_ids=payload.chapter_ids,
+            confirm_overwrite=payload.confirm_overwrite,
         )
-    except CourseNotFoundError as exc:
+    except (CourseNotFoundError, CourseChapterNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except InvalidSummaryScopeError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except EditedSummaryOverwriteRequiredError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except NoEmbeddedDocumentsError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except QuotaExceededError as exc:
@@ -757,6 +823,37 @@ async def generate_course_summary(
     )
 
 
+@router.patch(
+    "/{course_id}/summary",
+    response_model=CourseSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Inline edit course-level summary overview (YC 1)",
+)
+async def update_course_summary_inline(
+    course_id: uuid.UUID,
+    payload: SummaryInlineEditRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> CourseSummaryResponse:
+    """Overwrite course summary overview directly and mark is_edited=True."""
+    try:
+        dto = await summary_service.update_course_summary_content(
+            user_id=current_user.id,
+            course_id=course_id,
+            content=payload.content,
+        )
+    except (CourseNotFoundError, CourseSummaryNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except CourseSummaryValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return CourseSummaryResponse(
+        success=True,
+        data=_to_summary_data(dto),
+        message="Course summary updated successfully.",
+    )
+
+
 @router.get(
     "/{course_id}/chapters",
     response_model=CourseChapterListResponse,
@@ -794,6 +891,11 @@ async def list_course_chapters(
                     end_page=ch.end_page,
                     source_mode=ch.source_mode,
                     status=ch.status,
+                    is_edited=ch.is_edited,
+                    has_summary=ch.has_summary,
+                    clo_ids=ch.clo_ids,
+                    clo_codes=ch.clo_codes,
+                    summary_scope_mode=ch.summary_scope_mode,
                     updated_at=ch.updated_at,
                 )
                 for ch in items
@@ -851,8 +953,162 @@ async def get_course_chapter_detail(
             end_chunk_index=detail.end_chunk_index,
             source_mode=detail.source_mode,
             status=detail.status,
+            is_edited=detail.is_edited,
+            clo_ids=detail.clo_ids,
+            clo_codes=detail.clo_codes,
+            summary_scope_mode=detail.summary_scope_mode,
             created_at=detail.created_at,
             updated_at=detail.updated_at,
         ),
         message="Chapter detail retrieved successfully.",
+    )
+
+
+@router.patch(
+    "/{course_id}/chapters/{chapter_id}/summary",
+    response_model=CourseChapterDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Inline edit a chapter summary (YC 1)",
+)
+async def update_chapter_summary_inline(
+    course_id: uuid.UUID,
+    chapter_id: str,
+    payload: SummaryInlineEditRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    chapter_read_service: Annotated[ChapterService, Depends(get_chapter_read_service)],
+) -> CourseChapterDetailResponse:
+    """Directly overwrite chapter summary content, setting is_edited=True and updated_at=NOW()."""
+    try:
+        detail = await chapter_read_service.update_chapter_summary(
+            user_id=current_user.id,
+            course_id=course_id,
+            chapter_identifier=chapter_id,
+            content=payload.content,
+        )
+    except (ChapterCourseNotFoundError, ChapterNotFoundError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ChapterValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    return CourseChapterDetailResponse(
+        success=True,
+        data=ChapterDetailData(
+            id=detail.id,
+            course_id=detail.course_id,
+            course_title=detail.course_title,
+            chapter_index=detail.chapter_index,
+            title=detail.title,
+            short_description=detail.short_description,
+            detailed_summary=detail.detailed_summary,
+            key_topics=detail.key_topics,
+            key_concepts=detail.key_concepts,
+            source_document_id=detail.source_document_id,
+            start_page=detail.start_page,
+            end_page=detail.end_page,
+            start_chunk_index=detail.start_chunk_index,
+            end_chunk_index=detail.end_chunk_index,
+            source_mode=detail.source_mode,
+            status=detail.status,
+            is_edited=detail.is_edited,
+            clo_ids=detail.clo_ids,
+            clo_codes=detail.clo_codes,
+            summary_scope_mode=detail.summary_scope_mode,
+            created_at=detail.created_at,
+            updated_at=detail.updated_at,
+        ),
+        message="Chapter summary updated successfully.",
+    )
+
+
+@router.post(
+    "/{course_id}/chapters/{chapter_id}/summary",
+    response_model=CourseChapterDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Summarize or re-summarize a single chapter (YC 4 chapter_current)",
+)
+async def generate_chapter_summary_current(
+    course_id: uuid.UUID,
+    chapter_id: str,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+    payload: ChapterSummarizeRequest | None = None,
+) -> CourseChapterDetailResponse:
+    """Summarize only the target chapter in fixed exam-review format, guarding is_edited=True."""
+    try:
+        detail = await summary_service.summarize_chapter_current(
+            user_id=current_user.id,
+            course_id=course_id,
+            chapter_identifier=chapter_id,
+            plan_code=current_user.current_plan_code or "free",
+            confirm_overwrite=payload.confirm_overwrite if payload else False,
+        )
+    except (CourseNotFoundError, CourseChapterNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except EditedSummaryOverwriteRequiredError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except NoEmbeddedDocumentsError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily AI summarization quota limit reached.",
+        ) from exc
+    except QuotaServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Quota service temporarily unavailable (fail-closed).",
+        ) from exc
+    except GeminiRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Google Gemini rate limit reached. Please try again shortly.",
+        ) from exc
+    except GeminiCircuitOpenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI service circuit breaker open due to high upstream failure rate.",
+        ) from exc
+    except GeminiTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="AI generation timed out. Please try again.",
+        ) from exc
+    except CourseSummaryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)
+        ) from exc
+
+    return CourseChapterDetailResponse(
+        success=True,
+        data=ChapterDetailData(
+            id=detail.id,
+            course_id=detail.course_id,
+            course_title=detail.course_title,
+            chapter_index=detail.chapter_index,
+            title=detail.title,
+            short_description=detail.short_description,
+            detailed_summary=detail.detailed_summary,
+            key_topics=detail.key_topics,
+            key_concepts=detail.key_concepts,
+            source_document_id=detail.source_document_id,
+            start_page=detail.start_page,
+            end_page=detail.end_page,
+            start_chunk_index=detail.start_chunk_index,
+            end_chunk_index=detail.end_chunk_index,
+            source_mode=detail.source_mode,
+            status=detail.status,
+            is_edited=detail.is_edited,
+            clo_ids=detail.clo_ids,
+            clo_codes=detail.clo_codes,
+            summary_scope_mode=detail.summary_scope_mode,
+            created_at=detail.created_at,
+            updated_at=detail.updated_at,
+        ),
+        message="Chapter summary generated successfully.",
     )

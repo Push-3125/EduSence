@@ -612,7 +612,11 @@ export const MOCK_SUMMARIES: SummaryDTO[] = [
     id: '66666666-6666-4666-8666-666666666661',
     document_id: MOCK_DOCUMENTS[0].id,
     user_id: MOCK_STUDENT_USER.id,
-    summary_type: 'general',
+    summary_type: 'detailed',
+    summary_scope_mode: 'chapter_current',
+    is_edited: false,
+    clo_ids: [],
+    clo_codes: [],
     content:
       '### Tổng quan tài liệu\nTài liệu trình bày chi tiết về độ phức tạp thuật toán $O(n \\log n)$, cấu trúc cây tìm kiếm nhị phân, cây cân bằng AVL và bảng băm (Hash Table).',
     model_name: 'gemini-2.0-flash',

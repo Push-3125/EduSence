@@ -1,26 +1,41 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Check,
   FileText,
   Layers,
+  Pencil,
   RotateCw,
   Sparkles,
+  Tag,
+  X,
 } from 'lucide-vue-next';
 import AIMarkdown from '../../components/ui/AIMarkdown.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Button from '../../components/ui/Button.vue';
 import Card from '../../components/ui/Card.vue';
+import ConfirmDialog from '../../components/ui/ConfirmDialog.vue';
 import EmptyState from '../../components/ui/EmptyState.vue';
+import Modal from '../../components/ui/Modal.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
-import { useCourseChapterDetail, useCourseChapters } from './composables';
+import { useUIStore } from '../../stores/ui';
+import {
+  useCourseChapterDetail,
+  useCourseChapters,
+  useCourseCLOs,
+  useSetChapterCLOs,
+  useSummarizeChapterCurrent,
+  useUpdateChapterSummaryInline,
+} from './composables';
 
 const route = useRoute();
 const router = useRouter();
+const uiStore = useUIStore();
 
 const courseId = computed(() => (typeof route.params.courseId === 'string' ? route.params.courseId : undefined));
 const chapterId = computed(() => (typeof route.params.chapterId === 'string' ? route.params.chapterId : undefined));
@@ -33,11 +48,47 @@ const {
 } = useCourseChapterDetail(courseId, chapterId);
 
 const { data: chapterListData } = useCourseChapters(courseId);
+const { data: cloListData } = useCourseCLOs(courseId);
+
+const updateSummaryMutation = useUpdateChapterSummaryInline();
+const summarizeChapterMutation = useSummarizeChapterCurrent();
+const setChapterCLOsMutation = useSetChapterCLOs();
+
 const chapters = computed(() => chapterListData.value?.items ?? []);
+const courseCLOs = computed(() => cloListData.value?.items ?? []);
+const hasCourseCLOs = computed(() => (cloListData.value?.has_clos ?? false) || courseCLOs.value.length > 0);
+const missingCLOBanner = computed(
+  () =>
+    cloListData.value?.fallback_banner_message ||
+    'Môn học chưa có Chuẩn đầu ra (CLO). Hệ thống đang tóm tắt ở chế độ tiêu chuẩn — hãy bổ sung CLO ở trang Môn học để bám sát chuẩn đầu ra.',
+);
+
+// YC 1: Inline Editor state
+const isEditingSummary = ref(false);
+const draftSummaryContent = ref('');
+
+// YC 4: Overwrite confirmation dialog when re-summarizing an edited chapter
+const showOverwriteConfirm = ref(false);
+
+// YC 5: Chapter CLO mapping modal
+const showCLOMapModal = ref(false);
+const selectedChapterCLOIds = ref<string[]>([]);
+
+watch(
+  () => chapter.value?.id,
+  () => {
+    isEditingSummary.value = false;
+    draftSummaryContent.value = '';
+    showOverwriteConfirm.value = false;
+  },
+);
 
 const hasDetailedSummary = computed(() => Boolean(chapter.value?.detailed_summary?.trim()));
 const keyTopics = computed(() => (Array.isArray(chapter.value?.key_topics) ? chapter.value!.key_topics : []));
 const keyConcepts = computed(() => (Array.isArray(chapter.value?.key_concepts) ? chapter.value!.key_concepts : []));
+const chapterCLOCodes = computed(() =>
+  Array.isArray(chapter.value?.clo_codes) ? chapter.value!.clo_codes : [],
+);
 const isEmptyContent = computed(
   () => !hasDetailedSummary.value && keyTopics.value.length === 0 && keyConcepts.value.length === 0,
 );
@@ -62,6 +113,119 @@ const pageRangeLabel = computed(() => {
   }
   return `Trang ${ch.start_page}`;
 });
+
+const startInlineEdit = () => {
+  if (!chapter.value) return;
+  draftSummaryContent.value = chapter.value.detailed_summary || '';
+  isEditingSummary.value = true;
+};
+
+const cancelInlineEdit = () => {
+  isEditingSummary.value = false;
+  draftSummaryContent.value = '';
+};
+
+const saveInlineEdit = async () => {
+  if (!chapter.value || !courseId.value) return;
+  const trimmed = draftSummaryContent.value.trim();
+  if (!trimmed) {
+    uiStore.addToast({
+      title: 'Nội dung trống',
+      description: 'Nội dung tóm tắt chương không được để trống.',
+      variant: 'warning',
+    });
+    return;
+  }
+  try {
+    await updateSummaryMutation.mutateAsync({
+      courseId: courseId.value,
+      chapterId: chapter.value.id,
+      content: draftSummaryContent.value,
+    });
+    isEditingSummary.value = false;
+    uiStore.addToast({
+      title: 'Đã lưu chỉnh sửa tóm tắt',
+      description: 'Bản tóm tắt đã cập nhật và sẽ được dùng cho các luồng tổng hợp & sinh bài tập.',
+      variant: 'success',
+    });
+  } catch (err) {
+    uiStore.addToast({
+      title: 'Lưu chỉnh sửa thất bại',
+      description: err instanceof Error ? err.message : 'Không thể lưu thay đổi.',
+      variant: 'error',
+    });
+  }
+};
+
+const runChapterSummarize = async (confirmOverwrite: boolean) => {
+  if (!chapter.value || !courseId.value || summarizeChapterMutation.isPending.value) return;
+  try {
+    await summarizeChapterMutation.mutateAsync({
+      courseId: courseId.value,
+      chapterId: chapter.value.id,
+      confirm_overwrite: confirmOverwrite,
+    });
+    showOverwriteConfirm.value = false;
+    isEditingSummary.value = false;
+    uiStore.addToast({
+      title: 'Đã tóm tắt chương thành công',
+      description: 'Bản tóm tắt chi tiết trọng tâm ôn thi cho chương đã được cập nhật.',
+      variant: 'success',
+    });
+  } catch (err) {
+    uiStore.addToast({
+      title: 'Không thể tóm tắt chương',
+      description: err instanceof Error ? err.message : 'Vui lòng thử lại sau.',
+      variant: 'error',
+    });
+  }
+};
+
+const handleResummarizeClick = () => {
+  if (!chapter.value) return;
+  // YC 4: Always warn & require explicit confirmation before overwriting an edited chapter summary
+  if (chapter.value.is_edited) {
+    showOverwriteConfirm.value = true;
+    return;
+  }
+  void runChapterSummarize(false);
+};
+
+const openCLOMapModal = () => {
+  selectedChapterCLOIds.value = [...(chapter.value?.clo_ids ?? [])];
+  showCLOMapModal.value = true;
+};
+
+const toggleChapterCLO = (cloId: string) => {
+  if (selectedChapterCLOIds.value.includes(cloId)) {
+    selectedChapterCLOIds.value = selectedChapterCLOIds.value.filter((id) => id !== cloId);
+  } else {
+    selectedChapterCLOIds.value = [...selectedChapterCLOIds.value, cloId];
+  }
+};
+
+const saveChapterCLOMapping = async () => {
+  if (!chapter.value || !courseId.value) return;
+  try {
+    await setChapterCLOsMutation.mutateAsync({
+      courseId: courseId.value,
+      chapterId: chapter.value.id,
+      cloIds: selectedChapterCLOIds.value,
+    });
+    showCLOMapModal.value = false;
+    uiStore.addToast({
+      title: 'Đã cập nhật CLO cho chương',
+      description: 'Khi tóm tắt hoặc sinh câu hỏi cho chương này, AI sẽ chỉ nạp đúng các CLO đã chọn.',
+      variant: 'success',
+    });
+  } catch (err) {
+    uiStore.addToast({
+      title: 'Cập nhật CLO thất bại',
+      description: err instanceof Error ? err.message : 'Không thể lưu ánh xạ CLO.',
+      variant: 'error',
+    });
+  }
+};
 </script>
 
 <template>
@@ -115,26 +279,80 @@ const pageRangeLabel = computed(() => {
         <span>Quay lại {{ chapter.course_title || 'Chi tiết môn học' }}</span>
       </RouterLink>
 
-      <RouterLink
-        :to="`/chat?course_id=${chapter.course_id}&chapter_id=${chapter.id}&chapter_index=${chapter.chapter_index}&chapter_title=${encodeURIComponent(chapter.title)}`"
-      >
-        <Button variant="secondary" size="sm">
+      <div class="flex flex-wrap items-center gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          :is-loading="summarizeChapterMutation.isPending.value"
+          @click="handleResummarizeClick"
+        >
           <template #leftIcon>
-            <Sparkles class="w-4 h-4" />
+            <RotateCw class="w-4 h-4" />
           </template>
-          Hỏi AI về chương này
+          {{ hasDetailedSummary ? 'Tóm tắt lại chương' : 'Tóm tắt chương' }}
         </Button>
+
+        <RouterLink
+          :to="`/chat?course_id=${chapter.course_id}&chapter_id=${chapter.id}&chapter_index=${chapter.chapter_index}&chapter_title=${encodeURIComponent(chapter.title)}`"
+        >
+          <Button variant="secondary" size="sm">
+            <template #leftIcon>
+              <Sparkles class="w-4 h-4" />
+            </template>
+            Hỏi AI về chương này
+          </Button>
+        </RouterLink>
+      </div>
+    </div>
+
+    <!-- YC 5: Fallback banner when course has no CLOs -->
+    <div
+      v-if="!hasCourseCLOs"
+      role="status"
+      class="rounded-2xl bg-warning-container border border-warning-border px-4 py-3 text-xs sm:text-sm text-on-warning-container flex items-start sm:items-center justify-between gap-3"
+    >
+      <div class="flex items-start gap-2.5">
+        <AlertCircle class="w-4 h-4 shrink-0 mt-0.5 text-warning" aria-hidden="true" />
+        <p class="font-medium leading-relaxed">{{ missingCLOBanner }}</p>
+      </div>
+      <RouterLink
+        :to="`/courses/${chapter.course_id}`"
+        class="text-xs font-bold text-primary-text hover:underline shrink-0"
+      >
+        Bổ sung CLO
       </RouterLink>
     </div>
 
     <!-- Chapter Header -->
     <Card class="space-y-3">
-      <div class="flex flex-wrap items-center gap-2">
-        <Badge variant="lavender">Chương {{ chapter.chapter_index }}</Badge>
-        <Badge variant="neutral">
-          {{ chapter.source_mode === 'textbook_toc' ? 'Mục lục giáo trình' : 'Bài giảng' }}
-        </Badge>
-        <Badge v-if="pageRangeLabel" variant="neutral">{{ pageRangeLabel }}</Badge>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <Badge variant="lavender">Chương {{ chapter.chapter_index }}</Badge>
+          <Badge variant="neutral">
+            {{ chapter.source_mode === 'textbook_toc' ? 'Mục lục giáo trình' : 'Bài giảng' }}
+          </Badge>
+          <Badge v-if="pageRangeLabel" variant="neutral">{{ pageRangeLabel }}</Badge>
+          <Badge v-if="chapter.is_edited" variant="success">Đã chỉnh sửa</Badge>
+          <Badge
+            v-for="cloCode in chapterCLOCodes"
+            :key="cloCode"
+            variant="primary"
+          >
+            [{{ cloCode }}]
+          </Badge>
+        </div>
+
+        <Button
+          v-if="hasCourseCLOs"
+          variant="outline"
+          size="sm"
+          @click="openCLOMapModal"
+        >
+          <template #leftIcon>
+            <Tag class="w-3.5 h-3.5" />
+          </template>
+          Gắn CLO chương
+        </Button>
       </div>
 
       <h1 class="text-xl sm:text-2xl font-bold text-text-primary leading-snug">
@@ -149,9 +367,9 @@ const pageRangeLabel = computed(() => {
     <EmptyState
       v-if="isEmptyContent"
       title="Chương này chưa có nội dung tóm tắt chi tiết"
-      description="Hệ thống chưa hoàn tất bóc tách chi tiết cho chương này hoặc tài liệu đang được cập nhật."
-      action-label="Quay lại Chi tiết môn học"
-      @action="router.push(`/courses/${chapter.course_id}`)"
+      description="Bấm Tóm tắt chương để AI tạo bản tóm tắt chi tiết trọng tâm ôn thi riêng cho chương này."
+      action-label="Tóm tắt chương ngay"
+      @action="handleResummarizeClick"
     >
       <template #icon>
         <BookOpen />
@@ -159,18 +377,87 @@ const pageRangeLabel = computed(() => {
     </EmptyState>
 
     <template v-else>
-      <!-- Detailed Summary -->
-      <Card v-if="hasDetailedSummary" class="space-y-4">
-        <div class="flex items-center justify-between gap-2 pb-3 border-b border-border">
-          <div class="flex items-center gap-2">
+      <!-- Detailed Summary + YC 1 Inline Editor -->
+      <Card v-if="hasDetailedSummary || isEditingSummary" class="space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
+          <div class="flex items-center gap-2 flex-wrap">
             <FileText class="w-5 h-5 text-primary-text shrink-0" aria-hidden="true" />
             <h2 class="text-base sm:text-lg font-semibold text-text-primary">
               Tóm tắt chi tiết kiến thức
             </h2>
+            <Badge variant="neutral">Chi tiết • Trọng tâm ôn thi</Badge>
+            <Badge v-if="chapter.is_edited" variant="success">Đã chỉnh sửa tay</Badge>
+            <Badge v-else variant="lavender">AI Cached</Badge>
           </div>
-          <Badge variant="lavender">AI Cached</Badge>
+
+          <div class="flex items-center gap-2">
+            <Button
+              v-if="!isEditingSummary"
+              variant="outline"
+              size="sm"
+              @click="startInlineEdit"
+            >
+              <template #leftIcon>
+                <Pencil class="w-3.5 h-3.5" />
+              </template>
+              Chỉnh sửa
+            </Button>
+            <template v-else>
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="updateSummaryMutation.isPending.value"
+                @click="cancelInlineEdit"
+              >
+                <template #leftIcon>
+                  <X class="w-3.5 h-3.5" />
+                </template>
+                Hủy
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                :is-loading="updateSummaryMutation.isPending.value"
+                @click="saveInlineEdit"
+              >
+                <template #leftIcon>
+                  <Check class="w-3.5 h-3.5" />
+                </template>
+                Lưu
+              </Button>
+            </template>
+          </div>
         </div>
-        <div class="text-sm sm:text-base leading-relaxed text-text-primary">
+
+        <div v-if="chapterCLOCodes.length > 0" class="flex flex-wrap items-center gap-1.5">
+          <span class="text-xs font-semibold text-text-secondary">Bám sát chuẩn đầu ra:</span>
+          <Badge
+            v-for="cloCode in chapterCLOCodes"
+            :key="`sum-${cloCode}`"
+            variant="primary"
+          >
+            [{{ cloCode }}]
+          </Badge>
+        </div>
+
+        <!-- Inline Markdown / Plain Text Editor (YC 1) -->
+        <div v-if="isEditingSummary" class="space-y-2">
+          <label for="chapter-summary-editor" class="sr-only">
+            Chỉnh sửa nội dung tóm tắt chương (Markdown)
+          </label>
+          <textarea
+            id="chapter-summary-editor"
+            v-model="draftSummaryContent"
+            rows="14"
+            placeholder="Nhập nội dung tóm tắt Markdown cho chương..."
+            class="w-full rounded-xl border border-outline bg-surface-container-low p-4 text-sm font-mono text-text-primary leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary"
+          />
+          <p class="text-xs text-text-muted">
+            Hỗ trợ định dạng Markdown. Nội dung sau khi lưu sẽ được dùng trực tiếp khi tổng hợp cụm chương và sinh bài tập.
+          </p>
+        </div>
+
+        <div v-else class="text-sm sm:text-base leading-relaxed text-text-primary">
           <AIMarkdown :content="chapter.detailed_summary" />
         </div>
       </Card>
@@ -247,5 +534,67 @@ const pageRangeLabel = computed(() => {
       </RouterLink>
       <div v-else />
     </nav>
+
+    <!-- YC 4: Overwrite Confirmation Dialog when chapter has is_edited=true -->
+    <ConfirmDialog
+      :is-open="showOverwriteConfirm"
+      title="Cảnh báo ghi đè bản tóm tắt đã chỉnh sửa"
+      description="Chương này đang có bản tóm tắt bạn đã chỉnh sửa tay. Nếu tiếp tục tóm tắt lại bằng AI, toàn bộ nội dung bạn đã sửa sẽ bị ghi đè. Bạn có chắc chắn muốn tiếp tục?"
+      confirm-label="Xác nhận ghi đè"
+      cancel-label="Hủy"
+      :is-danger="true"
+      :is-loading="summarizeChapterMutation.isPending.value"
+      @close="showOverwriteConfirm = false"
+      @confirm="runChapterSummarize(true)"
+    />
+
+    <!-- YC 5: Chapter CLO Mapping Modal -->
+    <Modal
+      :is-open="showCLOMapModal"
+      :title="`Ánh xạ CLO cho Chương ${chapter.chapter_index}`"
+      @close="showCLOMapModal = false"
+    >
+      <div class="space-y-4">
+        <p class="text-xs text-text-secondary leading-relaxed">
+          Chọn đúng các Chuẩn đầu ra (CLO) thuộc chương này. Khi tóm tắt hoặc sinh câu hỏi cho chương, AI sẽ chỉ nạp các CLO đã chọn.
+        </p>
+
+        <div v-if="courseCLOs.length === 0" class="text-xs text-text-muted italic py-3">
+          Môn học chưa có CLO nào.
+        </div>
+        <div v-else class="space-y-2 max-h-72 overflow-y-auto pr-1">
+          <label
+            v-for="clo in courseCLOs"
+            :key="clo.id"
+            class="flex items-start gap-3 p-3 rounded-xl border border-border bg-surface-container-low cursor-pointer hover:border-primary transition-colors"
+          >
+            <input
+              type="checkbox"
+              :checked="selectedChapterCLOIds.includes(clo.id)"
+              class="mt-0.5 rounded border-outline text-primary focus:ring-primary"
+              @change="toggleChapterCLO(clo.id)"
+            />
+            <div class="min-w-0 space-y-0.5">
+              <div class="flex items-center gap-2">
+                <Badge variant="primary">[{{ clo.code }}]</Badge>
+              </div>
+              <p class="text-xs text-text-primary leading-relaxed">{{ clo.description }}</p>
+            </div>
+          </label>
+        </div>
+
+        <div class="flex justify-end gap-2 pt-2">
+          <Button variant="outline" size="sm" @click="showCLOMapModal = false">Hủy</Button>
+          <Button
+            variant="primary"
+            size="sm"
+            :is-loading="setChapterCLOsMutation.isPending.value"
+            @click="saveChapterCLOMapping"
+          >
+            Lưu ánh xạ CLO
+          </Button>
+        </div>
+      </div>
+    </Modal>
   </article>
 </template>

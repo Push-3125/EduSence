@@ -1,7 +1,14 @@
 import type {
+  ChapterCLOMappingRequest,
   ChapterDetailData,
+  ChapterSummarizeRequest,
+  CLOCreateRequest,
+  CLOExtractRequest,
+  CLOUpdateRequest,
   CourseActionResponse,
   CourseChapterListData,
+  CourseCLODTO,
+  CourseCLOListData,
   CourseCreateRequest,
   CourseData,
   CourseListData,
@@ -9,6 +16,7 @@ import type {
   CourseSummaryData,
   CourseSummaryRequest,
   CourseUpdateRequest,
+  SummaryInlineEditRequest,
 } from '../types';
 import { requestData, requestEnvelope } from './httpClient';
 
@@ -87,6 +95,16 @@ export async function generateCourseSummary(
   });
 }
 
+export async function updateCourseSummaryInline(
+  course_id: string,
+  payload: SummaryInlineEditRequest
+): Promise<CourseSummaryData> {
+  return requestData<CourseSummaryData>(`/api/v1/courses/${course_id}/summary`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
 export async function listCourseChapters(course_id: string): Promise<CourseChapterListData> {
   return requestData<CourseChapterListData>(`/api/v1/courses/${course_id}/chapters`, {
     method: 'GET',
@@ -101,6 +119,112 @@ export async function getCourseChapterDetail(
     `/api/v1/courses/${course_id}/chapters/${chapter_id}`,
     {
       method: 'GET',
+    }
+  );
+}
+
+export async function updateChapterSummaryInline(
+  course_id: string,
+  chapter_id: string,
+  payload: SummaryInlineEditRequest
+): Promise<ChapterDetailData> {
+  return requestData<ChapterDetailData>(
+    `/api/v1/courses/${course_id}/chapters/${chapter_id}/summary`,
+    {
+      method: 'PATCH',
+      body: payload,
+    }
+  );
+}
+
+export async function summarizeChapterCurrent(
+  course_id: string,
+  chapter_id: string,
+  payload?: ChapterSummarizeRequest
+): Promise<ChapterDetailData> {
+  return requestData<ChapterDetailData>(
+    `/api/v1/courses/${course_id}/chapters/${chapter_id}/summary`,
+    {
+      method: 'POST',
+      body: payload ?? { confirm_overwrite: false },
+      timeoutMs: 120000,
+    }
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Course Learning Outcomes (CLO) API (YC 5)
+// ---------------------------------------------------------------------------
+
+export async function listCourseCLOs(course_id: string): Promise<CourseCLOListData> {
+  return requestData<CourseCLOListData>(`/api/v1/courses/${course_id}/clos`, {
+    method: 'GET',
+  });
+}
+
+export async function createCourseCLO(
+  course_id: string,
+  payload: CLOCreateRequest
+): Promise<CourseCLODTO> {
+  return requestData<CourseCLODTO>(`/api/v1/courses/${course_id}/clos`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function updateCourseCLO(
+  course_id: string,
+  clo_id: string,
+  payload: CLOUpdateRequest
+): Promise<CourseCLODTO> {
+  return requestData<CourseCLODTO>(`/api/v1/courses/${course_id}/clos/${clo_id}`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
+export async function deleteCourseCLO(
+  course_id: string,
+  clo_id: string
+): Promise<CourseActionResponse> {
+  return requestEnvelope<CourseActionResponse>(`/api/v1/courses/${course_id}/clos/${clo_id}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function extractCourseCLOs(
+  course_id: string,
+  payload?: CLOExtractRequest
+): Promise<CourseCLOListData> {
+  return requestData<CourseCLOListData>(`/api/v1/courses/${course_id}/clos/extract`, {
+    method: 'POST',
+    body: payload ?? {},
+    timeoutMs: 120000,
+  });
+}
+
+export async function listChapterCLOs(
+  course_id: string,
+  chapter_id: string
+): Promise<CourseCLODTO[]> {
+  return requestData<CourseCLODTO[]>(
+    `/api/v1/courses/${course_id}/chapters/${chapter_id}/clos`,
+    {
+      method: 'GET',
+    }
+  );
+}
+
+export async function setChapterCLOs(
+  course_id: string,
+  chapter_id: string,
+  payload: ChapterCLOMappingRequest
+): Promise<CourseCLODTO[]> {
+  return requestData<CourseCLODTO[]>(
+    `/api/v1/courses/${course_id}/chapters/${chapter_id}/clos`,
+    {
+      method: 'PUT',
+      body: payload,
     }
   );
 }

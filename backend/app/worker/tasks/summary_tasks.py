@@ -19,7 +19,9 @@ from app.core.database import async_session_factory
 from app.providers.gemini_adapter import get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger
 from app.repositories.ai_usage_repo import AIUsageRepository
+from app.repositories.chapter_repo import ChapterRepository
 from app.repositories.chunk_repo import DocumentChunkRepository
+from app.repositories.clo_repo import CLORepository
 from app.repositories.document_repo import DocumentRepository
 from app.repositories.job_repo import JobRepository
 from app.repositories.summary_repo import SummaryRepository
@@ -44,25 +46,17 @@ def generate_summary_task(
     job_id: str,
     document_id: str,
     user_id: str,
-    summary_type: str = "general",
+    summary_scope_mode: str = "chapter_current",
     plan_code: str = "free",
+    chapter_id: str | None = None,
+    chapter_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Execute asynchronous document summarization pipeline wrapped in Idempotency Guard.
-
-    Args:
-        self: Bound Celery task instance.
-        job_id: UUID string of the BackgroundJob record.
-        document_id: UUID string of the document to summarize.
-        user_id: UUID string of the student owner.
-        summary_type: Depth type ('brief', 'general', 'detailed').
-        plan_code: Subscription tier ('free' or 'pro').
-
-    Returns:
-        Dictionary containing job_id, status, and summary_id.
-    """
+    """Execute asynchronous progress-scoped summarization pipeline wrapped in Idempotency Guard."""
     job_uuid = uuid.UUID(job_id)
     doc_uuid = uuid.UUID(document_id)
     user_uuid = uuid.UUID(user_id)
+    chapter_uuid = uuid.UUID(chapter_id) if chapter_id else None
+    chapter_uuids = [uuid.UUID(cid) for cid in chapter_ids] if chapter_ids else None
 
     async def _execute_summary() -> dict[str, Any]:
         async with async_session_factory() as session:
@@ -70,6 +64,8 @@ def generate_summary_task(
             summary_repo = SummaryRepository(session)
             doc_repo = DocumentRepository(session)
             chunk_repo = DocumentChunkRepository(session)
+            chapter_repo = ChapterRepository(session)
+            clo_repo = CLORepository(session)
             usage_repo = AIUsageRepository(session)
 
             gemini_adapter = get_gemini_adapter()
@@ -86,9 +82,10 @@ def generate_summary_task(
                 usage_logger=usage_logger,
                 quota_service=quota_service,
                 sanitizer=sanitizer,
+                chapter_repo=chapter_repo,
+                clo_repo=clo_repo,
             )
 
-            # 1. Update job to running, 20%
             await job_repo.update_job_status(
                 job_id=job_uuid,
                 status="running",
@@ -100,11 +97,12 @@ def generate_summary_task(
                 summary_dto = await service.generate_summary(
                     user_id=user_uuid,
                     document_id=doc_uuid,
-                    summary_type=summary_type,
+                    summary_scope_mode=summary_scope_mode,
+                    chapter_id=chapter_uuid,
+                    chapter_ids=chapter_uuids,
                     plan_code=plan_code,
                 )
 
-                # 2. Update job to completed, 100% with summary_id in result_payload
                 await job_repo.update_job_status(
                     job_id=job_uuid,
                     status="completed",

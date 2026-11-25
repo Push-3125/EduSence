@@ -48,8 +48,83 @@ export interface CourseActionResponse {
   message: string;
 }
 
+export type SummaryScopeMode = 'chapter_current' | 'chapter_cluster' | 'document_outline';
+
+export const SUMMARY_SCOPE_MODE_OPTIONS: ReadonlyArray<{
+  value: SummaryScopeMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'chapter_current',
+    label: 'Tóm tắt chương hiện tại (Mặc định)',
+    description: 'Chỉ đọc nội dung của chương đang chọn, bám sát CLO chương và định dạng trọng tâm ôn thi.',
+  },
+  {
+    value: 'chapter_cluster',
+    label: 'Tổng hợp cụm chương đã học',
+    description: 'Tái sử dụng trực tiếp các bản tóm tắt chương sẵn có (ưu tiên bản đã chỉnh sửa tay), không đọc lại PDF gốc.',
+  },
+  {
+    value: 'document_outline',
+    label: 'Tổng quan khung tài liệu',
+    description: 'Chỉ đọc mục lục, tiêu đề và đoạn mở đầu để dựng bản đồ kiến thức tổng quan.',
+  },
+];
+
+export interface CourseCLODTO {
+  id: string;
+  course_id: string;
+  code: string;
+  description: string;
+  source: 'manual' | 'syllabus_ai' | string;
+  chapter_ids: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CourseCLOListData {
+  course_id: string;
+  items: CourseCLODTO[];
+  total: number;
+  has_clos: boolean;
+  fallback_banner_message?: string | null;
+}
+
+export interface CLOCreateRequest {
+  code: string;
+  description: string;
+  chapter_ids?: string[] | null;
+}
+
+export interface CLOUpdateRequest {
+  code?: string | null;
+  description?: string | null;
+  chapter_ids?: string[] | null;
+}
+
+export interface CLOExtractRequest {
+  document_id?: string | null;
+}
+
+export interface ChapterCLOMappingRequest {
+  clo_ids: string[];
+}
+
+export interface SummaryInlineEditRequest {
+  content: string;
+}
+
+export interface ChapterSummarizeRequest {
+  confirm_overwrite?: boolean;
+}
+
 export interface CourseSummaryRequest {
   force_refresh?: boolean;
+  summary_scope_mode?: SummaryScopeMode;
+  chapter_id?: string | null;
+  chapter_ids?: string[] | null;
+  confirm_overwrite?: boolean;
 }
 
 export interface CourseChapterItem {
@@ -59,6 +134,7 @@ export interface CourseChapterItem {
   description?: string;
   summary?: string;
   key_topics?: string[];
+  clo_ids?: string[];
 }
 
 export interface CourseKeyConceptItem {
@@ -76,6 +152,10 @@ export interface CourseSummaryData {
   key_concepts: CourseKeyConceptItem[];
   status: string;
   source_document_ids: string[];
+  is_edited?: boolean;
+  clo_ids?: string[];
+  clo_codes?: string[];
+  summary_scope_mode?: SummaryScopeMode | string;
   has_syllabus?: boolean;
   reference_mode?: 'syllabus' | 'content_driven' | string;
   syllabus_status_message?: string | null;
@@ -93,6 +173,11 @@ export interface ChapterListItemData {
   end_page?: number | null;
   source_mode?: 'lecture_1to1' | 'textbook_toc' | string;
   status?: string;
+  is_edited?: boolean;
+  has_summary?: boolean;
+  clo_ids?: string[];
+  clo_codes?: string[];
+  summary_scope_mode?: SummaryScopeMode | string;
   updated_at: string;
 }
 
@@ -121,6 +206,11 @@ export interface ChapterDetailData {
   end_chunk_index?: number | null;
   source_mode?: 'lecture_1to1' | 'textbook_toc' | string;
   status?: string;
+  is_edited?: boolean;
+  has_summary?: boolean;
+  clo_ids?: string[];
+  clo_codes?: string[];
+  summary_scope_mode?: SummaryScopeMode | string;
   created_at: string;
   updated_at: string;
 }
@@ -174,6 +264,10 @@ export interface DisplayChapterCardItem {
   chapter_index: number;
   title: string;
   short_description: string;
+  is_edited?: boolean;
+  has_summary?: boolean;
+  clo_codes?: string[];
+  status?: string;
 }
 
 export function normalizeCourseChaptersList(
@@ -186,6 +280,10 @@ export function normalizeCourseChaptersList(
       chapter_index: chap.chapter_index,
       title: chap.title || `Chương ${chap.chapter_index}`,
       short_description: chap.short_description,
+      is_edited: Boolean(chap.is_edited),
+      has_summary: chap.has_summary !== false,
+      clo_codes: Array.isArray(chap.clo_codes) ? chap.clo_codes : [],
+      status: chap.status,
     }));
   }
   return summaryChapters.map((chap, idx) => {
@@ -195,6 +293,9 @@ export function normalizeCourseChaptersList(
       chapter_index: chapNum,
       title: chap.title || `Chương ${chapNum}`,
       short_description: chap.description || chap.summary || '',
+      is_edited: false,
+      has_summary: true,
+      clo_codes: [],
     };
   });
 }

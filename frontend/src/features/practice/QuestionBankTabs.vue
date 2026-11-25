@@ -214,6 +214,13 @@ const getNormalizedOptions = (question: PracticeQuestionDTO): string[] => {
             <Badge v-if="question.taxonomy_level" variant="neutral">
               {{ TAXONOMY_LABELS[question.taxonomy_level] || question.taxonomy_level }}
             </Badge>
+            <Badge
+              v-for="cloCode in question.clo_codes || []"
+              :key="`tab-clo-${question.id}-${cloCode}`"
+              variant="primary"
+            >
+              [{{ cloCode }}]
+            </Badge>
           </div>
 
           <Button

@@ -19,6 +19,7 @@ from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
+from app.repositories.clo_repo import CLORepository, get_clo_repo
 from app.repositories.practice_repo import (
     PracticeAttempt,
     PracticeRepository,
@@ -363,11 +364,13 @@ class PracticeService:
         question_repo: QuestionRepository,
         grading_service: GradingService,
         storage_client: MinIOStorageClient | None = None,
+        clo_repo: CLORepository | None = None,
     ) -> None:
         self.practice_repo = practice_repo
         self.question_repo = question_repo
         self.grading_service = grading_service
         self.storage_client = storage_client or get_storage_client()
+        self.clo_repo = clo_repo
 
     async def start_attempt(
         self,
@@ -431,12 +434,11 @@ class PracticeService:
                                 f"Đề thi Giữa kỳ đang bị khóa. Bạn cần hoàn thành {required}/{n_chapters} "
                                 f"bài tập chương trước khi làm bài (hiện tại: {completed_count}/{required})."
                             )
-                    elif preset_type == "final":
-                        if completed_count < n_chapters:
-                            raise ExamLockedError(
-                                f"Đề thi Cuối kỳ đang bị khóa. Bạn cần hoàn thành toàn bộ {n_chapters} "
-                                f"bài tập chương trước khi làm bài (hiện tại: {completed_count}/{n_chapters})."
-                            )
+                    elif preset_type == "final" and completed_count < n_chapters:
+                        raise ExamLockedError(
+                            f"Đề thi Cuối kỳ đang bị khóa. Bạn cần hoàn thành toàn bộ {n_chapters} "
+                            f"bài tập chương trước khi làm bài (hiện tại: {completed_count}/{n_chapters})."
+                        )
 
         raw_effective = getattr(bank, "effective_questions", None)
         if isinstance(raw_effective, list):
@@ -490,7 +492,25 @@ class PracticeService:
                 bank_name = bank.name
                 attempt.bank = bank
 
-        return AttemptDetailDTO.from_orm_model(attempt, bank_name=bank_name)
+        detail = AttemptDetailDTO.from_orm_model(attempt, bank_name=bank_name)
+        if self.clo_repo is not None and detail.questions:
+            unique_ids: list[uuid.UUID] = []
+            seen: set[uuid.UUID] = set()
+            for q in detail.questions:
+                for raw in q.clo_ids:
+                    try:
+                        parsed = uuid.UUID(str(raw))
+                    except ValueError:
+                        continue
+                    if parsed not in seen:
+                        seen.add(parsed)
+                        unique_ids.append(parsed)
+            if unique_ids:
+                clos = await self.clo_repo.list_by_ids(clo_ids=unique_ids, user_id=user_id)
+                code_map = {str(c.id): c.code for c in clos}
+                for q in detail.questions:
+                    q.clo_codes = [code_map[cid] for cid in q.clo_ids if cid in code_map]
+        return detail
 
     async def list_attempts(
         self,
@@ -892,11 +912,23 @@ async def get_practice_service(
     question_repo: Annotated[QuestionRepository, Depends(get_question_repo)],
     grading_service: Annotated[GradingService, Depends(get_grading_service)],
     storage_client: Annotated[MinIOStorageClient, Depends(get_storage_client)],
+    clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
 ) -> PracticeService:
     """FastAPI dependency yielding a PracticeService instance."""
+    primary_has_db = getattr(practice_repo, "session", None) is not None
+    resolved_clo_repo = (
+        None
+        if (
+            type(clo_repo) is CLORepository
+            and getattr(clo_repo, "session", None) is not None
+            and not primary_has_db
+        )
+        else clo_repo
+    )
     return PracticeService(
         practice_repo=practice_repo,
         question_repo=question_repo,
         grading_service=grading_service,
         storage_client=storage_client,
+        clo_repo=resolved_clo_repo,
     )

@@ -8,11 +8,12 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
-from typing import Annotated
+from datetime import UTC, datetime
+from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -23,7 +24,7 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -51,10 +52,22 @@ class DocumentSummary(Base):
         nullable=False,
     )
     summary_type: Mapped[str] = mapped_column(
-        String(20), default="general", nullable=False
+        String(20), default="detailed", nullable=False
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
     model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    is_edited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    clo_ids: Mapped[list[Any]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    summary_scope_mode: Mapped[str] = mapped_column(
+        String(30),
+        default="document_outline",
+        server_default="document_outline",
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -72,6 +85,10 @@ class DocumentSummary(Base):
         CheckConstraint(
             "summary_type IN ('brief', 'general', 'detailed')",
             name="ck_document_summaries_type",
+        ),
+        CheckConstraint(
+            "summary_scope_mode IN ('chapter_current', 'chapter_cluster', 'document_outline')",
+            name="ck_document_summaries_scope_mode",
         ),
         Index("idx_document_summaries_document_id", "document_id"),
         Index("idx_document_summaries_user_created", "user_id", text("created_at DESC")),
@@ -91,27 +108,38 @@ class SummaryRepository:
         summary_type: str,
         content: str,
         model_name: str | None = None,
+        is_edited: bool = False,
+        clo_ids: list[str] | None = None,
+        summary_scope_mode: str = "document_outline",
     ) -> DocumentSummary:
-        """Create and persist a new document summary.
-
-        Args:
-            document_id: Owner document UUID.
-            user_id: Owner student UUID.
-            summary_type: Depth type ('brief', 'general', 'detailed').
-            content: Generated summary text content.
-            model_name: Optional LLM model name.
-
-        Returns:
-            Created DocumentSummary instance.
-        """
+        """Create and persist a new document summary."""
         summary = DocumentSummary(
             document_id=document_id,
             user_id=user_id,
             summary_type=summary_type,
             content=content,
             model_name=model_name,
+            is_edited=is_edited,
+            clo_ids=list(clo_ids or []),
+            summary_scope_mode=summary_scope_mode,
         )
         self.session.add(summary)
+        await self.session.flush()
+        return summary
+
+    async def update_summary_content(
+        self,
+        user_id: uuid.UUID,
+        summary_id: uuid.UUID,
+        content: str,
+    ) -> DocumentSummary | None:
+        """Overwrite summary content directly and mark is_edited=True (YC 1)."""
+        summary = await self.get_summary(user_id=user_id, summary_id=summary_id)
+        if not summary:
+            return None
+        summary.content = content
+        summary.is_edited = True
+        summary.updated_at = datetime.now(UTC)
         await self.session.flush()
         return summary
 

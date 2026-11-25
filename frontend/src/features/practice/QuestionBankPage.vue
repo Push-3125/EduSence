@@ -510,6 +510,13 @@ const activeOptions = computed(() =>
                   <span class="px-2 py-0.5 rounded-md bg-surface-container text-[11px] font-medium text-text-secondary">
                     {{ formatTypeLabel(item.question_type) }}
                   </span>
+                  <span
+                    v-for="cloCode in item.clo_codes || []"
+                    :key="`qb-clo-${item.id}-${cloCode}`"
+                    class="px-2 py-0.5 rounded-full bg-primary text-on-primary text-[10px] font-bold"
+                  >
+                    [{{ cloCode }}]
+                  </span>
                 </div>
               </button>
             </div>

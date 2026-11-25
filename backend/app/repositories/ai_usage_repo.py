@@ -39,6 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, get_db
+from app.repositories.chat_repo import AIConversation, AIMessage  # noqa: F401
 
 VALID_REQUEST_STATUSES = frozenset({"success", "failed", "timeout", "rejected"})
 

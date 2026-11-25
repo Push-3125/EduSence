@@ -177,6 +177,9 @@ class Question(Base):
         Integer, server_default=text("1"), default=1, nullable=False
     )
     citation_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    clo_ids: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -669,6 +672,7 @@ class QuestionRepository:
                 is_visible_to_creator=item.get("is_visible_to_creator", True),
                 usage_count=item.get("usage_count", 1),
                 citation_metadata=item.get("citation_metadata"),
+                clo_ids=[str(cid) for cid in (item.get("clo_ids") or [])],
             )
             self.session.add(q)
             self.session.add(

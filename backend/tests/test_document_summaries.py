@@ -45,11 +45,13 @@ from app.providers.usage_logger import (
     AIUsageLogger,
     get_ai_usage_logger,
 )
+from app.repositories.chapter_repo import get_chapter_repo
 from app.repositories.chunk_repo import (
     DocumentChunk,
     DocumentChunkRepository,
     get_chunk_repo,
 )
+from app.repositories.clo_repo import get_clo_repo
 from app.repositories.document_repo import (
     Document,
     DocumentRepository,
@@ -240,6 +242,9 @@ class FakeSummaryRepository(SummaryRepository):
         summary_type: str,
         content: str,
         model_name: str | None = None,
+        is_edited: bool = False,
+        clo_ids: list[str] | None = None,
+        summary_scope_mode: str = "document_outline",
     ) -> DocumentSummary:
         now = datetime.now(UTC)
         summary_id = uuid.uuid4()
@@ -250,10 +255,27 @@ class FakeSummaryRepository(SummaryRepository):
             summary_type=summary_type,
             content=content,
             model_name=model_name or "gemini-2.5-flash",
+            is_edited=is_edited,
+            clo_ids=list(clo_ids or []),
+            summary_scope_mode=summary_scope_mode,
             created_at=now,
             updated_at=now,
         )
         self.summaries[summary_id] = summary
+        return summary
+
+    async def update_summary_content(
+        self,
+        user_id: uuid.UUID,
+        summary_id: uuid.UUID,
+        content: str,
+    ) -> DocumentSummary | None:
+        summary = await self.get_summary(user_id=user_id, summary_id=summary_id)
+        if not summary:
+            return None
+        summary.content = content
+        summary.is_edited = True
+        summary.updated_at = datetime.now(UTC)
         return summary
 
     async def get_summary(
@@ -568,11 +590,33 @@ async def setup_environment(
     token_a = create_access_token(subject=str(user_a.id))
     token_b = create_access_token(subject=str(user_b.id))
 
+    class _EmptyChapterRepo:
+        async def get_by_id(self, chapter_id: uuid.UUID, user_id: uuid.UUID) -> Any:
+            return None
+
+        async def list_by_source_document(self, source_document_id: uuid.UUID, user_id: uuid.UUID) -> list[Any]:
+            return []
+
+        async def list_by_course(self, course_id: uuid.UUID, user_id: uuid.UUID) -> list[Any]:
+            return []
+
+    class _EmptyCLORepo:
+        async def list_by_ids(self, clo_ids: list[uuid.UUID], user_id: uuid.UUID) -> list[Any]:
+            return []
+
+        async def list_clos_for_chapter(self, chapter_id: uuid.UUID, user_id: uuid.UUID) -> list[Any]:
+            return []
+
+        async def list_clos_for_chapters(self, chapter_ids: list[uuid.UUID], user_id: uuid.UUID) -> dict[uuid.UUID, list[Any]]:
+            return {}
+
     app.dependency_overrides[get_user_repo] = lambda: fake_user_repo
     app.dependency_overrides[get_document_repo] = lambda: fake_doc_repo
     app.dependency_overrides[get_chunk_repo] = lambda: fake_chunk_repo
     app.dependency_overrides[get_summary_repo] = lambda: fake_summary_repo
     app.dependency_overrides[get_job_repo] = lambda: fake_job_repo
+    app.dependency_overrides[get_chapter_repo] = lambda: _EmptyChapterRepo()
+    app.dependency_overrides[get_clo_repo] = lambda: _EmptyCLORepo()
     app.dependency_overrides[get_gemini_adapter] = lambda: fake_gemini
     app.dependency_overrides[get_ai_usage_logger] = lambda: fake_logger
     app.dependency_overrides[get_quota_service] = lambda: fake_quota
@@ -610,34 +654,36 @@ async def client() -> AsyncGenerator[AsyncClient, None]:
 
 
 @pytest.mark.asyncio
-async def test_summary_types_validation(
+async def test_summary_scope_modes_validation(
     client: AsyncClient,
     setup_environment: dict[str, Any],
 ) -> None:
-    """Verify that only ('brief', 'general', 'detailed') are accepted."""
+    """YC 4: Verify valid progress scope modes work and full_document/invalid modes return 400."""
     env = setup_environment
     headers = {"Authorization": f"Bearer {env['token_a']}"}
     doc_id = env["doc_a"].id
 
-    # 1. Valid types: brief, general, detailed
-    for valid_type in ("brief", "general", "detailed"):
+    # 1. Valid scope modes: chapter_current, document_outline (fixed 'detailed' exam-review format)
+    for valid_scope in ("chapter_current", "document_outline"):
         res = await client.post(
-            f"/api/v1/documents/{doc_id}/summaries?summary_type={valid_type}",
+            f"/api/v1/documents/{doc_id}/summaries?summary_scope_mode={valid_scope}",
             headers=headers,
         )
-        assert res.status_code == 201, f"Failed for valid type: {valid_type}"
+        assert res.status_code == 201, f"Failed for valid scope: {valid_scope}"
         data = res.json()
         assert data["success"] is True
-        assert data["data"]["summary_type"] == valid_type
+        assert data["data"]["summary_scope_mode"] == valid_scope
+        assert data["data"]["summary_type"] == "detailed"
+        assert data["data"]["is_edited"] is False
 
-    # 2. Invalid types reject with 400 Bad Request
-    for invalid_type in ("ultra_brief", "executive", "random_string"):
+    # 2. Removed full_document and arbitrary invalid scopes reject with 400 Bad Request
+    for invalid_scope in ("full_document", "ultra_brief", "random_string"):
         res = await client.post(
-            f"/api/v1/documents/{doc_id}/summaries?summary_type={invalid_type}",
+            f"/api/v1/documents/{doc_id}/summaries?summary_scope_mode={invalid_scope}",
             headers=headers,
         )
         assert res.status_code == 400
-        assert "Invalid summary type" in res.json()["error"]["message"]
+        assert "không hợp lệ" in res.json()["error"]["message"]
 
 
 @pytest.mark.asyncio
@@ -654,7 +700,7 @@ async def test_sync_summary_generation_happy_path(
     fake_quota: FakeQuotaService = env["fake_quota"]
 
     res = await client.post(
-        f"/api/v1/documents/{doc_id}/summaries?summary_type=detailed",
+        f"/api/v1/documents/{doc_id}/summaries?summary_scope_mode=chapter_current",
         headers=headers,
     )
     assert res.status_code == 201
@@ -664,6 +710,7 @@ async def test_sync_summary_generation_happy_path(
 
     summary_data = body["data"]
     assert summary_data["summary_type"] == "detailed"
+    assert summary_data["summary_scope_mode"] == "chapter_current"
     assert "Virtual memory" in fake_gemini.recorded_calls[0]["prompt"]
     assert "<untrusted_student_context>" in fake_gemini.recorded_calls[0]["prompt"]
 
@@ -695,7 +742,7 @@ async def test_async_summary_job_creation_and_polling(
     # 1. Trigger async summary job
     with patch("app.worker.tasks.summary_tasks.generate_summary_task.delay") as mock_delay:
         res = await client.post(
-            f"/api/v1/documents/{doc_id}/summaries?async_mode=true&summary_type=general",
+            f"/api/v1/documents/{doc_id}/summaries?async_mode=true&summary_scope_mode=document_outline",
             headers=headers,
         )
         assert res.status_code == 202
@@ -713,8 +760,10 @@ async def test_async_summary_job_creation_and_polling(
             str(job_id),
             str(doc_id),
             str(env["user_a"].id),
-            "general",
+            "document_outline",
             "free",
+            None,
+            None,
         )
 
     # 2. Poll job status
@@ -769,7 +818,7 @@ async def test_strict_tenant_isolation(
 
     # 2. User A creates a summary
     res_a = await client.post(
-        f"/api/v1/documents/{doc_a_id}/summaries?summary_type=brief",
+        f"/api/v1/documents/{doc_a_id}/summaries?summary_scope_mode=chapter_current",
         headers=headers_a,
     )
     assert res_a.status_code == 201
@@ -829,11 +878,11 @@ async def test_summaries_crud_and_delete(
 
     # Create two summaries
     s1 = await client.post(
-        f"/api/v1/documents/{doc_id}/summaries?summary_type=brief",
+        f"/api/v1/documents/{doc_id}/summaries?summary_scope_mode=chapter_current",
         headers=headers,
     )
     s2 = await client.post(
-        f"/api/v1/documents/{doc_id}/summaries?summary_type=detailed",
+        f"/api/v1/documents/{doc_id}/summaries?summary_scope_mode=document_outline",
         headers=headers,
     )
     assert s1.status_code == 201

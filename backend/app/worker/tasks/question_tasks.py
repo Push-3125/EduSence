@@ -432,9 +432,11 @@ async def _run_course_assessments(
     from app.repositories.assignment_repo import AssignmentRepository
     from app.repositories.chapter_repo import ChapterRepository
     from app.repositories.chunk_repo import DocumentChunkRepository
+    from app.repositories.clo_repo import CLORepository
     from app.repositories.course_summary_repo import CourseSummaryRepository
     from app.repositories.document_repo import DocumentRepository
     from app.repositories.exam_repo import ExamRepository
+    from app.repositories.summary_repo import SummaryRepository
     from app.services.assignment_service import AssignmentService
     from app.services.question_generation_service import QuestionGenerationService
     from app.services.quota_service import (
@@ -476,6 +478,8 @@ async def _run_course_assessments(
             AssignmentRepository=AssignmentRepository,
             ChapterRepository=ChapterRepository,
             DocumentChunkRepository=DocumentChunkRepository,
+            CLORepository=CLORepository,
+            SummaryRepository=SummaryRepository,
             CourseSummaryRepository=CourseSummaryRepository,
             DocumentRepository=DocumentRepository,
             ExamRepository=ExamRepository,
@@ -509,6 +513,8 @@ async def _execute_course_assessments(
     AssignmentRepository: Any,
     ChapterRepository: Any,
     DocumentChunkRepository: Any,
+    CLORepository: Any,
+    SummaryRepository: Any,
     CourseSummaryRepository: Any,
     DocumentRepository: Any,
     ExamRepository: Any,
@@ -558,6 +564,8 @@ async def _execute_course_assessments(
             chunk_repo=chunk_repo,
             course_repo=course_repo,
             chapter_repo=chapter_repo,
+            clo_repo=CLORepository(session),
+            summary_repo=SummaryRepository(session),
             gemini_adapter=gemini_adapter,
             embedding_adapter=get_embedding_adapter(),
             usage_logger=usage_logger,

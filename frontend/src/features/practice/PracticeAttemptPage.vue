@@ -608,7 +608,14 @@ const questionCards = computed(() =>
           <span class="text-xs font-mono font-bold text-[#7C3AED] uppercase">
             Câu 0{{ item.idx + 1 }}{{ item.q.difficulty ? ` • Mức độ: ${formatDifficultyLabel(item.q.difficulty)}` : '' }}
           </span>
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex items-center gap-2 flex-wrap shrink-0">
+            <Badge
+              v-for="cloCode in item.q.clo_codes || []"
+              :key="`q-clo-${item.q.id}-${cloCode}`"
+              variant="primary"
+            >
+              [{{ cloCode }}]
+            </Badge>
             <Badge variant="neutral">
               {{
                 item.isEssay

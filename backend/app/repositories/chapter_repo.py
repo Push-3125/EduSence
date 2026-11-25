@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -79,6 +80,18 @@ class CourseChapter(Base):
     status: Mapped[str] = mapped_column(
         String(20), default="ready", server_default="ready", nullable=False
     )
+    is_edited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    clo_ids: Mapped[list[Any]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    summary_scope_mode: Mapped[str] = mapped_column(
+        String(30),
+        default="chapter_current",
+        server_default="chapter_current",
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -100,6 +113,10 @@ class CourseChapter(Base):
         CheckConstraint(
             "status IN ('generating', 'ready', 'failed')",
             name="ck_course_chapters_status",
+        ),
+        CheckConstraint(
+            "summary_scope_mode IN ('chapter_current', 'chapter_cluster', 'document_outline')",
+            name="ck_course_chapters_scope_mode",
         ),
     )
 
@@ -127,6 +144,9 @@ class ChapterRepository:
         end_chunk_index: int | None = None,
         source_mode: str = "lecture_1to1",
         status: str = "ready",
+        is_edited: bool = False,
+        clo_ids: list[str] | None = None,
+        summary_scope_mode: str = "chapter_current",
         id: uuid.UUID | None = None,
     ) -> CourseChapter:
         """Create and persist a new course chapter record."""
@@ -147,6 +167,9 @@ class ChapterRepository:
             end_chunk_index=end_chunk_index,
             source_mode=source_mode,
             status=status,
+            is_edited=is_edited,
+            clo_ids=[str(cid) for cid in (clo_ids or [])],
+            summary_scope_mode=summary_scope_mode,
         )
         self.session.add(chapter)
         await self.session.flush()
@@ -169,6 +192,9 @@ class ChapterRepository:
         end_chunk_index: int | None = None,
         source_mode: str = "lecture_1to1",
         status: str = "ready",
+        is_edited: bool = False,
+        clo_ids: list[str] | None = None,
+        summary_scope_mode: str = "chapter_current",
     ) -> CourseChapter:
         """Idempotently insert or update a chapter keyed on (course_id, chapter_index)."""
         values = {
@@ -188,6 +214,9 @@ class ChapterRepository:
             "end_chunk_index": end_chunk_index,
             "source_mode": source_mode,
             "status": status,
+            "is_edited": is_edited,
+            "clo_ids": [str(cid) for cid in (clo_ids or [])],
+            "summary_scope_mode": summary_scope_mode,
         }
         insert_stmt = pg_insert(CourseChapter).values(values)
         upsert_stmt = insert_stmt.on_conflict_do_update(
@@ -205,6 +234,9 @@ class ChapterRepository:
                 "end_chunk_index": insert_stmt.excluded.end_chunk_index,
                 "source_mode": insert_stmt.excluded.source_mode,
                 "status": insert_stmt.excluded.status,
+                "is_edited": insert_stmt.excluded.is_edited,
+                "clo_ids": insert_stmt.excluded.clo_ids,
+                "summary_scope_mode": insert_stmt.excluded.summary_scope_mode,
                 "updated_at": func.now(),
             },
         ).returning(CourseChapter)
@@ -320,10 +352,25 @@ class ChapterRepository:
             "end_chunk_index",
             "source_mode",
             "status",
+            "is_edited",
+            "clo_ids",
+            "summary_scope_mode",
         }
         for key, value in kwargs.items():
             if key in allowed_fields:
                 setattr(chapter, key, value)
+        chapter.updated_at = datetime.now(UTC)
+        await self.session.flush()
+        return chapter
+
+    async def update_summary_content(
+        self,
+        chapter: CourseChapter,
+        content: str,
+    ) -> CourseChapter:
+        """Overwrite chapter detailed_summary directly and mark is_edited=True (YC 1)."""
+        chapter.detailed_summary = content
+        chapter.is_edited = True
         chapter.updated_at = datetime.now(UTC)
         await self.session.flush()
         return chapter
