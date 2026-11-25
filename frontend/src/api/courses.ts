@@ -9,6 +9,7 @@ import type {
   CourseSummaryData,
   CourseSummaryRequest,
   CourseUpdateRequest,
+  SummaryContentUpdateRequest,
 } from '../types';
 import { requestData, requestEnvelope } from './httpClient';
 
@@ -101,6 +102,30 @@ export async function getCourseChapterDetail(
     `/api/v1/courses/${course_id}/chapters/${chapter_id}`,
     {
       method: 'GET',
+    }
+  );
+}
+
+export async function updateCourseSummary(
+  course_id: string,
+  payload: SummaryContentUpdateRequest
+): Promise<CourseSummaryData> {
+  return requestData<CourseSummaryData>(`/api/v1/courses/${course_id}/summary`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
+export async function updateCourseChapterSummary(
+  course_id: string,
+  chapter_id: string,
+  payload: SummaryContentUpdateRequest
+): Promise<ChapterDetailData> {
+  return requestData<ChapterDetailData>(
+    `/api/v1/courses/${course_id}/chapters/${chapter_id}/summary`,
+    {
+      method: 'PATCH',
+      body: payload,
     }
   );
 }

@@ -42,6 +42,18 @@ export interface AnswerResultDTO {
   graded_at?: string | null;
 }
 
+export interface WeakChapterRecommendationDTO {
+  chapter_id?: string | null;
+  course_id?: string | null;
+  chapter_index?: number | null;
+  chapter_title: string;
+  document_id?: string | null;
+  weak_question_count: number;
+  average_score_ratio: number;
+  summary_excerpt: string;
+  is_summary_edited?: boolean;
+}
+
 export interface AttemptDetailDTO {
   id: string;
   user_id: string;
@@ -55,6 +67,7 @@ export interface AttemptDetailDTO {
   graded_at?: string | null;
   questions?: PracticeQuestionDTO[];
   results?: AnswerResultDTO[];
+  weak_chapter_recommendations?: WeakChapterRecommendationDTO[];
 }
 
 export interface AnswerSubmissionDTO {

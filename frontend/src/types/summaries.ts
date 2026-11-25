@@ -4,6 +4,10 @@ export interface SummaryCreateRequest {
   summary_type?: string | null;
 }
 
+export interface SummaryUpdateRequest {
+  content: string;
+}
+
 export interface SummaryCreateQueryParams {
   async_mode?: boolean;
   summary_type?: string;
@@ -15,6 +19,7 @@ export interface SummaryDTO {
   user_id: string;
   summary_type: string;
   content: string;
+  is_edited?: boolean;
   model_name?: string | null;
   created_at: string;
   updated_at: string;

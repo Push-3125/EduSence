@@ -9,6 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,6 +49,9 @@ class CourseSummary(Base):
         nullable=False,
     )
     overview: Mapped[str] = mapped_column(Text, nullable=False)
+    is_edited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     chapters: Mapped[Any] = mapped_column(JSONB, server_default="[]", default=list, nullable=False)
     key_concepts: Mapped[Any] = mapped_column(JSONB, server_default="[]", default=list, nullable=False)
     status: Mapped[str] = mapped_column(
@@ -92,6 +97,7 @@ class CourseSummaryDTO:
     source_document_ids: list[str]
     created_at: datetime
     updated_at: datetime
+    is_edited: bool = False
 
     @classmethod
     def from_orm(cls, summary: CourseSummary) -> CourseSummaryDTO:
@@ -107,6 +113,7 @@ class CourseSummaryDTO:
             source_document_ids=[str(doc_id) for doc_id in (summary.source_document_ids or [])],
             created_at=summary.created_at,
             updated_at=summary.updated_at,
+            is_edited=bool(getattr(summary, "is_edited", False)),
         )
 
 
@@ -137,11 +144,15 @@ class CourseSummaryRepository:
         source_document_ids: list[uuid.UUID],
         model_name: str | None = None,
         status: str = "completed",
+        is_edited: bool = False,
+        preserve_edited_overview: bool = False,
     ) -> CourseSummary:
         """Create or update course summary record."""
         existing = await self.get_by_course_id(course_id=course_id, user_id=user_id)
         if existing:
-            existing.overview = overview
+            if not (preserve_edited_overview and bool(getattr(existing, "is_edited", False))):
+                existing.overview = overview
+                existing.is_edited = is_edited
             existing.chapters = chapters
             existing.key_concepts = key_concepts
             existing.source_document_ids = [str(d) for d in source_document_ids]
@@ -161,6 +172,7 @@ class CourseSummaryRepository:
                     course_id=course_id,
                     user_id=user_id,
                     overview=overview,
+                    is_edited=is_edited,
                     chapters=chapters,
                     key_concepts=key_concepts,
                     source_document_ids=[str(d) for d in source_document_ids],
@@ -172,6 +184,7 @@ class CourseSummaryRepository:
                     set_={
                         "user_id": user_id,
                         "overview": overview,
+                        "is_edited": is_edited,
                         "chapters": chapters,
                         "key_concepts": key_concepts,
                         "source_document_ids": [str(d) for d in source_document_ids],
@@ -189,6 +202,7 @@ class CourseSummaryRepository:
             course_id=course_id,
             user_id=user_id,
             overview=overview,
+            is_edited=is_edited,
             chapters=chapters,
             key_concepts=key_concepts,
             source_document_ids=[str(d) for d in source_document_ids],
@@ -198,6 +212,48 @@ class CourseSummaryRepository:
         self.session.add(summary)
         await self.session.flush()
         return summary
+
+    async def update_overview_content(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        content: str,
+    ) -> CourseSummary | None:
+        """Overwrite course summary overview in place and mark is_edited=True."""
+        existing = await self.get_by_course_id(course_id=course_id, user_id=user_id)
+        if not existing:
+            return None
+        existing.overview = content
+        existing.is_edited = True
+        existing.updated_at = datetime.now(UTC)
+        await self.session.flush()
+        return existing
+
+    async def sync_chapter_preview(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        chapter_index: int,
+        short_description: str,
+    ) -> None:
+        """Sync updated chapter short_description into course_summaries.chapters JSONB if present."""
+        existing = await self.get_by_course_id(course_id=course_id, user_id=user_id)
+        if not existing or not isinstance(existing.chapters, list):
+            return
+        updated_chapters: list[dict[str, Any]] = []
+        changed = False
+        for item in existing.chapters:
+            if isinstance(item, dict) and int(item.get("chapter_index") or -1) == chapter_index:
+                new_item = dict(item)
+                new_item["description"] = short_description
+                updated_chapters.append(new_item)
+                changed = True
+            else:
+                updated_chapters.append(item)
+        if changed:
+            existing.chapters = updated_chapters
+            existing.updated_at = datetime.now(UTC)
+            await self.session.flush()
 
 
 def get_course_summary_repo(

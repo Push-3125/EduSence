@@ -249,12 +249,35 @@ class FakeSummaryRepository(SummaryRepository):
             user_id=user_id,
             summary_type=summary_type,
             content=content,
+            is_edited=False,
             model_name=model_name or "gemini-2.5-flash",
             created_at=now,
             updated_at=now,
         )
         self.summaries[summary_id] = summary
         return summary
+
+    async def update_summary_content(
+        self,
+        user_id: uuid.UUID,
+        summary_id: uuid.UUID,
+        content: str,
+    ) -> DocumentSummary | None:
+        summary = await self.get_summary(user_id=user_id, summary_id=summary_id)
+        if not summary:
+            return None
+        summary.content = content
+        summary.is_edited = True
+        summary.updated_at = datetime.now(UTC)
+        return summary
+
+    async def get_latest_for_document(
+        self,
+        document_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> DocumentSummary | None:
+        items = await self.list_summaries_by_document(user_id=user_id, document_id=document_id)
+        return items[0] if items else None
 
     async def get_summary(
         self,
@@ -1013,3 +1036,78 @@ def test_celery_generate_summary_task_execution() -> None:
         assert len(fail_calls) == 1
         assert fail_calls[0].kwargs["error_code"] == "RuntimeError"
         assert "Generation failed" in fail_calls[0].kwargs["error_message"]
+
+
+@pytest.mark.asyncio
+async def test_patch_summary_inline_edit_and_isolation(
+    client: AsyncClient,
+    setup_environment: dict[str, Any],
+) -> None:
+    """Verify PATCH /api/v1/summaries/{summary_id} overwrites content, sets is_edited=True, and enforces isolation."""
+    env = setup_environment
+    headers_a = {"Authorization": f"Bearer {env['token_a']}"}
+    headers_b = {"Authorization": f"Bearer {env['token_b']}"}
+    doc_id = env["doc_a"].id
+    fake_quota: FakeQuotaService = env["fake_quota"]
+    fake_gemini: FakeGeminiAdapter = env["fake_gemini"]
+
+    create_res = await client.post(
+        f"/api/v1/documents/{doc_id}/summaries",
+        json={"summary_type": "general"},
+        headers=headers_a,
+    )
+    assert create_res.status_code == 201
+    created_data = create_res.json()["data"]
+    summary_id = created_data["id"]
+    assert created_data["is_edited"] is False
+    initial_quota_calls = len(fake_quota.reservations)
+    initial_gemini_calls = len(fake_gemini.recorded_calls)
+
+    # 1. Valid inline edit overwrites content in-place with 0 AI tokens
+    updated_md = "## Cây tìm kiếm nhị phân (Đã chỉnh sửa)\n\n- Độ phức tạp trung bình: `O(log n)`."
+    patch_res = await client.patch(
+        f"/api/v1/summaries/{summary_id}",
+        json={"content": f"  {updated_md}  \r\n"},
+        headers=headers_a,
+    )
+    assert patch_res.status_code == 200
+    patched_data = patch_res.json()["data"]
+    assert patched_data["id"] == summary_id
+    assert patched_data["content"] == updated_md
+    assert patched_data["is_edited"] is True
+    assert len(fake_quota.reservations) == initial_quota_calls
+    assert len(fake_gemini.recorded_calls) == initial_gemini_calls
+
+    # Subsequent GET reflects overwritten content (no multi-version duplication)
+    list_res = await client.get(
+        f"/api/v1/documents/{doc_id}/summaries",
+        headers=headers_a,
+    )
+    assert list_res.status_code == 200
+    items = list_res.json()["data"]
+    assert len(items) == 1
+    assert items[0]["content"] == updated_md
+    assert items[0]["is_edited"] is True
+
+    # 2. Empty / whitespace-only content -> 422
+    empty_res = await client.patch(
+        f"/api/v1/summaries/{summary_id}",
+        json={"content": "   \n\t  "},
+        headers=headers_a,
+    )
+    assert empty_res.status_code == 422
+
+    # 3. Unauthenticated -> 401
+    unauth_res = await client.patch(
+        f"/api/v1/summaries/{summary_id}",
+        json={"content": "Hợp lệ"},
+    )
+    assert unauth_res.status_code == 401
+
+    # 4. Cross-tenant isolation: User B cannot edit User A's summary -> 404
+    cross_res = await client.patch(
+        f"/api/v1/summaries/{summary_id}",
+        json={"content": "User B cố tình ghi đè"},
+        headers=headers_b,
+    )
+    assert cross_res.status_code == 404

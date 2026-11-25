@@ -3,7 +3,15 @@
   "info": {
     "title": "EduSense API",
     "description": "\n# EduSense API — Intelligent University Self-Study Support System\n\nEduSense is an AI-powered personal learning support platform for university students.\nIt provides academic management (courses, assignments, exams, schedules), secure document ingestion with MinIO and pgvector embeddings, and intelligent Google Gemini AI capabilities (RAG tutoring, summarization, question generation, essay grading, and study planning).\n\n## 🚀 Postman / API Client Quickstart\n\n1. **Base URL**: `http://localhost:8000` (or variable `{{baseUrl}}`).\n2. **Authentication**:\n   - Register a student account via `POST /api/v1/auth/register` or log in via `POST /api/v1/auth/login`.\n   - Copy the `access_token` from the response.\n   - Set Authorization Header: `Authorization: Bearer <access_token>`.\n3. **Response Envelope**:\n   - **Success**: `{\"success\": true, \"data\": <payload>, \"meta\": <pagination_or_extra>}`\n   - **Error**: `{\"success\": false, \"error\": {\"code\": \"ERROR_CODE\", \"message\": \"Reason\", \"details\": ...}}`\n",
-    "version": "1.0.0"
+    "version": "1.0.0",
+    "contact": {
+      "name": "EduSense Engineering Team",
+      "email": "contact@edusense.edu.vn",
+      "url": "https://github.com/C1SE-64-EduSense/EduSense"
+    },
+    "license": {
+      "name": "Proprietary"
+    }
   },
   "servers": [
     {
@@ -72,7 +80,7 @@
           "auth"
         ],
         "summary": "Register a new student account",
-        "description": "Create a new student account using email, password, and full name.",
+        "description": "Create a new student account and send a 6-digit email verification OTP.",
         "operationId": "register_api_v1_auth_register_post",
         "requestBody": {
           "content": {
@@ -442,13 +450,97 @@
         }
       }
     },
+    "/api/v1/auth/verify-otp": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Verify 6-digit registration OTP",
+        "description": "Verify a 6-digit OTP code to mark the registered email address as verified.",
+        "operationId": "verify_otp_api_v1_auth_verify_otp_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyOtpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/resend-otp": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Resend 6-digit registration OTP",
+        "description": "Issue and send a new 6-digit OTP to an unverified registered email.",
+        "operationId": "resend_otp_api_v1_auth_resend_otp_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResendOtpRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResendOtpResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/password-reset/request": {
       "post": {
         "tags": [
           "auth"
         ],
-        "summary": "Request password reset",
-        "description": "Generate a single-use password reset verification token for the specified email.",
+        "summary": "Request password reset OTP",
+        "description": "Generate a single-use 6-digit password reset OTP for the specified email.",
         "operationId": "request_password_reset_api_v1_auth_password_reset_request_post",
         "requestBody": {
           "content": {
@@ -524,6 +616,53 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/auth/change-password": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Change current user password",
+        "description": "Verify current password and set a new password for the authenticated user.",
+        "operationId": "change_password_api_v1_auth_change_password_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordResetConfirmResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
       }
     },
     "/api/v1/users/profile/me": {
@@ -1171,6 +1310,238 @@
             }
           }
         }
+      },
+      "patch": {
+        "tags": [
+          "courses"
+        ],
+        "summary": "Update course-level summary overview inline (0 AI tokens)",
+        "description": "Overwrite course-level summary overview Markdown directly and set is_edited=true.",
+        "operationId": "update_course_summary_api_v1_courses__course_id__summary_patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SummaryContentUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseSummaryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/courses/{course_id}/chapters": {
+      "get": {
+        "tags": [
+          "courses"
+        ],
+        "summary": "List course chapters (0 AI tokens)",
+        "description": "Read pre-cached course chapters ordered by chapter_index ASC without invoking AI.",
+        "operationId": "list_course_chapters_api_v1_courses__course_id__chapters_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseChapterListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/courses/{course_id}/chapters/{chapter_id}": {
+      "get": {
+        "tags": [
+          "courses"
+        ],
+        "summary": "Get cached chapter detail (0 AI tokens)",
+        "description": "Read cached chapter summary, topics, and concepts by chapter UUID or chapter_index.",
+        "operationId": "get_course_chapter_detail_api_v1_courses__course_id__chapters__chapter_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseChapterDetailResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/courses/{course_id}/chapters/{chapter_id}/summary": {
+      "patch": {
+        "tags": [
+          "courses"
+        ],
+        "summary": "Update cached chapter summary inline (0 AI tokens)",
+        "description": "Overwrite cached chapter summary Markdown directly and mark is_edited=true.",
+        "operationId": "update_course_chapter_summary_api_v1_courses__course_id__chapters__chapter_id__summary_patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SummaryContentUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseChapterDetailResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/assignments": {
@@ -1534,6 +1905,230 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AssignmentActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assignments/{assignment_id}/files": {
+      "post": {
+        "tags": [
+          "assignments"
+        ],
+        "summary": "Upload a submission file for a project / assignment",
+        "description": "Upload and attach a project/assignment file (PDF, DOCX, PPTX, image, or source code).",
+        "operationId": "upload_assignment_file_api_v1_assignments__assignment_id__files_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Assignment Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_assignment_file_api_v1_assignments__assignment_id__files_post"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignmentFileUploadResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assignments/{assignment_id}/files/{file_id}": {
+      "delete": {
+        "tags": [
+          "assignments"
+        ],
+        "summary": "Delete an uploaded assignment submission file",
+        "description": "Remove an attached file from both MinIO and PostgreSQL.",
+        "operationId": "delete_assignment_file_api_v1_assignments__assignment_id__files__file_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Assignment Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignmentActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assignments/{assignment_id}/files/{file_id}/download": {
+      "get": {
+        "tags": [
+          "assignments"
+        ],
+        "summary": "Download an uploaded assignment submission file",
+        "description": "Download file bytes enforcing strict tenant ownership.",
+        "operationId": "download_assignment_file_api_v1_assignments__assignment_id__files__file_id__download_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Assignment Id"
+            }
+          },
+          {
+            "name": "file_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "File Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/assignments/{assignment_id}/ai-review": {
+      "post": {
+        "tags": [
+          "assignments"
+        ],
+        "summary": "Trigger asynchronous AI grading & review for uploaded assignment files",
+        "description": "Enqueue Celery task to extract and evaluate uploaded project/assignment files.",
+        "operationId": "trigger_assignment_ai_review_api_v1_assignments__assignment_id__ai_review_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "assignment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Assignment Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssignmentResponse"
                 }
               }
             }
@@ -2568,6 +3163,30 @@
             "description": "Filter by processing status"
           },
           {
+            "name": "document_role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "lecture",
+                    "textbook",
+                    "syllabus",
+                    "other"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by document role ('lecture', 'textbook', 'syllabus', 'other')",
+              "title": "Document Role"
+            },
+            "description": "Filter by document role ('lecture', 'textbook', 'syllabus', 'other')"
+          },
+          {
             "name": "sort_by",
             "in": "query",
             "required": false,
@@ -2724,6 +3343,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DocumentActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{document_id}/retry": {
+      "post": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Retry processing study document",
+        "description": "Trigger background extraction, chunking, and embedding retry for a document.",
+        "operationId": "retry_document_api_v1_documents__document_id__retry_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentResponse"
                 }
               }
             }
@@ -3562,6 +4230,63 @@
           }
         }
       },
+      "patch": {
+        "tags": [
+          "summaries"
+        ],
+        "summary": "Update document summary content inline (0 AI tokens)",
+        "description": "Overwrite a document summary's Markdown content directly and set is_edited=true.",
+        "operationId": "update_summary_api_v1_summaries__summary_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "summary_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Summary Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SummaryUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SummaryResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "tags": [
           "summaries"
@@ -3615,8 +4340,8 @@
         "tags": [
           "question-banks"
         ],
-        "summary": "Generate question bank from document using AI",
-        "description": "Generate multiple-choice, essay, or mixed questions from study document text.",
+        "summary": "Generate question bank from document or custom course configuration using AI",
+        "description": "Generate multiple-choice, short-answer, essay, or mixed questions from document or Mode 1 custom config.",
         "operationId": "generate_question_bank_api_v1_question_banks_generate_post",
         "requestBody": {
           "content": {
@@ -3655,6 +4380,112 @@
             "HTTPBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/question-banks/generate-custom": {
+      "post": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "Mode 1: Generate custom 4-step question bank for a course",
+        "description": "Generate a custom question bank following the 4-step course/document/chapter/counts flow.",
+        "operationId": "generate_custom_question_bank_api_v1_question_banks_generate_custom_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateCustomQuestionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionBankResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/courses/{course_id}/question-banks/generate-custom": {
+      "post": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "Mode 1: Generate custom 4-step question bank for a course (course-scoped path)",
+        "description": "Generate a custom question bank for a course following the 4-step flow.",
+        "operationId": "generate_course_custom_question_bank_api_v1_courses__course_id__question_banks_generate_custom_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateCourseCustomQuestionsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionBankResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/courses/{course_id}/question-banks/generate": {
@@ -3832,6 +4663,378 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/question-banks/course/{course_id}": {
+      "get": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "Get centralized 3-tab question bank for a course (0 AI tokens)",
+        "description": "Retrieve centralized 3-tab question bank for a course with counts_by_type.",
+        "operationId": "get_course_question_bank_api_v1_question_banks_course__course_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          },
+          {
+            "name": "question_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "multiple_choice",
+                    "short_answer",
+                    "essay"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by question type tab",
+              "title": "Question Type"
+            },
+            "description": "Filter by question type tab"
+          },
+          {
+            "name": "chapter_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by chapter UUID",
+              "title": "Chapter Id"
+            },
+            "description": "Filter by chapter UUID"
+          },
+          {
+            "name": "difficulty",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "easy",
+                    "medium",
+                    "hard"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by difficulty level",
+              "title": "Difficulty"
+            },
+            "description": "Filter by difficulty level"
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Offset items",
+              "default": 0,
+              "title": "Skip"
+            },
+            "description": "Offset items"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Limit items per page",
+              "default": 50,
+              "title": "Limit"
+            },
+            "description": "Limit items per page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseQuestionBankResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/courses/{course_id}/question-bank": {
+      "get": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "Get centralized 3-tab question bank for a course (0 AI tokens)",
+        "description": "Retrieve centralized 3-tab question bank for a course with counts_by_type.",
+        "operationId": "get_course_question_bank_api_v1_courses__course_id__question_bank_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          },
+          {
+            "name": "question_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "multiple_choice",
+                    "short_answer",
+                    "essay"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by question type tab",
+              "title": "Question Type"
+            },
+            "description": "Filter by question type tab"
+          },
+          {
+            "name": "chapter_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by chapter UUID",
+              "title": "Chapter Id"
+            },
+            "description": "Filter by chapter UUID"
+          },
+          {
+            "name": "difficulty",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "easy",
+                    "medium",
+                    "hard"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by difficulty level",
+              "title": "Difficulty"
+            },
+            "description": "Filter by difficulty level"
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Offset items",
+              "default": 0,
+              "title": "Skip"
+            },
+            "description": "Offset items"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Limit items per page",
+              "default": 50,
+              "title": "Limit"
+            },
+            "description": "Limit items per page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseQuestionBankResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/question-banks/{bank_id}/export": {
+      "get": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "Export question bank to PDF or DOCX (0 AI tokens)",
+        "description": "Export a question bank (chapter quiz, weak-chapter set, midterm, or final) as PDF or DOCX.",
+        "operationId": "export_question_bank_api_v1_question_banks__bank_id__export_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "bank_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Bank Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "pdf",
+                "docx"
+              ],
+              "type": "string",
+              "description": "Output file format: 'pdf' or 'docx'",
+              "default": "pdf",
+              "title": "Format"
+            },
+            "description": "Output file format: 'pdf' or 'docx'"
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "questions_only",
+                "with_answers"
+              ],
+              "type": "string",
+              "description": "Export mode: 'questions_only' or 'with_answers'",
+              "default": "questions_only",
+              "title": "Mode"
+            },
+            "description": "Export mode: 'questions_only' or 'with_answers'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Binary PDF or DOCX file stream",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "application/pdf": {},
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {}
+            }
+          },
+          "400": {
+            "description": "Question bank is empty"
+          },
+          "403": {
+            "description": "Midterm/Final exam is locked until prerequisite chapter quizzes are completed"
+          },
+          "404": {
+            "description": "Question bank not found or user lacks ownership"
           },
           "422": {
             "description": "Validation Error",
@@ -4060,6 +5263,317 @@
         }
       }
     },
+    "/api/v1/practice/generate": {
+      "post": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "Generate practice quiz using shared Global Pool + Delta AI generation",
+        "description": "Generate a practice quiz prioritizing existing Global Pool questions and AI delta fill.",
+        "operationId": "practice_generate_quiz_api_v1_practice_generate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PracticeGenerateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuestionBankResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/question-bank": {
+      "get": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "List authenticated user's personal question bank (created_by == current_user AND visible)",
+        "description": "List questions created by current_user with is_visible_to_creator = TRUE.",
+        "operationId": "list_personal_question_bank_api_v1_question_bank_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by course UUID",
+              "title": "Course Id"
+            },
+            "description": "Filter by course UUID"
+          },
+          {
+            "name": "chapter_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by chapter UUID",
+              "title": "Chapter Id"
+            },
+            "description": "Filter by chapter UUID"
+          },
+          {
+            "name": "question_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "multiple_choice",
+                    "short_answer",
+                    "essay"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by question type",
+              "title": "Question Type"
+            },
+            "description": "Filter by question type"
+          },
+          {
+            "name": "difficulty",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "easy",
+                    "medium",
+                    "hard"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by difficulty level",
+              "title": "Difficulty"
+            },
+            "description": "Filter by difficulty level"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Search question content",
+              "title": "Q"
+            },
+            "description": "Search question content"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "1-based page number",
+              "default": 1,
+              "title": "Page"
+            },
+            "description": "1-based page number"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Items per page",
+              "default": 20,
+              "title": "Limit"
+            },
+            "description": "Items per page"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalQuestionBankResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/question-bank/{question_id}": {
+      "delete": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "Soft-hide a question from the creator's personal question bank",
+        "description": "Set is_visible_to_creator = FALSE without deleting the record from the shared pool.",
+        "operationId": "soft_hide_personal_question_api_v1_question_bank__question_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "question_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Question Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/app__api__v1__question_banks__DeleteResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/question-bank/create-quiz": {
+      "post": {
+        "tags": [
+          "question-banks"
+        ],
+        "summary": "Create a practice quiz and start an attempt from selected personal bank questions (0 AI tokens)",
+        "description": "Create a QuestionBank from selected personal question IDs and start a PracticeAttempt.",
+        "operationId": "create_quiz_from_personal_bank_api_v1_question_bank_create_quiz_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateQuizFromBankRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateQuizFromBankResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/practice/banks/{bank_id}/attempts": {
       "post": {
         "tags": [
@@ -4180,6 +5694,77 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/practice/attempts/{attempt_id}/export": {
+      "get": {
+        "tags": [
+          "practice"
+        ],
+        "summary": "Export graded practice attempt review to PDF or DOCX",
+        "description": "Export a graded/submitted practice attempt including student answers, scores, AI feedback, and rubric.",
+        "operationId": "export_practice_attempt_api_v1_practice_attempts__attempt_id__export_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Attempt Id"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "pdf",
+                "docx"
+              ],
+              "type": "string",
+              "description": "Output file format: 'pdf' or 'docx'",
+              "default": "pdf",
+              "title": "Format"
+            },
+            "description": "Output file format: 'pdf' or 'docx'"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Binary PDF or DOCX attempt review report",
+            "content": {
+              "application/json": {
+                "schema": {}
+              },
+              "application/pdf": {},
+              "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {}
+            }
+          },
+          "404": {
+            "description": "Practice attempt not found or user lacks ownership"
+          },
+          "409": {
+            "description": "Practice attempt has not finished grading yet"
           },
           "422": {
             "description": "Validation Error",
@@ -4597,21 +6182,59 @@
           "study-plans"
         ],
         "summary": "Generate AI study & revision plan",
-        "description": "Generate an AI-driven study and revision plan taking academic schedule and exams into account.",
+        "description": "Generate an AI-driven study and revision plan taking academic schedule and exams into account.\n\nDefault is asynchronous: returns 202 Accepted with a job_id immediately (< 2s).\nClients poll GET /api/v1/jobs/{job_id} until status is 'completed'.",
         "operationId": "generate_study_plan_api_v1_study_plans_generate_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "sync",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Whether to execute synchronously",
+              "default": false,
+              "title": "Sync"
+            },
+            "description": "Whether to execute synchronously"
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/GenerateStudyPlanRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
+          "202": {
+            "description": "AI plan generation queued in background.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StudyPlanJobResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/StudyPlanResponse"
+                    }
+                  ],
+                  "title": "Response Generate Study Plan Api V1 Study Plans Generate Post",
+                  "$ref": "#/components/schemas/StudyPlanJobResponse"
+                }
+              }
+            }
+          },
           "201": {
-            "description": "Successful Response",
+            "description": "Synchronous AI plan generation completed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4630,12 +6253,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
+        }
       }
     },
     "/api/v1/study-plans": {
@@ -5842,6 +7460,33 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SubscriptionResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/subscriptions/quota": {
+      "get": {
+        "tags": [
+          "subscriptions"
+        ],
+        "summary": "Get daily AI quota and feature limits status",
+        "description": "Retrieve student's global daily AI quota and per-feature question generation quota.",
+        "operationId": "get_quota_status_api_v1_subscriptions_quota_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaStatusResponse"
                 }
               }
             }
@@ -7112,6 +8757,36 @@
             ],
             "title": "Grader Model"
           },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "needs_review": {
+            "type": "boolean",
+            "title": "Needs Review",
+            "default": false
+          },
+          "cited_chunk_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cited Chunk Ids"
+          },
           "graded_at": {
             "anyOf": [
               {
@@ -7311,6 +8986,77 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "ai_review_status": {
+            "type": "string",
+            "title": "Ai Review Status",
+            "default": "none"
+          },
+          "ai_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Score"
+          },
+          "ai_max_score": {
+            "type": "number",
+            "title": "Ai Max Score",
+            "default": 10.0
+          },
+          "ai_feedback": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Feedback"
+          },
+          "ai_rubric_breakdown": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Rubric Breakdown"
+          },
+          "ai_reviewed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Reviewed At"
+          },
+          "is_system_generated": {
+            "type": "boolean",
+            "title": "Is System Generated",
+            "default": false
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/AssignmentFileData"
+            },
+            "type": "array",
+            "title": "Files"
           }
         },
         "type": "object",
@@ -7325,6 +9071,76 @@
         ],
         "title": "AssignmentData",
         "description": "Data payload representing assignment attributes."
+      },
+      "AssignmentFileData": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "assignment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Assignment Id"
+          },
+          "file_name": {
+            "type": "string",
+            "title": "File Name"
+          },
+          "file_type": {
+            "type": "string",
+            "title": "File Type"
+          },
+          "file_size_bytes": {
+            "type": "integer",
+            "title": "File Size Bytes"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "download_url": {
+            "type": "string",
+            "title": "Download Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "assignment_id",
+          "file_name",
+          "file_type",
+          "file_size_bytes",
+          "created_at",
+          "download_url"
+        ],
+        "title": "AssignmentFileData",
+        "description": "Data payload representing an uploaded file attached to an assignment."
+      },
+      "AssignmentFileUploadResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/AssignmentFileData"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Tệp bài làm đã được tải lên thành công."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "AssignmentFileUploadResponse",
+        "description": "Standardized response envelope for uploading an assignment submission file."
       },
       "AssignmentListData": {
         "properties": {
@@ -7597,6 +9413,13 @@
             },
             "type": "array",
             "title": "Files"
+          },
+          "weak_chapter_recommendations": {
+            "items": {
+              "$ref": "#/components/schemas/WeakChapterRecommendationDTO"
+            },
+            "type": "array",
+            "title": "Weak Chapter Recommendations"
           }
         },
         "type": "object",
@@ -7952,6 +9775,20 @@
         "title": "BankStatisticsResponse",
         "description": "Standard envelope for question bank practice statistics."
       },
+      "Body_upload_assignment_file_api_v1_assignments__assignment_id__files_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "format": "binary",
+            "title": "File"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_assignment_file_api_v1_assignments__assignment_id__files_post"
+      },
       "Body_upload_attempt_file_api_v1_practice_attempts__attempt_id__files_post": {
         "properties": {
           "question_id": {
@@ -7962,7 +9799,7 @@
           },
           "file": {
             "type": "string",
-            "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "File",
             "description": "File payload to upload"
           }
@@ -7978,7 +9815,7 @@
         "properties": {
           "file": {
             "type": "string",
-            "contentMediaType": "application/octet-stream",
+            "format": "binary",
             "title": "File",
             "description": "Document file (PDF, DOCX, PNG, JPEG, WEBP; max 20MB)"
           },
@@ -8005,6 +9842,24 @@
             ],
             "title": "Course Id",
             "description": "Optional associated course UUID"
+          },
+          "document_role": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "lecture",
+                  "textbook",
+                  "syllabus",
+                  "other"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Role",
+            "description": "Optional role ('lecture', 'textbook', 'syllabus', 'other')"
           }
         },
         "type": "object",
@@ -8294,6 +10149,265 @@
         "title": "CalendarResponse",
         "description": "Standardized API response envelope for academic calendar events."
       },
+      "ChangePasswordRequest": {
+        "properties": {
+          "current_password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Current Password"
+          },
+          "new_password": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 8,
+            "title": "New Password"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current_password",
+          "new_password"
+        ],
+        "title": "ChangePasswordRequest",
+        "description": "Payload schema for authenticated password change."
+      },
+      "ChapterDetailData": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "course_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Course Id"
+          },
+          "course_title": {
+            "type": "string",
+            "title": "Course Title"
+          },
+          "chapter_index": {
+            "type": "integer",
+            "title": "Chapter Index"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "short_description": {
+            "type": "string",
+            "title": "Short Description"
+          },
+          "detailed_summary": {
+            "type": "string",
+            "title": "Detailed Summary"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content",
+            "default": ""
+          },
+          "is_edited": {
+            "type": "boolean",
+            "title": "Is Edited",
+            "default": false
+          },
+          "key_topics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Key Topics"
+          },
+          "key_concepts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Key Concepts"
+          },
+          "source_document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Document Id"
+          },
+          "start_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Page"
+          },
+          "end_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Page"
+          },
+          "start_chunk_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Chunk Index"
+          },
+          "end_chunk_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Chunk Index"
+          },
+          "source_mode": {
+            "type": "string",
+            "title": "Source Mode",
+            "default": "lecture_1to1"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "ready"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "course_id",
+          "course_title",
+          "chapter_index",
+          "title",
+          "short_description",
+          "detailed_summary",
+          "key_topics",
+          "key_concepts",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ChapterDetailData",
+        "description": "Full cached chapter detail payload (0-token read)."
+      },
+      "ChapterListItemData": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "chapter_index": {
+            "type": "integer",
+            "title": "Chapter Index"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "short_description": {
+            "type": "string",
+            "title": "Short Description"
+          },
+          "source_document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Document Id"
+          },
+          "start_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Page"
+          },
+          "end_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Page"
+          },
+          "source_mode": {
+            "type": "string",
+            "title": "Source Mode",
+            "default": "lecture_1to1"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "ready"
+          },
+          "is_edited": {
+            "type": "boolean",
+            "title": "Is Edited",
+            "default": false
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "chapter_index",
+          "title",
+          "short_description",
+          "updated_at"
+        ],
+        "title": "ChapterListItemData",
+        "description": "Lightweight chapter item for course chapter list view (0-token read)."
+      },
       "ChatActionResponse": {
         "properties": {
           "success": {
@@ -8327,6 +10441,51 @@
             "type": "string",
             "title": "Disclaimer",
             "default": "AI-Generated response. Please verify critical academic information."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationData"
+            },
+            "type": "array",
+            "title": "Citations"
+          },
+          "degraded": {
+            "type": "boolean",
+            "title": "Degraded",
+            "default": false
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "degraded_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Degraded Message"
           }
         },
         "type": "object",
@@ -8335,6 +10494,64 @@
         ],
         "title": "ChatResponseData",
         "description": "Data payload for AI assistant response with transparency labels."
+      },
+      "CitationData": {
+        "properties": {
+          "chunk_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Chunk Id"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "document_title": {
+            "type": "string",
+            "title": "Document Title"
+          },
+          "page_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Number"
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt"
+          },
+          "relevance_score": {
+            "type": "number",
+            "title": "Relevance Score",
+            "default": 0.0
+          },
+          "citation_order": {
+            "type": "integer",
+            "title": "Citation Order",
+            "default": 1
+          }
+        },
+        "type": "object",
+        "required": [
+          "chunk_id",
+          "document_id",
+          "document_title"
+        ],
+        "title": "CitationData",
+        "description": "Standardized source citation metadata attached to AI chat responses."
       },
       "ConversationCreateRequest": {
         "properties": {
@@ -8611,6 +10828,95 @@
         "title": "CourseActionResponse",
         "description": "Standardized API response envelope for mutation actions without data payload."
       },
+      "CourseChapterDetailResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/ChapterDetailData"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Chapter detail retrieved successfully."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "CourseChapterDetailResponse",
+        "description": "Standardized API response envelope for a single chapter detail view."
+      },
+      "CourseChapterListData": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterListItemData"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "has_syllabus": {
+            "type": "boolean",
+            "title": "Has Syllabus",
+            "default": false
+          },
+          "reference_mode": {
+            "type": "string",
+            "title": "Reference Mode",
+            "default": "content_driven"
+          },
+          "syllabus_status_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Syllabus Status Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "CourseChapterListData",
+        "description": "Data payload for course chapters listing and syllabus mode metadata."
+      },
+      "CourseChapterListResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/CourseChapterListData"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Course chapters retrieved successfully."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "CourseChapterListResponse",
+        "description": "Standardized API response envelope for course chapters list."
+      },
       "CourseCreateRequest": {
         "properties": {
           "name": {
@@ -8773,6 +11079,32 @@
           "status": {
             "type": "string",
             "title": "Status"
+          },
+          "has_syllabus": {
+            "type": "boolean",
+            "title": "Has Syllabus",
+            "default": false
+          },
+          "syllabus_clos": {
+            "items": {},
+            "type": "array",
+            "title": "Syllabus Clos"
+          },
+          "reference_mode": {
+            "type": "string",
+            "title": "Reference Mode",
+            "default": "content_driven"
+          },
+          "syllabus_status_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Syllabus Status Message"
           },
           "created_at": {
             "type": "string",
@@ -8973,6 +11305,77 @@
         "title": "CourseProgressResponseData",
         "description": "Payload schema for an individual course progress report."
       },
+      "CourseQuestionBankData": {
+        "properties": {
+          "course_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Course Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PracticeQuestionDTO"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "counts_by_type": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts By Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "course_id",
+          "items",
+          "total",
+          "counts_by_type"
+        ],
+        "title": "CourseQuestionBankData",
+        "description": "Centralized 3-tab course question bank payload (excludes correct_answer)."
+      },
+      "CourseQuestionBankResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/CourseQuestionBankData"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Course question bank retrieved successfully."
+          },
+          "meta": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "CourseQuestionBankResponse",
+        "description": "Standardized centralized course question bank response envelope."
+      },
       "CourseResponse": {
         "properties": {
           "success": {
@@ -9012,6 +11415,11 @@
             "type": "string",
             "title": "Overview"
           },
+          "is_edited": {
+            "type": "boolean",
+            "title": "Is Edited",
+            "default": false
+          },
           "chapters": {
             "items": {
               "additionalProperties": true,
@@ -9038,6 +11446,27 @@
             },
             "type": "array",
             "title": "Source Document Ids"
+          },
+          "has_syllabus": {
+            "type": "boolean",
+            "title": "Has Syllabus",
+            "default": false
+          },
+          "reference_mode": {
+            "type": "string",
+            "title": "Reference Mode",
+            "default": "content_driven"
+          },
+          "syllabus_status_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Syllabus Status Message"
           },
           "created_at": {
             "type": "string",
@@ -9071,6 +11500,12 @@
             "type": "boolean",
             "title": "Force Refresh",
             "description": "Whether to force regeneration of summary even if one already exists",
+            "default": true
+          },
+          "overwrite_edited": {
+            "type": "boolean",
+            "title": "Overwrite Edited",
+            "description": "Whether to overwrite user-edited chapter/course summaries when regenerating",
             "default": false
           }
         },
@@ -9094,6 +11529,27 @@
                 "type": "null"
               }
             ]
+          },
+          "has_syllabus": {
+            "type": "boolean",
+            "title": "Has Syllabus",
+            "default": false
+          },
+          "reference_mode": {
+            "type": "string",
+            "title": "Reference Mode",
+            "default": "content_driven"
+          },
+          "syllabus_status_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Syllabus Status Message"
           },
           "message": {
             "type": "string",
@@ -9276,7 +11732,7 @@
           "question_type": {
             "type": "string",
             "title": "Question Type",
-            "description": "Question type ('multiple_choice' or 'essay')"
+            "description": "Question type ('multiple_choice', 'short_answer', or 'essay')"
           },
           "content": {
             "type": "string",
@@ -9328,6 +11784,72 @@
             "title": "Difficulty",
             "description": "Difficulty ('easy', 'medium', or 'hard')",
             "default": "medium"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id",
+            "description": "Optional linked chapter UUID"
+          },
+          "chapter_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Index",
+            "description": "Optional chapter index"
+          },
+          "chapter_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Name",
+            "description": "Optional chapter title"
+          },
+          "taxonomy_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Taxonomy Level",
+            "description": "Optional Bloom taxonomy level",
+            "default": "comprehension"
+          },
+          "clo_codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clo Codes",
+            "description": "Optional Course Learning Outcome tags (e.g. ['CLO1'])"
           }
         },
         "type": "object",
@@ -9337,6 +11859,79 @@
         ],
         "title": "CreateQuestionRequest",
         "description": "Request payload for manually adding a question to a bank."
+      },
+      "CreateQuizFromBankData": {
+        "properties": {
+          "bank": {
+            "$ref": "#/components/schemas/PracticeQuestionBankDTO"
+          },
+          "attempt_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Attempt Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bank",
+          "attempt_id"
+        ],
+        "title": "CreateQuizFromBankData",
+        "description": "Response payload containing created QuestionBank and started PracticeAttempt ID."
+      },
+      "CreateQuizFromBankRequest": {
+        "properties": {
+          "question_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Question Ids"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "question_ids"
+        ],
+        "title": "CreateQuizFromBankRequest",
+        "description": "Request payload for POST /api/v1/question-bank/create-quiz."
+      },
+      "CreateQuizFromBankResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/CreateQuizFromBankData"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Practice quiz created successfully from selected questions."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "CreateQuizFromBankResponse",
+        "description": "Standardized response envelope for POST /api/v1/question-bank/create-quiz."
       },
       "CreateStudyPlanRequest": {
         "properties": {
@@ -9611,6 +12206,27 @@
             "type": "array",
             "title": "Tags",
             "default": []
+          },
+          "document_role": {
+            "type": "string",
+            "title": "Document Role",
+            "default": "lecture"
+          },
+          "notebook_source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Notebook Source Id"
+          },
+          "notebook_sync_status": {
+            "type": "string",
+            "title": "Notebook Sync Status",
+            "default": "PENDING"
           }
         },
         "type": "object",
@@ -10079,6 +12695,164 @@
         "title": "FeatureAnalyticsData",
         "description": "Aggregated usage metrics by AI feature."
       },
+      "FeatureQuotaData": {
+        "properties": {
+          "feature": {
+            "type": "string",
+            "title": "Feature"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "used": {
+            "type": "integer",
+            "title": "Used"
+          },
+          "remaining": {
+            "type": "integer",
+            "title": "Remaining"
+          },
+          "reset_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Reset At"
+          },
+          "is_warning": {
+            "type": "boolean",
+            "title": "Is Warning"
+          },
+          "can_proceed": {
+            "type": "boolean",
+            "title": "Can Proceed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "feature",
+          "limit",
+          "used",
+          "remaining",
+          "reset_at",
+          "is_warning",
+          "can_proceed"
+        ],
+        "title": "FeatureQuotaData",
+        "description": "Quota usage snapshot for a specific AI feature."
+      },
+      "GenerateCourseCustomQuestionsRequest": {
+        "properties": {
+          "course_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Id",
+            "description": "Optional course UUID (defaults to path course_id)"
+          },
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ids",
+            "description": "Step 2: Optional document UUIDs (if None/empty, uses all embedded docs in course)"
+          },
+          "chapter_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Ids",
+            "description": "Step 3: Optional chapter UUIDs scoped to selected documents"
+          },
+          "num_multiple_choice": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Num Multiple Choice",
+            "description": "Step 4: Multiple-choice count (0-50)",
+            "default": 0
+          },
+          "num_short_answer": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 0.0,
+            "title": "Num Short Answer",
+            "description": "Step 4: Short-answer count (0-20)",
+            "default": 0
+          },
+          "num_essay": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Num Essay",
+            "description": "Step 4: Essay count (0-10)",
+            "default": 0
+          },
+          "difficulty": {
+            "type": "string",
+            "enum": [
+              "easy",
+              "medium",
+              "hard"
+            ],
+            "title": "Difficulty",
+            "description": "Step 4: Difficulty level ('easy', 'medium', or 'hard')",
+            "default": "medium"
+          },
+          "quiz_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiz Set Id",
+            "description": "Optional existing question bank / quiz set UUID for in-place regeneration"
+          },
+          "bank_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bank Id",
+            "description": "Alias for quiz_set_id for in-place regeneration"
+          }
+        },
+        "type": "object",
+        "title": "GenerateCourseCustomQuestionsRequest",
+        "description": "Request payload for Mode 1 (Custom 4-step) course question generation with path course_id."
+      },
       "GenerateCourseQuestionsRequest": {
         "properties": {
           "preset": {
@@ -10087,6 +12861,19 @@
             "title": "Preset",
             "description": "Exam preset: 'chapter_review', 'midterm', or 'final'",
             "default": "midterm"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id",
+            "description": "Optional chapter UUID (for chapter_review)"
           },
           "chapter_index": {
             "anyOf": [
@@ -10112,17 +12899,159 @@
             ],
             "title": "Chapter Name",
             "description": "Optional chapter title (for chapter_review)"
+          },
+          "quiz_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiz Set Id",
+            "description": "Optional existing question bank / quiz set UUID for in-place regeneration"
+          },
+          "bank_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bank Id",
+            "description": "Alias for quiz_set_id for in-place regeneration"
           }
         },
         "type": "object",
         "title": "GenerateCourseQuestionsRequest",
-        "description": "Request payload for generating question bank for a course using approved presets."
+        "description": "Request payload for Mode 2 generating question bank for a course using approved presets."
+      },
+      "GenerateCustomQuestionsRequest": {
+        "properties": {
+          "course_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Course Id",
+            "description": "Step 1: Target course UUID"
+          },
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ids",
+            "description": "Step 2: Optional document UUIDs (if None/empty, uses all embedded docs in course)"
+          },
+          "chapter_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Ids",
+            "description": "Step 3: Optional chapter UUIDs scoped to selected documents"
+          },
+          "num_multiple_choice": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Num Multiple Choice",
+            "description": "Step 4: Multiple-choice count (0-50)",
+            "default": 0
+          },
+          "num_short_answer": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 0.0,
+            "title": "Num Short Answer",
+            "description": "Step 4: Short-answer count (0-20)",
+            "default": 0
+          },
+          "num_essay": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Num Essay",
+            "description": "Step 4: Essay count (0-10)",
+            "default": 0
+          },
+          "difficulty": {
+            "type": "string",
+            "enum": [
+              "easy",
+              "medium",
+              "hard"
+            ],
+            "title": "Difficulty",
+            "description": "Step 4: Difficulty level ('easy', 'medium', or 'hard')",
+            "default": "medium"
+          },
+          "quiz_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiz Set Id",
+            "description": "Optional existing question bank / quiz set UUID for in-place regeneration"
+          },
+          "bank_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bank Id",
+            "description": "Alias for quiz_set_id for in-place regeneration"
+          }
+        },
+        "type": "object",
+        "required": [
+          "course_id"
+        ],
+        "title": "GenerateCustomQuestionsRequest",
+        "description": "Request payload for Mode 1 (Custom 4-step) course question generation."
       },
       "GenerateQuestionsRequest": {
         "properties": {
           "document_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Document Id"
           },
           "num_questions": {
@@ -10130,13 +13059,13 @@
             "maximum": 20.0,
             "minimum": 1.0,
             "title": "Num Questions",
-            "description": "Number of questions to generate (1-20)",
+            "description": "Number of questions to generate (1-20) in document mode",
             "default": 5
           },
           "question_type": {
             "type": "string",
             "title": "Question Type",
-            "description": "Type of questions ('multiple_choice', 'essay', or 'mixed')",
+            "description": "Type of questions ('multiple_choice', 'short_answer', 'essay', or 'mixed')",
             "default": "multiple_choice"
           },
           "difficulty": {
@@ -10144,14 +13073,106 @@
             "title": "Difficulty",
             "description": "Difficulty level ('easy', 'medium', or 'hard')",
             "default": "medium"
+          },
+          "course_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Id",
+            "description": "Target course UUID for Mode 1 custom generation"
+          },
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ids",
+            "description": "Optional embedded document UUIDs (defaults to all in course)"
+          },
+          "chapter_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Ids",
+            "description": "Optional chapter UUIDs to scope generation"
+          },
+          "num_multiple_choice": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Num Multiple Choice",
+            "description": "Number of multiple-choice questions (0-50)",
+            "default": 0
+          },
+          "num_short_answer": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 0.0,
+            "title": "Num Short Answer",
+            "description": "Number of short-answer questions (0-20)",
+            "default": 0
+          },
+          "num_essay": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Num Essay",
+            "description": "Number of essay questions (0-10)",
+            "default": 0
+          },
+          "quiz_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiz Set Id",
+            "description": "Optional existing question bank / quiz set UUID for in-place regeneration"
+          },
+          "bank_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bank Id",
+            "description": "Alias for quiz_set_id for in-place regeneration"
           }
         },
         "type": "object",
-        "required": [
-          "document_id"
-        ],
         "title": "GenerateQuestionsRequest",
-        "description": "Request payload for automated question generation from a document."
+        "description": "Request payload for automated question generation (legacy document mode or Mode 1 custom)."
       },
       "GenerateStudyPlanRequest": {
         "properties": {
@@ -10632,6 +13653,24 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationData"
+            },
+            "type": "array",
+            "title": "Citations"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
           }
         },
         "type": "object",
@@ -11149,6 +14188,272 @@
         "title": "PaymentStatusResponse",
         "description": "Standardized response envelope for payment status inquiries."
       },
+      "PersonalQuestionBankItemDTO": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "course_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Id"
+          },
+          "course_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Name"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id"
+          },
+          "chapter_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Index"
+          },
+          "chapter_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Name"
+          },
+          "question_type": {
+            "type": "string",
+            "title": "Question Type"
+          },
+          "difficulty": {
+            "type": "string",
+            "title": "Difficulty",
+            "default": "medium"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
+          "correct_answer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correct Answer"
+          },
+          "explanation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Explanation"
+          },
+          "usage_count": {
+            "type": "integer",
+            "title": "Usage Count",
+            "default": 1
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "question_type",
+          "content",
+          "created_at"
+        ],
+        "title": "PersonalQuestionBankItemDTO",
+        "description": "Personal question bank item DTO with answer and explanation for the question creator."
+      },
+      "PersonalQuestionBankListData": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PersonalQuestionBankItemDTO"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "page": {
+            "type": "integer",
+            "title": "Page"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "counts_by_type": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts By Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "limit"
+        ],
+        "title": "PersonalQuestionBankListData",
+        "description": "Data payload for GET /api/v1/question-bank."
+      },
+      "PersonalQuestionBankResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/PersonalQuestionBankListData"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Personal question bank retrieved successfully."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "PersonalQuestionBankResponse",
+        "description": "Standardized response envelope for GET /api/v1/question-bank."
+      },
+      "PracticeGenerateCounts": {
+        "properties": {
+          "multiple_choice": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 0.0,
+            "title": "Multiple Choice",
+            "default": 0
+          },
+          "short_answer": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 0.0,
+            "title": "Short Answer",
+            "default": 0
+          },
+          "essay": {
+            "type": "integer",
+            "maximum": 10.0,
+            "minimum": 0.0,
+            "title": "Essay",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "PracticeGenerateCounts",
+        "description": "Question counts per type for POST /api/v1/practice/generate."
+      },
+      "PracticeGenerateRequest": {
+        "properties": {
+          "course_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Course Id"
+          },
+          "chapter_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Ids"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/PracticeGenerateCounts"
+          },
+          "difficulty": {
+            "type": "string",
+            "enum": [
+              "easy",
+              "medium",
+              "hard"
+            ],
+            "title": "Difficulty",
+            "default": "medium"
+          }
+        },
+        "type": "object",
+        "required": [
+          "course_id",
+          "counts"
+        ],
+        "title": "PracticeGenerateRequest",
+        "description": "Request payload for POST /api/v1/practice/generate (Global Pool + Delta)."
+      },
       "PracticeQuestionBankDTO": {
         "properties": {
           "id": {
@@ -11238,6 +14543,43 @@
             ],
             "title": "Chapter Name"
           },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "ACTIVE"
+          },
+          "question_count": {
+            "type": "integer",
+            "title": "Question Count",
+            "default": 0
+          },
+          "source_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Type"
+          },
+          "is_fallback": {
+            "type": "boolean",
+            "title": "Is Fallback",
+            "default": false
+          },
+          "fallback_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Message"
+          },
           "questions": {
             "items": {
               "$ref": "#/components/schemas/PracticeQuestionDTO"
@@ -11278,6 +14620,30 @@
             "type": "string",
             "format": "uuid",
             "title": "Question Bank Id"
+          },
+          "course_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Id"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id"
           },
           "question_type": {
             "type": "string",
@@ -11338,6 +14704,51 @@
             ],
             "title": "Chapter Name"
           },
+          "citation_metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citation Metadata"
+          },
+          "document_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Name"
+          },
+          "page_number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Number"
+          },
+          "quote_snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote Snippet"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -11359,7 +14770,7 @@
           "updated_at"
         ],
         "title": "PracticeQuestionDTO",
-        "description": "Sanitized Question DTO for student practice & retrieval (excludes correct_answer)."
+        "description": "Sanitized Question DTO for student practice & retrieval (excludes correct_answer and explanation)."
       },
       "ProfileData": {
         "properties": {
@@ -11542,6 +14953,22 @@
           "data": {
             "$ref": "#/components/schemas/PracticeQuestionBankDTO"
           },
+          "is_fallback": {
+            "type": "boolean",
+            "title": "Is Fallback",
+            "default": false
+          },
+          "fallback_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback Message"
+          },
           "message": {
             "type": "string",
             "title": "Message",
@@ -11715,6 +15142,86 @@
         "title": "QuotaPolicySingleResponse",
         "description": "Standard envelope for single updated quota policy."
       },
+      "QuotaStatusData": {
+        "properties": {
+          "plan_code": {
+            "type": "string",
+            "title": "Plan Code"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "used": {
+            "type": "integer",
+            "title": "Used"
+          },
+          "remaining": {
+            "type": "integer",
+            "title": "Remaining"
+          },
+          "reset_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Reset At"
+          },
+          "is_warning": {
+            "type": "boolean",
+            "title": "Is Warning"
+          },
+          "can_proceed": {
+            "type": "boolean",
+            "title": "Can Proceed"
+          },
+          "question_gen": {
+            "$ref": "#/components/schemas/FeatureQuotaData"
+          },
+          "features": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FeatureQuotaData"
+            },
+            "type": "object",
+            "title": "Features"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_code",
+          "limit",
+          "used",
+          "remaining",
+          "reset_at",
+          "is_warning",
+          "can_proceed",
+          "question_gen",
+          "features"
+        ],
+        "title": "QuotaStatusData",
+        "description": "Combined global and per-feature AI quota status payload."
+      },
+      "QuotaStatusResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/QuotaStatusData"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "AI quota status retrieved successfully."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "QuotaStatusResponse",
+        "description": "Standardized response envelope for student AI quota status."
+      },
       "RefreshRequest": {
         "properties": {
           "refresh_token": {
@@ -11830,6 +15337,17 @@
             "type": "string",
             "title": "Message",
             "default": "User registered successfully."
+          },
+          "dev_otp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dev Otp"
           }
         },
         "type": "object",
@@ -11838,6 +15356,55 @@
         ],
         "title": "RegisterResponse",
         "description": "Standardized success response envelope for user registration."
+      },
+      "ResendOtpRequest": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 255,
+            "title": "Email",
+            "description": "Registered account email"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "title": "ResendOtpRequest",
+        "description": "Payload schema for resending a 6-digit registration OTP code."
+      },
+      "ResendOtpResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "If the account exists and is unverified, a new 6-digit OTP has been sent."
+          },
+          "dev_otp": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dev Otp"
+          }
+        },
+        "type": "object",
+        "title": "ResendOtpResponse",
+        "description": "Standardized response envelope for OTP resend requests."
       },
       "RubricCriterionGrade": {
         "properties": {
@@ -12130,6 +15697,19 @@
             ],
             "title": "Document Ids",
             "description": "Optional list of document UUIDs for scoping RAG retrieval"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id",
+            "description": "Optional chapter UUID for scoping RAG retrieval to a specific chapter"
           }
         },
         "type": "object",
@@ -13122,6 +16702,61 @@
         "title": "StudyPlanItemResponse",
         "description": "Standardized single study plan item response envelope."
       },
+      "StudyPlanJobData": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "pending"
+          },
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "title": "StudyPlanJobData",
+        "description": "Data payload for asynchronous study plan generation job."
+      },
+      "StudyPlanJobResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "$ref": "#/components/schemas/StudyPlanJobData"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Study plan generation queued successfully."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "StudyPlanJobResponse",
+        "description": "Standardized asynchronous study plan job response envelope."
+      },
       "StudyPlanListResponse": {
         "properties": {
           "success": {
@@ -13342,6 +16977,23 @@
         "title": "SubscriptionResponse",
         "description": "Standardized response envelope for single subscription plan."
       },
+      "SummaryContentUpdateRequest": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 100000,
+            "minLength": 1,
+            "title": "Content",
+            "description": "Updated Markdown or plain-text summary content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "SummaryContentUpdateRequest",
+        "description": "Payload schema for inline Markdown editing of chapter or course summaries."
+      },
       "SummaryCreateRequest": {
         "properties": {
           "summary_type": {
@@ -13385,6 +17037,11 @@
           "content": {
             "type": "string",
             "title": "Content"
+          },
+          "is_edited": {
+            "type": "boolean",
+            "title": "Is Edited",
+            "default": false
           },
           "model_name": {
             "anyOf": [
@@ -13470,6 +17127,23 @@
         ],
         "title": "SummaryResponse",
         "description": "Standardized API single summary response envelope."
+      },
+      "SummaryUpdateRequest": {
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 100000,
+            "minLength": 1,
+            "title": "Content",
+            "description": "Updated Markdown or plain-text summary content"
+          }
+        },
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "title": "SummaryUpdateRequest",
+        "description": "Payload schema for inline editing of a document summary."
       },
       "SystemJobsData": {
         "properties": {
@@ -14317,6 +17991,17 @@
             "format": "date-time",
             "title": "Created At"
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
           "avatar_url": {
             "anyOf": [
               {
@@ -14389,13 +18074,6 @@
           "type": {
             "type": "string",
             "title": "Error Type"
-          },
-          "input": {
-            "title": "Input"
-          },
-          "ctx": {
-            "type": "object",
-            "title": "Context"
           }
         },
         "type": "object",
@@ -14405,6 +18083,111 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "VerifyOtpRequest": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 255,
+            "title": "Email",
+            "description": "Registered account email"
+          },
+          "otp": {
+            "type": "string",
+            "maxLength": 6,
+            "minLength": 6,
+            "title": "Otp",
+            "description": "6-digit numeric OTP code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "otp"
+        ],
+        "title": "VerifyOtpRequest",
+        "description": "Payload schema for verifying a 6-digit registration OTP code."
+      },
+      "WeakChapterRecommendationDTO": {
+        "properties": {
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id"
+          },
+          "course_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Id"
+          },
+          "chapter_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Index"
+          },
+          "chapter_title": {
+            "type": "string",
+            "title": "Chapter Title"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id"
+          },
+          "weak_question_count": {
+            "type": "integer",
+            "title": "Weak Question Count",
+            "default": 1
+          },
+          "average_score_ratio": {
+            "type": "number",
+            "title": "Average Score Ratio",
+            "default": 0.0
+          },
+          "summary_excerpt": {
+            "type": "string",
+            "title": "Summary Excerpt"
+          },
+          "is_summary_edited": {
+            "type": "boolean",
+            "title": "Is Summary Edited",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "chapter_title",
+          "summary_excerpt"
+        ],
+        "title": "WeakChapterRecommendationDTO",
+        "description": "Actionable revision recommendation derived from weak questions and latest summary content."
       },
       "WebhookResponse": {
         "properties": {
@@ -14523,7 +18306,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "Enter JWT Access Token obtained from POST /api/v1/auth/login"
+        "description": "Enter JWT Bearer token obtained from POST /api/v1/auth/login"
       }
     }
   },

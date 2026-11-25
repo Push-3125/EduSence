@@ -39,6 +39,7 @@ from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
 from app.repositories.chapter_repo import ChapterRepository, CourseChapter, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.course_repo import CourseRepository, get_course_repo
+from app.repositories.course_summary_repo import CourseSummaryRepository
 from app.repositories.document_repo import DocumentRepository, get_document_repo
 from app.repositories.question_repo import (
     Question,
@@ -46,6 +47,7 @@ from app.repositories.question_repo import (
     QuestionRepository,
     get_question_repo,
 )
+from app.repositories.summary_repo import SummaryRepository
 from app.services.quota_service import (
     AIQuotaService,
     QuotaExceededError,
@@ -528,6 +530,8 @@ class QuestionGenerationService:
         course_repo: CourseRepository | None = None,
         embedding_adapter: EmbeddingAdapter | None = None,
         chapter_repo: ChapterRepository | None = None,
+        summary_repo: SummaryRepository | None = None,
+        course_summary_repo: CourseSummaryRepository | None = None,
     ) -> None:
         self.question_repo = question_repo
         self.document_repo = document_repo
@@ -539,6 +543,83 @@ class QuestionGenerationService:
         self.course_repo = course_repo
         self.embedding_adapter = embedding_adapter
         self.chapter_repo = chapter_repo
+        self.summary_repo = summary_repo
+        self.course_summary_repo = course_summary_repo
+
+    async def _build_authoritative_summary_contexts(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None = None,
+        chapters: list[CourseChapter] | None = None,
+        document_ids: list[uuid.UUID] | None = None,
+        include_course_overview: bool = False,
+    ) -> tuple[list[str], bool]:
+        """Collect latest summary content (including inline-edited summaries) from PostgreSQL."""
+        contexts: list[str] = []
+        has_edited = False
+
+        if (
+            include_course_overview
+            and course_id is not None
+            and self.course_summary_repo is not None
+            and self._can_use_repo_method(
+                self.course_summary_repo, "get_by_course_id", CourseSummaryRepository
+            )
+        ):
+            cs = await self._safe_await(
+                self.course_summary_repo.get_by_course_id(
+                    course_id=course_id,
+                    user_id=user_id,
+                )
+            )
+            if cs is not None:
+                cs_overview = (getattr(cs, "overview", None) or "").strip()
+                if cs_overview:
+                    contexts.append(
+                        f"[BẢN TÓM TẮT TỔNG QUAN MÔN HỌC MỚI NHẤT]\n{cs_overview}"
+                    )
+                if bool(getattr(cs, "is_edited", False)):
+                    has_edited = True
+
+        if chapters:
+            for ch in chapters:
+                ch_md = (
+                    getattr(ch, "detailed_summary", None)
+                    or getattr(ch, "short_description", None)
+                    or ""
+                ).strip()
+                if ch_md:
+                    contexts.append(
+                        f"[BẢN TÓM TẮT CHƯƠNG MỚI NHẤT — Chương {ch.chapter_index}: {ch.title}]\n{ch_md}"
+                    )
+                if bool(getattr(ch, "is_edited", False)):
+                    has_edited = True
+
+        if (
+            document_ids
+            and self.summary_repo is not None
+            and self._can_use_repo_method(
+                self.summary_repo, "get_latest_for_document", SummaryRepository
+            )
+        ):
+            for doc_id in document_ids:
+                doc_sum = await self._safe_await(
+                    self.summary_repo.get_latest_for_document(
+                        document_id=doc_id,
+                        user_id=user_id,
+                    )
+                )
+                if doc_sum is not None:
+                    sum_text = (getattr(doc_sum, "content", None) or "").strip()
+                    if sum_text:
+                        contexts.append(
+                            f"[BẢN TÓM TẮT TÀI LIỆU MỚI NHẤT]\n{sum_text}"
+                        )
+                    if bool(getattr(doc_sum, "is_edited", False)):
+                        has_edited = True
+
+        return contexts, has_edited
 
     @staticmethod
     def _can_use_repo_method(repo: Any, method_name: str, base_cls: type[Any]) -> bool:
@@ -1437,10 +1518,42 @@ class QuestionGenerationService:
             next(iter(chunk_chapter_ids)) if len(chunk_chapter_ids) == 1 else None
         )
 
+        linked_chapters: list[CourseChapter] = []
+        if (
+            doc.course_id is not None
+            and self.chapter_repo is not None
+            and self._can_use_repo_method(
+                self.chapter_repo, "list_by_source_document", ChapterRepository
+            )
+        ):
+            linked_list = await self._safe_await(
+                self.chapter_repo.list_by_source_document(
+                    source_document_id=document_id,
+                    user_id=user_id,
+                )
+            )
+            if isinstance(linked_list, list) and linked_list:
+                linked_chapters.extend(linked_list)
+                if inferred_chapter_id is None and len(linked_list) == 1:
+                    inferred_chapter_id = linked_list[0].id
+
+        summary_contexts, _ = await self._build_authoritative_summary_contexts(
+            user_id=user_id,
+            course_id=doc.course_id,
+            chapters=linked_chapters,
+            document_ids=[document_id],
+        )
+
         # 4. Build isolated prompt with boundary fences (Invariant 13)
+        summary_priority_note = (
+            "IMPORTANT: The study material includes '[BẢN TÓM TẮT ... MỚI NHẤT]' blocks representing the latest updated summary (including student edits). Prioritize the core facts, definitions, and takeaways in that latest summary when designing questions. "
+            if summary_contexts
+            else ""
+        )
         system_base = (
             f"You are an expert university professor and examination designer for EduSense. "
             f"Your task is to generate high-quality academic questions based strictly on the provided study material. "
+            f"{summary_priority_note}"
             f"Generate EXACTLY {num_questions} distinct questions with difficulty level '{clean_diff}'. "
             f"Write all fields (bank_name, description, content, options, correct_answer, explanation) in the SAME language as the study material (use Vietnamese if the document is in Vietnamese). "
             f"Question format requirement: {clean_type}. "
@@ -1461,7 +1574,7 @@ class QuestionGenerationService:
         isolated_prompt = self.sanitizer.build_isolated_prompt(
             system_base=system_base,
             user_query=user_query,
-            retrieved_contexts=valid_chunks,
+            retrieved_contexts=[*summary_contexts, *valid_chunks],
         )
 
         # 5. Atomic quota reservation before LLM call with Question Bank Fallback
@@ -1671,7 +1784,16 @@ class QuestionGenerationService:
         single_chapter = selected_chapters[0] if len(selected_chapters) == 1 else None
         chapter_by_index = {ch.chapter_index: ch for ch in selected_chapters}
 
+        summary_contexts, has_edited_summary = await self._build_authoritative_summary_contexts(
+            user_id=user_id,
+            course_id=course_id,
+            chapters=selected_chapters,
+            document_ids=document_ids,
+            include_course_overview=(not chapter_ids and not document_ids),
+        )
+
         # Step 3b: Global Pool ("Lấy 1 nuôi nhiều") & Delta Calculation
+        # Bypass pre-cached Global Pool when target summary was edited inline so questions reflect latest content
         type_counts = {
             "multiple_choice": num_multiple_choice,
             "short_answer": num_short_answer,
@@ -1680,7 +1802,10 @@ class QuestionGenerationService:
         reused_questions: list[Question] = []
         deficit_counts: dict[str, int] = dict(type_counts)
 
-        if self._can_use_repo_method(self.question_repo, "query_global_pool", QuestionRepository):
+        if (
+            not has_edited_summary
+            and self._can_use_repo_method(self.question_repo, "query_global_pool", QuestionRepository)
+        ):
             exclude_ids: list[uuid.UUID] = []
             if self._can_use_repo_method(
                 self.question_repo, "get_recently_answered_question_ids", QuestionRepository
@@ -1814,7 +1939,10 @@ class QuestionGenerationService:
                 "Không tìm thấy nội dung văn bản trong phạm vi tài liệu/chương đã chọn."
             )
 
-        sampled_chunks = all_chunks[:60]
+        sampled_chunks = [
+            *summary_contexts,
+            *all_chunks[: max(10, 60 - len(summary_contexts))],
+        ]
         objective_instructions = self._resolve_course_objective_instructions(
             course=course, chapters=selected_chapters
         )
@@ -1837,12 +1965,19 @@ class QuestionGenerationService:
                 f"- Chính xác {req_es} câu tự luận ('essay') với options=null và 'correct_answer' là đáp án mẫu kèm barem điểm."
             )
 
+        summary_priority_vi = (
+            "\nƯU TIÊN BẢN TÓM TẮT MỚI NHẤT: Trong ngữ cảnh đính kèm có các khối '[BẢN TÓM TẮT ... MỚI NHẤT]' (bao gồm nội dung học viên đã chỉnh sửa trực tiếp). BẮT BUỘC ra câu hỏi bám sát các kiến thức, định nghĩa và trọng tâm trong bản tóm tắt mới nhất đó.\n"
+            if summary_contexts
+            else ""
+        )
+
         system_base = (
             f"Bạn là chuyên gia khảo thí và thiết kế đề thi đại học cho EduSense.\n"
             f"Hãy soạn một bộ câu hỏi luyện tập cho môn học '{course.name}' ở mức độ '{clean_diff}'.\n"
             f"Tổng số câu hỏi BẮT BUỘC: {total_deficit} câu, phân bổ chính xác theo cơ cấu:\n"
             + "\n".join(type_breakdown_parts)
             + "\n"
+            + summary_priority_vi
             + (f"\n{objective_instructions}\n" if objective_instructions else "")
             + "\nYêu cầu bắt buộc:\n"
             + "1. Ghi rõ 'taxonomy_level' ('recognition', 'comprehension', 'application', 'advanced_application') và 'chapter_index' nếu xác định được.\n"
@@ -2158,10 +2293,18 @@ class QuestionGenerationService:
                     if c.content and c.content.strip():
                         all_chunks.append(f"[{doc.title}] {c.content.strip()}")
 
-        if not all_chunks:
+        summary_contexts, _ = await self._build_authoritative_summary_contexts(
+            user_id=user_id,
+            course_id=course_id,
+            chapters=target_chapters,
+            include_course_overview=(clean_preset in ("midterm", "final")),
+        )
+
+        if not all_chunks and not summary_contexts:
             raise EmptyDocumentError("Không tìm thấy nội dung văn bản trong các tài liệu của môn học.")
 
-        sampled_chunks = all_chunks if clean_preset == "chapter_review" else all_chunks[:60]
+        base_sampled = all_chunks if clean_preset == "chapter_review" else all_chunks[: max(10, 60 - len(summary_contexts))]
+        sampled_chunks = [*summary_contexts, *base_sampled]
         objective_instructions = self._resolve_course_objective_instructions(
             course=course, chapters=target_chapters
         )
@@ -2172,10 +2315,16 @@ class QuestionGenerationService:
             if resolved_chapter_name
             else ""
         )
+        summary_priority_vi = (
+            "ƯU TIÊN BẢN TÓM TẮT MỚI NHẤT: Trong ngữ cảnh đính kèm có các khối '[BẢN TÓM TẮT ... MỚI NHẤT]' (bao gồm nội dung học viên đã chỉnh sửa trực tiếp). BẮT BUỘC ra câu hỏi bám sát các kiến thức, định nghĩa và trọng tâm trong bản tóm tắt mới nhất đó.\n"
+            if summary_contexts
+            else ""
+        )
         system_base = (
             f"Bạn là chuyên gia khảo thí và thiết kế đề thi đại học hàng đầu của EduSense. "
             f"Nhiệm vụ của bạn là soạn một bộ đề thi/bài tập chuẩn mực cho môn học '{course.name}'{chapter_context}. "
             f"{preset_info['prompt_guideline']}\n"
+            + summary_priority_vi
             + (f"{objective_instructions}\n" if objective_instructions else "")
             + "Các yêu cầu bắt buộc:\n"
             + "1. Độ khó và phân loại nhận thức (taxonomy_level) phải được ghi rõ: 'recognition', 'comprehension', 'application', hoặc 'advanced_application'.\n"
@@ -2899,6 +3048,9 @@ def get_question_service(
     chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
 ) -> QuestionGenerationService:
     """FastAPI dependency yielding a configured QuestionGenerationService instance."""
+    db_session = getattr(question_repo, "session", None) or getattr(
+        document_repo, "session", None
+    )
     return QuestionGenerationService(
         question_repo=question_repo,
         document_repo=document_repo,
@@ -2910,4 +3062,8 @@ def get_question_service(
         course_repo=course_repo,
         embedding_adapter=embedding_adapter,
         chapter_repo=chapter_repo,
+        summary_repo=SummaryRepository(db_session) if db_session is not None else None,
+        course_summary_repo=(
+            CourseSummaryRepository(db_session) if db_session is not None else None
+        ),
     )

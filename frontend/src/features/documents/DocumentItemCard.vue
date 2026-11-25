@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import {
   FileText,
   Download,
+  Sparkles,
   Tag as TagIcon,
   Trash2,
   RotateCw,
@@ -26,6 +27,7 @@ const emit = defineEmits<{
   (e: 'manage-tag'): void;
   (e: 'delete'): void;
   (e: 'retry'): void;
+  (e: 'summarize'): void;
 }>();
 
 const isReady = computed(() => props.doc.status === 'embedded');
@@ -114,6 +116,18 @@ const roleLabel = computed(
       </button>
 
       <div class="flex items-center gap-1 shrink-0">
+        <Button
+          v-if="isReady"
+          variant="secondary"
+          size="sm"
+          @click="emit('summarize')"
+        >
+          <template #leftIcon>
+            <Sparkles class="w-3.5 h-3.5" />
+          </template>
+          Tóm tắt
+        </Button>
+
         <Button
           v-if="doc.status === 'failed'"
           variant="secondary"

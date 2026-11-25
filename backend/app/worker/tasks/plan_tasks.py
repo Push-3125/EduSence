@@ -24,11 +24,14 @@ from app.providers.gemini_adapter import get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger
 from app.repositories.ai_usage_repo import AIUsageRepository
 from app.repositories.assignment_repo import AssignmentRepository
+from app.repositories.chapter_repo import ChapterRepository
 from app.repositories.course_repo import CourseRepository
 from app.repositories.exam_repo import ExamRepository
 from app.repositories.job_repo import JobRepository
+from app.repositories.practice_repo import PracticeRepository
 from app.repositories.schedule_repo import ScheduleRepository
 from app.repositories.study_plan_repo import StudyPlanRepository
+from app.repositories.summary_repo import SummaryRepository
 from app.services.calendar_service import CalendarService
 from app.services.quota_service import get_quota_service
 from app.services.sanitizer import get_prompt_sanitizer
@@ -118,6 +121,9 @@ def generate_study_plan_task(
                 sanitizer=sanitizer,
                 quota_service=quota_service,
                 usage_logger=usage_logger,
+                chapter_repo=ChapterRepository(session),
+                practice_repo=PracticeRepository(session),
+                summary_repo=SummaryRepository(session),
             )
 
             # Mark running

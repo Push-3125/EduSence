@@ -8,11 +8,12 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -54,6 +55,9 @@ class DocumentSummary(Base):
         String(20), default="general", nullable=False
     )
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    is_edited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -72,6 +76,10 @@ class DocumentSummary(Base):
         CheckConstraint(
             "summary_type IN ('brief', 'general', 'detailed')",
             name="ck_document_summaries_type",
+        ),
+        CheckConstraint(
+            "length(btrim(content)) > 0",
+            name="ck_document_summaries_content_nonempty",
         ),
         Index("idx_document_summaries_document_id", "document_id"),
         Index("idx_document_summaries_user_created", "user_id", text("created_at DESC")),
@@ -181,6 +189,44 @@ class SummaryRepository:
         await self.session.delete(summary)
         await self.session.flush()
         return True
+
+    async def update_summary_content(
+        self,
+        user_id: uuid.UUID,
+        summary_id: uuid.UUID,
+        content: str,
+    ) -> DocumentSummary | None:
+        """Overwrite summary content in place, marking is_edited=True and updated_at=now()."""
+        summary = await self.get_summary(user_id=user_id, summary_id=summary_id)
+        if not summary:
+            return None
+        summary.content = content
+        summary.is_edited = True
+        summary.updated_at = datetime.now(UTC)
+        await self.session.flush()
+        return summary
+
+    async def get_latest_for_document(
+        self,
+        user_id: uuid.UUID,
+        document_id: uuid.UUID,
+    ) -> DocumentSummary | None:
+        """Fetch latest summary for a document, prioritizing user-edited summaries then newest."""
+        stmt = (
+            select(DocumentSummary)
+            .where(
+                DocumentSummary.document_id == document_id,
+                DocumentSummary.user_id == user_id,
+            )
+            .order_by(
+                DocumentSummary.is_edited.desc(),
+                DocumentSummary.updated_at.desc(),
+                DocumentSummary.created_at.desc(),
+            )
+            .limit(1)
+        )
+        result = await self.session.execute(stmt)
+        return result.scalar_one_or_none()
 
 
 async def get_summary_repo(

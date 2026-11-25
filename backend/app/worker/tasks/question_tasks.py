@@ -548,22 +548,33 @@ async def _execute_course_assessments(
             for ch in chapters
         ]
 
+        from app.repositories.summary_repo import SummaryRepository
+
+        doc_summary_repo = SummaryRepository(session)
         gemini_adapter = get_gemini_adapter()
         usage_logger = AIUsageLogger(repository=usage_repo)
         sanitizer = get_prompt_sanitizer()
         quota_service = get_quota_service()
-        question_service = QuestionGenerationService(
-            question_repo=question_repo,
-            document_repo=doc_repo,
-            chunk_repo=chunk_repo,
-            course_repo=course_repo,
-            chapter_repo=chapter_repo,
-            gemini_adapter=gemini_adapter,
-            embedding_adapter=get_embedding_adapter(),
-            usage_logger=usage_logger,
-            quota_service=quota_service,
-            sanitizer=sanitizer,
-        )
+        qs_kwargs: dict[str, Any] = {
+            "question_repo": question_repo,
+            "document_repo": doc_repo,
+            "chunk_repo": chunk_repo,
+            "course_repo": course_repo,
+            "chapter_repo": chapter_repo,
+            "gemini_adapter": gemini_adapter,
+            "embedding_adapter": get_embedding_adapter(),
+            "usage_logger": usage_logger,
+            "quota_service": quota_service,
+            "sanitizer": sanitizer,
+        }
+        import inspect
+
+        qs_sig = inspect.signature(QuestionGenerationService)
+        if "summary_repo" in qs_sig.parameters:
+            qs_kwargs["summary_repo"] = doc_summary_repo
+        if "course_summary_repo" in qs_sig.parameters:
+            qs_kwargs["course_summary_repo"] = summary_repo
+        question_service = QuestionGenerationService(**qs_kwargs)
         assignment_service = AssignmentService(
             assignment_repo=assignment_repo,
             course_repo=course_repo,
@@ -818,9 +829,11 @@ async def _execute_course_assessments(
                         course_contexts.append(f"Tổng quan môn học: {course_summary.overview}")
                     for ch in chapters:
                         topics_str = ", ".join(ch.key_topics or []) if getattr(ch, "key_topics", None) else ""
-                        ch_desc = getattr(ch, "short_description", "") or ""
+                        ch_detailed = (getattr(ch, "detailed_summary", "") or "").strip()
+                        ch_desc = (getattr(ch, "short_description", "") or "").strip()
+                        ch_body = ch_detailed[:2500] if ch_detailed else ch_desc
                         course_contexts.append(
-                            f"Chương {ch.chapter_index}: {ch.title}\n{ch_desc}"
+                            f"Chương {ch.chapter_index}: {ch.title}\n{ch_body}"
                             + (f"\nChủ đề chính: {topics_str}" if topics_str else "")
                         )
 

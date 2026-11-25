@@ -8,6 +8,7 @@ import type {
   ApiSuccessEnvelope,
   AssignmentData,
   AttemptDetailDTO,
+  ChapterDetailData,
   ConversationData,
   CourseData,
   CourseSummaryData,
@@ -27,6 +28,7 @@ import type {
   StudyPlanDTO,
   StudyPlanItemDTO,
   SubscriptionData,
+  SummaryDTO,
 } from '../types';
 import {
   MOCK_ADMIN_STUDENT_DETAIL,
@@ -92,6 +94,8 @@ const dynamicAttempts: AttemptDetailDTO[] = MOCK_ATTEMPTS.map((a) => ({ ...a }))
 const dynamicSummaries: Record<string, CourseSummaryData | null> = {
   [MOCK_COURSES[0].id]: { ...MOCK_COURSE_SUMMARY },
 };
+const dynamicDocSummaries: Record<string, SummaryDTO[]> = {};
+const dynamicCourseChapters: Record<string, ChapterDetailData[]> = {};
 const courseSummaryCompletedAt: Record<string, number> = {};
 const dynamicConversations: ConversationData[] = MOCK_CONVERSATIONS.map((c) => ({ ...c }));
 const dynamicMessages: Record<string, MessageData[]> = {
@@ -355,6 +359,23 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
       return envelope(null, 'Chưa có bản tóm tắt cho môn học này.');
     }
 
+    if (method === 'PATCH') {
+      const nextContent = typeof bodyObj.content === 'string' ? bodyObj.content.trim() : '';
+      const existing = dynamicSummaries[courseId] || {
+        ...MOCK_COURSE_SUMMARY,
+        id: crypto.randomUUID(),
+        course_id: courseId,
+      };
+      const updated: CourseSummaryData = {
+        ...existing,
+        overview: nextContent,
+        is_edited: true,
+        updated_at: new Date().toISOString(),
+      };
+      dynamicSummaries[courseId] = updated;
+      return envelope(updated, 'Cập nhật tóm tắt môn học thành công.');
+    }
+
     if (method === 'POST') {
       const generated: CourseSummaryData = {
         id: crypto.randomUUID(),
@@ -377,6 +398,119 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
       dynamicSummaries[courseId] = generated;
       return envelope(generated, 'Tạo tóm tắt thành công.');
     }
+  }
+
+  const courseChaptersListMatch = cleanPath.match(/^\/api\/v1\/courses\/([^/]+)\/chapters$/);
+  if (courseChaptersListMatch && method === 'GET') {
+    const courseId = courseChaptersListMatch[1];
+    if (!dynamicCourseChapters[courseId]) {
+      const course = dynamicCourses.find((c) => c.id === courseId) || MOCK_COURSES[0];
+      const baseSummary = dynamicSummaries[courseId] || MOCK_COURSE_SUMMARY;
+      dynamicCourseChapters[courseId] = (baseSummary.chapters || []).map((ch, idx) => ({
+        id: `${courseId}-ch-${ch.chapter_index ?? idx + 1}`,
+        course_id: courseId,
+        course_title: course.name,
+        chapter_index: ch.chapter_index ?? idx + 1,
+        title: ch.title,
+        short_description: ch.description || ch.summary || '',
+        detailed_summary: `## ${ch.title}\n\n${ch.description || ch.summary || 'Nội dung tóm tắt chi tiết chương học.'}`,
+        content: `## ${ch.title}\n\n${ch.description || ch.summary || 'Nội dung tóm tắt chi tiết chương học.'}`,
+        is_edited: false,
+        key_topics: ch.key_topics || [],
+        key_concepts: (baseSummary.key_concepts || []).filter(
+          (kc) => (kc.chapter_index ?? 1) === (ch.chapter_index ?? idx + 1),
+        ),
+        source_mode: 'lecture_1to1',
+        status: 'ready',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }));
+    }
+    const items = dynamicCourseChapters[courseId];
+    return envelope({
+      items,
+      total: items.length,
+      has_syllabus: false,
+      reference_mode: 'content_driven',
+      syllabus_status_message: null,
+    });
+  }
+
+  const courseChapterSummaryPatchMatch = cleanPath.match(
+    /^\/api\/v1\/courses\/([^/]+)\/chapters\/([^/]+)\/summary$/,
+  );
+  if (courseChapterSummaryPatchMatch && method === 'PATCH') {
+    const courseId = courseChapterSummaryPatchMatch[1];
+    const chapterId = courseChapterSummaryPatchMatch[2];
+    const nextContent = typeof bodyObj.content === 'string' ? bodyObj.content.trim() : '';
+    const list = dynamicCourseChapters[courseId] || [];
+    const foundIdx = list.findIndex(
+      (ch) => ch.id === chapterId || String(ch.chapter_index) === chapterId,
+    );
+    const nowIso = new Date().toISOString();
+    if (foundIdx >= 0) {
+      const updated: ChapterDetailData = {
+        ...list[foundIdx],
+        detailed_summary: nextContent,
+        content: nextContent,
+        is_edited: true,
+        updated_at: nowIso,
+      };
+      list[foundIdx] = updated;
+      return envelope(updated, 'Cập nhật tóm tắt chương thành công.');
+    }
+    const fallbackCh: ChapterDetailData = {
+      id: chapterId,
+      course_id: courseId,
+      course_title: MOCK_COURSES[0].name,
+      chapter_index: Number.isNaN(Number(chapterId)) ? 1 : Number(chapterId),
+      title: 'Chương 1',
+      short_description: nextContent.slice(0, 160),
+      detailed_summary: nextContent,
+      content: nextContent,
+      is_edited: true,
+      key_topics: [],
+      key_concepts: [],
+      source_mode: 'lecture_1to1',
+      status: 'ready',
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    dynamicCourseChapters[courseId] = [fallbackCh];
+    return envelope(fallbackCh, 'Cập nhật tóm tắt chương thành công.');
+  }
+
+  const courseChapterDetailMatch = cleanPath.match(
+    /^\/api\/v1\/courses\/([^/]+)\/chapters\/([^/]+)$/,
+  );
+  if (courseChapterDetailMatch && method === 'GET') {
+    const courseId = courseChapterDetailMatch[1];
+    const chapterId = courseChapterDetailMatch[2];
+    const list = dynamicCourseChapters[courseId] || [];
+    const found = list.find(
+      (ch) => ch.id === chapterId || String(ch.chapter_index) === chapterId,
+    );
+    if (found) {
+      return envelope(found);
+    }
+    const nowIso = new Date().toISOString();
+    return envelope({
+      id: chapterId,
+      course_id: courseId,
+      course_title: MOCK_COURSES[0].name,
+      chapter_index: Number.isNaN(Number(chapterId)) ? 1 : Number(chapterId),
+      title: 'Chương 1: Nội dung trọng tâm',
+      short_description: 'Tóm lược kiến thức chương học.',
+      detailed_summary: '## Chương 1\n\nNội dung chi tiết chương học.',
+      content: '## Chương 1\n\nNội dung chi tiết chương học.',
+      is_edited: false,
+      key_topics: [],
+      key_concepts: [],
+      source_mode: 'lecture_1to1',
+      status: 'ready',
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
   }
 
   const courseArchiveMatch = cleanPath.match(/^\/api\/v1\/courses\/([^/]+)\/archive$/);
@@ -785,14 +919,34 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
 
   const docSummariesMatch = cleanPath.match(/^\/api\/v1\/documents\/([^/]+)\/summaries$/);
   if (docSummariesMatch) {
+    const docId = docSummariesMatch[1];
+    if (!dynamicDocSummaries[docId]) {
+      dynamicDocSummaries[docId] = MOCK_SUMMARIES.map((s) => ({
+        ...s,
+        document_id: docId,
+        is_edited: false,
+      }));
+    }
     if (method === 'GET') {
-      return envelope(MOCK_SUMMARIES);
+      return envelope(dynamicDocSummaries[docId]);
     }
     if (method === 'POST') {
-      return envelope({
+      const qp = new URLSearchParams((ctx.queryString || '').replace(/^\?/, ''));
+      const summaryType =
+        (typeof bodyObj.summary_type === 'string' && bodyObj.summary_type) ||
+        qp.get('summary_type') ||
+        'general';
+      const created: SummaryDTO = {
         ...MOCK_SUMMARIES[0],
-        document_id: docSummariesMatch[1],
-      });
+        id: crypto.randomUUID(),
+        document_id: docId,
+        summary_type: summaryType,
+        is_edited: false,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      };
+      dynamicDocSummaries[docId].unshift(created);
+      return envelope(created);
     }
   }
 
@@ -978,10 +1132,45 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
   // Summaries
   const singleSummaryMatch = cleanPath.match(/^\/api\/v1\/summaries\/([^/]+)$/);
   if (singleSummaryMatch) {
+    const sumId = singleSummaryMatch[1];
     if (method === 'GET') {
-      return envelope({ ...MOCK_SUMMARIES[0], id: singleSummaryMatch[1] });
+      for (const list of Object.values(dynamicDocSummaries)) {
+        const hit = list.find((s) => s.id === sumId);
+        if (hit) return envelope(hit);
+      }
+      return envelope({ ...MOCK_SUMMARIES[0], id: sumId, is_edited: false });
+    }
+    if (method === 'PATCH') {
+      const nextContent = typeof bodyObj.content === 'string' ? bodyObj.content.trim() : '';
+      const nowIso = new Date().toISOString();
+      for (const list of Object.values(dynamicDocSummaries)) {
+        const idx = list.findIndex((s) => s.id === sumId);
+        if (idx >= 0) {
+          const updated: SummaryDTO = {
+            ...list[idx],
+            content: nextContent,
+            is_edited: true,
+            updated_at: nowIso,
+          };
+          list[idx] = updated;
+          return envelope(updated, 'Đã lưu bản tóm tắt chỉnh sửa.');
+        }
+      }
+      return envelope(
+        {
+          ...MOCK_SUMMARIES[0],
+          id: sumId,
+          content: nextContent,
+          is_edited: true,
+          updated_at: nowIso,
+        },
+        'Đã lưu bản tóm tắt chỉnh sửa.',
+      );
     }
     if (method === 'DELETE') {
+      for (const docId of Object.keys(dynamicDocSummaries)) {
+        dynamicDocSummaries[docId] = dynamicDocSummaries[docId].filter((s) => s.id !== sumId);
+      }
       return { success: true, data: null, message: 'Đã xóa bản tóm tắt.' };
     }
   }

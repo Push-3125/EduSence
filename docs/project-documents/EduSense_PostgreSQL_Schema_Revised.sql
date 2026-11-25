@@ -310,6 +310,7 @@ CREATE TABLE document_summaries (
     user_id UUID NOT NULL,
     summary_type VARCHAR(20) NOT NULL DEFAULT 'general',
     content TEXT NOT NULL,
+    is_edited BOOLEAN NOT NULL DEFAULT FALSE,
     model_name VARCHAR(100),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -317,7 +318,8 @@ CREATE TABLE document_summaries (
         REFERENCES documents(id) ON DELETE CASCADE,
     CONSTRAINT fk_document_summaries_user FOREIGN KEY (user_id)
         REFERENCES users(id) ON DELETE CASCADE,
-    CONSTRAINT ck_document_summaries_type CHECK (summary_type IN ('brief', 'general', 'detailed'))
+    CONSTRAINT ck_document_summaries_type CHECK (summary_type IN ('brief', 'general', 'detailed')),
+    CONSTRAINT ck_document_summaries_content_nonempty CHECK (length(btrim(content)) > 0)
 );
 
 -- 16. question_banks

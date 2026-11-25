@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -62,6 +63,9 @@ class CourseChapter(Base):
     )
     detailed_summary: Mapped[str] = mapped_column(
         Text, default="", server_default="", nullable=False
+    )
+    is_edited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
     )
     key_topics: Mapped[Any] = mapped_column(
         JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
@@ -127,6 +131,7 @@ class ChapterRepository:
         end_chunk_index: int | None = None,
         source_mode: str = "lecture_1to1",
         status: str = "ready",
+        is_edited: bool = False,
         id: uuid.UUID | None = None,
     ) -> CourseChapter:
         """Create and persist a new course chapter record."""
@@ -139,6 +144,7 @@ class ChapterRepository:
             title=title.strip()[:500],
             short_description=short_description,
             detailed_summary=detailed_summary,
+            is_edited=is_edited,
             key_topics=key_topics if key_topics is not None else [],
             key_concepts=key_concepts if key_concepts is not None else [],
             start_page=start_page,
@@ -169,8 +175,31 @@ class ChapterRepository:
         end_chunk_index: int | None = None,
         source_mode: str = "lecture_1to1",
         status: str = "ready",
+        is_edited: bool = False,
+        preserve_edited: bool = False,
     ) -> CourseChapter:
         """Idempotently insert or update a chapter keyed on (course_id, chapter_index)."""
+        if preserve_edited:
+            existing = await self.get_by_course_and_index(
+                course_id=course_id,
+                chapter_index=chapter_index,
+                user_id=user_id,
+            )
+            if existing is not None and bool(getattr(existing, "is_edited", False)):
+                existing.source_document_id = source_document_id
+                existing.start_page = start_page
+                existing.end_page = end_page
+                existing.start_chunk_index = start_chunk_index
+                existing.end_chunk_index = end_chunk_index
+                existing.source_mode = source_mode
+                existing.status = status
+                if key_topics is not None and not existing.key_topics:
+                    existing.key_topics = key_topics
+                if key_concepts is not None and not existing.key_concepts:
+                    existing.key_concepts = key_concepts
+                await self.session.flush()
+                return existing
+
         values = {
             "id": uuid.uuid4(),
             "course_id": course_id,
@@ -180,6 +209,7 @@ class ChapterRepository:
             "title": title.strip()[:500],
             "short_description": short_description,
             "detailed_summary": detailed_summary,
+            "is_edited": is_edited,
             "key_topics": key_topics if key_topics is not None else [],
             "key_concepts": key_concepts if key_concepts is not None else [],
             "start_page": start_page,
@@ -197,6 +227,7 @@ class ChapterRepository:
                 "title": insert_stmt.excluded.title,
                 "short_description": insert_stmt.excluded.short_description,
                 "detailed_summary": insert_stmt.excluded.detailed_summary,
+                "is_edited": insert_stmt.excluded.is_edited,
                 "key_topics": insert_stmt.excluded.key_topics,
                 "key_concepts": insert_stmt.excluded.key_concepts,
                 "start_page": insert_stmt.excluded.start_page,
@@ -312,6 +343,7 @@ class ChapterRepository:
             "title",
             "short_description",
             "detailed_summary",
+            "is_edited",
             "key_topics",
             "key_concepts",
             "start_page",
@@ -324,6 +356,23 @@ class ChapterRepository:
         for key, value in kwargs.items():
             if key in allowed_fields:
                 setattr(chapter, key, value)
+        chapter.updated_at = datetime.now(UTC)
+        await self.session.flush()
+        return chapter
+
+    async def update_chapter_summary(
+        self,
+        chapter: CourseChapter,
+        content: str,
+        short_description: str | None = None,
+    ) -> CourseChapter:
+        """Overwrite chapter detailed_summary in place and mark is_edited=True."""
+        chapter.detailed_summary = content
+        if short_description is not None:
+            chapter.short_description = short_description
+        chapter.is_edited = True
+        if chapter.status == "failed":
+            chapter.status = "ready"
         chapter.updated_at = datetime.now(UTC)
         await self.session.flush()
         return chapter

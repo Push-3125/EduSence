@@ -160,16 +160,63 @@ export function useGenerateCourseSummary() {
     mutationFn: ({
       courseId,
       force_refresh = false,
+      overwrite_edited = false,
     }: {
       courseId: string;
       force_refresh?: boolean;
-    }) => coursesApi.generateCourseSummary(courseId, { force_refresh }),
+      overwrite_edited?: boolean;
+    }) => coursesApi.generateCourseSummary(courseId, { force_refresh, overwrite_edited }),
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
         queryKey: ['courses', variables.courseId, 'summary'],
       });
       void queryClient.invalidateQueries({
         queryKey: ['courses', variables.courseId, 'chapters'],
+      });
+    },
+  });
+}
+
+export function useUpdateCourseSummary() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ courseId, content }: { courseId: string; content: string }) =>
+      coursesApi.updateCourseSummary(courseId, { content }),
+    onSuccess: (updated, variables) => {
+      queryClient.setQueryData(['courses', variables.courseId, 'summary'], updated);
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary'],
+      });
+    },
+  });
+}
+
+export function useUpdateChapterSummary() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      courseId,
+      chapterId,
+      content,
+    }: {
+      courseId: string;
+      chapterId: string;
+      content: string;
+    }) => coursesApi.updateCourseChapterSummary(courseId, chapterId, { content }),
+    onSuccess: (updated, variables) => {
+      queryClient.setQueryData(
+        ['courses', variables.courseId, 'chapters', variables.chapterId],
+        updated,
+      );
+      queryClient.setQueryData(
+        ['courses', variables.courseId, 'chapters', updated.id],
+        updated,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary'],
       });
     },
   });

@@ -4,6 +4,7 @@ import type {
   SummaryCreateRequest,
   SummaryDTO,
   SummaryOrJobData,
+  SummaryUpdateRequest,
 } from '../types';
 import { requestData, requestEnvelope } from './httpClient';
 
@@ -31,6 +32,16 @@ export async function listDocumentSummaries(document_id: string): Promise<Summar
 export async function getSummary(summary_id: string): Promise<SummaryDTO> {
   return requestData<SummaryDTO>(`/api/v1/summaries/${summary_id}`, {
     method: 'GET',
+  });
+}
+
+export async function updateSummary(
+  summary_id: string,
+  payload: SummaryUpdateRequest
+): Promise<SummaryDTO> {
+  return requestData<SummaryDTO>(`/api/v1/summaries/${summary_id}`, {
+    method: 'PATCH',
+    body: payload,
   });
 }
 

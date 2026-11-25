@@ -39,6 +39,7 @@ import { useUploadQueue } from './useUploadQueue';
 import UploadQueueTray from './UploadQueueTray.vue';
 import DropzoneArea from './DropzoneArea.vue';
 import DocumentItemCard from './DocumentItemCard.vue';
+import DocumentSummaryModal from './DocumentSummaryModal.vue';
 
 const route = useRoute();
 const uiStore = useUIStore();
@@ -62,6 +63,7 @@ const expandedFolderKeys = ref<Record<string, boolean>>({});
 const tagModalDoc = ref<DocumentData | null>(null);
 const newTagName = ref('');
 const deletingDoc = ref<DocumentData | null>(null);
+const summaryModalDoc = ref<DocumentData | null>(null);
 
 const uploadQueue = useUploadQueue();
 
@@ -579,6 +581,7 @@ const handleDownload = (doc: DocumentData) => {
                     @manage-tag="tagModalDoc = doc"
                     @delete="deletingDoc = doc"
                     @retry="handleRetry(doc)"
+                    @summarize="summaryModalDoc = doc"
                   />
                 </div>
                 <div
@@ -613,6 +616,7 @@ const handleDownload = (doc: DocumentData) => {
             @manage-tag="tagModalDoc = doc"
             @delete="deletingDoc = doc"
             @retry="handleRetry(doc)"
+            @summarize="summaryModalDoc = doc"
           />
         </div>
 
@@ -730,6 +734,13 @@ const handleDownload = (doc: DocumentData) => {
         </div>
       </div>
     </Modal>
+
+    <!-- Modal Tóm tắt & Chỉnh sửa trực tiếp Tài liệu -->
+    <DocumentSummaryModal
+      :is-open="Boolean(summaryModalDoc)"
+      :doc="summaryModalDoc"
+      @close="summaryModalDoc = null"
+    />
 
     <!-- Modal Tải tài liệu lên -->
     <Modal

@@ -35,6 +35,10 @@ from app.services.quota_service import (
     get_quota_service,
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from app.services.summary_service import (
+    InvalidSummaryContentError,
+    normalize_summary_markdown,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +49,14 @@ class CourseSummaryError(Exception):
 
 class CourseNotFoundError(CourseSummaryError):
     """Raised when course does not exist or access is denied."""
+
+
+class CourseSummaryNotFoundError(CourseSummaryError):
+    """Raised when no course summary exists yet for the requested course."""
+
+
+class CourseSummaryValidationError(CourseSummaryError):
+    """Raised when inline-edited course summary content is invalid."""
 
 
 class NoEmbeddedDocumentsError(CourseSummaryError):
@@ -156,12 +168,51 @@ class CourseSummaryService:
             "syllabus_status_message": syllabus_status_message,
         }
 
+    async def update_overview(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        content: str,
+    ) -> CourseSummaryDTO:
+        """Overwrite course-level overview Markdown in place and mark is_edited=True (0 AI tokens)."""
+        try:
+            clean_content = normalize_summary_markdown(content)
+        except InvalidSummaryContentError as exc:
+            raise CourseSummaryValidationError(str(exc)) from exc
+
+        course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+
+        if hasattr(self.summary_repo, "update_overview_content"):
+            updated = await self.summary_repo.update_overview_content(
+                course_id=course_id,
+                user_id=user_id,
+                content=clean_content,
+            )
+        else:
+            existing = await self.summary_repo.get_by_course_id(
+                course_id=course_id,
+                user_id=user_id,
+            )
+            if existing is not None:
+                existing.overview = clean_content
+                existing.is_edited = True
+            updated = existing
+
+        if not updated:
+            raise CourseSummaryNotFoundError(
+                f"No summary exists yet for course {course_id}."
+            )
+        return CourseSummaryDTO.from_orm(updated)
+
     async def generate_or_update_summary(
         self,
         user_id: uuid.UUID,
         course_id: uuid.UUID,
         plan_code: str = "free",
         force_refresh: bool = False,
+        overwrite_edited: bool = False,
     ) -> CourseSummaryDTO:
         """Generate course summary once, or update when force_refresh is True."""
         # 1. Enforce course ownership (Invariant 6)
@@ -197,6 +248,24 @@ class CourseSummaryService:
         has_syllabus = bool(getattr(course, "has_syllabus", False) or False)
         syllabus_clos = getattr(course, "syllabus_clos", None)
 
+        existing_chapters_list: list[Any] = []
+        existing_by_idx: dict[int, Any] = {}
+        existing_by_doc_id: dict[uuid.UUID, Any] = {}
+        if self.chapter_repo is not None and hasattr(self.chapter_repo, "list_by_course"):
+            raw_existing_ch: Any = self.chapter_repo.list_by_course(
+                course_id=course_id,
+                user_id=user_id,
+            )
+            if inspect.isawaitable(raw_existing_ch):
+                raw_existing_ch = await raw_existing_ch
+            if isinstance(raw_existing_ch, list):
+                existing_chapters_list = raw_existing_ch
+                for ch in raw_existing_ch:
+                    existing_by_idx[int(ch.chapter_index)] = ch
+                    src_doc = getattr(ch, "source_document_id", None)
+                    if src_doc is not None:
+                        existing_by_doc_id[src_doc] = ch
+
         chapters_data: list[dict[str, Any]] = []
         concepts_data: list[dict[str, Any]] = []
         detailed_by_idx: dict[int, str] = {}
@@ -209,7 +278,18 @@ class CourseSummaryService:
         # and summarize 1 file -> 1 chapter so no lecture is skipped or merged arbitrarily.
         if not has_syllabus and len(sorted_docs) > 1:
             per_file_contexts: list[tuple[int, Any, list[str]]] = []
+            preserved_edited_rows: list[tuple[int, Any, Any]] = []
             for idx, doc in enumerate(sorted_docs, start=1):
+                matched_ch = existing_by_doc_id.get(doc.id) or existing_by_idx.get(idx)
+                if (
+                    not overwrite_edited
+                    and matched_ch is not None
+                    and bool(getattr(matched_ch, "is_edited", False))
+                    and getattr(matched_ch, "detailed_summary", None)
+                ):
+                    preserved_edited_rows.append((idx, doc, matched_ch))
+                    continue
+
                 chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
                 doc_texts = [
                     c.content.strip()
@@ -219,7 +299,7 @@ class CourseSummaryService:
                 if doc_texts:
                     per_file_contexts.append((idx, doc, doc_texts[:60]))
 
-            if not per_file_contexts:
+            if not per_file_contexts and not preserved_edited_rows:
                 raise NoEmbeddedDocumentsError(
                     "Không tìm thấy nội dung văn bản trong các tài liệu của môn học."
                 )
@@ -261,40 +341,70 @@ class CourseSummaryService:
                     )
                 return chap_idx, doc, summary_obj
 
-            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                try:
-                    results = await asyncio.gather(
-                        *[
-                            _summarize_one_file(chap_idx, doc, doc_texts)
-                            for chap_idx, doc, doc_texts in per_file_contexts
-                        ]
-                    )
-                except (QuotaError, GeminiAdapterError):
-                    raise
-                except Exception as exc:
-                    logger.error("Per-lecture summary generation failed: %s", exc)
-                    raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
+            results: list[tuple[int, Any, SingleLectureSummary]] = []
+            if per_file_contexts:
+                async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+                    try:
+                        results = list(
+                            await asyncio.gather(
+                                *[
+                                    _summarize_one_file(chap_idx, doc, doc_texts)
+                                    for chap_idx, doc, doc_texts in per_file_contexts
+                                ]
+                            )
+                        )
+                    except (QuotaError, GeminiAdapterError):
+                        raise
+                    except Exception as exc:
+                        logger.error("Per-lecture summary generation failed: %s", exc)
+                        raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
 
-            for chap_idx, doc, item in sorted(results, key=lambda r: r[0]):
-                clean_title = (item.title or doc.title or f"Bài {chap_idx}").strip()
-                chapters_data.append(
-                    {
-                        "chapter_index": chap_idx,
-                        "title": clean_title,
-                        "description": item.description.strip(),
-                        "key_topics": list(item.key_topics or []),
-                    }
-                )
-                for kc in item.key_concepts or []:
-                    kc_dump = kc.model_dump()
-                    kc_dump["chapter_index"] = chap_idx
-                    concepts_data.append(kc_dump)
-                detailed_by_idx[chap_idx] = (
-                    item.detailed_summary.strip()
-                    if item.detailed_summary and item.detailed_summary.strip()
-                    else f"## {clean_title}\n\n{item.description.strip()}"
-                )
-                doc_id_by_idx[chap_idx] = doc.id
+            merged_entries: list[tuple[int, Any, SingleLectureSummary | None, Any]] = [
+                (chap_idx, doc, item, None) for chap_idx, doc, item in results
+            ] + [
+                (chap_idx, doc, None, edited_ch)
+                for chap_idx, doc, edited_ch in preserved_edited_rows
+            ]
+
+            for chap_idx, doc, item, edited_ch in sorted(merged_entries, key=lambda r: r[0]):
+                if edited_ch is not None:
+                    clean_title = (edited_ch.title or doc.title or f"Bài {chap_idx}").strip()
+                    clean_desc = (edited_ch.short_description or "").strip()
+                    chapters_data.append(
+                        {
+                            "chapter_index": chap_idx,
+                            "title": clean_title,
+                            "description": clean_desc,
+                            "key_topics": list(edited_ch.key_topics or []),
+                        }
+                    )
+                    for kc_dict in list(edited_ch.key_concepts or []):
+                        if isinstance(kc_dict, dict):
+                            kc_copy = dict(kc_dict)
+                            kc_copy["chapter_index"] = chap_idx
+                            concepts_data.append(kc_copy)
+                    detailed_by_idx[chap_idx] = edited_ch.detailed_summary.strip()
+                    doc_id_by_idx[chap_idx] = doc.id
+                elif item is not None:
+                    clean_title = (item.title or doc.title or f"Bài {chap_idx}").strip()
+                    chapters_data.append(
+                        {
+                            "chapter_index": chap_idx,
+                            "title": clean_title,
+                            "description": item.description.strip(),
+                            "key_topics": list(item.key_topics or []),
+                        }
+                    )
+                    for kc in item.key_concepts or []:
+                        kc_dump = kc.model_dump()
+                        kc_dump["chapter_index"] = chap_idx
+                        concepts_data.append(kc_dump)
+                    detailed_by_idx[chap_idx] = (
+                        item.detailed_summary.strip()
+                        if item.detailed_summary and item.detailed_summary.strip()
+                        else f"## {clean_title}\n\n{item.description.strip()}"
+                    )
+                    doc_id_by_idx[chap_idx] = doc.id
 
             bullet_lines = [
                 f"- Chương {c['chapter_index']} ({c['title']}): {c['description']}"
@@ -308,18 +418,30 @@ class CourseSummaryService:
         else:
             # Single-document / syllabus-guided multi-chapter extraction
             all_chunks: list[str] = []
+            edited_chapter_contexts: list[str] = []
+            if not overwrite_edited:
+                for ch in existing_chapters_list:
+                    if bool(getattr(ch, "is_edited", False)) and getattr(ch, "detailed_summary", None):
+                        edited_chapter_contexts.append(
+                            f"[BẢN TÓM TẮT CHƯƠNG MỚI NHẤT ĐÃ CHỈNH SỬA — Chương {ch.chapter_index}: {ch.title}]\n"
+                            f"{ch.detailed_summary.strip()}"
+                        )
+
             for doc in sorted_docs:
                 chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
                 for c in chunks:
                     if c.content and c.content.strip():
                         all_chunks.append(f"[Tài liệu: {doc.title}] {c.content.strip()}")
 
-            if not all_chunks:
+            if not all_chunks and not edited_chapter_contexts:
                 raise NoEmbeddedDocumentsError(
                     "Không tìm thấy nội dung văn bản trong các tài liệu của môn học."
                 )
 
-            sampled_chunks = all_chunks[:60]
+            sampled_chunks = [
+                *edited_chapter_contexts,
+                *all_chunks[: max(10, 60 - len(edited_chapter_contexts))],
+            ]
 
             syllabus_clause = (
                 f"Chuẩn đầu ra môn học (CLOs) từ Đề cương: {list(syllabus_clos)[:12]}. "
@@ -327,12 +449,18 @@ class CourseSummaryService:
                 if has_syllabus and isinstance(syllabus_clos, list) and syllabus_clos
                 else "Môn học chưa có Đề cương riêng — hãy tổng hợp trực tiếp từ nội dung các tài liệu bài giảng (content-driven).\n"
             )
+            edited_priority_clause = (
+                "- ƯU TIÊN BẢN TÓM TẮT ĐÃ CHỈNH SỬA: Nếu trong ngữ cảnh có '[BẢN TÓM TẮT CHƯƠNG MỚI NHẤT ĐÃ CHỈNH SỬA]', BẮT BUỘC tổng hợp overview và khái niệm bám sát nội dung mới nhất đó.\n"
+                if edited_chapter_contexts
+                else ""
+            )
             system_base = (
                 f"Bạn là chuyên gia sư phạm của hệ thống EduSense (nền tảng tự học dành cho học viên thuộc mọi đối tượng). "
                 f"Nhiệm vụ của hệ thống là tổng hợp toàn bộ kiến thức học thuật của môn học '{course.name}', "
                 f"bóc tách cây chương mục học tập (Chapters) theo thứ tự logic sư phạm và liệt kê các khái niệm cốt lõi (Key Concepts). "
                 f"{syllabus_clause}"
                 f"QUY TẮC BẮT BUỘC:\n"
+                f"{edited_priority_clause}"
                 f"- Chỉ tóm tắt NỘI DUNG KIẾN THỨC CHUYÊN MÔN (các học thuyết, nguyên lý, phương pháp, khái niệm, mạch logic kiến thức) để học viên học được kiến thức thật sự.\n"
                 f"- TUYỆT ĐỐI KHÔNG tóm tắt hay đưa vào các thông tin hành chính/đặc điểm riêng của tài liệu như: mã môn học, số tín chỉ, số giờ giảng dạy/tiểu luận, nhà xuất bản, đối tượng bậc học, tỷ lệ đánh giá chuyên cần/giữa kỳ/cuối kỳ.\n"
                 f"- Luôn gọi người học là 'học viên' (không mặc định là 'sinh viên').\n"
@@ -365,7 +493,20 @@ class CourseSummaryService:
                     logger.error("Course summary generation failed via Gemini: %s", exc)
                     raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
 
-            chapters_data = [c.model_dump() for c in (generated.chapters or [])]
+            chapters_data = []
+            for ch_item in generated.chapters or []:
+                c_dump = ch_item.model_dump()
+                c_idx = int(c_dump.get("chapter_index") or 1)
+                prev_ch = existing_by_idx.get(c_idx)
+                if (
+                    not overwrite_edited
+                    and prev_ch is not None
+                    and bool(getattr(prev_ch, "is_edited", False))
+                ):
+                    c_dump["title"] = prev_ch.title
+                    c_dump["description"] = prev_ch.short_description
+                    detailed_by_idx[c_idx] = prev_ch.detailed_summary
+                chapters_data.append(c_dump)
             concepts_data = [k.model_dump() for k in (generated.key_concepts or [])]
             overview_text = generated.overview or f"Tổng quan kiến thức môn học {course.name}"
 
@@ -390,28 +531,30 @@ class CourseSummaryService:
         )
 
         # 8. Upsert in DB
-        summary = await self.summary_repo.upsert_summary(
-            course_id=course_id,
-            user_id=user_id,
-            overview=overview_text or f"Tổng quan kiến thức môn học {course.name}",
-            chapters=chapters_data,
-            key_concepts=concepts_data,
-            source_document_ids=source_doc_ids,
-            model_name=resolved_model,
-            status="completed",
-        )
+        upsert_sum_kwargs: dict[str, Any] = {
+            "course_id": course_id,
+            "user_id": user_id,
+            "overview": overview_text or f"Tổng quan kiến thức môn học {course.name}",
+            "chapters": chapters_data,
+            "key_concepts": concepts_data,
+            "source_document_ids": source_doc_ids,
+            "model_name": resolved_model,
+            "status": "completed",
+        }
+        upsert_sum_sig = inspect.signature(self.summary_repo.upsert_summary)
+        if "preserve_edited_overview" in upsert_sum_sig.parameters:
+            upsert_sum_kwargs["preserve_edited_overview"] = not overwrite_edited
+        if "is_edited" in upsert_sum_sig.parameters:
+            upsert_sum_kwargs["is_edited"] = False
+        summary = await self.summary_repo.upsert_summary(**upsert_sum_kwargs)
 
         # 8b. Sync extracted chapters into course_chapters table so ChapterDetailPage works
-        old_ch_indices: set[int] = set()
+        old_ch_indices: set[int] = set(existing_by_idx.keys())
         updated_ch_indices: set[int] = set()
         if self.chapter_repo is not None:
-            if hasattr(self.chapter_repo, "list_by_course"):
-                existing_chapters = await self.chapter_repo.list_by_course(
-                    course_id=course_id,
-                    user_id=user_id,
-                )
-                if isinstance(existing_chapters, list):
-                    old_ch_indices = {int(ch.chapter_index) for ch in existing_chapters}
+            upsert_ch_sig = inspect.signature(self.chapter_repo.upsert_chapter)
+            supports_preserve_edited = "preserve_edited" in upsert_ch_sig.parameters
+            supports_is_edited = "is_edited" in upsert_ch_sig.parameters
 
             for pos, chap in enumerate(chapters_data, start=1):
                 chap_idx = int(chap.get("chapter_index") or pos)
@@ -442,12 +585,12 @@ class CourseSummaryService:
                         else f"## {chap_title}\n\n{chap_desc}"
                     )
                 )
-                await self.chapter_repo.upsert_chapter(
-                    course_id=course_id,
-                    user_id=user_id,
-                    chapter_index=chap_idx,
-                    title=chap_title,
-                    source_document_id=(
+                ch_kwargs: dict[str, Any] = {
+                    "course_id": course_id,
+                    "user_id": user_id,
+                    "chapter_index": chap_idx,
+                    "title": chap_title,
+                    "source_document_id": (
                         doc_id_by_idx[chap_idx]
                         if chap_idx in doc_id_by_idx
                         else (
@@ -456,17 +599,26 @@ class CourseSummaryService:
                             else (source_doc_ids[0] if source_doc_ids else None)
                         )
                     ),
-                    short_description=chap_desc,
-                    detailed_summary=detailed_md,
-                    key_topics=chap_topics,
-                    key_concepts=chap_concepts,
-                    start_page=existing_ch.start_page if existing_ch else None,
-                    end_page=existing_ch.end_page if existing_ch else None,
-                    start_chunk_index=existing_ch.start_chunk_index if existing_ch else None,
-                    end_chunk_index=existing_ch.end_chunk_index if existing_ch else None,
-                    source_mode=existing_ch.source_mode if existing_ch else "lecture_1to1",
-                    status="ready",
-                )
+                    "short_description": chap_desc,
+                    "detailed_summary": detailed_md,
+                    "key_topics": chap_topics,
+                    "key_concepts": chap_concepts,
+                    "start_page": existing_ch.start_page if existing_ch else None,
+                    "end_page": existing_ch.end_page if existing_ch else None,
+                    "start_chunk_index": existing_ch.start_chunk_index if existing_ch else None,
+                    "end_chunk_index": existing_ch.end_chunk_index if existing_ch else None,
+                    "source_mode": existing_ch.source_mode if existing_ch else "lecture_1to1",
+                    "status": "ready",
+                }
+                if supports_preserve_edited:
+                    ch_kwargs["preserve_edited"] = not overwrite_edited
+                if supports_is_edited:
+                    ch_kwargs["is_edited"] = (
+                        bool(getattr(existing_ch, "is_edited", False))
+                        if (existing_ch is not None and not overwrite_edited)
+                        else False
+                    )
+                await self.chapter_repo.upsert_chapter(**ch_kwargs)
 
         # 9. Log AI telemetry
         await self.usage_logger.log_ai_call(
@@ -541,7 +693,9 @@ __all__ = [
     "ConceptItem",
     "CourseNotFoundError",
     "CourseSummaryError",
+    "CourseSummaryNotFoundError",
     "CourseSummaryService",
+    "CourseSummaryValidationError",
     "GeneratedCourseSummary",
     "NoEmbeddedDocumentsError",
     "get_course_summary_service",

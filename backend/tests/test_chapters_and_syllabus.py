@@ -37,6 +37,7 @@ from app.services.chapter_service import (
     ExtractedTextbookTOC,
     GeneratedChapterContent,
     TextbookTOCEntry,
+    get_chapter_edit_service,
     get_chapter_read_service,
 )
 from app.services.course_service import CourseService, get_course_service
@@ -329,6 +330,8 @@ class FakeChapterRepository:
         end_chunk_index: int | None = None,
         source_mode: str = "lecture_1to1",
         status: str = "ready",
+        preserve_edited: bool = False,
+        is_edited: bool = False,
     ) -> CourseChapter:
         now = datetime.now(UTC)
         existing = next(
@@ -340,10 +343,13 @@ class FakeChapterRepository:
             None,
         )
         if existing is not None:
+            keep_edited = bool(preserve_edited and getattr(existing, "is_edited", False))
             existing.source_document_id = source_document_id
-            existing.title = title[:500]
-            existing.short_description = short_description
-            existing.detailed_summary = detailed_summary
+            if not keep_edited:
+                existing.title = title[:500]
+                existing.short_description = short_description
+                existing.detailed_summary = detailed_summary
+                existing.is_edited = is_edited
             existing.key_topics = key_topics if key_topics is not None else []
             existing.key_concepts = key_concepts if key_concepts is not None else []
             existing.start_page = start_page
@@ -364,6 +370,7 @@ class FakeChapterRepository:
             title=title[:500],
             short_description=short_description,
             detailed_summary=detailed_summary,
+            is_edited=is_edited,
             key_topics=key_topics if key_topics is not None else [],
             key_concepts=key_concepts if key_concepts is not None else [],
             start_page=start_page,
@@ -377,6 +384,19 @@ class FakeChapterRepository:
         )
         self.chapters[ch.id] = ch
         return ch
+
+    async def update_chapter_summary(
+        self,
+        chapter: CourseChapter,
+        content: str,
+        short_description: str | None = None,
+    ) -> CourseChapter:
+        chapter.detailed_summary = content
+        if short_description is not None:
+            chapter.short_description = short_description
+        chapter.is_edited = True
+        chapter.updated_at = datetime.now(UTC)
+        return chapter
 
     async def list_by_course(
         self,
@@ -470,23 +490,63 @@ class FakeCourseSummaryRepository(CourseSummaryRepository):
         source_document_ids: list[uuid.UUID],
         model_name: str | None = None,
         status: str = "completed",
+        is_edited: bool = False,
+        preserve_edited_overview: bool = False,
     ) -> CourseSummary:
         now = datetime.now(UTC)
+        prev = self.summaries.get(course_id)
+        keep_ov = bool(preserve_edited_overview and prev and getattr(prev, "is_edited", False))
         summary = CourseSummary(
-            id=self.summaries[course_id].id if course_id in self.summaries else uuid.uuid4(),
+            id=prev.id if prev else uuid.uuid4(),
             course_id=course_id,
             user_id=user_id,
-            overview=overview,
+            overview=prev.overview if (keep_ov and prev) else overview,
+            is_edited=True if keep_ov else is_edited,
             chapters=chapters,
             key_concepts=key_concepts,
             source_document_ids=[str(doc_id) for doc_id in source_document_ids],
             model_name=model_name,
             status=status,
-            created_at=self.summaries[course_id].created_at if course_id in self.summaries else now,
+            created_at=prev.created_at if prev else now,
             updated_at=now,
         )
         self.summaries[course_id] = summary
         return summary
+
+    async def update_overview_content(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        content: str,
+    ) -> CourseSummary | None:
+        summary = await self.get_by_course_id(course_id=course_id, user_id=user_id)
+        if not summary:
+            return None
+        summary.overview = content
+        summary.is_edited = True
+        summary.updated_at = datetime.now(UTC)
+        return summary
+
+    async def sync_chapter_preview(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        chapter_index: int,
+        short_description: str,
+    ) -> None:
+        summary = await self.get_by_course_id(course_id=course_id, user_id=user_id)
+        if not summary or not isinstance(summary.chapters, list):
+            return
+        updated_chapters: list[dict[str, Any]] = []
+        for item in summary.chapters:
+            if isinstance(item, dict) and item.get("chapter_index") == chapter_index:
+                copied = dict(item)
+                copied["description"] = short_description
+                updated_chapters.append(copied)
+            else:
+                updated_chapters.append(item)
+        summary.chapters = updated_chapters
+        summary.updated_at = datetime.now(UTC)
 
 
 class FakeStorageClient:
@@ -580,6 +640,7 @@ async def client(
     chapter_read_svc = ChapterService(
         course_repo=fake_course_repo,
         chapter_repo=fake_chapter_repo,  # type: ignore[arg-type]
+        summary_repo=fake_summary_repo,
     )
     summary_svc = CourseSummaryService(
         course_repo=fake_course_repo,
@@ -590,6 +651,7 @@ async def client(
         usage_logger=MagicMock(),
         quota_service=MagicMock(),
         sanitizer=get_prompt_sanitizer(),
+        chapter_repo=fake_chapter_repo,  # type: ignore[arg-type]
     )
 
     app.dependency_overrides[get_user_repo] = lambda: fake_user_repo
@@ -600,6 +662,7 @@ async def client(
     app.dependency_overrides[get_course_service] = lambda: course_svc
     app.dependency_overrides[get_document_service] = lambda: doc_svc
     app.dependency_overrides[get_chapter_read_service] = lambda: chapter_read_svc
+    app.dependency_overrides[get_chapter_edit_service] = lambda: chapter_read_svc
     app.dependency_overrides[get_course_summary_service] = lambda: summary_svc
 
     transport = ASGITransport(app=app)
@@ -1119,3 +1182,164 @@ async def test_zero_token_chapter_reads_and_tenant_isolation(
         headers=headers_b,
     )
     assert res_b_detail.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 6. Inline Chapter & Course Summary Editing (PATCH Endpoints + Preserve Guard)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_patch_chapter_and_course_summary_inline_edit_and_preserve_guard(
+    client: AsyncClient,
+    student_a: User,
+    student_b: User,
+    fake_course_repo: FakeCourseRepository,
+    fake_doc_repo: FakeDocumentRepository,
+    fake_chunk_repo: FakeChunkRepository,
+    fake_chapter_repo: FakeChapterRepository,
+    fake_summary_repo: FakeCourseSummaryRepository,
+) -> None:
+    course_a = await fake_course_repo.create(user_id=student_a.id, name="Kiến trúc máy tính")
+    doc_a = await fake_doc_repo.create(
+        user_id=student_a.id,
+        course_id=course_a.id,
+        title="Bài 1: Pipeline CPU",
+        original_file_name="pipeline.pdf",
+        storage_object_key="docs/pipeline.pdf",
+        file_type="application/pdf",
+        file_size_bytes=2048,
+        status="embedded",
+        document_role="lecture",
+    )
+    fake_chunk_repo.add_chunk(doc_a.id, 0, "Pipeline 5 tầng: IF, ID, EX, MEM, WB.")
+
+    ch1 = await fake_chapter_repo.upsert_chapter(
+        course_id=course_a.id,
+        user_id=student_a.id,
+        chapter_index=1,
+        title="Chương 1: Pipeline CPU",
+        source_document_id=doc_a.id,
+        short_description="Mô tả gốc của AI.",
+        detailed_summary="## Pipeline\n- Nội dung AI ban đầu.",
+    )
+    await fake_summary_repo.upsert_summary(
+        course_id=course_a.id,
+        user_id=student_a.id,
+        overview="Tổng quan gốc của AI.",
+        chapters=[
+            {
+                "chapter_index": 1,
+                "title": "Chương 1: Pipeline CPU",
+                "description": "Mô tả gốc của AI.",
+                "key_topics": [],
+            }
+        ],
+        key_concepts=[],
+        source_document_ids=[doc_a.id],
+    )
+
+    headers_a = make_auth_headers(student_a.id)
+    headers_b = make_auth_headers(student_b.id)
+
+    # 1. Edit chapter summary by UUID
+    edited_ch_md = "## Pipeline 5 giai đoạn (Đã hiệu đính)\n\nHazard dữ liệu được xử lý nhờ cơ chế Forwarding và Stall."
+    res_patch_uuid = await client.patch(
+        f"/api/v1/courses/{course_a.id}/chapters/{ch1.id}/summary",
+        json={"content": edited_ch_md},
+        headers=headers_a,
+    )
+    assert res_patch_uuid.status_code == 200
+    ch_payload = res_patch_uuid.json()["data"]
+    assert ch_payload["detailed_summary"] == edited_ch_md
+    assert ch_payload["content"] == edited_ch_md
+    assert ch_payload["is_edited"] is True
+    assert "Forwarding" in ch_payload["short_description"]
+
+    # Course summary chapters preview description was synced too
+    cs_after_ch = await fake_summary_repo.get_by_course_id(course_a.id, student_a.id)
+    assert cs_after_ch is not None
+    assert "Forwarding" in cs_after_ch.chapters[0]["description"]
+
+    # 2. Edit chapter summary by integer chapter_index
+    edited_ch_md_v2 = "## Pipeline nâng cao\n\nBranch Prediction giúp giảm thiểu Control Hazard trong kiến trúc siêu vô hướng."
+    res_patch_idx = await client.patch(
+        f"/api/v1/courses/{course_a.id}/chapters/1/summary",
+        json={"content": edited_ch_md_v2},
+        headers=headers_a,
+    )
+    assert res_patch_idx.status_code == 200
+    assert res_patch_idx.json()["data"]["detailed_summary"] == edited_ch_md_v2
+    assert res_patch_idx.json()["data"]["is_edited"] is True
+
+    # 3. Edit course-level summary overview inline
+    edited_course_ov = "### Tổng quan môn Kiến trúc máy tính (Bản học viên chỉnh sửa)\n\nTrọng tâm ôn thi: Pipeline, Cache Coherence và Bộ nhớ ảo."
+    res_patch_course = await client.patch(
+        f"/api/v1/courses/{course_a.id}/summary",
+        json={"content": edited_course_ov},
+        headers=headers_a,
+    )
+    assert res_patch_course.status_code == 200
+    ov_data = res_patch_course.json()["data"]
+    assert ov_data["overview"] == edited_course_ov
+    assert ov_data["is_edited"] is True
+
+    # 4. Validation & Authorization checks (422 empty, 401 unauth, 404 cross-tenant)
+    res_empty = await client.patch(
+        f"/api/v1/courses/{course_a.id}/chapters/{ch1.id}/summary",
+        json={"content": "   "},
+        headers=headers_a,
+    )
+    assert res_empty.status_code == 422
+
+    res_unauth = await client.patch(
+        f"/api/v1/courses/{course_a.id}/chapters/{ch1.id}/summary",
+        json={"content": "Hợp lệ"},
+    )
+    assert res_unauth.status_code == 401
+
+    res_cross_ch = await client.patch(
+        f"/api/v1/courses/{course_a.id}/chapters/{ch1.id}/summary",
+        json={"content": "User B ghi đè"},
+        headers=headers_b,
+    )
+    assert res_cross_ch.status_code == 404
+
+    res_cross_ov = await client.patch(
+        f"/api/v1/courses/{course_a.id}/summary",
+        json={"content": "User B ghi đè tổng quan"},
+        headers=headers_b,
+    )
+    assert res_cross_ov.status_code == 404
+
+    # 5. Re-running post-ingestion chapter splitting preserves student's inline edits!
+    mock_gemini = MagicMock()
+    mock_gemini.model = "gemini-2.5-flash"
+    mock_gemini.agenerate_structured = AsyncMock(
+        return_value=GeneratedChapterContent(
+            title="Chương 1: Tên mới từ AI",
+            short_description="Mô tả AI tự sinh lại.",
+            detailed_summary="## Bản AI sinh lại không được phép ghi đè",
+            key_topics=["CPU"],
+            key_concepts=[],
+        )
+    )
+    chapter_svc = ChapterService(
+        course_repo=fake_course_repo,
+        chapter_repo=fake_chapter_repo,  # type: ignore[arg-type]
+        chunk_repo=fake_chunk_repo,
+        summary_repo=fake_summary_repo,
+        gemini_adapter=mock_gemini,
+        sanitizer=get_prompt_sanitizer(),
+    )
+    await chapter_svc.process_document_post_ingestion(doc_a)
+
+    reloaded_ch1 = await fake_chapter_repo.get_by_course_and_id(course_a.id, ch1.id, student_a.id)
+    assert reloaded_ch1 is not None
+    assert reloaded_ch1.detailed_summary == edited_ch_md_v2
+    assert reloaded_ch1.is_edited is True
+
+    reloaded_cs = await fake_summary_repo.get_by_course_id(course_a.id, student_a.id)
+    assert reloaded_cs is not None
+    assert reloaded_cs.overview == edited_course_ov
+    assert reloaded_cs.is_edited is True

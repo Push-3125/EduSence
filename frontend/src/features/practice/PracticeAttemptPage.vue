@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import {
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Clock,
   Sparkles,
@@ -160,6 +161,9 @@ const questions = computed(() => {
 });
 
 const results = computed(() => attemptData.value?.results || []);
+const weakRecommendations = computed(
+  () => attemptData.value?.weak_chapter_recommendations ?? [],
+);
 
 const formattedFinalScore = computed(() => {
   const data = attemptData.value;
@@ -627,6 +631,58 @@ const questionCards = computed(() =>
         Làm mới kết quả
       </Button>
     </div>
+
+    <!-- Gợi ý ôn tập phần yếu (đọc trực tiếp từ bản tóm tắt mới nhất) -->
+    <Card
+      v-if="isGraded && weakRecommendations.length > 0"
+      class="space-y-4 border-primary-border"
+      data-testid="weak-chapter-recommendations"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
+        <div class="flex items-center gap-2">
+          <BookOpen class="w-5 h-5 text-primary-text shrink-0" aria-hidden="true" />
+          <div>
+            <h2 class="text-sm sm:text-base font-bold text-text-primary">
+              Gợi ý ôn tập phần yếu
+            </h2>
+            <p class="text-xs text-text-secondary">
+              Trích xuất trực tiếp từ bản tóm tắt mới nhất của chương/tài liệu bạn chưa đạt điểm tối ưu
+            </p>
+          </div>
+        </div>
+        <Badge variant="lavender">{{ weakRecommendations.length }} chủ đề cần củng cố</Badge>
+      </div>
+
+      <div class="space-y-3">
+        <div
+          v-for="(rec, rIdx) in weakRecommendations"
+          :key="`${rec.chapter_id || rec.document_id || rIdx}-${rIdx}`"
+          class="p-4 rounded-xl bg-surface-container-low border border-border space-y-2.5"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-bold text-text-primary">
+                {{ rec.chapter_title }}
+              </h3>
+              <Badge variant="warning">{{ rec.weak_question_count }} câu cần ôn lại</Badge>
+              <Badge v-if="rec.is_summary_edited" variant="success">Bản đã chỉnh sửa</Badge>
+            </div>
+
+            <RouterLink
+              v-if="rec.course_id && (rec.chapter_id || rec.chapter_index)"
+              :to="`/courses/${rec.course_id}/chapters/${rec.chapter_id || rec.chapter_index}`"
+              class="text-xs font-semibold text-primary-text hover:underline"
+            >
+              Mở tóm tắt chương &rarr;
+            </RouterLink>
+          </div>
+
+          <div class="text-xs sm:text-sm text-text-primary leading-relaxed">
+            <AIMarkdown :content="rec.summary_excerpt" />
+          </div>
+        </div>
+      </div>
+    </Card>
 
     <!-- Danh sách các câu hỏi -->
     <div v-if="!isLoading" class="space-y-4">

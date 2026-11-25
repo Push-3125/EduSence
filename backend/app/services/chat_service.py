@@ -897,12 +897,27 @@ class ChatService:
                         f"{self.DEFAULT_SYSTEM_INSTRUCTION}\n\n"
                         f"PHẠM VI CHƯƠNG ĐANG HỎI: Học viên đang hỏi riêng về "
                         f"'Chương {target_chapter.chapter_index}: {target_chapter.title}'. "
-                        f"Hãy ưu tiên trả lời bám sát nội dung kiến thức của chương này."
+                        f"Hãy ưu tiên trả lời bám sát nội dung kiến thức và bản tóm tắt mới nhất của chương này."
                     )
-                    effective_query = (
-                        f"[Chương {target_chapter.chapter_index}: {target_chapter.title}] "
-                        f"{clean_content}"
-                    )
+                    raw_ch_summary = (getattr(target_chapter, "detailed_summary", None) or "").strip()
+                    if raw_ch_summary:
+                        clean_summary_ctx = (
+                            self.sanitizer.sanitize_user_input(
+                                raw_ch_summary[:3000], strict=False
+                            )
+                            if self.sanitizer is not None
+                            else raw_ch_summary[:3000]
+                        )
+                        effective_query = (
+                            f"[Chương {target_chapter.chapter_index}: {target_chapter.title}]\n"
+                            f"[Bản tóm tắt chương mới nhất]:\n{clean_summary_ctx}\n\n"
+                            f"[Câu hỏi của học viên]: {clean_content}"
+                        )
+                    else:
+                        effective_query = (
+                            f"[Chương {target_chapter.chapter_index}: {target_chapter.title}] "
+                            f"{clean_content}"
+                        )
 
         try:
             # Atomic quota reservation (auto-refunded if both Primary & NotebookLM fail)

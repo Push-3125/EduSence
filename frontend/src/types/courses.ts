@@ -50,6 +50,11 @@ export interface CourseActionResponse {
 
 export interface CourseSummaryRequest {
   force_refresh?: boolean;
+  overwrite_edited?: boolean;
+}
+
+export interface SummaryContentUpdateRequest {
+  content: string;
 }
 
 export interface CourseChapterItem {
@@ -72,6 +77,7 @@ export interface CourseSummaryData {
   id: string;
   course_id: string;
   overview: string;
+  is_edited?: boolean;
   chapters: CourseChapterItem[];
   key_concepts: CourseKeyConceptItem[];
   status: string;
@@ -93,6 +99,7 @@ export interface ChapterListItemData {
   end_page?: number | null;
   source_mode?: 'lecture_1to1' | 'textbook_toc' | string;
   status?: string;
+  is_edited?: boolean;
   updated_at: string;
 }
 
@@ -112,6 +119,8 @@ export interface ChapterDetailData {
   title: string;
   short_description: string;
   detailed_summary: string;
+  content?: string;
+  is_edited?: boolean;
   key_topics: string[];
   key_concepts: CourseKeyConceptItem[];
   source_document_id?: string | null;
@@ -174,6 +183,7 @@ export interface DisplayChapterCardItem {
   chapter_index: number;
   title: string;
   short_description: string;
+  is_edited?: boolean;
 }
 
 export function normalizeCourseChaptersList(
@@ -186,6 +196,7 @@ export function normalizeCourseChaptersList(
       chapter_index: chap.chapter_index,
       title: chap.title || `Chương ${chap.chapter_index}`,
       short_description: chap.short_description,
+      is_edited: Boolean(chap.is_edited),
     }));
   }
   return summaryChapters.map((chap, idx) => {
@@ -195,6 +206,7 @@ export function normalizeCourseChaptersList(
       chapter_index: chapNum,
       title: chap.title || `Chương ${chapNum}`,
       short_description: chap.description || chap.summary || '',
+      is_edited: false,
     };
   });
 }

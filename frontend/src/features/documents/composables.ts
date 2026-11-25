@@ -2,9 +2,13 @@ import { computed, toValue, type MaybeRefOrGetter } from 'vue';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query';
 import * as documentsApi from '../../api/documents';
 import * as coursesApi from '../../api/courses';
+import * as summariesApi from '../../api/summaries';
 import type {
   Body_upload_document_api_v1_documents_upload_post,
   DocumentListQueryParams,
+  SummaryCreateQueryParams,
+  SummaryDTO,
+  SummaryOrJobData,
   TagCreateRequest,
 } from '../../types';
 
@@ -77,6 +81,70 @@ export function useRetryDocument() {
     mutationFn: (documentId: string) => documentsApi.retryDocument(documentId),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['documents'] });
+    },
+  });
+}
+
+export function useDocumentSummaries(documentId: MaybeRefOrGetter<string | undefined>) {
+  const resolvedId = computed(() => toValue(documentId));
+  return useQuery<SummaryDTO[]>({
+    queryKey: computed(() => ['documents', resolvedId.value, 'summaries']),
+    queryFn: () => summariesApi.listDocumentSummaries(resolvedId.value!),
+    enabled: computed(() => Boolean(resolvedId.value)),
+  });
+}
+
+export function useCreateDocumentSummary() {
+  const queryClient = useQueryClient();
+  return useMutation<
+    SummaryOrJobData,
+    Error,
+    { documentId: string; params?: SummaryCreateQueryParams }
+  >({
+    mutationFn: ({ documentId, params }) =>
+      summariesApi.createDocumentSummary(documentId, params, {
+        summary_type: params?.summary_type ?? 'general',
+      }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['documents', variables.documentId, 'summaries'],
+      });
+    },
+  });
+}
+
+export function useUpdateDocumentSummary() {
+  const queryClient = useQueryClient();
+  return useMutation<
+    SummaryDTO,
+    Error,
+    { summaryId: string; documentId: string; content: string }
+  >({
+    mutationFn: ({ summaryId, content }) =>
+      summariesApi.updateSummary(summaryId, { content }),
+    onSuccess: (updated, variables) => {
+      queryClient.setQueryData<SummaryDTO[]>(
+        ['documents', variables.documentId, 'summaries'],
+        (prev) =>
+          Array.isArray(prev)
+            ? prev.map((item) => (item.id === updated.id ? updated : item))
+            : [updated],
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ['documents', variables.documentId, 'summaries'],
+      });
+    },
+  });
+}
+
+export function useDeleteDocumentSummary() {
+  const queryClient = useQueryClient();
+  return useMutation<unknown, Error, { summaryId: string; documentId: string }>({
+    mutationFn: ({ summaryId }) => summariesApi.deleteSummary(summaryId),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['documents', variables.documentId, 'summaries'],
+      });
     },
   });
 }

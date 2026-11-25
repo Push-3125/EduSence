@@ -21,7 +21,9 @@ from app.services.chapter_service import (
     ChapterCourseNotFoundError,
     ChapterNotFoundError,
     ChapterService,
+    ChapterValidationError,
     CourseSyllabusMetadataDTO,
+    get_chapter_edit_service,
     get_chapter_read_service,
 )
 from app.services.course_service import (
@@ -34,9 +36,12 @@ from app.services.course_service import (
     get_course_service,
 )
 from app.services.course_summary_service import (
+    CourseNotFoundError as SummaryCourseNotFoundError,
     CourseSummaryDTO,
     CourseSummaryError,
+    CourseSummaryNotFoundError,
     CourseSummaryService,
+    CourseSummaryValidationError,
     NoEmbeddedDocumentsError,
     get_course_summary_service,
 )
@@ -44,6 +49,7 @@ from app.services.quota_service import (
     QuotaExceededError,
     QuotaServiceUnavailableError,
 )
+from app.services.summary_service import MAX_SUMMARY_CONTENT_CHARS
 
 router = APIRouter(prefix="/api/v1/courses", tags=["courses"])
 
@@ -206,6 +212,33 @@ class CourseSummaryRequest(BaseModel):
         default=True,
         description="Whether to force regeneration of summary even if one already exists",
     )
+    overwrite_edited: bool = Field(
+        default=False,
+        description="Whether to overwrite user-edited chapter/course summaries when regenerating",
+    )
+
+
+class SummaryContentUpdateRequest(BaseModel):
+    """Payload schema for inline Markdown editing of chapter or course summaries."""
+
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_SUMMARY_CONTENT_CHARS,
+        description="Updated Markdown or plain-text summary content",
+    )
+
+    @field_validator("content")
+    @classmethod
+    def validate_non_empty_content(cls, value: str) -> str:
+        """Reject whitespace-only summary content while preserving Markdown formatting."""
+        cleaned = value.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not cleaned:
+            raise PydanticCustomError(
+                "value_error",
+                "Summary content cannot be empty or whitespace.",
+            )
+        return cleaned
 
 
 class CourseSummaryData(BaseModel):
@@ -214,6 +247,7 @@ class CourseSummaryData(BaseModel):
     id: uuid.UUID
     course_id: uuid.UUID
     overview: str
+    is_edited: bool = False
     chapters: list[dict[str, Any]]
     key_concepts: list[dict[str, Any]]
     status: str
@@ -248,6 +282,7 @@ class ChapterListItemData(BaseModel):
     end_page: int | None = None
     source_mode: str = "lecture_1to1"
     status: str = "ready"
+    is_edited: bool = False
     updated_at: datetime
 
 
@@ -279,6 +314,8 @@ class ChapterDetailData(BaseModel):
     title: str
     short_description: str
     detailed_summary: str
+    content: str = ""
+    is_edited: bool = False
     key_topics: list[str]
     key_concepts: list[dict[str, Any]]
     source_document_id: uuid.UUID | None = None
@@ -340,6 +377,7 @@ def _to_summary_data(
         id=dto.id,
         course_id=dto.course_id,
         overview=dto.overview,
+        is_edited=bool(getattr(dto, "is_edited", False)),
         chapters=dto.chapters,
         key_concepts=dto.key_concepts,
         status=dto.status,
@@ -500,7 +538,7 @@ async def update_course_put(
             user_id=current_user.id,
             **update_data,
         )
-    except CourseNotFoundError as exc:
+    except (CourseNotFoundError, SummaryCourseNotFoundError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Course not found.",
@@ -543,7 +581,7 @@ async def update_course_patch(
             user_id=current_user.id,
             **update_data,
         )
-    except CourseNotFoundError as exc:
+    except (CourseNotFoundError, SummaryCourseNotFoundError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Course not found.",
@@ -583,7 +621,7 @@ async def archive_course(
             course_id=course_id,
             user_id=current_user.id,
         )
-    except CourseNotFoundError as exc:
+    except (CourseNotFoundError, SummaryCourseNotFoundError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Course not found.",
@@ -608,7 +646,7 @@ async def delete_course(
             course_id=course_id,
             user_id=current_user.id,
         )
-    except CourseNotFoundError as exc:
+    except (CourseNotFoundError, SummaryCourseNotFoundError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Course not found.",
@@ -637,7 +675,7 @@ async def get_course_summary(
             user_id=current_user.id,
             course_id=course_id,
         )
-    except CourseNotFoundError as exc:
+    except (CourseNotFoundError, SummaryCourseNotFoundError) as exc:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Course not found.",
@@ -704,13 +742,19 @@ async def generate_course_summary(
         redis_client = None
 
     try:
-        dto = await summary_service.generate_or_update_summary(
-            user_id=current_user.id,
-            course_id=course_id,
-            plan_code=current_user.current_plan_code or "free",
-            force_refresh=payload.force_refresh,
-        )
-    except CourseNotFoundError as exc:
+        gen_kwargs: dict[str, Any] = {
+            "user_id": current_user.id,
+            "course_id": course_id,
+            "plan_code": current_user.current_plan_code or "free",
+            "force_refresh": payload.force_refresh,
+        }
+        import inspect
+
+        sig = inspect.signature(summary_service.generate_or_update_summary)
+        if "overwrite_edited" in sig.parameters:
+            gen_kwargs["overwrite_edited"] = payload.overwrite_edited
+        dto = await summary_service.generate_or_update_summary(**gen_kwargs)
+    except (CourseNotFoundError, SummaryCourseNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except NoEmbeddedDocumentsError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -757,6 +801,61 @@ async def generate_course_summary(
     )
 
 
+@router.patch(
+    "/{course_id}/summary",
+    response_model=CourseSummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update course-level summary overview inline (0 AI tokens)",
+)
+async def update_course_summary(
+    course_id: uuid.UUID,
+    payload: SummaryContentUpdateRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+    chapter_read_service: Annotated[ChapterService, Depends(get_chapter_read_service)],
+) -> CourseSummaryResponse:
+    """Overwrite course-level summary overview Markdown directly and set is_edited=true."""
+    try:
+        dto = await summary_service.update_overview(
+            user_id=current_user.id,
+            course_id=course_id,
+            content=payload.content,
+        )
+        syllabus_meta = await chapter_read_service.get_course_syllabus_metadata(
+            user_id=current_user.id,
+            course_id=course_id,
+        )
+    except (
+        CourseNotFoundError,
+        SummaryCourseNotFoundError,
+        CourseSummaryNotFoundError,
+        ChapterCourseNotFoundError,
+    ) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except CourseSummaryValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return CourseSummaryResponse(
+        success=True,
+        data=_to_summary_data(
+            dto,
+            has_syllabus=syllabus_meta.has_syllabus,
+            reference_mode=syllabus_meta.reference_mode,
+            syllabus_status_message=syllabus_meta.syllabus_status_message,
+        ),
+        has_syllabus=syllabus_meta.has_syllabus,
+        reference_mode=syllabus_meta.reference_mode,
+        syllabus_status_message=syllabus_meta.syllabus_status_message,
+        message="Course summary updated successfully.",
+    )
+
+
 @router.get(
     "/{course_id}/chapters",
     response_model=CourseChapterListResponse,
@@ -794,6 +893,7 @@ async def list_course_chapters(
                     end_page=ch.end_page,
                     source_mode=ch.source_mode,
                     status=ch.status,
+                    is_edited=bool(getattr(ch, "is_edited", False)),
                     updated_at=ch.updated_at,
                 )
                 for ch in items
@@ -842,6 +942,8 @@ async def get_course_chapter_detail(
             title=detail.title,
             short_description=detail.short_description,
             detailed_summary=detail.detailed_summary,
+            content=detail.detailed_summary,
+            is_edited=bool(getattr(detail, "is_edited", False)),
             key_topics=detail.key_topics,
             key_concepts=detail.key_concepts,
             source_document_id=detail.source_document_id,
@@ -855,4 +957,64 @@ async def get_course_chapter_detail(
             updated_at=detail.updated_at,
         ),
         message="Chapter detail retrieved successfully.",
+    )
+
+
+@router.patch(
+    "/{course_id}/chapters/{chapter_id}/summary",
+    response_model=CourseChapterDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update cached chapter summary inline (0 AI tokens)",
+)
+async def update_course_chapter_summary(
+    course_id: uuid.UUID,
+    chapter_id: str,
+    payload: SummaryContentUpdateRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    chapter_edit_service: Annotated[ChapterService, Depends(get_chapter_edit_service)],
+) -> CourseChapterDetailResponse:
+    """Overwrite cached chapter summary Markdown directly and mark is_edited=true."""
+    try:
+        detail = await chapter_edit_service.update_chapter_summary(
+            user_id=current_user.id,
+            course_id=course_id,
+            chapter_identifier=chapter_id,
+            content=payload.content,
+        )
+    except (ChapterCourseNotFoundError, ChapterNotFoundError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except ChapterValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return CourseChapterDetailResponse(
+        success=True,
+        data=ChapterDetailData(
+            id=detail.id,
+            course_id=detail.course_id,
+            course_title=detail.course_title,
+            chapter_index=detail.chapter_index,
+            title=detail.title,
+            short_description=detail.short_description,
+            detailed_summary=detail.detailed_summary,
+            content=detail.detailed_summary,
+            is_edited=bool(getattr(detail, "is_edited", True)),
+            key_topics=detail.key_topics,
+            key_concepts=detail.key_concepts,
+            source_document_id=detail.source_document_id,
+            start_page=detail.start_page,
+            end_page=detail.end_page,
+            start_chunk_index=detail.start_chunk_index,
+            end_chunk_index=detail.end_chunk_index,
+            source_mode=detail.source_mode,
+            status=detail.status,
+            created_at=detail.created_at,
+            updated_at=detail.updated_at,
+        ),
+        message="Chapter summary updated successfully.",
     )

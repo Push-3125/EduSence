@@ -30,14 +30,17 @@ from app.providers.usage_logger import (
     AIUsageLogger,
     get_ai_usage_logger,
 )
+from app.repositories.chapter_repo import ChapterRepository
 from app.repositories.job_repo import (
     JobRepository,
     get_job_repo,
 )
+from app.repositories.practice_repo import PracticeRepository
 from app.repositories.study_plan_repo import (
     StudyPlanRepository,
     get_study_plan_repo,
 )
+from app.repositories.summary_repo import SummaryRepository
 from app.services.calendar_service import (
     CalendarService,
     CalendarServiceError,
@@ -192,6 +195,9 @@ class StudyPlanService:
         quota_service: AIQuotaService,
         usage_logger: AIUsageLogger,
         job_repo: JobRepository | None = None,
+        chapter_repo: ChapterRepository | None = None,
+        practice_repo: PracticeRepository | None = None,
+        summary_repo: SummaryRepository | None = None,
     ) -> None:
         self.study_plan_repo = study_plan_repo
         self.calendar_service = calendar_service
@@ -200,6 +206,128 @@ class StudyPlanService:
         self.quota_service = quota_service
         self.usage_logger = usage_logger
         self.job_repo = job_repo
+        self.chapter_repo = chapter_repo
+        self.practice_repo = practice_repo
+        self.summary_repo = summary_repo
+
+    async def _collect_weak_area_summary_contexts(
+        self,
+        user_id: uuid.UUID,
+        course_ids: list[uuid.UUID],
+    ) -> list[str]:
+        """Read latest chapter/document summaries for weak areas from graded attempts & active courses."""
+        contexts: list[str] = []
+        seen_keys: set[str] = set()
+
+        if self.practice_repo is not None and hasattr(self.practice_repo, "list_attempts"):
+            try:
+                attempts, _ = await self.practice_repo.list_attempts(
+                    user_id=user_id,
+                    skip=0,
+                    limit=20,
+                )
+                for att in attempts or []:
+                    if getattr(att, "status", None) != "graded":
+                        continue
+                    bank = getattr(att, "bank", None)
+                    b_course_id = getattr(bank, "course_id", None) if bank is not None else None
+                    b_doc_id = getattr(bank, "document_id", None) if bank is not None else None
+                    b_ch_idx = getattr(bank, "chapter_index", None) if bank is not None else None
+                    q_map = {
+                        q.id: q
+                        for q in (getattr(bank, "questions", None) or [])
+                    }
+                    for res in getattr(att, "results", None) or []:
+                        mx = float(getattr(res, "max_score", 0.0) or 0.0)
+                        sc = float(getattr(res, "score", 0.0) or 0.0)
+                        if mx <= 0 or (sc / mx) >= 0.7:
+                            continue
+                        q_obj = q_map.get(getattr(res, "question_id", None))
+                        c_id = (getattr(q_obj, "course_id", None) if q_obj else None) or b_course_id
+                        ch_id = getattr(q_obj, "chapter_id", None) if q_obj else None
+                        ch_idx = (
+                            getattr(q_obj, "chapter_index", None)
+                            if (q_obj and getattr(q_obj, "chapter_index", None) is not None)
+                            else b_ch_idx
+                        )
+
+                        resolved_ch = None
+                        if self.chapter_repo is not None and c_id is not None:
+                            if ch_id is not None and hasattr(self.chapter_repo, "get_by_course_and_id"):
+                                resolved_ch = await self.chapter_repo.get_by_course_and_id(
+                                    course_id=c_id,
+                                    chapter_id=ch_id,
+                                    user_id=user_id,
+                                )
+                            if (
+                                resolved_ch is None
+                                and ch_idx is not None
+                                and hasattr(self.chapter_repo, "get_by_course_and_index")
+                            ):
+                                resolved_ch = await self.chapter_repo.get_by_course_and_index(
+                                    course_id=c_id,
+                                    chapter_index=ch_idx,
+                                    user_id=user_id,
+                                )
+
+                        if resolved_ch is not None:
+                            dedup_k = f"ch:{resolved_ch.id}"
+                            if dedup_k not in seen_keys:
+                                seen_keys.add(dedup_k)
+                                md = (
+                                    getattr(resolved_ch, "detailed_summary", None)
+                                    or getattr(resolved_ch, "short_description", None)
+                                    or ""
+                                ).strip()
+                                if md:
+                                    contexts.append(
+                                        f"[GỢI Ý ÔN PHẦN YẾU — Chương {resolved_ch.chapter_index}: {resolved_ch.title}]\n"
+                                        f"Nội dung tóm tắt mới nhất cần ôn kỹ:\n{md[:800]}"
+                                    )
+                            continue
+
+                        if (
+                            b_doc_id is not None
+                            and self.summary_repo is not None
+                            and hasattr(self.summary_repo, "get_latest_for_document")
+                        ):
+                            dedup_k = f"doc:{b_doc_id}"
+                            if dedup_k not in seen_keys:
+                                seen_keys.add(dedup_k)
+                                doc_sum = await self.summary_repo.get_latest_for_document(
+                                    document_id=b_doc_id,
+                                    user_id=user_id,
+                                )
+                                if doc_sum is not None and getattr(doc_sum, "content", None):
+                                    contexts.append(
+                                        f"[GỢI Ý ÔN PHẦN YẾU — Tài liệu {getattr(bank, 'name', '')}]\n"
+                                        f"Nội dung tóm tắt mới nhất cần ôn kỹ:\n{doc_sum.content.strip()[:800]}"
+                                    )
+            except Exception as exc:
+                logger.debug("Failed to collect weak-area attempt summaries: %s", exc)
+
+        # Also include inline-edited chapter summaries from the student's active courses
+        if self.chapter_repo is not None and hasattr(self.chapter_repo, "list_by_course"):
+            for c_id in course_ids[:5]:
+                try:
+                    chapters = await self.chapter_repo.list_by_course(
+                        course_id=c_id,
+                        user_id=user_id,
+                    )
+                    for ch in chapters or []:
+                        dedup_k = f"ch:{ch.id}"
+                        if dedup_k in seen_keys:
+                            continue
+                        if bool(getattr(ch, "is_edited", False)) and getattr(ch, "detailed_summary", None):
+                            seen_keys.add(dedup_k)
+                            contexts.append(
+                                f"[TÓM TẮT TRỌNG TÂM ĐÃ CHỈNH SỬA — Chương {ch.chapter_index}: {ch.title}]\n"
+                                f"{ch.detailed_summary.strip()[:600]}"
+                            )
+                except Exception as exc:
+                    logger.debug("Failed to load edited chapters for study plan course %s: %s", c_id, exc)
+
+        return contexts[:10]
 
     async def enqueue_ai_study_plan(
         self,
@@ -301,12 +429,24 @@ class StudyPlanService:
         except (AttributeError, OSError, ValueError, RuntimeError) as exc:
             logger.debug("Failed to list student courses for study plan: %s", exc)
 
+        unique_course_ids = list(dict.fromkeys(course_name_map.values()))
+        weak_summary_contexts = await self._collect_weak_area_summary_contexts(
+            user_id=user_id,
+            course_ids=unique_course_ids,
+        )
+
         # 3. Prompt Isolation & Fencing (Invariant 13)
         clean_name = self.sanitizer.sanitize_user_input(name or "", strict=False)
         clean_goals = self.sanitizer.sanitize_user_input(target_goals or "", strict=False)
 
         now_utc = datetime.now(UTC)
         now_vn = now_utc.astimezone(VN_TZ)
+
+        weak_area_clause = (
+            "Nếu trong bối cảnh có các mục '[GỢI Ý ÔN PHẦN YẾU ...]' hoặc '[TÓM TẮT TRỌNG TÂM ĐÃ CHỈNH SỬA ...]', BẮT BUỘC ưu tiên xếp các buổi ôn tập củng cố cho các chương/phần yếu đó và trích dẫn sát nội dung từ bản tóm tắt mới nhất vào phần 'description' của chặng học.\n"
+            if weak_summary_contexts
+            else ""
+        )
 
         system_instruction = (
             "Bạn là trợ lý cố vấn tự học AI của nền tảng EduSense, phục vụ mọi người muốn học (học sinh, sinh viên, người đi làm, người tự học...). "
@@ -316,6 +456,7 @@ class StudyPlanService:
             f"Khoảng thời gian học diễn ra từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày). "
             "QUY TẮC THỜI GIAN BẮT BUỘC: Tuyệt đối KHÔNG xếp bất kỳ chặng học nào có thời điểm bắt đầu ở trong quá khứ (trước thời điểm hiện tại). Nếu xếp cho ngày hôm nay, giờ bắt đầu phải sau giờ hiện tại ít nhất 30 phút; nếu hiện tại đã muộn (sau 21:30), hãy xếp từ ngày kế tiếp (day_offset >= 1).\n"
             "Hãy phân tích hạn nộp bài tập/đồ án và lịch kiểm tra của học viên để ưu tiên ôn tập trước các mốc quan trọng.\n"
+            f"{weak_area_clause}"
             "QUY TẮC BẮT BUỘC VỀ NGÔN NGỮ & TRÌNH BÀY:\n"
             "TẤT CẢ các trường đầu ra bao gồm 'plan_name', 'rationale', và trong từng chặng ('title', 'description') BẮT BUỘC PHẢI VIẾT HOÀN TOÀN BẰNG TIẾNG VIỆT chuẩn mực, rõ ràng, khuyến khích học viên tự học. Tuyệt đối KHÔNG nhắc đến 'lịch học cố định trên lớp'.\n"
             "Yêu cầu về các chặng học (items) và phần tổng quan (rationale):\n"
@@ -335,9 +476,10 @@ class StudyPlanService:
             "Yêu cầu: Hãy xây dựng lộ trình học tập chi tiết bằng TIẾNG VIỆT."
         )
 
+        combined_contexts = [*weak_summary_contexts, *academic_events_summary]
         retrieved_contexts = (
-            academic_events_summary
-            if academic_events_summary
+            combined_contexts
+            if combined_contexts
             else ["Không có lịch học, bài tập hay lịch thi cố định nào được ghi nhận trong khoảng thời gian này."]
         )
 
@@ -725,6 +867,7 @@ def get_study_plan_service(
     job_repo: Annotated[JobRepository, Depends(get_job_repo)],
 ) -> StudyPlanService:
     """FastAPI dependency provider for StudyPlanService."""
+    db_session = getattr(study_plan_repo, "session", None)
     return StudyPlanService(
         study_plan_repo=study_plan_repo,
         calendar_service=calendar_service,
@@ -733,6 +876,9 @@ def get_study_plan_service(
         quota_service=quota_service,
         usage_logger=usage_logger,
         job_repo=job_repo,
+        chapter_repo=ChapterRepository(db_session) if db_session is not None else None,
+        practice_repo=PracticeRepository(db_session) if db_session is not None else None,
+        summary_repo=SummaryRepository(db_session) if db_session is not None else None,
     )
 
 

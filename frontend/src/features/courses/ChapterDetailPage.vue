@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue';
-import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { computed, ref } from 'vue';
+import { RouterLink, useRoute } from 'vue-router';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  BookOpen,
-  FileText,
   Layers,
   RotateCw,
   Sparkles,
@@ -15,12 +13,17 @@ import AIMarkdown from '../../components/ui/AIMarkdown.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Button from '../../components/ui/Button.vue';
 import Card from '../../components/ui/Card.vue';
-import EmptyState from '../../components/ui/EmptyState.vue';
+import InlineSummaryEditor from '../../components/ui/InlineSummaryEditor.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
-import { useCourseChapterDetail, useCourseChapters } from './composables';
+import { useUIStore } from '../../stores/ui';
+import {
+  useCourseChapterDetail,
+  useCourseChapters,
+  useUpdateChapterSummary,
+} from './composables';
 
 const route = useRoute();
-const router = useRouter();
+const uiStore = useUIStore();
 
 const courseId = computed(() => (typeof route.params.courseId === 'string' ? route.params.courseId : undefined));
 const chapterId = computed(() => (typeof route.params.chapterId === 'string' ? route.params.chapterId : undefined));
@@ -33,14 +36,44 @@ const {
 } = useCourseChapterDetail(courseId, chapterId);
 
 const { data: chapterListData } = useCourseChapters(courseId);
+const updateChapterSummaryMutation = useUpdateChapterSummary();
+const saveSummaryError = ref<string | null>(null);
+
 const chapters = computed(() => chapterListData.value?.items ?? []);
 
-const hasDetailedSummary = computed(() => Boolean(chapter.value?.detailed_summary?.trim()));
+const chapterSummaryContent = computed(
+  () => chapter.value?.detailed_summary ?? chapter.value?.content ?? '',
+);
 const keyTopics = computed(() => (Array.isArray(chapter.value?.key_topics) ? chapter.value!.key_topics : []));
 const keyConcepts = computed(() => (Array.isArray(chapter.value?.key_concepts) ? chapter.value!.key_concepts : []));
-const isEmptyContent = computed(
-  () => !hasDetailedSummary.value && keyTopics.value.length === 0 && keyConcepts.value.length === 0,
-);
+
+const handleSaveChapterSummary = (newContent: string) => {
+  if (!chapter.value) return;
+  saveSummaryError.value = null;
+  updateChapterSummaryMutation.mutate(
+    {
+      courseId: chapter.value.course_id,
+      chapterId: chapterId.value || chapter.value.id,
+      content: newContent,
+    },
+    {
+      onSuccess: () => {
+        uiStore.addToast({
+          title: 'Đã lưu tóm tắt chương',
+          description:
+            'Nội dung chương đã được cập nhật. Các luồng sinh bài tập, đề thi và gợi ý ôn tập sẽ dùng bản mới nhất này.',
+          variant: 'success',
+        });
+      },
+      onError: (err) => {
+        saveSummaryError.value =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Không thể lưu tóm tắt chương. Vui lòng thử lại.';
+      },
+    },
+  );
+};
 
 const currentIdxInList = computed(() =>
   chapter.value ? chapters.value.findIndex((c) => c.id === chapter.value!.id) : -1,
@@ -146,80 +179,64 @@ const pageRangeLabel = computed(() => {
       </p>
     </Card>
 
-    <EmptyState
-      v-if="isEmptyContent"
-      title="Chương này chưa có nội dung tóm tắt chi tiết"
-      description="Hệ thống chưa hoàn tất bóc tách chi tiết cho chương này hoặc tài liệu đang được cập nhật."
-      action-label="Quay lại Chi tiết môn học"
-      @action="router.push(`/courses/${chapter.course_id}`)"
-    >
-      <template #icon>
-        <BookOpen />
-      </template>
-    </EmptyState>
+    <!-- Detailed Summary (Inline Editable) -->
+    <InlineSummaryEditor
+      :content="chapterSummaryContent"
+      :is-edited="Boolean(chapter.is_edited)"
+      :updated-at="chapter.updated_at"
+      :is-saving="updateChapterSummaryMutation.isPending.value"
+      :error-message="saveSummaryError"
+      title="Tóm tắt chi tiết kiến thức"
+      ai-badge-label="AI Cached"
+      empty-placeholder="Chương này chưa có nội dung tóm tắt chi tiết. Bấm Chỉnh sửa để biên soạn trực tiếp bằng Markdown."
+      @save="handleSaveChapterSummary"
+      @cancel="saveSummaryError = null"
+    />
 
-    <template v-else>
-      <!-- Detailed Summary -->
-      <Card v-if="hasDetailedSummary" class="space-y-4">
-        <div class="flex items-center justify-between gap-2 pb-3 border-b border-border">
-          <div class="flex items-center gap-2">
-            <FileText class="w-5 h-5 text-primary-text shrink-0" aria-hidden="true" />
-            <h2 class="text-base sm:text-lg font-semibold text-text-primary">
-              Tóm tắt chi tiết kiến thức
-            </h2>
-          </div>
-          <Badge variant="lavender">AI Cached</Badge>
-        </div>
-        <div class="text-sm sm:text-base leading-relaxed text-text-primary">
-          <AIMarkdown :content="chapter.detailed_summary" />
-        </div>
-      </Card>
+    <!-- Key Topics -->
+    <Card v-if="keyTopics.length > 0" class="space-y-3">
+      <div class="flex items-center gap-2">
+        <Layers class="w-5 h-5 text-primary-text shrink-0" aria-hidden="true" />
+        <h2 class="text-base font-semibold text-text-primary">
+          Chủ đề trọng tâm ({{ keyTopics.length }})
+        </h2>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <span
+          v-for="(topic, idx) in keyTopics"
+          :key="`${topic}-${idx}`"
+          class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-surface-container text-text-secondary border border-border"
+        >
+          #{{ topic }}
+        </span>
+      </div>
+    </Card>
 
-      <!-- Key Topics -->
-      <Card v-if="keyTopics.length > 0" class="space-y-3">
-        <div class="flex items-center gap-2">
-          <Layers class="w-5 h-5 text-primary-text shrink-0" aria-hidden="true" />
-          <h2 class="text-base font-semibold text-text-primary">
-            Chủ đề trọng tâm ({{ keyTopics.length }})
-          </h2>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <span
-            v-for="(topic, idx) in keyTopics"
-            :key="`${topic}-${idx}`"
-            class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-surface-container text-text-secondary border border-border"
-          >
-            #{{ topic }}
-          </span>
-        </div>
-      </Card>
-
-      <!-- Key Concepts -->
-      <Card v-if="keyConcepts.length > 0" class="space-y-4">
-        <div class="pb-3 border-b border-border">
-          <h2 class="text-base font-semibold text-text-primary">
-            Khái niệm cốt lõi ({{ keyConcepts.length }})
-          </h2>
-          <p class="text-xs text-text-muted mt-0.5">
-            Định nghĩa và thuật ngữ quan trọng cần ghi nhớ trong chương
-          </p>
-        </div>
-        <div class="space-y-3">
-          <div
-            v-for="(item, idx) in keyConcepts"
-            :key="`${item.concept || item.term || idx}-${idx}`"
-            class="p-4 rounded-xl bg-primary-container/60 border border-primary-border space-y-1.5"
-          >
-            <h3 class="text-sm font-semibold text-on-primary-container">
-              {{ item.concept || item.term || `Khái niệm ${idx + 1}` }}
-            </h3>
-            <div class="text-sm text-text-primary leading-relaxed">
-              <AIMarkdown :content="item.definition || 'Chưa có mô tả chi tiết.'" />
-            </div>
+    <!-- Key Concepts -->
+    <Card v-if="keyConcepts.length > 0" class="space-y-4">
+      <div class="pb-3 border-b border-border">
+        <h2 class="text-base font-semibold text-text-primary">
+          Khái niệm cốt lõi ({{ keyConcepts.length }})
+        </h2>
+        <p class="text-xs text-text-muted mt-0.5">
+          Định nghĩa và thuật ngữ quan trọng cần ghi nhớ trong chương
+        </p>
+      </div>
+      <div class="space-y-3">
+        <div
+          v-for="(item, idx) in keyConcepts"
+          :key="`${item.concept || item.term || idx}-${idx}`"
+          class="p-4 rounded-xl bg-primary-container/60 border border-primary-border space-y-1.5"
+        >
+          <h3 class="text-sm font-semibold text-on-primary-container">
+            {{ item.concept || item.term || `Khái niệm ${idx + 1}` }}
+          </h3>
+          <div class="text-sm text-text-primary leading-relaxed">
+            <AIMarkdown :content="item.definition || 'Chưa có mô tả chi tiết.'" />
           </div>
         </div>
-      </Card>
-    </template>
+      </div>
+    </Card>
 
     <!-- Previous / Next Chapter Navigation -->
     <nav

@@ -19,6 +19,7 @@ from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
+from app.repositories.chapter_repo import ChapterRepository
 from app.repositories.practice_repo import (
     PracticeAttempt,
     PracticeRepository,
@@ -29,6 +30,7 @@ from app.repositories.question_repo import (
     QuestionRepository,
     get_question_repo,
 )
+from app.repositories.summary_repo import SummaryRepository
 from app.services.grading_service import (
     AnswerResultDTO,
     AnswerSubmissionDTO,
@@ -74,6 +76,7 @@ __all__ = [
     "QuotaServiceUnavailableError",
     "StartAttemptDTO",
     "UnsupportedFileTypeError",
+    "WeakChapterRecommendationDTO",
     "get_practice_service",
     "validate_attempt_file_payload",
 ]
@@ -217,6 +220,22 @@ class StartAttemptDTO(BaseModel):
     question_count: int
 
 
+class WeakChapterRecommendationDTO(BaseModel):
+    """Actionable revision recommendation derived from weak questions and latest summary content."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    chapter_id: uuid.UUID | None = None
+    course_id: uuid.UUID | None = None
+    chapter_index: int | None = None
+    chapter_title: str
+    document_id: uuid.UUID | None = None
+    weak_question_count: int = 1
+    average_score_ratio: float = 0.0
+    summary_excerpt: str
+    is_summary_edited: bool = False
+
+
 class AttemptDetailDTO(BaseModel):
     """DTO representing detailed practice attempt with questions and graded results."""
 
@@ -236,6 +255,9 @@ class AttemptDetailDTO(BaseModel):
     questions: list[PracticeQuestionDTO] = Field(default_factory=list)
     results: list[AnswerResultDTO] = Field(default_factory=list)
     files: list[AttemptFileDTO] = Field(default_factory=list)
+    weak_chapter_recommendations: list[WeakChapterRecommendationDTO] = Field(
+        default_factory=list
+    )
 
     @classmethod
     def from_orm_model(
@@ -363,11 +385,167 @@ class PracticeService:
         question_repo: QuestionRepository,
         grading_service: GradingService,
         storage_client: MinIOStorageClient | None = None,
+        chapter_repo: ChapterRepository | None = None,
+        summary_repo: SummaryRepository | None = None,
     ) -> None:
         self.practice_repo = practice_repo
         self.question_repo = question_repo
         self.grading_service = grading_service
         self.storage_client = storage_client or get_storage_client()
+        self.chapter_repo = chapter_repo
+        self.summary_repo = summary_repo
+
+    async def _build_weak_area_recommendations(
+        self,
+        user_id: uuid.UUID,
+        attempt: PracticeAttempt,
+        dto: AttemptDetailDTO,
+    ) -> list[WeakChapterRecommendationDTO]:
+        """Identify weak chapters/documents in a graded attempt and read latest summary content."""
+        if dto.status != "graded" or not dto.results:
+            return []
+
+        if self.chapter_repo is None and self.summary_repo is None:
+            return []
+
+        bank_obj = getattr(attempt, "bank", None)
+        bank_course_id = getattr(bank_obj, "course_id", None) if bank_obj is not None else None
+        bank_doc_id = getattr(bank_obj, "document_id", None) if bank_obj is not None else None
+        bank_ch_idx = getattr(bank_obj, "chapter_index", None) if bank_obj is not None else None
+
+        q_by_id = {q.id: q for q in dto.questions}
+
+        # Group weak answers (score ratio < 0.7) by chapter key or document key
+        grouped: dict[str, dict[str, object]] = {}
+        for res in dto.results:
+            max_s = float(res.max_score or 0.0)
+            if max_s <= 0:
+                continue
+            ratio = float(res.score or 0.0) / max_s
+            if ratio >= 0.7:
+                continue
+
+            q_dto = q_by_id.get(res.question_id)
+            q_course_id = (q_dto.course_id if q_dto else None) or bank_course_id
+            q_ch_id = q_dto.chapter_id if q_dto else None
+            q_ch_idx = (
+                q_dto.chapter_index
+                if (q_dto and q_dto.chapter_index is not None)
+                else bank_ch_idx
+            )
+            q_ch_name = q_dto.chapter_name if q_dto else None
+
+            if q_ch_id is not None:
+                key = f"ch_id:{q_ch_id}"
+            elif q_course_id is not None and q_ch_idx is not None:
+                key = f"ch_idx:{q_course_id}:{q_ch_idx}"
+            elif bank_doc_id is not None:
+                key = f"doc:{bank_doc_id}"
+            else:
+                continue
+
+            bucket = grouped.setdefault(
+                key,
+                {
+                    "chapter_id": q_ch_id,
+                    "course_id": q_course_id,
+                    "chapter_index": q_ch_idx,
+                    "chapter_name": q_ch_name,
+                    "document_id": bank_doc_id,
+                    "ratios": [],
+                },
+            )
+            ratios_list = bucket["ratios"]
+            if isinstance(ratios_list, list):
+                ratios_list.append(ratio)
+
+        recommendations: list[WeakChapterRecommendationDTO] = []
+        for entry in grouped.values():
+            ratios = entry["ratios"] if isinstance(entry["ratios"], list) else []
+            weak_cnt = len(ratios)
+            avg_ratio = round(sum(ratios) / weak_cnt, 2) if weak_cnt > 0 else 0.0
+
+            ch_id = entry["chapter_id"] if isinstance(entry["chapter_id"], uuid.UUID) else None
+            c_id = entry["course_id"] if isinstance(entry["course_id"], uuid.UUID) else None
+            ch_idx = entry["chapter_index"] if isinstance(entry["chapter_index"], int) else None
+            doc_id = entry["document_id"] if isinstance(entry["document_id"], uuid.UUID) else None
+            fallback_name = str(entry["chapter_name"] or dto.bank_name or "Tài liệu ôn tập")
+
+            resolved_ch = None
+            if self.chapter_repo is not None and c_id is not None:
+                if ch_id is not None and hasattr(self.chapter_repo, "get_by_course_and_id"):
+                    resolved_ch = await self.chapter_repo.get_by_course_and_id(
+                        course_id=c_id,
+                        chapter_id=ch_id,
+                        user_id=user_id,
+                    )
+                if (
+                    resolved_ch is None
+                    and ch_idx is not None
+                    and hasattr(self.chapter_repo, "get_by_course_and_index")
+                ):
+                    resolved_ch = await self.chapter_repo.get_by_course_and_index(
+                        course_id=c_id,
+                        chapter_index=ch_idx,
+                        user_id=user_id,
+                    )
+
+            if resolved_ch is not None:
+                latest_md = (
+                    getattr(resolved_ch, "detailed_summary", None)
+                    or getattr(resolved_ch, "short_description", None)
+                    or ""
+                ).strip()
+                if latest_md:
+                    recommendations.append(
+                        WeakChapterRecommendationDTO(
+                            chapter_id=resolved_ch.id,
+                            course_id=resolved_ch.course_id,
+                            chapter_index=resolved_ch.chapter_index,
+                            chapter_title=(
+                                f"Chương {resolved_ch.chapter_index}: {resolved_ch.title}"
+                                if not str(resolved_ch.title).lower().startswith("chương")
+                                else str(resolved_ch.title)
+                            ),
+                            document_id=getattr(resolved_ch, "source_document_id", None) or doc_id,
+                            weak_question_count=weak_cnt,
+                            average_score_ratio=avg_ratio,
+                            summary_excerpt=latest_md[:1200],
+                            is_summary_edited=bool(getattr(resolved_ch, "is_edited", False)),
+                        )
+                    )
+                    continue
+
+            if (
+                doc_id is not None
+                and self.summary_repo is not None
+                and hasattr(self.summary_repo, "get_latest_for_document")
+            ):
+                doc_sum = await self.summary_repo.get_latest_for_document(
+                    document_id=doc_id,
+                    user_id=user_id,
+                )
+                if doc_sum is not None:
+                    sum_text = (getattr(doc_sum, "content", None) or "").strip()
+                    if sum_text:
+                        recommendations.append(
+                            WeakChapterRecommendationDTO(
+                                chapter_id=ch_id,
+                                course_id=c_id,
+                                chapter_index=ch_idx,
+                                chapter_title=fallback_name,
+                                document_id=doc_id,
+                                weak_question_count=weak_cnt,
+                                average_score_ratio=avg_ratio,
+                                summary_excerpt=sum_text[:1200],
+                                is_summary_edited=bool(getattr(doc_sum, "is_edited", False)),
+                            )
+                        )
+
+        recommendations.sort(
+            key=lambda item: (-item.weak_question_count, item.average_score_ratio)
+        )
+        return recommendations
 
     async def start_attempt(
         self,
@@ -490,7 +668,13 @@ class PracticeService:
                 bank_name = bank.name
                 attempt.bank = bank
 
-        return AttemptDetailDTO.from_orm_model(attempt, bank_name=bank_name)
+        dto = AttemptDetailDTO.from_orm_model(attempt, bank_name=bank_name)
+        dto.weak_chapter_recommendations = await self._build_weak_area_recommendations(
+            user_id=user_id,
+            attempt=attempt,
+            dto=dto,
+        )
+        return dto
 
     async def list_attempts(
         self,
@@ -894,9 +1078,14 @@ async def get_practice_service(
     storage_client: Annotated[MinIOStorageClient, Depends(get_storage_client)],
 ) -> PracticeService:
     """FastAPI dependency yielding a PracticeService instance."""
+    db_session = getattr(practice_repo, "session", None) or getattr(
+        question_repo, "session", None
+    )
     return PracticeService(
         practice_repo=practice_repo,
         question_repo=question_repo,
         grading_service=grading_service,
         storage_client=storage_client,
+        chapter_repo=ChapterRepository(db_session) if db_session is not None else None,
+        summary_repo=SummaryRepository(db_session) if db_session is not None else None,
     )

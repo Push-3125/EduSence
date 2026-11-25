@@ -37,6 +37,10 @@ from app.repositories.course_summary_repo import (
 )
 from app.repositories.document_repo import Document
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from app.services.summary_service import (
+    InvalidSummaryContentError,
+    normalize_summary_markdown,
+)
 
 logger = logging.getLogger("edusense.services.chapters")
 
@@ -65,6 +69,10 @@ class ChapterCourseNotFoundError(ChapterServiceError):
 
 class ChapterNotFoundError(ChapterServiceError):
     """Raised when the target chapter does not exist or is not owned by the user."""
+
+
+class ChapterValidationError(ChapterServiceError):
+    """Raised when chapter summary update payload is empty or invalid."""
 
 
 # ---------------------------------------------------------------------------
@@ -98,6 +106,7 @@ class ChapterSummaryDTO:
     source_mode: str
     status: str
     updated_at: datetime
+    is_edited: bool = False
 
 
 @dataclass
@@ -122,6 +131,7 @@ class ChapterDetailDTO:
     status: str
     created_at: datetime
     updated_at: datetime
+    is_edited: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -256,10 +266,78 @@ class ChapterService:
                 source_mode=ch.source_mode,
                 status=ch.status,
                 updated_at=ch.updated_at,
+                is_edited=bool(getattr(ch, "is_edited", False)),
             )
             for ch in chapters
         ]
         return items, metadata
+
+    async def _resolve_chapter_by_identifier(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        chapter_identifier: str | uuid.UUID,
+    ) -> CourseChapter | None:
+        """Resolve a chapter within a course by either UUID or 1-based chapter_index."""
+        if isinstance(chapter_identifier, uuid.UUID):
+            return await self.chapter_repo.get_by_course_and_id(
+                course_id=course_id,
+                chapter_id=chapter_identifier,
+                user_id=user_id,
+            )
+
+        raw_id = str(chapter_identifier).strip()
+        try:
+            parsed_uuid = uuid.UUID(raw_id)
+        except ValueError:
+            if raw_id.isdigit():
+                return await self.chapter_repo.get_by_course_and_index(
+                    course_id=course_id,
+                    chapter_index=int(raw_id),
+                    user_id=user_id,
+                )
+            return None
+        return await self.chapter_repo.get_by_course_and_id(
+            course_id=course_id,
+            chapter_id=parsed_uuid,
+            user_id=user_id,
+        )
+
+    @staticmethod
+    def _extract_short_description_from_markdown(
+        markdown_text: str,
+        max_chars: int = 320,
+    ) -> str:
+        """Extract a clean plain-text preview from Markdown summary text for chapter cards."""
+        lines: list[str] = []
+        in_code_block = False
+        for raw_line in (markdown_text or "").splitlines():
+            stripped = raw_line.strip()
+            if stripped.startswith("```"):
+                in_code_block = not in_code_block
+                continue
+            if in_code_block or not stripped:
+                continue
+            if stripped.startswith("#") or stripped.startswith("|") or stripped.startswith("---"):
+                continue
+            cleaned_line = re.sub(r"^[-*+]\s+|\d+\.\s+|^>\s*", "", stripped)
+            cleaned_line = re.sub(r"\*\*(.+?)\*\*|__(.+?)__", lambda m: m.group(1) or m.group(2) or "", cleaned_line)
+            cleaned_line = re.sub(r"\*(.+?)\*|_(.+?)_", lambda m: m.group(1) or m.group(2) or "", cleaned_line)
+            cleaned_line = re.sub(r"`([^`]+)`", r"\1", cleaned_line)
+            cleaned_line = re.sub(r"\s+", " ", cleaned_line).strip()
+            if cleaned_line:
+                lines.append(cleaned_line)
+            if sum(len(x) for x in lines) >= max_chars:
+                break
+
+        combined = " ".join(lines).strip()
+        if not combined:
+            fallback = re.sub(r"[#*`_>|~-]+", " ", markdown_text or "")
+            combined = re.sub(r"\s+", " ", fallback).strip()
+        if len(combined) <= max_chars:
+            return combined
+        truncated = combined[:max_chars].rsplit(" ", 1)[0].strip()
+        return f"{truncated}..." if truncated else f"{combined[:max_chars]}..."
 
     async def get_chapter_detail(
         self,
@@ -272,31 +350,11 @@ class ChapterService:
         if not course:
             raise ChapterCourseNotFoundError(f"Course {course_id} not found.")
 
-        chapter: CourseChapter | None = None
-        if isinstance(chapter_identifier, uuid.UUID):
-            chapter = await self.chapter_repo.get_by_course_and_id(
-                course_id=course_id,
-                chapter_id=chapter_identifier,
-                user_id=user_id,
-            )
-        else:
-            raw_id = str(chapter_identifier).strip()
-            try:
-                parsed_uuid = uuid.UUID(raw_id)
-            except ValueError:
-                if raw_id.isdigit():
-                    chapter = await self.chapter_repo.get_by_course_and_index(
-                        course_id=course_id,
-                        chapter_index=int(raw_id),
-                        user_id=user_id,
-                    )
-            else:
-                chapter = await self.chapter_repo.get_by_course_and_id(
-                    course_id=course_id,
-                    chapter_id=parsed_uuid,
-                    user_id=user_id,
-                )
-
+        chapter = await self._resolve_chapter_by_identifier(
+            user_id=user_id,
+            course_id=course_id,
+            chapter_identifier=chapter_identifier,
+        )
         if not chapter:
             raise ChapterNotFoundError(
                 f"Chapter '{chapter_identifier}' not found in course '{course_id}'."
@@ -321,6 +379,82 @@ class ChapterService:
             status=chapter.status,
             created_at=chapter.created_at,
             updated_at=chapter.updated_at,
+            is_edited=bool(getattr(chapter, "is_edited", False)),
+        )
+
+    async def update_chapter_summary(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        chapter_identifier: str | uuid.UUID,
+        content: str,
+    ) -> ChapterDetailDTO:
+        """Overwrite cached chapter summary Markdown in place and mark is_edited=True (0 AI tokens)."""
+        try:
+            clean_content = normalize_summary_markdown(content)
+        except InvalidSummaryContentError as exc:
+            raise ChapterValidationError(str(exc)) from exc
+
+        course = await self.course_repo.get_by_id_and_user(course_id=course_id, user_id=user_id)
+        if not course:
+            raise ChapterCourseNotFoundError(f"Course {course_id} not found.")
+
+        chapter = await self._resolve_chapter_by_identifier(
+            user_id=user_id,
+            course_id=course_id,
+            chapter_identifier=chapter_identifier,
+        )
+        if not chapter:
+            raise ChapterNotFoundError(
+                f"Chapter '{chapter_identifier}' not found in course '{course_id}'."
+            )
+
+        new_short_desc = (
+            self._extract_short_description_from_markdown(clean_content)
+            or chapter.short_description
+        )
+        if hasattr(self.chapter_repo, "update_chapter_summary"):
+            updated = await self.chapter_repo.update_chapter_summary(
+                chapter=chapter,
+                content=clean_content,
+                short_description=new_short_desc,
+            )
+        else:
+            updated = await self.chapter_repo.update(
+                chapter,
+                detailed_summary=clean_content,
+                short_description=new_short_desc,
+                is_edited=True,
+            )
+
+        if self.summary_repo is not None and hasattr(self.summary_repo, "sync_chapter_preview"):
+            await self.summary_repo.sync_chapter_preview(
+                course_id=course_id,
+                user_id=user_id,
+                chapter_index=updated.chapter_index,
+                short_description=new_short_desc,
+            )
+
+        return ChapterDetailDTO(
+            id=updated.id,
+            course_id=updated.course_id,
+            course_title=course.name,
+            chapter_index=updated.chapter_index,
+            title=updated.title,
+            short_description=updated.short_description,
+            detailed_summary=updated.detailed_summary,
+            key_topics=list(updated.key_topics or []),
+            key_concepts=list(updated.key_concepts or []),
+            source_document_id=updated.source_document_id,
+            start_page=updated.start_page,
+            end_page=updated.end_page,
+            start_chunk_index=updated.start_chunk_index,
+            end_chunk_index=updated.end_chunk_index,
+            source_mode=updated.source_mode,
+            status=updated.status,
+            created_at=updated.created_at,
+            updated_at=updated.updated_at,
+            is_edited=bool(getattr(updated, "is_edited", True)),
         )
 
     # -----------------------------------------------------------------------
@@ -480,23 +614,28 @@ class ChapterService:
             user_id=document.user_id,
         )
 
-        chapter = await self.chapter_repo.upsert_chapter(
-            course_id=course.id,
-            user_id=document.user_id,
-            chapter_index=chapter_index,
-            title=generated.title or document.title,
-            source_document_id=document.id,
-            short_description=generated.short_description,
-            detailed_summary=generated.detailed_summary,
-            key_topics=generated.key_topics,
-            key_concepts=[c.model_dump() for c in generated.key_concepts],
-            start_page=start_page,
-            end_page=end_page,
-            start_chunk_index=start_chunk,
-            end_chunk_index=end_chunk,
-            source_mode="lecture_1to1",
-            status=status,
-        )
+        upsert_kwargs: dict[str, Any] = {
+            "course_id": course.id,
+            "user_id": document.user_id,
+            "chapter_index": chapter_index,
+            "title": generated.title or document.title,
+            "source_document_id": document.id,
+            "short_description": generated.short_description,
+            "detailed_summary": generated.detailed_summary,
+            "key_topics": generated.key_topics,
+            "key_concepts": [c.model_dump() for c in generated.key_concepts],
+            "start_page": start_page,
+            "end_page": end_page,
+            "start_chunk_index": start_chunk,
+            "end_chunk_index": end_chunk,
+            "source_mode": "lecture_1to1",
+            "status": status,
+        }
+        import inspect
+
+        if "preserve_edited" in inspect.signature(self.chapter_repo.upsert_chapter).parameters:
+            upsert_kwargs["preserve_edited"] = True
+        chapter = await self.chapter_repo.upsert_chapter(**upsert_kwargs)
 
         if self.chunk_repo is not None:
             await self.chunk_repo.assign_chapter_to_document_chunks(
@@ -559,23 +698,28 @@ class ChapterService:
                 user_id=document.user_id,
             )
 
-            chapter = await self.chapter_repo.upsert_chapter(
-                course_id=course.id,
-                user_id=document.user_id,
-                chapter_index=idx,
-                title=generated.title or entry.title,
-                source_document_id=document.id,
-                short_description=generated.short_description,
-                detailed_summary=generated.detailed_summary,
-                key_topics=generated.key_topics,
-                key_concepts=[c.model_dump() for c in generated.key_concepts],
-                start_page=start_page,
-                end_page=end_page,
-                start_chunk_index=entry.start_chunk_index,
-                end_chunk_index=entry.end_chunk_index,
-                source_mode="textbook_toc",
-                status=status,
-            )
+            tb_upsert_kwargs: dict[str, Any] = {
+                "course_id": course.id,
+                "user_id": document.user_id,
+                "chapter_index": idx,
+                "title": generated.title or entry.title,
+                "source_document_id": document.id,
+                "short_description": generated.short_description,
+                "detailed_summary": generated.detailed_summary,
+                "key_topics": generated.key_topics,
+                "key_concepts": [c.model_dump() for c in generated.key_concepts],
+                "start_page": start_page,
+                "end_page": end_page,
+                "start_chunk_index": entry.start_chunk_index,
+                "end_chunk_index": entry.end_chunk_index,
+                "source_mode": "textbook_toc",
+                "status": status,
+            }
+            import inspect
+
+            if "preserve_edited" in inspect.signature(self.chapter_repo.upsert_chapter).parameters:
+                tb_upsert_kwargs["preserve_edited"] = True
+            chapter = await self.chapter_repo.upsert_chapter(**tb_upsert_kwargs)
 
             if self.chunk_repo is not None:
                 await self.chunk_repo.assign_chapter_to_document_chunks(
@@ -896,16 +1040,21 @@ class ChapterService:
             doc_ids.append(source_document_id)
         model_name = existing.model_name
 
-        await self.summary_repo.upsert_summary(
-            course_id=course.id,
-            user_id=user_id,
-            overview=overview,
-            chapters=chapters_payload,
-            key_concepts=concepts_payload,
-            source_document_ids=doc_ids,
-            model_name=model_name,
-            status=existing.status,
-        )
+        sync_kwargs: dict[str, Any] = {
+            "course_id": course.id,
+            "user_id": user_id,
+            "overview": overview,
+            "chapters": chapters_payload,
+            "key_concepts": concepts_payload,
+            "source_document_ids": doc_ids,
+            "model_name": model_name,
+            "status": existing.status,
+        }
+        import inspect
+
+        if "preserve_edited_overview" in inspect.signature(self.summary_repo.upsert_summary).parameters:
+            sync_kwargs["preserve_edited_overview"] = True
+        await self.summary_repo.upsert_summary(**sync_kwargs)
 
     async def _log_usage(
         self,
@@ -947,6 +1096,19 @@ def get_chapter_read_service(
     )
 
 
+def get_chapter_edit_service(
+    course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
+    chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
+    summary_repo: Annotated[CourseSummaryRepository, Depends(get_course_summary_repo)],
+) -> ChapterService:
+    """FastAPI dependency provider for 0-token inline chapter summary editing."""
+    return ChapterService(
+        course_repo=course_repo,
+        chapter_repo=chapter_repo,
+        summary_repo=summary_repo,
+    )
+
+
 def get_chapter_service(
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
     chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
@@ -976,12 +1138,14 @@ __all__ = [
     "ChapterService",
     "ChapterServiceError",
     "ChapterSummaryDTO",
+    "ChapterValidationError",
     "CourseSyllabusMetadataDTO",
     "ExtractedCLOItem",
     "ExtractedSyllabusCLOs",
     "ExtractedTextbookTOC",
     "GeneratedChapterContent",
     "TextbookTOCEntry",
+    "get_chapter_edit_service",
     "get_chapter_read_service",
     "get_chapter_service",
 ]

@@ -31,12 +31,14 @@ import Tabs from '../../components/ui/Tabs.vue';
 import Modal from '../../components/ui/Modal.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import AIMarkdown from '../../components/ui/AIMarkdown.vue';
+import InlineSummaryEditor from '../../components/ui/InlineSummaryEditor.vue';
 import DocumentPreviewThumbnail from '../../components/ui/DocumentPreviewThumbnail.vue';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/edusenseAssets';
 import { useUIStore } from '../../stores/ui';
 import { useUploadQueue } from '../documents/useUploadQueue';
 import UploadQueueTray from '../documents/UploadQueueTray.vue';
 import DropzoneArea from '../documents/DropzoneArea.vue';
+import DocumentSummaryModal from '../documents/DocumentSummaryModal.vue';
 import ExportExamModal from '../practice/components/ExportExamModal.vue';
 import {
   useCourse,
@@ -46,6 +48,7 @@ import {
   useRetryDocument,
   useCourseSummary,
   useGenerateCourseSummary,
+  useUpdateCourseSummary,
   useCourseQuestionBanks,
   useBankAttempts,
   useStartPracticeAttempt,
@@ -106,6 +109,9 @@ const isSubmitting = ref(false);
 const showAllConcepts = ref(false);
 const expandedPracticeGroup = ref<'chapter' | 'midterm' | 'final' | 'other' | null>(null);
 const exportTargetBank = ref<{ id: string; title: string } | null>(null);
+const summaryModalDoc = ref<DocumentData | null>(null);
+const courseOverviewError = ref<string | null>(null);
+const isOverwriteConfirmOpen = ref(false);
 
 // Reset state cục bộ khi chuyển sang môn học khác
 watch(id, () => {
@@ -178,13 +184,25 @@ const deleteDocMutation = useMutation({
 });
 
 const generateSummaryMutation = useGenerateCourseSummary();
+const updateCourseSummaryMutation = useUpdateCourseSummary();
 const startAttemptMutation = useStartPracticeAttempt();
 
-const handleGenerateSummary = (forceRefresh = true) => {
+const hasAnyEditedSummary = computed(
+  () =>
+    Boolean(summary.value?.is_edited) ||
+    Boolean(chapterListData.value?.items?.some((ch) => ch.is_edited)),
+);
+
+const executeGenerateSummary = (forceRefresh = true, overwriteEdited = false) => {
   if (!id.value || isSubmitting.value || generateSummaryMutation.isPending.value) return;
+  isOverwriteConfirmOpen.value = false;
   isSubmitting.value = true;
   generateSummaryMutation.mutate(
-    { courseId: id.value, force_refresh: forceRefresh },
+    {
+      courseId: id.value,
+      force_refresh: forceRefresh,
+      overwrite_edited: overwriteEdited,
+    },
     {
       onSuccess: () => {
         uiStore.addToast({
@@ -205,6 +223,41 @@ const handleGenerateSummary = (forceRefresh = true) => {
       },
       onSettled: () => {
         isSubmitting.value = false;
+      },
+    },
+  );
+};
+
+const handleGenerateSummary = (forceRefresh = true) => {
+  if (forceRefresh && hasAnyEditedSummary.value) {
+    isOverwriteConfirmOpen.value = true;
+    return;
+  }
+  executeGenerateSummary(forceRefresh, false);
+};
+
+const handleSaveCourseOverview = (newContent: string) => {
+  if (!id.value) return;
+  courseOverviewError.value = null;
+  updateCourseSummaryMutation.mutate(
+    {
+      courseId: id.value,
+      content: newContent,
+    },
+    {
+      onSuccess: () => {
+        uiStore.addToast({
+          title: 'Đã lưu tổng quan học phần',
+          description:
+            'Bản tổng quan môn học đã được cập nhật và đồng bộ cho các luồng tạo đề tổng kết.',
+          variant: 'success',
+        });
+      },
+      onError: (err) => {
+        courseOverviewError.value =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Không thể lưu tổng quan môn học. Vui lòng thử lại.';
       },
     },
   );
@@ -627,22 +680,24 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
 
       <div v-else-if="hasSummary && summary" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <Card class="lg:col-span-8 space-y-6 rounded-2xl">
-          <div class="flex items-center justify-between gap-3 border-b border-border pb-4">
-            <div>
-              <h2 class="text-base font-extrabold text-text-primary">
-                Tổng quan nội dung học phần
-              </h2>
-              <p class="text-xs text-text-secondary mt-0.5">
-                Bản đồ tri thức và cấu trúc học thuật của môn học
-              </p>
-            </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <Badge variant="lavender">Tóm tắt AI</Badge>
+          <InlineSummaryEditor
+            :content="summary.overview"
+            :is-edited="Boolean(summary.is_edited)"
+            :updated-at="summary.updated_at"
+            :is-saving="updateCourseSummaryMutation.isPending.value"
+            :error-message="courseOverviewError"
+            title="Tổng quan nội dung học phần"
+            subtitle="Bản đồ tri thức và cấu trúc học thuật của môn học"
+            unstyled-container
+            @save="handleSaveCourseOverview"
+            @cancel="courseOverviewError = null"
+          >
+            <template #headerActions>
               <button
                 type="button"
                 :disabled="isSubmitting || generateSummaryMutation.isPending.value"
                 title="Tóm tắt lại toàn bộ tài liệu môn học"
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-primary-text border border-primary-border bg-primary-container/40 hover:bg-primary-container rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] text-xs font-semibold text-primary-text border border-primary-border bg-primary-container/40 hover:bg-primary-container rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 @click="handleGenerateSummary(true)"
               >
                 <RotateCw
@@ -655,12 +710,8 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
                 />
                 <span>Tóm tắt lại</span>
               </button>
-            </div>
-          </div>
-
-          <div class="text-sm text-text-primary leading-relaxed bg-surface-container-low p-4.5 rounded-xl border border-border">
-            <AIMarkdown :content="summary.overview" />
-          </div>
+            </template>
+          </InlineSummaryEditor>
 
           <div>
             <div class="flex items-center justify-between gap-2 mb-3">
@@ -687,9 +738,12 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
                 class="group w-full p-4 sm:p-5 rounded-xl border border-border bg-surface hover:border-primary hover:bg-surface-container-low transition-colors flex items-center justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
               >
                 <div class="min-w-0 space-y-1.5">
-                  <h4 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors">
-                    Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
-                  </h4>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h4 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors">
+                      Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
+                    </h4>
+                    <Badge v-if="chap.is_edited" variant="success">Đã chỉnh sửa</Badge>
+                  </div>
                   <p v-if="chap.short_description" class="text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-3">
                     {{ chap.short_description }}
                   </p>
@@ -888,7 +942,18 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
                   <span class="text-[11px] text-text-muted font-mono">
                     {{ new Date(doc.created_at).toLocaleDateString('vi-VN') }}
                   </span>
-                  <div class="flex items-center gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button
+                      v-if="doc.status === 'embedded'"
+                      variant="secondary"
+                      size="sm"
+                      @click="summaryModalDoc = doc"
+                    >
+                      <template #leftIcon>
+                        <Sparkles class="w-3.5 h-3.5" />
+                      </template>
+                      Tóm tắt
+                    </Button>
                     <Button
                       v-if="doc.status === 'failed'"
                       variant="secondary"
@@ -1421,6 +1486,26 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         </RouterLink>
       </template>
     </Modal>
+
+    <!-- Modal tóm tắt & chỉnh sửa trực tiếp tài liệu -->
+    <DocumentSummaryModal
+      :is-open="Boolean(summaryModalDoc)"
+      :doc="summaryModalDoc"
+      @close="summaryModalDoc = null"
+    />
+
+    <!-- Modal xác nhận ghi đè tóm tắt đã chỉnh sửa -->
+    <ConfirmDialog
+      :is-open="isOverwriteConfirmOpen"
+      title="Xác nhận tạo lại tóm tắt bằng AI"
+      description="Môn học này hiện có nội dung tóm tắt (tổng quan hoặc chương) đã được bạn chỉnh sửa trực tiếp. Nếu tạo lại toàn bộ bằng AI, các chỉnh sửa thủ công trước đó sẽ bị ghi đè."
+      confirm-label="Ghi đè &amp; Tóm tắt lại"
+      cancel-label="Giữ bản đã sửa"
+      :is-danger="true"
+      :is-loading="isSubmitting || generateSummaryMutation.isPending.value"
+      @close="isOverwriteConfirmOpen = false"
+      @confirm="executeGenerateSummary(true, true)"
+    />
 
     <!-- Modal xác nhận xóa tài liệu -->
     <ConfirmDialog

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 import app.repositories.ai_usage_repo
 import app.repositories.assignment_repo
 import app.repositories.audit_repo
+import app.repositories.chapter_repo
 import app.repositories.chat_repo
 import app.repositories.chunk_repo
 import app.repositories.citation_repo

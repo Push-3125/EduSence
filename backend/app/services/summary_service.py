@@ -43,9 +43,11 @@ from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 logger = logging.getLogger("edusense.services.summaries")
 
 __all__ = [
+    "MAX_SUMMARY_CONTENT_CHARS",
     "VALID_SUMMARY_TYPES",
     "DocumentNotFoundError",
     "EmptyDocumentError",
+    "InvalidSummaryContentError",
     "InvalidSummaryTypeError",
     "JobDTO",
     "JobNotFoundError",
@@ -56,8 +58,10 @@ __all__ = [
     "SummaryService",
     "SummaryServiceError",
     "get_summary_service",
+    "normalize_summary_markdown",
 ]
 
+MAX_SUMMARY_CONTENT_CHARS: int = 100_000
 VALID_SUMMARY_TYPES: set[str] = {"brief", "general", "detailed"}
 
 SUMMARY_SYSTEM_INSTRUCTIONS: dict[str, str] = {
@@ -102,6 +106,22 @@ class InvalidSummaryTypeError(SummaryServiceError):
     """Raised when provided summary type is not supported."""
 
 
+class InvalidSummaryContentError(SummaryServiceError):
+    """Raised when inline-edited summary content is empty or exceeds size bounds."""
+
+
+def normalize_summary_markdown(raw_content: str) -> str:
+    """Sanitize control characters, normalize newlines, and validate summary length."""
+    cleaned = (raw_content or "").replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        raise InvalidSummaryContentError("Nội dung tóm tắt không được để trống.")
+    if len(cleaned) > MAX_SUMMARY_CONTENT_CHARS:
+        raise InvalidSummaryContentError(
+            f"Nội dung tóm tắt vượt quá giới hạn {MAX_SUMMARY_CONTENT_CHARS} ký tự."
+        )
+    return cleaned
+
+
 class EmptyDocumentError(SummaryServiceError):
     """Raised when target document has no text chunks available."""
 
@@ -129,6 +149,7 @@ class SummaryDTO(BaseModel):
     user_id: uuid.UUID
     summary_type: str
     content: str
+    is_edited: bool = False
     model_name: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -142,6 +163,7 @@ class SummaryDTO(BaseModel):
             user_id=summary.user_id,
             summary_type=summary.summary_type,
             content=summary.content,
+            is_edited=bool(getattr(summary, "is_edited", False)),
             model_name=summary.model_name,
             created_at=summary.created_at,
             updated_at=summary.updated_at,
@@ -455,6 +477,35 @@ class SummaryService:
         deleted = await self.summary_repo.delete_summary(user_id=user_id, summary_id=summary_id)
         if not deleted:
             raise SummaryNotFoundError(f"Summary {summary_id} not found.")
+
+    async def update_summary(
+        self,
+        user_id: uuid.UUID,
+        summary_id: uuid.UUID,
+        content: str,
+    ) -> SummaryDTO:
+        """Overwrite a document summary's Markdown content in place (0 AI tokens).
+
+        Marks is_edited=True and updates updated_at=NOW() while enforcing strict
+        tenant ownership by user_id.
+        """
+        clean_content = normalize_summary_markdown(content)
+        if hasattr(self.summary_repo, "update_summary_content"):
+            updated = await self.summary_repo.update_summary_content(
+                user_id=user_id,
+                summary_id=summary_id,
+                content=clean_content,
+            )
+        else:
+            existing = await self.summary_repo.get_summary(user_id=user_id, summary_id=summary_id)
+            if existing is not None:
+                existing.content = clean_content
+                existing.is_edited = True
+            updated = existing
+
+        if not updated:
+            raise SummaryNotFoundError(f"Summary {summary_id} not found.")
+        return SummaryDTO.from_orm(updated)
 
 
 # ---------------------------------------------------------------------------

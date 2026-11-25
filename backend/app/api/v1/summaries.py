@@ -13,7 +13,8 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from app.core.security import get_current_active_user
 from app.providers.gemini_adapter import (
@@ -23,8 +24,10 @@ from app.providers.gemini_adapter import (
 )
 from app.services.auth_service import UserDTO
 from app.services.summary_service import (
+    MAX_SUMMARY_CONTENT_CHARS,
     DocumentNotFoundError,
     EmptyDocumentError,
+    InvalidSummaryContentError,
     InvalidSummaryTypeError,
     JobDTO,
     QuotaExceededError,
@@ -50,6 +53,29 @@ class SummaryCreateRequest(BaseModel):
         default=None,
         description="Depth type of summary ('brief', 'general', 'detailed')",
     )
+
+
+class SummaryUpdateRequest(BaseModel):
+    """Payload schema for inline editing of a document summary."""
+
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=MAX_SUMMARY_CONTENT_CHARS,
+        description="Updated Markdown or plain-text summary content",
+    )
+
+    @field_validator("content")
+    @classmethod
+    def validate_non_empty_content(cls, value: str) -> str:
+        """Reject whitespace-only summary updates while preserving Markdown formatting."""
+        cleaned = value.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not cleaned:
+            raise PydanticCustomError(
+                "value_error",
+                "Summary content cannot be empty or whitespace.",
+            )
+        return cleaned
 
 
 class SummaryResponse(BaseModel):
@@ -218,6 +244,39 @@ async def get_summary(
         )
     except SummaryNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.patch(
+    "/summaries/{summary_id}",
+    response_model=SummaryResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update document summary content inline (0 AI tokens)",
+)
+async def update_summary(
+    summary_id: uuid.UUID,
+    payload: SummaryUpdateRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[SummaryService, Depends(get_summary_service)],
+) -> SummaryResponse:
+    """Overwrite a document summary's Markdown content directly and set is_edited=true."""
+    try:
+        updated = await summary_service.update_summary(
+            user_id=current_user.id,
+            summary_id=summary_id,
+            content=payload.content,
+        )
+        return SummaryResponse(
+            success=True,
+            data=updated,
+            message="Summary updated successfully.",
+        )
+    except SummaryNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except InvalidSummaryContentError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
 
 
 @router.delete(
