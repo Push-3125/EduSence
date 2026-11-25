@@ -97,7 +97,7 @@ def ingest_document_task(
                 if (
                     processed_doc.status == "embedded"
                     and isinstance(processed_doc.course_id, uuid.UUID)
-                    and doc_role == "syllabus"
+                    and doc_role in ("syllabus", "lecture", "textbook")
                 ):
                     chapter_service = ChapterService(
                         course_repo=course_repo,
@@ -112,7 +112,7 @@ def ingest_document_task(
                         await chapter_service.process_document_post_ingestion(processed_doc)
                     except Exception:
                         logger.exception(
-                            "Post-ingestion syllabus processing failed for document %s",
+                            "Post-ingestion chapter/syllabus skeleton processing failed for document %s",
                             document_id,
                         )
                 await session.commit()

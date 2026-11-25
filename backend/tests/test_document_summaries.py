@@ -235,19 +235,29 @@ class FakeSummaryRepository(SummaryRepository):
 
     async def create_summary(
         self,
-        document_id: uuid.UUID,
+        document_id: uuid.UUID | None,
         user_id: uuid.UUID,
-        summary_type: str,
-        content: str,
+        summary_type: str = "detailed",
+        content: str = "",
         model_name: str | None = None,
+        course_id: uuid.UUID | None = None,
+        scope_mode: str = "document_outline",
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | list[str] | None = None,
+        scope_key: str | None = None,
     ) -> DocumentSummary:
         now = datetime.now(UTC)
         summary_id = uuid.uuid4()
         summary = DocumentSummary(
             id=summary_id,
             document_id=document_id,
+            course_id=course_id,
             user_id=user_id,
             summary_type=summary_type,
+            scope_mode=scope_mode,
+            chapter_id=chapter_id,
+            chapter_ids=[str(cid) for cid in (chapter_ids or [])],
+            scope_key=scope_key or f"legacy:{summary_id}",
             content=content,
             is_edited=False,
             model_name=model_name or "gemini-2.5-flash",
@@ -256,6 +266,60 @@ class FakeSummaryRepository(SummaryRepository):
         )
         self.summaries[summary_id] = summary
         return summary
+
+    async def get_by_scope_key(
+        self,
+        user_id: uuid.UUID,
+        scope_key: str,
+    ) -> DocumentSummary | None:
+        return next(
+            (
+                s
+                for s in self.summaries.values()
+                if s.user_id == user_id and s.scope_key == scope_key
+            ),
+            None,
+        )
+
+    async def upsert_scoped_summary(
+        self,
+        user_id: uuid.UUID,
+        scope_mode: str,
+        scope_key: str,
+        content: str,
+        model_name: str | None = None,
+        document_id: uuid.UUID | None = None,
+        course_id: uuid.UUID | None = None,
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | list[str] | None = None,
+        is_edited: bool = False,
+    ) -> DocumentSummary:
+        existing = await self.get_by_scope_key(user_id=user_id, scope_key=scope_key)
+        now = datetime.now(UTC)
+        if existing is not None:
+            existing.document_id = document_id
+            existing.course_id = course_id
+            existing.summary_type = "detailed"
+            existing.scope_mode = scope_mode
+            existing.chapter_id = chapter_id
+            existing.chapter_ids = [str(cid) for cid in (chapter_ids or [])]
+            existing.content = content
+            existing.is_edited = is_edited
+            existing.model_name = model_name or existing.model_name
+            existing.updated_at = now
+            return existing
+        return await self.create_summary(
+            document_id=document_id,
+            course_id=course_id,
+            user_id=user_id,
+            summary_type="detailed",
+            scope_mode=scope_mode,
+            chapter_id=chapter_id,
+            chapter_ids=chapter_ids,
+            scope_key=scope_key,
+            content=content,
+            model_name=model_name,
+        )
 
     async def update_summary_content(
         self,
@@ -637,30 +701,37 @@ async def test_summary_types_validation(
     client: AsyncClient,
     setup_environment: dict[str, Any],
 ) -> None:
-    """Verify that only ('brief', 'general', 'detailed') are accepted."""
+    """Verify progress scope modes are accepted with fixed 'detailed' format while legacy brief/general are rejected."""
     env = setup_environment
     headers = {"Authorization": f"Bearer {env['token_a']}"}
     doc_id = env["doc_a"].id
 
-    # 1. Valid types: brief, general, detailed
-    for valid_type in ("brief", "general", "detailed"):
+    # 1. Valid document-level progress modes: chapter_current (default) and document_outline
+    for valid_mode in ("chapter_current", "document_outline"):
         res = await client.post(
-            f"/api/v1/documents/{doc_id}/summaries?summary_type={valid_type}",
+            f"/api/v1/documents/{doc_id}/summaries?scope_mode={valid_mode}",
             headers=headers,
         )
-        assert res.status_code == 201, f"Failed for valid type: {valid_type}"
+        assert res.status_code == 201, f"Failed for valid scope_mode: {valid_mode}"
         data = res.json()
         assert data["success"] is True
-        assert data["data"]["summary_type"] == valid_type
+        assert data["data"]["summary_type"] == "detailed"
+        assert data["data"]["scope_mode"] == valid_mode
 
-    # 2. Invalid types reject with 400 Bad Request
-    for invalid_type in ("ultra_brief", "executive", "random_string"):
+    # 2. Discontinued length/style options and invalid scope modes reject with 400 Bad Request
+    for discontinued_type in ("brief", "general", "ultra_brief", "executive"):
         res = await client.post(
-            f"/api/v1/documents/{doc_id}/summaries?summary_type={invalid_type}",
+            f"/api/v1/documents/{doc_id}/summaries?summary_type={discontinued_type}",
             headers=headers,
         )
         assert res.status_code == 400
-        assert "Invalid summary type" in res.json()["error"]["message"]
+
+    res_bad_scope = await client.post(
+        f"/api/v1/documents/{doc_id}/summaries",
+        json={"scope_mode": "full_document"},
+        headers=headers,
+    )
+    assert res_bad_scope.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -718,7 +789,7 @@ async def test_async_summary_job_creation_and_polling(
     # 1. Trigger async summary job
     with patch("app.worker.tasks.summary_tasks.generate_summary_task.delay") as mock_delay:
         res = await client.post(
-            f"/api/v1/documents/{doc_id}/summaries?async_mode=true&summary_type=general",
+            f"/api/v1/documents/{doc_id}/summaries?async_mode=true&scope_mode=document_outline",
             headers=headers,
         )
         assert res.status_code == 202
@@ -736,8 +807,11 @@ async def test_async_summary_job_creation_and_polling(
             str(job_id),
             str(doc_id),
             str(env["user_a"].id),
-            "general",
+            "document_outline",
             "free",
+            None,
+            [],
+            False,
         )
 
     # 2. Poll job status
@@ -792,7 +866,7 @@ async def test_strict_tenant_isolation(
 
     # 2. User A creates a summary
     res_a = await client.post(
-        f"/api/v1/documents/{doc_a_id}/summaries?summary_type=brief",
+        f"/api/v1/documents/{doc_a_id}/summaries",
         headers=headers_a,
     )
     assert res_a.status_code == 201
@@ -850,13 +924,13 @@ async def test_summaries_crud_and_delete(
     headers = {"Authorization": f"Bearer {env['token_a']}"}
     doc_id = env["doc_a"].id
 
-    # Create two summaries
+    # Create two summaries across distinct scope modes (chapter_current & document_outline)
     s1 = await client.post(
-        f"/api/v1/documents/{doc_id}/summaries?summary_type=brief",
+        f"/api/v1/documents/{doc_id}/summaries?scope_mode=chapter_current",
         headers=headers,
     )
     s2 = await client.post(
-        f"/api/v1/documents/{doc_id}/summaries?summary_type=detailed",
+        f"/api/v1/documents/{doc_id}/summaries?scope_mode=document_outline",
         headers=headers,
     )
     assert s1.status_code == 201
@@ -971,6 +1045,7 @@ def test_celery_generate_summary_task_execution() -> None:
 
     mock_summary_dto = MagicMock()
     mock_summary_dto.id = uuid.uuid4()
+    mock_summary_dto.scope_mode = "chapter_current"
 
     # 1. Happy Path
     with patch("app.worker.tasks.summary_tasks.async_session_factory") as mock_factory, \
@@ -992,7 +1067,7 @@ def test_celery_generate_summary_task_execution() -> None:
         guard_inst.acquire.return_value = True
         mock_guard.return_value = guard_inst
 
-        result = generate_summary_task(job_id, doc_id, user_id, "general", "free")
+        result = generate_summary_task(job_id, doc_id, user_id, "chapter_current", "free")
         assert result["job_id"] == job_id
         assert result["status"] == "completed"
         assert result["summary_id"] == str(mock_summary_dto.id)
@@ -1026,7 +1101,7 @@ def test_celery_generate_summary_task_execution() -> None:
         mock_guard.return_value = guard_inst
 
         with pytest.raises(RuntimeError, match="Generation failed"):
-            generate_summary_task(job_id, doc_id, user_id, "general", "free")
+            generate_summary_task(job_id, doc_id, user_id, "chapter_current", "free")
 
         # Verify job marked failed with error code and message
         fail_calls = [
@@ -1053,7 +1128,7 @@ async def test_patch_summary_inline_edit_and_isolation(
 
     create_res = await client.post(
         f"/api/v1/documents/{doc_id}/summaries",
-        json={"summary_type": "general"},
+        json={"scope_mode": "chapter_current"},
         headers=headers_a,
     )
     assert create_res.status_code == 201

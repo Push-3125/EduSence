@@ -13,20 +13,32 @@ import AIMarkdown from '../../components/ui/AIMarkdown.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Button from '../../components/ui/Button.vue';
 import Card from '../../components/ui/Card.vue';
+import ConfirmDialog from '../../components/ui/ConfirmDialog.vue';
 import InlineSummaryEditor from '../../components/ui/InlineSummaryEditor.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import { useUIStore } from '../../stores/ui';
 import {
   useCourseChapterDetail,
   useCourseChapters,
+  useGenerateChapterSummary,
   useUpdateChapterSummary,
 } from './composables';
+import {
+  FIXED_OUTPUT_FORMAT_LABEL,
+  getChapterProgressBadge,
+  isChapterSummarized,
+  shouldConfirmOverwriteEdited,
+} from './progressSummaryUtils';
 
 const route = useRoute();
 const uiStore = useUIStore();
 
-const courseId = computed(() => (typeof route.params.courseId === 'string' ? route.params.courseId : undefined));
-const chapterId = computed(() => (typeof route.params.chapterId === 'string' ? route.params.chapterId : undefined));
+const courseId = computed(() =>
+  typeof route.params.courseId === 'string' ? route.params.courseId : undefined,
+);
+const chapterId = computed(() =>
+  typeof route.params.chapterId === 'string' ? route.params.chapterId : undefined,
+);
 
 const {
   data: chapter,
@@ -37,15 +49,67 @@ const {
 
 const { data: chapterListData } = useCourseChapters(courseId);
 const updateChapterSummaryMutation = useUpdateChapterSummary();
+const generateChapterSummaryMutation = useGenerateChapterSummary();
 const saveSummaryError = ref<string | null>(null);
+const isOverwriteConfirmOpen = ref(false);
 
 const chapters = computed(() => chapterListData.value?.items ?? []);
 
 const chapterSummaryContent = computed(
-  () => chapter.value?.detailed_summary ?? chapter.value?.content ?? '',
+  () => (chapter.value?.detailed_summary ?? chapter.value?.content ?? '').trim(),
 );
-const keyTopics = computed(() => (Array.isArray(chapter.value?.key_topics) ? chapter.value!.key_topics : []));
-const keyConcepts = computed(() => (Array.isArray(chapter.value?.key_concepts) ? chapter.value!.key_concepts : []));
+const hasActiveChapterSummary = computed(
+  () => isChapterSummarized(chapter.value) && chapterSummaryContent.value.length > 0,
+);
+const progressBadge = computed(() => getChapterProgressBadge(chapter.value));
+const keyTopics = computed(() =>
+  Array.isArray(chapter.value?.key_topics) ? chapter.value!.key_topics : [],
+);
+const keyConcepts = computed(() =>
+  Array.isArray(chapter.value?.key_concepts) ? chapter.value!.key_concepts : [],
+);
+
+const executeGenerateChapterSummary = (overwriteEdited: boolean) => {
+  if (!chapter.value || generateChapterSummaryMutation.isPending.value) return;
+  isOverwriteConfirmOpen.value = false;
+  saveSummaryError.value = null;
+  generateChapterSummaryMutation.mutate(
+    {
+      courseId: chapter.value.course_id,
+      chapterId: chapterId.value || chapter.value.id,
+      overwrite_edited: overwriteEdited,
+    },
+    {
+      onSuccess: () => {
+        uiStore.addToast({
+          title: 'Đã tạo tóm tắt chương',
+          description:
+            'Bản tóm tắt duy nhất của chương đã được tạo theo chuẩn Chi tiết • Trọng tâm ôn tập (Thi, Kiểm tra).',
+          variant: 'success',
+        });
+      },
+      onError: (err) => {
+        if (err.message.includes('409')) {
+          isOverwriteConfirmOpen.value = true;
+          return;
+        }
+        uiStore.addToast({
+          title: 'Không thể tóm tắt chương',
+          description: err.message || 'Vui lòng thử lại sau ít phút.',
+          variant: 'error',
+        });
+      },
+    },
+  );
+};
+
+const handleRequestGenerateChapter = () => {
+  if (shouldConfirmOverwriteEdited(chapter.value)) {
+    isOverwriteConfirmOpen.value = true;
+    return;
+  }
+  executeGenerateChapterSummary(false);
+};
 
 const handleSaveChapterSummary = (newContent: string) => {
   if (!chapter.value) return;
@@ -61,7 +125,7 @@ const handleSaveChapterSummary = (newContent: string) => {
         uiStore.addToast({
           title: 'Đã lưu tóm tắt chương',
           description:
-            'Nội dung chương đã được cập nhật. Các luồng sinh bài tập, đề thi và gợi ý ôn tập sẽ dùng bản mới nhất này.',
+            'Nội dung chương đã được cập nhật. Các luồng tổng hợp cụm chương, sinh bài tập và gợi ý ôn tập sẽ dùng bản mới nhất này.',
           variant: 'success',
         });
       },
@@ -164,6 +228,7 @@ const pageRangeLabel = computed(() => {
     <Card class="space-y-3">
       <div class="flex flex-wrap items-center gap-2">
         <Badge variant="lavender">Chương {{ chapter.chapter_index }}</Badge>
+        <Badge :variant="progressBadge.variant">{{ progressBadge.label }}</Badge>
         <Badge variant="neutral">
           {{ chapter.source_mode === 'textbook_toc' ? 'Mục lục giáo trình' : 'Bài giảng' }}
         </Badge>
@@ -177,21 +242,67 @@ const pageRangeLabel = computed(() => {
       <p v-if="chapter.short_description" class="text-sm sm:text-base text-text-secondary leading-relaxed">
         {{ chapter.short_description }}
       </p>
+
+      <p class="text-xs font-medium text-primary-text">
+        {{ FIXED_OUTPUT_FORMAT_LABEL }}
+      </p>
     </Card>
 
-    <!-- Detailed Summary (Inline Editable) -->
+    <!-- Pending Chapter Prompt Banner -->
+    <Card
+      v-if="!hasActiveChapterSummary"
+      class="p-6 rounded-2xl border border-dashed border-primary-border bg-primary-container/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+    >
+      <div class="space-y-1">
+        <h2 class="text-sm sm:text-base font-bold text-text-primary">
+          Chương này chưa được AI tóm tắt
+        </h2>
+        <p class="text-xs sm:text-sm text-text-secondary leading-relaxed">
+          Bấm nút bên cạnh để chỉ đọc các đoạn văn bản thuộc riêng chương này và tạo bản tóm tắt trọng tâm ôn tập (hoặc tự biên soạn trực tiếp bên dưới).
+        </p>
+      </div>
+      <Button
+        variant="primary"
+        size="md"
+        class="shrink-0"
+        :is-loading="generateChapterSummaryMutation.isPending.value"
+        @click="handleRequestGenerateChapter"
+      >
+        <template #leftIcon>
+          <Sparkles class="w-4 h-4" />
+        </template>
+        Tóm tắt chương này
+      </Button>
+    </Card>
+
+    <!-- Single Active Detailed Summary (Inline Editable) -->
     <InlineSummaryEditor
       :content="chapterSummaryContent"
       :is-edited="Boolean(chapter.is_edited)"
       :updated-at="chapter.updated_at"
       :is-saving="updateChapterSummaryMutation.isPending.value"
       :error-message="saveSummaryError"
-      title="Tóm tắt chi tiết kiến thức"
-      ai-badge-label="AI Cached"
-      empty-placeholder="Chương này chưa có nội dung tóm tắt chi tiết. Bấm Chỉnh sửa để biên soạn trực tiếp bằng Markdown."
+      title="Bản tóm tắt duy nhất của chương"
+      :subtitle="FIXED_OUTPUT_FORMAT_LABEL"
+      ai-badge-label="1 bản duy nhất / chương"
+      empty-placeholder="Chương này chưa có nội dung tóm tắt chi tiết. Bấm 'Tóm tắt chương này' ở trên hoặc bấm 'Chỉnh sửa' để tự biên soạn bằng Markdown."
       @save="handleSaveChapterSummary"
       @cancel="saveSummaryError = null"
-    />
+    >
+      <template v-if="hasActiveChapterSummary" #headerActions>
+        <Button
+          variant="outline"
+          size="sm"
+          :is-loading="generateChapterSummaryMutation.isPending.value"
+          @click="handleRequestGenerateChapter"
+        >
+          <template #leftIcon>
+            <RotateCw class="w-3.5 h-3.5 text-primary-text" />
+          </template>
+          Tóm tắt lại
+        </Button>
+      </template>
+    </InlineSummaryEditor>
 
     <!-- Key Topics -->
     <Card v-if="keyTopics.length > 0" class="space-y-3">
@@ -264,5 +375,18 @@ const pageRangeLabel = computed(() => {
       </RouterLink>
       <div v-else />
     </nav>
+
+    <!-- Mandatory Overwrite Confirmation Dialog -->
+    <ConfirmDialog
+      :is-open="isOverwriteConfirmOpen"
+      title="Xác nhận ghi đè bản tóm tắt chương đã chỉnh sửa"
+      description="Chương này đang có nội dung tóm tắt do bạn chỉnh sửa trực tiếp (is_edited = true). Nếu tóm tắt lại bằng AI, toàn bộ nội dung chỉnh sửa hiện tại sẽ bị ghi đè và không thể khôi phục."
+      confirm-label="Xác nhận ghi đè"
+      cancel-label="Giữ bản đã chỉnh sửa"
+      :is-danger="true"
+      :is-loading="generateChapterSummaryMutation.isPending.value"
+      @close="isOverwriteConfirmOpen = false"
+      @confirm="executeGenerateChapterSummary(true)"
+    />
   </article>
 </template>

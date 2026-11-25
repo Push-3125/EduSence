@@ -31,12 +31,7 @@ from app.repositories.course_summary_repo import CourseSummary, CourseSummaryRep
 from app.repositories.practice_repo import PracticeAttempt, PracticeAnswerResult
 from app.repositories.question_repo import Question, QuestionBank, QuestionRepository
 from app.repositories.summary_repo import DocumentSummary, SummaryRepository
-from app.services.course_summary_service import (
-    ChapterItem,
-    ConceptItem,
-    CourseSummaryService,
-    GeneratedCourseSummary,
-)
+from app.services.course_summary_service import CourseSummaryService
 from app.services.grading_service import GradingService
 from app.services.practice_service import PracticeService
 from app.services.question_generation_service import (
@@ -380,7 +375,12 @@ async def test_question_generation_reads_latest_edited_summaries_and_bypasses_st
 
 @pytest.mark.asyncio
 async def test_course_synthesis_preserves_and_reads_edited_chapter_summaries() -> None:
-    """Verify CourseSummaryService reads edited chapter summary during synthesis and preserves it unless overwrite_edited=True."""
+    """Verify CourseSummaryService reads edited chapter summary in 'chapter_cluster' and blocks overwrite in 'chapter_current' unless overwrite_edited=True."""
+    from app.providers.gemini_adapter import GeminiResponse
+    from app.repositories.summary_repo import DocumentSummary
+    from app.services.chapter_service import GeneratedChapterContent
+    from app.services.summary_service import EditedSummaryOverwriteConfirmationError
+
     user_id = uuid.uuid4()
     course_id = uuid.uuid4()
     doc_id = uuid.uuid4()
@@ -420,38 +420,83 @@ async def test_course_synthesis_preserves_and_reads_edited_chapter_summaries() -
         created_at=now,
         updated_at=now,
     )
+    ready_ch2 = CourseChapter(
+        id=uuid.uuid4(),
+        course_id=course_id,
+        user_id=user_id,
+        source_document_id=doc_id,
+        chapter_index=2,
+        title="Chương 2: Học máy",
+        short_description="Mô tả chương 2.",
+        detailed_summary="## Học máy\n\nHồi quy tuyến tính và phân lớp.",
+        is_edited=False,
+        key_topics=["ML"],
+        key_concepts=[],
+        source_mode="textbook_toc",
+        status="ready",
+        created_at=now,
+        updated_at=now,
+    )
 
     course_repo = MagicMock()
     course_repo.get_by_id = AsyncMock(return_value=course)
+    course_repo.get_by_id_and_user = AsyncMock(return_value=course)
     doc_repo = MagicMock()
     doc_repo.list_documents = AsyncMock(return_value=([doc], 1))
     chunk_repo = MagicMock()
     chunk_repo.get_text_chunks_by_document = AsyncMock(
-        return_value=[SimpleNamespace(content="Đoạn văn bản gốc trong giáo trình.")]
+        return_value=[SimpleNamespace(chunk_index=0, content="Đoạn văn bản gốc trong giáo trình.")]
     )
-
-    saved_upserts: list[dict[str, Any]] = []
+    chunk_repo.get_text_chunks_by_chapter = AsyncMock(
+        return_value=[SimpleNamespace(chunk_index=0, content="Đoạn văn bản gốc chương 1.")]
+    )
 
     class _RecordingChapterRepo:
         async def list_by_course(self, course_id: uuid.UUID, user_id: uuid.UUID) -> list[CourseChapter]:
-            return [edited_ch1]
+            return [edited_ch1, ready_ch2]
 
-        async def get_by_course_and_index(
-            self, course_id: uuid.UUID, chapter_index: int, user_id: uuid.UUID
-        ) -> CourseChapter | None:
-            return edited_ch1 if chapter_index == 1 else None
-
-        async def upsert_chapter(
+        async def list_by_ids(
             self,
-            *,
-            preserve_edited: bool = False,
-            is_edited: bool = False,
-            **kwargs: Any,
-        ) -> CourseChapter:
-            saved_upserts.append(
-                {"preserve_edited": preserve_edited, "is_edited": is_edited, **kwargs}
+            chapter_ids: list[uuid.UUID],
+            user_id: uuid.UUID,
+            course_id: uuid.UUID | None = None,
+        ) -> list[CourseChapter]:
+            return [c for c in (edited_ch1, ready_ch2) if c.id in chapter_ids]
+
+        async def get_by_course_and_id(
+            self, course_id: uuid.UUID, chapter_id: uuid.UUID, user_id: uuid.UUID
+        ) -> CourseChapter | None:
+            for c in (edited_ch1, ready_ch2):
+                if c.id == chapter_id:
+                    return c
+            return None
+
+        async def update(self, chapter: CourseChapter, **kwargs: Any) -> CourseChapter:
+            for k, v in kwargs.items():
+                setattr(chapter, k, v)
+            return chapter
+
+    class _RecordingDocSummaryRepo:
+        async def get_by_scope_key(self, user_id: uuid.UUID, scope_key: str) -> None:
+            return None
+
+        async def upsert_scoped_summary(self, **kwargs: Any) -> DocumentSummary:
+            return DocumentSummary(
+                id=uuid.uuid4(),
+                document_id=kwargs.get("document_id"),
+                course_id=kwargs.get("course_id"),
+                user_id=kwargs["user_id"],
+                summary_type="detailed",
+                scope_mode=kwargs["scope_mode"],
+                chapter_id=kwargs.get("chapter_id"),
+                chapter_ids=[str(cid) for cid in (kwargs.get("chapter_ids") or [])],
+                scope_key=kwargs["scope_key"],
+                content=kwargs["content"],
+                is_edited=False,
+                model_name="gemini-2.5-flash",
+                created_at=now,
+                updated_at=now,
             )
-            return edited_ch1
 
     class _RecordingCourseSummaryRepo:
         async def get_by_course_id(self, course_id: uuid.UUID, user_id: uuid.UUID) -> CourseSummary | None:
@@ -487,19 +532,27 @@ async def test_course_synthesis_preserves_and_reads_edited_chapter_summaries() -
             )
 
     gemini = _RecordingGeminiAdapter(
-        GeneratedCourseSummary(
-            overview="Tổng quan môn học tổng hợp từ chương đã sửa.",
-            chapters=[
-                ChapterItem(
-                    chapter_index=1,
-                    title="Chương 1 do AI sinh lại",
-                    description="Mô tả do AI sinh lại",
-                    key_topics=["Search"],
-                )
-            ],
-            key_concepts=[ConceptItem(concept="A*", definition="Thuật toán tìm kiếm", chapter_index=1)],
+        GeneratedChapterContent(
+            title="Chương 1 do AI sinh lại",
+            short_description="Mô tả do AI sinh lại",
+            detailed_summary="## Chương 1 do AI sinh lại\n\nNội dung mới sau xác nhận ghi đè.",
+            key_topics=["Search"],
+            key_concepts=[],
         )
     )
+
+    async def _agenerate_text(*, prompt: str, system_instruction: str | None = None, **_: Any) -> GeminiResponse:
+        gemini.calls.append({"prompt": prompt, "system_instruction": system_instruction})
+        return GeminiResponse(
+            text="## Tổng hợp cụm chương 1 & 2\n\nKết nối A* với Học máy.",
+            model="gemini-2.5-flash",
+            prompt_tokens=80,
+            completion_tokens=60,
+            total_tokens=140,
+            finish_reason="STOP",
+        )
+
+    gemini.agenerate_text = _agenerate_text  # type: ignore[attr-defined]
     usage_logger = MagicMock()
     usage_logger.log_ai_call = AsyncMock(return_value=None)
 
@@ -513,30 +566,44 @@ async def test_course_synthesis_preserves_and_reads_edited_chapter_summaries() -
         quota_service=_DummyQuotaService(),  # type: ignore[arg-type]
         sanitizer=get_prompt_sanitizer(),
         chapter_repo=_RecordingChapterRepo(),  # type: ignore[arg-type]
+        doc_summary_repo=_RecordingDocSummaryRepo(),  # type: ignore[arg-type]
     )
 
-    # Default overwrite_edited=False -> feeds edited chapter into synthesis AND preserves it!
+    # 1. 'chapter_cluster' reads edited_ch1 directly (0 raw PDF reads) and preserves edited_ch1 untouched!
     dto = await svc.generate_or_update_summary(
         user_id=user_id,
         course_id=course_id,
-        force_refresh=True,
+        scope_mode="chapter_cluster",
+        chapter_ids=[edited_ch1.id, ready_ch2.id],
         overwrite_edited=False,
     )
     assert edited_marker in gemini.calls[-1]["prompt"]
     assert dto.chapters[0]["title"] == "Chương 1 (Đã chỉnh sửa)"
-    assert saved_upserts[-1]["preserve_edited"] is True
-    assert saved_upserts[-1]["is_edited"] is True
-    assert edited_marker in saved_upserts[-1]["detailed_summary"]
+    assert edited_ch1.is_edited is True
+    assert edited_marker in edited_ch1.detailed_summary
+    chunk_repo.get_text_chunks_by_document.assert_not_called()
 
-    # Explicit overwrite_edited=True -> allows AI to overwrite and resets is_edited=False
+    # 2. 'chapter_current' on edited_ch1 WITHOUT overwrite_edited=True raises 409 guard error
+    with pytest.raises(EditedSummaryOverwriteConfirmationError):
+        await svc.generate_or_update_summary(
+            user_id=user_id,
+            course_id=course_id,
+            scope_mode="chapter_current",
+            chapter_id=edited_ch1.id,
+            overwrite_edited=False,
+        )
+    assert edited_ch1.is_edited is True
+
+    # 3. 'chapter_current' WITH overwrite_edited=True overwrites and resets is_edited=False
     await svc.generate_or_update_summary(
         user_id=user_id,
         course_id=course_id,
-        force_refresh=True,
+        scope_mode="chapter_current",
+        chapter_id=edited_ch1.id,
         overwrite_edited=True,
     )
-    assert saved_upserts[-1]["preserve_edited"] is False
-    assert saved_upserts[-1]["is_edited"] is False
+    assert edited_ch1.is_edited is False
+    assert "Nội dung mới sau xác nhận ghi đè" in edited_ch1.detailed_summary
 
 
 @pytest.mark.asyncio

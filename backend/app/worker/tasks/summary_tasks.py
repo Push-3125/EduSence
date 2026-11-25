@@ -1,4 +1,4 @@
-"""Celery background worker tasks for asynchronous document summarization.
+"""Celery background worker tasks for asynchronous progress-based document summarization.
 
 Adheres strictly to EduSense Invariants:
 - Invariant 4: Calls Gemini only through GeminiAdapter.
@@ -19,13 +19,15 @@ from app.core.database import async_session_factory
 from app.providers.gemini_adapter import get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger
 from app.repositories.ai_usage_repo import AIUsageRepository
+from app.repositories.chapter_repo import ChapterRepository
 from app.repositories.chunk_repo import DocumentChunkRepository
+from app.repositories.course_repo import CourseRepository
 from app.repositories.document_repo import DocumentRepository
 from app.repositories.job_repo import JobRepository
 from app.repositories.summary_repo import SummaryRepository
 from app.services.quota_service import get_quota_service
 from app.services.sanitizer import get_prompt_sanitizer
-from app.services.summary_service import SummaryService
+from app.services.summary_service import DEFAULT_SCOPE_MODE, SummaryService
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
 
@@ -44,25 +46,18 @@ def generate_summary_task(
     job_id: str,
     document_id: str,
     user_id: str,
-    summary_type: str = "general",
+    scope_mode: str = DEFAULT_SCOPE_MODE,
     plan_code: str = "free",
+    chapter_id: str | None = None,
+    chapter_ids: list[str] | None = None,
+    overwrite_edited: bool = False,
 ) -> dict[str, Any]:
-    """Execute asynchronous document summarization pipeline wrapped in Idempotency Guard.
-
-    Args:
-        self: Bound Celery task instance.
-        job_id: UUID string of the BackgroundJob record.
-        document_id: UUID string of the document to summarize.
-        user_id: UUID string of the student owner.
-        summary_type: Depth type ('brief', 'general', 'detailed').
-        plan_code: Subscription tier ('free' or 'pro').
-
-    Returns:
-        Dictionary containing job_id, status, and summary_id.
-    """
+    """Execute asynchronous progress-based summarization wrapped in Idempotency Guard."""
     job_uuid = uuid.UUID(job_id)
     doc_uuid = uuid.UUID(document_id)
     user_uuid = uuid.UUID(user_id)
+    chapter_uuid = uuid.UUID(chapter_id) if chapter_id else None
+    cluster_uuids = [uuid.UUID(cid) for cid in (chapter_ids or [])]
 
     async def _execute_summary() -> dict[str, Any]:
         async with async_session_factory() as session:
@@ -70,6 +65,8 @@ def generate_summary_task(
             summary_repo = SummaryRepository(session)
             doc_repo = DocumentRepository(session)
             chunk_repo = DocumentChunkRepository(session)
+            chapter_repo = ChapterRepository(session)
+            course_repo = CourseRepository(session)
             usage_repo = AIUsageRepository(session)
 
             gemini_adapter = get_gemini_adapter()
@@ -86,9 +83,10 @@ def generate_summary_task(
                 usage_logger=usage_logger,
                 quota_service=quota_service,
                 sanitizer=sanitizer,
+                chapter_repo=chapter_repo,
+                course_repo=course_repo,
             )
 
-            # 1. Update job to running, 20%
             await job_repo.update_job_status(
                 job_id=job_uuid,
                 status="running",
@@ -100,22 +98,28 @@ def generate_summary_task(
                 summary_dto = await service.generate_summary(
                     user_id=user_uuid,
                     document_id=doc_uuid,
-                    summary_type=summary_type,
                     plan_code=plan_code,
+                    scope_mode=scope_mode,
+                    chapter_id=chapter_uuid,
+                    chapter_ids=cluster_uuids,
+                    overwrite_edited=overwrite_edited,
                 )
 
-                # 2. Update job to completed, 100% with summary_id in result_payload
                 await job_repo.update_job_status(
                     job_id=job_uuid,
                     status="completed",
                     progress_percent=100,
-                    result_payload={"summary_id": str(summary_dto.id)},
+                    result_payload={
+                        "summary_id": str(summary_dto.id),
+                        "scope_mode": summary_dto.scope_mode,
+                    },
                 )
                 await session.commit()
                 return {
                     "job_id": job_id,
                     "status": "completed",
                     "summary_id": str(summary_dto.id),
+                    "scope_mode": summary_dto.scope_mode,
                 }
             except Exception as exc:
                 error_code = type(exc).__name__

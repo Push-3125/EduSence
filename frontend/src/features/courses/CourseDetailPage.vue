@@ -31,7 +31,6 @@ import Tabs from '../../components/ui/Tabs.vue';
 import Modal from '../../components/ui/Modal.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import AIMarkdown from '../../components/ui/AIMarkdown.vue';
-import InlineSummaryEditor from '../../components/ui/InlineSummaryEditor.vue';
 import DocumentPreviewThumbnail from '../../components/ui/DocumentPreviewThumbnail.vue';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/edusenseAssets';
 import { useUIStore } from '../../stores/ui';
@@ -40,6 +39,8 @@ import UploadQueueTray from '../documents/UploadQueueTray.vue';
 import DropzoneArea from '../documents/DropzoneArea.vue';
 import DocumentSummaryModal from '../documents/DocumentSummaryModal.vue';
 import ExportExamModal from '../practice/components/ExportExamModal.vue';
+import ProgressSummaryPanel from './ProgressSummaryPanel.vue';
+import { getChapterProgressBadge } from './progressSummaryUtils';
 import {
   useCourse,
   useCourseChapters,
@@ -47,8 +48,6 @@ import {
   useUploadCourseDocument,
   useRetryDocument,
   useCourseSummary,
-  useGenerateCourseSummary,
-  useUpdateCourseSummary,
   useCourseQuestionBanks,
   useBankAttempts,
   useStartPracticeAttempt,
@@ -110,8 +109,6 @@ const showAllConcepts = ref(false);
 const expandedPracticeGroup = ref<'chapter' | 'midterm' | 'final' | 'other' | null>(null);
 const exportTargetBank = ref<{ id: string; title: string } | null>(null);
 const summaryModalDoc = ref<DocumentData | null>(null);
-const courseOverviewError = ref<string | null>(null);
-const isOverwriteConfirmOpen = ref(false);
 
 // Reset state cục bộ khi chuyển sang môn học khác
 watch(id, () => {
@@ -183,96 +180,12 @@ const deleteDocMutation = useMutation({
   },
 });
 
-const generateSummaryMutation = useGenerateCourseSummary();
-const updateCourseSummaryMutation = useUpdateCourseSummary();
 const startAttemptMutation = useStartPracticeAttempt();
 
-const hasAnyEditedSummary = computed(
-  () =>
-    Boolean(summary.value?.is_edited) ||
-    Boolean(chapterListData.value?.items?.some((ch) => ch.is_edited)),
-);
-
-const executeGenerateSummary = (forceRefresh = true, overwriteEdited = false) => {
-  if (!id.value || isSubmitting.value || generateSummaryMutation.isPending.value) return;
-  isOverwriteConfirmOpen.value = false;
-  isSubmitting.value = true;
-  generateSummaryMutation.mutate(
-    {
-      courseId: id.value,
-      force_refresh: forceRefresh,
-      overwrite_edited: overwriteEdited,
-    },
-    {
-      onSuccess: () => {
-        uiStore.addToast({
-          title: 'Đã cập nhật tóm tắt môn học',
-          description: 'AI đã tổng hợp xong nội dung các chương mới nhất cho môn học.',
-          variant: 'success',
-        });
-      },
-      onError: (err) => {
-        uiStore.addToast({
-          title: 'Không thể tóm tắt môn học',
-          description:
-            err instanceof Error && err.message
-              ? err.message
-              : 'Hệ thống AI tạm thời quá tải. Vui lòng thử lại sau.',
-          variant: 'error',
-        });
-      },
-      onSettled: () => {
-        isSubmitting.value = false;
-      },
-    },
-  );
-};
-
-const handleGenerateSummary = (forceRefresh = true) => {
-  if (forceRefresh && hasAnyEditedSummary.value) {
-    isOverwriteConfirmOpen.value = true;
-    return;
-  }
-  executeGenerateSummary(forceRefresh, false);
-};
-
-const handleSaveCourseOverview = (newContent: string) => {
-  if (!id.value) return;
-  courseOverviewError.value = null;
-  updateCourseSummaryMutation.mutate(
-    {
-      courseId: id.value,
-      content: newContent,
-    },
-    {
-      onSuccess: () => {
-        uiStore.addToast({
-          title: 'Đã lưu tổng quan học phần',
-          description:
-            'Bản tổng quan môn học đã được cập nhật và đồng bộ cho các luồng tạo đề tổng kết.',
-          variant: 'success',
-        });
-      },
-      onError: (err) => {
-        courseOverviewError.value =
-          err instanceof Error && err.message
-            ? err.message
-            : 'Không thể lưu tổng quan môn học. Vui lòng thử lại.';
-      },
-    },
-  );
-};
-
-const isGenerating = computed(
-  () =>
-    summary.value?.status === 'generating' ||
-    isSubmitting.value ||
-    generateSummaryMutation.isPending.value,
-);
+const isGenerating = computed(() => summary.value?.status === 'generating' || isSubmitting.value);
 const isCompleted = computed(
   () => summary.value?.status === 'completed' && Boolean(summary.value?.overview),
 );
-const hasSummary = computed(() => isCompleted.value);
 const chapters = computed(() => summary.value?.chapters || []);
 const keyConcepts = computed(() => summary.value?.key_concepts || []);
 const visibleConcepts = computed(() =>
@@ -574,160 +487,61 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
 
     <!-- TAB 1: TÓM TẮT MÔN HỌC (AI) -->
     <div v-if="activeTab === 'summary'" class="space-y-6">
-      <Card v-if="isSummaryLoading || isDocsLoading" class="w-full p-6 rounded-2xl space-y-4">
+      <Card v-if="isSummaryLoading || isDocsLoading || isChaptersLoading" class="w-full p-6 rounded-2xl space-y-4">
         <Skeleton class-name="h-6 w-1/3 rounded-lg" />
         <Skeleton class-name="h-20 w-full rounded-xl" />
         <Skeleton class-name="h-16 w-full rounded-xl" />
       </Card>
 
-      <Card v-else-if="isGenerating && !pollTimedOut" class="w-full p-10 text-center rounded-2xl">
+      <Card v-else-if="!hasReadyDocs && displayChapters.length === 0" class="w-full p-10 text-center rounded-2xl">
         <div class="max-w-md mx-auto space-y-4">
-          <RotateCw
-            class="w-10 h-10 text-primary-text mx-auto animate-spin motion-reduce:animate-none"
-            :stroke-width="2"
-            aria-hidden="true"
+          <img
+            :src="EDUSENSE_3D_ASSETS.rag"
+            alt="Tải tài liệu để AI tóm tắt theo tiến độ"
+            class="w-24 h-24 rounded-2xl object-cover mx-auto border border-primary-border shadow-xs"
           />
-          <h2 class="text-base font-extrabold text-text-primary">Đang chuẩn bị tóm tắt...</h2>
+          <h2 class="text-base font-extrabold text-text-primary">
+            Tải tài liệu lên để tóm tắt theo tiến độ học
+          </h2>
           <p class="text-xs text-text-secondary leading-relaxed">
-            Hệ thống đang tự động trích xuất nội dung từ tài liệu khóa học. Quá trình này sẽ mất một vài giây.
+            Sau khi tải lên bài giảng hoặc giáo trình và hệ thống nhúng dữ liệu xong, bạn có thể tóm tắt từng chương hiện tại, tổng hợp cụm chương đã học hoặc dựng khung mục lục tổng quan.
           </p>
+          <div class="pt-2 flex justify-center">
+            <Button variant="primary" size="md" @click="openUploadModal('lecture')">
+              <template #leftIcon>
+                <Upload class="w-4 h-4" />
+              </template>
+              Tải tài liệu ngay
+            </Button>
+          </div>
         </div>
       </Card>
 
-      <template v-else-if="!isCompleted">
-        <Card v-if="!hasReadyDocs" class="w-full p-10 text-center rounded-2xl">
-          <div class="max-w-md mx-auto space-y-4">
-            <img
-              :src="EDUSENSE_3D_ASSETS.rag"
-              alt="Tải tài liệu để AI tóm tắt"
-              class="w-24 h-24 rounded-2xl object-cover mx-auto border border-primary-border shadow-xs"
-            />
-            <h2 class="text-base font-extrabold text-text-primary">
-              Tải tài liệu lên để có thể tóm tắt môn học
-            </h2>
-            <p class="text-xs text-text-secondary leading-relaxed">
-              Sau khi bạn tải lên tài liệu học tập (PDF/DOCX/PPTX) và hệ thống trích xuất xong, bạn có thể bấm nút Tóm tắt để AI tổng hợp toàn bộ môn học.
-            </p>
-            <div class="pt-2 flex justify-center">
-              <Button variant="primary" size="md" @click="openUploadModal('lecture')">
-                <template #leftIcon>
-                  <Upload class="w-4 h-4" />
-                </template>
-                Tải tài liệu ngay
-              </Button>
-            </div>
-          </div>
-        </Card>
+      <template v-else>
+        <!-- Unified 3-Mode Progress Summary Selector & Inline Editor -->
+        <ProgressSummaryPanel
+          :course-id="course.id"
+          :chapters="cachedChapters"
+          :ready-documents="readyDocs"
+        />
 
-        <Card v-else class="w-full p-8 text-center rounded-2xl">
-          <div class="max-w-md mx-auto space-y-4">
-            <AlertCircle class="w-10 h-10 text-warning mx-auto" :stroke-width="2" aria-hidden="true" />
-            <h2 class="text-base font-extrabold text-text-primary">
-              Chưa có tóm tắt tổng quan môn học
-            </h2>
-            <p class="text-xs text-text-secondary leading-relaxed">
-              Môn học đã có {{ readyDocs.length }} tài liệu sẵn sàng. Bạn có thể bấm nút dưới đây để tạo tóm tắt tổng quan cho toàn học phần.
-            </p>
-            <div class="pt-2 flex justify-center">
-              <Button
-                variant="primary"
-                size="md"
-                :disabled="isSubmitting || generateSummaryMutation.isPending.value"
-                :is-loading="isSubmitting || generateSummaryMutation.isPending.value"
-                @click="handleGenerateSummary(true)"
-              >
-                <template #leftIcon>
-                  <Sparkles class="w-4 h-4" />
-                </template>
-                Tạo tóm tắt
-              </Button>
-            </div>
-          </div>
-        </Card>
-
-        <Card v-if="displayChapters.length > 0" class="space-y-4 rounded-2xl">
-          <div class="border-b border-border pb-3">
-            <h2 class="text-base font-bold text-text-primary">
-              Cấu trúc các chương trọng tâm ({{ displayChapters.length }})
-            </h2>
-            <p class="text-xs text-text-secondary mt-0.5">
-              Chọn một chương bên dưới để xem tóm tắt chi tiết và khái niệm cốt lõi
-            </p>
-          </div>
-          <div class="flex flex-col gap-4">
-            <RouterLink
-              v-for="chap in displayChapters"
-              :key="chap.linkId"
-              :to="`/courses/${course.id}/chapters/${chap.linkId}`"
-              class="group w-full p-4 sm:p-5 rounded-xl border border-border bg-surface hover:border-primary hover:bg-surface-container-low transition-colors flex items-center justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            >
-              <div class="min-w-0 space-y-1.5">
-                <h3 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors">
-                  Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <Card class="lg:col-span-8 space-y-4 rounded-2xl">
+            <div class="flex items-center justify-between gap-2 border-b border-border pb-3">
+              <div>
+                <h3 class="text-sm font-bold text-text-primary uppercase tracking-wider font-mono">
+                  Cấu trúc các chương trọng tâm
                 </h3>
-                <p v-if="chap.short_description" class="text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-3">
-                  {{ chap.short_description }}
+                <p class="text-xs text-text-secondary mt-0.5">
+                  Mỗi chương giữ đúng 1 bản tóm tắt hiện hành — bấm vào chương để đọc chi tiết hoặc chỉnh sửa trực tiếp
                 </p>
               </div>
-              <ChevronRight
-                class="w-5 h-5 text-text-muted group-hover:text-primary-text shrink-0 transition-transform group-hover:translate-x-0.5 motion-reduce:transform-none"
-                aria-hidden="true"
-              />
-            </RouterLink>
-          </div>
-        </Card>
-      </template>
-
-      <div v-else-if="hasSummary && summary" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <Card class="lg:col-span-8 space-y-6 rounded-2xl">
-          <InlineSummaryEditor
-            :content="summary.overview"
-            :is-edited="Boolean(summary.is_edited)"
-            :updated-at="summary.updated_at"
-            :is-saving="updateCourseSummaryMutation.isPending.value"
-            :error-message="courseOverviewError"
-            title="Tổng quan nội dung học phần"
-            subtitle="Bản đồ tri thức và cấu trúc học thuật của môn học"
-            unstyled-container
-            @save="handleSaveCourseOverview"
-            @cancel="courseOverviewError = null"
-          >
-            <template #headerActions>
-              <button
-                type="button"
-                :disabled="isSubmitting || generateSummaryMutation.isPending.value"
-                title="Tóm tắt lại toàn bộ tài liệu môn học"
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] sm:min-h-[36px] text-xs font-semibold text-primary-text border border-primary-border bg-primary-container/40 hover:bg-primary-container rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                @click="handleGenerateSummary(true)"
-              >
-                <RotateCw
-                  :class="`w-3.5 h-3.5 ${
-                    isSubmitting || generateSummaryMutation.isPending.value
-                      ? 'animate-spin motion-reduce:animate-none'
-                      : ''
-                  }`"
-                  aria-hidden="true"
-                />
-                <span>Tóm tắt lại</span>
-              </button>
-            </template>
-          </InlineSummaryEditor>
-
-          <div>
-            <div class="flex items-center justify-between gap-2 mb-3">
-              <h3 class="text-sm font-bold text-text-primary uppercase tracking-wider font-mono">
-                Cấu trúc các chương trọng tâm
-              </h3>
-              <span class="text-xs text-text-muted font-medium">
+              <span class="text-xs text-text-muted font-medium shrink-0">
                 {{ displayChapters.length }} chương
               </span>
             </div>
 
-            <div v-if="isChaptersLoading && displayChapters.length === 0" class="flex flex-col gap-4">
-              <Skeleton class-name="h-24 w-full" />
-              <Skeleton class-name="h-24 w-full" />
-            </div>
-            <p v-else-if="displayChapters.length === 0" class="text-xs text-text-secondary italic p-3">
+            <p v-if="displayChapters.length === 0" class="text-xs text-text-secondary italic p-3">
               Chưa có thông tin chương học chi tiết.
             </p>
             <div v-else class="flex flex-col gap-4">
@@ -742,7 +556,9 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
                     <h4 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors">
                       Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
                     </h4>
-                    <Badge v-if="chap.is_edited" variant="success">Đã chỉnh sửa</Badge>
+                    <Badge :variant="getChapterProgressBadge(chap).variant">
+                      {{ getChapterProgressBadge(chap).label }}
+                    </Badge>
                   </div>
                   <p v-if="chap.short_description" class="text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-3">
                     {{ chap.short_description }}
@@ -754,50 +570,49 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
                 />
               </RouterLink>
             </div>
-          </div>
-        </Card>
+          </Card>
 
-        <Card class="lg:col-span-4 space-y-4 h-fit rounded-2xl">
-          <div class="border-b border-border pb-3">
-            <h3 class="text-base font-extrabold text-text-primary">
-              Khái niệm cốt lõi
-            </h3>
-            <p class="text-xs text-text-secondary mt-0.5">Các khái niệm chính của môn học</p>
-          </div>
+          <Card class="lg:col-span-4 space-y-4 h-fit rounded-2xl">
+            <div class="border-b border-border pb-3">
+              <h3 class="text-base font-extrabold text-text-primary">
+                Khái niệm cốt lõi
+              </h3>
+              <p class="text-xs text-text-secondary mt-0.5">Các khái niệm chính từ các chương đã tóm tắt</p>
+            </div>
 
-          <div class="space-y-2.5">
-            <p v-if="keyConcepts.length === 0" class="text-xs text-text-secondary italic p-3">
-              Chưa có khái niệm cốt lõi nào được bóc tách.
-            </p>
-            <template v-else>
-              <div
-                v-for="(concept, idx) in visibleConcepts"
-                :key="idx"
-                class="p-3 rounded-xl bg-primary-container/50 border border-primary-border"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-bold text-on-primary-container block">
-                    {{ concept.concept || concept.term || 'Khái niệm' }}
-                  </span>
-                  <span
-                    v-if="concept.chapter_index"
-                    class="text-[10px] font-mono font-bold text-primary-text bg-surface px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
-                  >
-                    Chương {{ concept.chapter_index }}
-                  </span>
+            <div class="space-y-2.5">
+              <p v-if="keyConcepts.length === 0" class="text-xs text-text-secondary italic p-3">
+                Chưa có khái niệm cốt lõi nào được bóc tách.
+              </p>
+              <template v-else>
+                <div
+                  v-for="(concept, idx) in visibleConcepts"
+                  :key="idx"
+                  class="p-3 rounded-xl bg-primary-container/50 border border-primary-border"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-on-primary-container block">
+                      {{ concept.concept || concept.term || 'Khái niệm' }}
+                    </span>
+                    <span
+                      v-if="concept.chapter_index"
+                      class="text-[10px] font-mono font-bold text-primary-text bg-surface px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
+                    >
+                      Chương {{ concept.chapter_index }}
+                    </span>
+                  </div>
+                  <div class="text-xs text-text-primary mt-1 block leading-relaxed">
+                    <AIMarkdown :content="concept.definition || 'Chưa có định nghĩa chi tiết.'" />
+                  </div>
                 </div>
-                <div class="text-xs text-text-primary mt-1 block leading-relaxed">
-                  <AIMarkdown :content="concept.definition || 'Chưa có định nghĩa chi tiết.'" />
-                </div>
-              </div>
 
-              <button
-                v-if="keyConcepts.length > 3"
-                type="button"
-                :aria-expanded="showAllConcepts"
-                class="w-full py-2 px-3 rounded-xl border border-border bg-surface hover:border-primary text-xs font-semibold text-primary-text flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                @click="showAllConcepts = !showAllConcepts"
-              >
+                <button
+                  v-if="keyConcepts.length > 3"
+                  type="button"
+                  :aria-expanded="showAllConcepts"
+                  class="w-full py-2 px-3 rounded-xl border border-border bg-surface hover:border-primary text-xs font-semibold text-primary-text flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  @click="showAllConcepts = !showAllConcepts"
+                >
                 <span>
                   {{ showAllConcepts ? 'Thu gọn' : `Xem tất cả (${keyConcepts.length} khái niệm)` }}
                 </span>
@@ -822,7 +637,8 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
             </RouterLink>
           </div>
         </Card>
-      </div>
+        </div>
+      </template>
     </div>
 
     <!-- TAB 2: TÀI LIỆU HỌC TẬP -->
@@ -1492,19 +1308,6 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
       :is-open="Boolean(summaryModalDoc)"
       :doc="summaryModalDoc"
       @close="summaryModalDoc = null"
-    />
-
-    <!-- Modal xác nhận ghi đè tóm tắt đã chỉnh sửa -->
-    <ConfirmDialog
-      :is-open="isOverwriteConfirmOpen"
-      title="Xác nhận tạo lại tóm tắt bằng AI"
-      description="Môn học này hiện có nội dung tóm tắt (tổng quan hoặc chương) đã được bạn chỉnh sửa trực tiếp. Nếu tạo lại toàn bộ bằng AI, các chỉnh sửa thủ công trước đó sẽ bị ghi đè."
-      confirm-label="Ghi đè &amp; Tóm tắt lại"
-      cancel-label="Giữ bản đã sửa"
-      :is-danger="true"
-      :is-loading="isSubmitting || generateSummaryMutation.isPending.value"
-      @close="isOverwriteConfirmOpen = false"
-      @confirm="executeGenerateSummary(true, true)"
     />
 
     <!-- Modal xác nhận xóa tài liệu -->

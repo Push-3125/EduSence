@@ -306,9 +306,14 @@ CREATE TABLE answer_citations (
 -- 15. document_summaries
 CREATE TABLE document_summaries (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id UUID NOT NULL,
+    document_id UUID,
+    course_id UUID,
     user_id UUID NOT NULL,
-    summary_type VARCHAR(20) NOT NULL DEFAULT 'general',
+    summary_type VARCHAR(20) NOT NULL DEFAULT 'detailed',
+    scope_mode VARCHAR(30) NOT NULL DEFAULT 'document_outline',
+    chapter_id UUID,
+    chapter_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+    scope_key VARCHAR(255) NOT NULL DEFAULT 'outline',
     content TEXT NOT NULL,
     is_edited BOOLEAN NOT NULL DEFAULT FALSE,
     model_name VARCHAR(100),
@@ -316,9 +321,14 @@ CREATE TABLE document_summaries (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_document_summaries_document FOREIGN KEY (document_id)
         REFERENCES documents(id) ON DELETE CASCADE,
+    CONSTRAINT fk_document_summaries_course FOREIGN KEY (course_id)
+        REFERENCES courses(id) ON DELETE CASCADE,
     CONSTRAINT fk_document_summaries_user FOREIGN KEY (user_id)
         REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT uq_document_summaries_user_scope_key UNIQUE (user_id, scope_key),
     CONSTRAINT ck_document_summaries_type CHECK (summary_type IN ('brief', 'general', 'detailed')),
+    CONSTRAINT ck_document_summaries_scope_mode CHECK (scope_mode IN ('chapter_current', 'chapter_cluster', 'document_outline')),
+    CONSTRAINT ck_document_summaries_owner_target CHECK (document_id IS NOT NULL OR course_id IS NOT NULL),
     CONSTRAINT ck_document_summaries_content_nonempty CHECK (length(btrim(content)) > 0)
 );
 
@@ -829,6 +839,7 @@ CREATE INDEX idx_ai_conversations_user_created ON ai_conversations(user_id, crea
 CREATE INDEX idx_ai_messages_conversation_created ON ai_messages(conversation_id, created_at);
 CREATE INDEX idx_answer_citations_chunk_id ON answer_citations(chunk_id);
 CREATE INDEX idx_document_summaries_document_id ON document_summaries(document_id);
+CREATE INDEX idx_document_summaries_course_id ON document_summaries(course_id);
 CREATE INDEX idx_document_summaries_user_created ON document_summaries(user_id, created_at DESC);
 CREATE INDEX idx_question_banks_user_created ON question_banks(user_id, created_at DESC);
 CREATE INDEX idx_questions_bank_id ON questions(question_bank_id);

@@ -13,13 +13,21 @@ export async function createDocumentSummary(
   params?: SummaryCreateQueryParams,
   payload?: SummaryCreateRequest | null
 ): Promise<SummaryOrJobData> {
+  const scopeMode = payload?.scope_mode ?? params?.scope_mode ?? 'chapter_current';
   return requestData<SummaryOrJobData>(`/api/v1/documents/${document_id}/summaries`, {
     method: 'POST',
     query: {
       async_mode: params?.async_mode ?? false,
-      summary_type: params?.summary_type ?? 'general',
+      scope_mode: scopeMode,
+      chapter_id: params?.chapter_id,
+      overwrite_edited: params?.overwrite_edited,
     },
-    body: payload ?? undefined,
+    body: payload ?? {
+      scope_mode: scopeMode,
+      chapter_id: params?.chapter_id ?? null,
+      overwrite_edited: params?.overwrite_edited ?? false,
+    },
+    timeoutMs: 120000,
   });
 }
 

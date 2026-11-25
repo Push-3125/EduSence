@@ -17,13 +17,18 @@ import type {
   CourseListData,
   CourseListQueryParams,
   CourseSummaryData,
+  CourseSummaryRequest,
+  CourseSummaryResponse,
   CourseUpdateRequest,
   DocumentListData,
   ExamListData,
   GenerateCourseQuestionsRequest,
   PaginatedResult,
   PracticeQuestionBankDTO,
+  SummaryDTO,
+  SummaryScopeMode,
 } from '../../types';
+import * as summariesApi from '../../api/summaries';
 
 export function useCourses(params?: MaybeRefOrGetter<CourseListQueryParams | undefined>) {
   const resolvedParams = computed(() => toValue(params));
@@ -155,24 +160,122 @@ export function useCourseSummary(
 
 export function useGenerateCourseSummary() {
   const queryClient = useQueryClient();
-  return useMutation({
+  return useMutation<
+    CourseSummaryResponse,
+    Error,
+    { courseId: string } & CourseSummaryRequest
+  >({
     retry: false,
     mutationFn: ({
       courseId,
-      force_refresh = false,
+      scope_mode = 'chapter_current',
+      chapter_id = null,
+      chapter_ids = null,
+      document_id = null,
+      force_refresh = true,
       overwrite_edited = false,
-    }: {
-      courseId: string;
-      force_refresh?: boolean;
-      overwrite_edited?: boolean;
-    }) => coursesApi.generateCourseSummary(courseId, { force_refresh, overwrite_edited }),
+    }) =>
+      coursesApi.generateProgressCourseSummary(courseId, {
+        scope_mode,
+        chapter_id,
+        chapter_ids,
+        document_id,
+        force_refresh,
+        overwrite_edited,
+      }),
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
         queryKey: ['courses', variables.courseId, 'summary'],
       });
       void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'scoped-summaries'],
+      });
+      void queryClient.invalidateQueries({
         queryKey: ['courses', variables.courseId, 'chapters'],
       });
+    },
+  });
+}
+
+export function useCourseScopedSummaries(
+  courseId: MaybeRefOrGetter<string | undefined>,
+  scopeMode?: MaybeRefOrGetter<SummaryScopeMode | undefined>,
+) {
+  const resolvedId = computed(() => toValue(courseId));
+  const resolvedMode = computed(() => toValue(scopeMode));
+  return useQuery<SummaryDTO[]>({
+    queryKey: computed(() => [
+      'courses',
+      resolvedId.value,
+      'scoped-summaries',
+      resolvedMode.value ?? 'all',
+    ]),
+    queryFn: () => coursesApi.listCourseScopedSummaries(resolvedId.value!, resolvedMode.value),
+    enabled: computed(() => Boolean(resolvedId.value)),
+    staleTime: 15 * 1000,
+  });
+}
+
+export function useGenerateChapterSummary() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    retry: false,
+    mutationFn: ({
+      courseId,
+      chapterId,
+      overwrite_edited = false,
+    }: {
+      courseId: string;
+      chapterId: string;
+      overwrite_edited?: boolean;
+    }) => coursesApi.generateCourseChapterSummary(courseId, chapterId, { overwrite_edited }),
+    onSuccess: (updated, variables) => {
+      queryClient.setQueryData(
+        ['courses', variables.courseId, 'chapters', variables.chapterId],
+        updated,
+      );
+      queryClient.setQueryData(
+        ['courses', variables.courseId, 'chapters', updated.id],
+        updated,
+      );
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary'],
+      });
+    },
+  });
+}
+
+export function useUpdateScopedSummary() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      summaryId,
+      content,
+    }: {
+      summaryId: string;
+      courseId?: string;
+      documentId?: string | null;
+      content: string;
+    }) => summariesApi.updateSummary(summaryId, { content }),
+    onSuccess: (updated, variables) => {
+      if (variables.courseId) {
+        void queryClient.invalidateQueries({
+          queryKey: ['courses', variables.courseId, 'scoped-summaries'],
+        });
+      }
+      if (variables.documentId) {
+        void queryClient.invalidateQueries({
+          queryKey: ['documents', variables.documentId, 'summaries'],
+        });
+      }
+      if (updated.course_id) {
+        void queryClient.invalidateQueries({
+          queryKey: ['courses', updated.course_id, 'scoped-summaries'],
+        });
+      }
     },
   });
 }

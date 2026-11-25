@@ -289,6 +289,13 @@ class FakeChunkRepository(DocumentChunkRepository):
         matched.sort(key=lambda c: c.chunk_index)
         return matched
 
+    async def get_text_chunks_by_chapter(
+        self, user_id: uuid.UUID, chapter_id: uuid.UUID
+    ) -> list[DocumentChunk]:
+        matched = [c for c in self.chunks if c.chapter_id == chapter_id]
+        matched.sort(key=lambda c: c.chunk_index)
+        return matched
+
     async def assign_chapter_to_document_chunks(
         self,
         document_id: uuid.UUID,
@@ -385,6 +392,13 @@ class FakeChapterRepository:
         self.chapters[ch.id] = ch
         return ch
 
+    async def update(self, chapter: CourseChapter, **kwargs: Any) -> CourseChapter:
+        for key, value in kwargs.items():
+            if hasattr(chapter, key):
+                setattr(chapter, key, value)
+        chapter.updated_at = datetime.now(UTC)
+        return chapter
+
     async def update_chapter_summary(
         self,
         chapter: CourseChapter,
@@ -395,8 +409,32 @@ class FakeChapterRepository:
         if short_description is not None:
             chapter.short_description = short_description
         chapter.is_edited = True
+        if chapter.status in ("pending", "generating", "failed"):
+            chapter.status = "ready"
         chapter.updated_at = datetime.now(UTC)
         return chapter
+
+    async def get_by_id(
+        self, chapter_id: uuid.UUID, user_id: uuid.UUID
+    ) -> CourseChapter | None:
+        ch = self.chapters.get(chapter_id)
+        return ch if ch and ch.user_id == user_id else None
+
+    async def list_by_ids(
+        self,
+        chapter_ids: list[uuid.UUID],
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None = None,
+    ) -> list[CourseChapter]:
+        items = [
+            ch
+            for ch in self.chapters.values()
+            if ch.id in chapter_ids
+            and ch.user_id == user_id
+            and (course_id is None or ch.course_id == course_id)
+        ]
+        items.sort(key=lambda ch: ch.chapter_index)
+        return items
 
     async def list_by_course(
         self,
@@ -962,15 +1000,30 @@ async def test_lecture_1to1_chapter_splitting_and_idempotent_retry(
     assert ch1_list[0].chapter_index == 1
     assert ch2_list[0].chapter_index == 2
     assert ch1_list[0].source_mode == "lecture_1to1"
+    assert ch1_list[0].status == "pending"
+    assert ch2_list[0].status == "pending"
+    assert ch1_list[0].detailed_summary == ""
     assert c1_0.chapter_id == ch1_list[0].id
     assert c1_1.chapter_id == ch1_list[0].id
     assert c2_0.chapter_id == ch2_list[0].id
+    # Post-ingestion creates 0-token pending skeletons without calling Gemini
+    mock_gemini.agenerate_structured.assert_not_called()
 
     # Does NOT auto-create fake course_summaries before user clicks Summarize
     summary = await fake_summary_repo.get_by_course_id(course.id, student.id)
     assert summary is None
 
-    # If a course summary already exists, chapter splitting syncs its chapters list
+    # Summarizing chapter 1 via progress mode populates its single active summary
+    ch1_detail = await service.summarize_single_chapter(
+        user_id=student.id,
+        course_id=course.id,
+        chapter_identifier=ch1_list[0].id,
+    )
+    assert ch1_detail.status == "ready"
+    assert ch1_detail.title == "Chương 1: Mô hình OSI"
+    assert mock_gemini.agenerate_structured.call_count == 1
+
+    # If a course summary already exists, chapter splitting syncs its chapters list and preserves ready summary
     await fake_summary_repo.upsert_summary(
         course_id=course.id,
         user_id=student.id,
@@ -980,11 +1033,12 @@ async def test_lecture_1to1_chapter_splitting_and_idempotent_retry(
         source_document_ids=[doc1.id],
     )
 
-    # Idempotent re-run on doc1 keeps 2 chapters total and updates existing summary
+    # Idempotent re-run on doc1 keeps 2 chapters total and preserves chapter 1's ready summary
     await service.process_document_post_ingestion(doc1)
     all_chapters = await fake_chapter_repo.list_by_course(course.id, student.id)
     assert len(all_chapters) == 2
-    assert all_chapters[0].title == "Chương 1: Mô hình OSI (Updated)"
+    assert all_chapters[0].title == "Chương 1: Mô hình OSI"
+    assert all_chapters[0].status == "ready"
     synced_summary = await fake_summary_repo.get_by_course_id(course.id, student.id)
     assert synced_summary is not None
     assert len(synced_summary.chapters) == 2
@@ -1075,12 +1129,17 @@ async def test_textbook_toc_splitting_and_chunk_mapping(
     created = await service.process_document_post_ingestion(tb_doc)
     assert len(created) == 2
     assert created[0].source_mode == "textbook_toc"
+    assert created[0].status == "pending"
+    assert created[1].status == "pending"
+    assert created[0].detailed_summary == ""
     assert created[0].start_page == 1
     assert created[0].end_page == 15
     assert created[0].start_chunk_index == 0
     assert created[0].end_chunk_index == 2
     assert created[1].start_page == 16
     assert created[1].end_page == 30
+    # Only TOC boundary extraction ran (1 AI call); zero bulk per-chapter summary calls!
+    assert mock_gemini.agenerate_structured.call_count == 1
 
     for c in chunks[:3]:
         assert c.chapter_id == created[0].id

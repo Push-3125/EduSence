@@ -95,6 +95,7 @@ const dynamicSummaries: Record<string, CourseSummaryData | null> = {
   [MOCK_COURSES[0].id]: { ...MOCK_COURSE_SUMMARY },
 };
 const dynamicDocSummaries: Record<string, SummaryDTO[]> = {};
+const dynamicCourseScopedSummaries: Record<string, SummaryDTO[]> = {};
 const dynamicCourseChapters: Record<string, ChapterDetailData[]> = {};
 const courseSummaryCompletedAt: Record<string, number> = {};
 const dynamicConversations: ConversationData[] = MOCK_CONVERSATIONS.map((c) => ({ ...c }));
@@ -377,27 +378,217 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
     }
 
     if (method === 'POST') {
+      const scopeMode =
+        typeof bodyObj.scope_mode === 'string' ? bodyObj.scope_mode : 'chapter_current';
+      const overwriteEdited = Boolean(bodyObj.overwrite_edited);
+      const nowIso = new Date().toISOString();
+
+      if (!dynamicCourseChapters[courseId]) {
+        const course = dynamicCourses.find((c) => c.id === courseId) || MOCK_COURSES[0];
+        const baseSummary = dynamicSummaries[courseId] || MOCK_COURSE_SUMMARY;
+        dynamicCourseChapters[courseId] = (baseSummary.chapters || []).map((ch, idx) => ({
+          id: `${courseId}-ch-${ch.chapter_index ?? idx + 1}`,
+          course_id: courseId,
+          course_title: course.name,
+          chapter_index: ch.chapter_index ?? idx + 1,
+          title: ch.title,
+          short_description: ch.description || ch.summary || '',
+          detailed_summary: `## ${ch.title}\n\n${ch.description || ch.summary || 'Nội dung tóm tắt chi tiết chương học.'}`,
+          content: `## ${ch.title}\n\n${ch.description || ch.summary || 'Nội dung tóm tắt chi tiết chương học.'}`,
+          is_edited: false,
+          key_topics: ch.key_topics || [],
+          key_concepts: [],
+          source_mode: 'lecture_1to1',
+          status: 'ready',
+          created_at: nowIso,
+          updated_at: nowIso,
+        }));
+      }
+      if (!dynamicCourseScopedSummaries[courseId]) {
+        dynamicCourseScopedSummaries[courseId] = [];
+      }
+
+      const chaptersList = dynamicCourseChapters[courseId];
+      let scopedSummary: SummaryDTO | null = null;
+      let overviewText =
+        dynamicSummaries[courseId]?.overview ||
+        `Khung học tập theo tiến độ môn học (${chaptersList.length} chương).`;
+
+      if (scopeMode === 'chapter_current') {
+        const requestedChId =
+          typeof bodyObj.chapter_id === 'string' ? bodyObj.chapter_id : chaptersList[0]?.id;
+        const targetIdx = chaptersList.findIndex(
+          (ch) => ch.id === requestedChId || String(ch.chapter_index) === requestedChId,
+        );
+        if (targetIdx < 0) {
+          throw new Error('Không tìm thấy chương được chọn.');
+        }
+        if (chaptersList[targetIdx].is_edited && !overwriteEdited) {
+          throw new Error(
+            '409: Chương này đang có bản tóm tắt đã chỉnh sửa thủ công. Vui lòng xác nhận ghi đè trước khi tóm tắt lại.',
+          );
+        }
+        const examMd = `## 1. Mục tiêu & Khung kiến thức cốt lõi\nNắm vững mạch logic trọng tâm của **${chaptersList[targetIdx].title}**.\n\n## 2. Phân tích kiến thức chi tiết\n- Định nghĩa chính xác và cơ chế hoạt động cốt lõi.\n- Công thức, quy trình và ví dụ minh họa chuẩn học thuật.\n\n## 3. Trọng tâm ôn tập Thi & Kiểm tra\n- Dạng câu hỏi trắc nghiệm & tự luận thường gặp.\n- Các bẫy khái niệm dễ nhầm lẫn khi làm bài thi.`;
+        chaptersList[targetIdx] = {
+          ...chaptersList[targetIdx],
+          detailed_summary: examMd,
+          content: examMd,
+          is_edited: false,
+          status: 'ready',
+          updated_at: nowIso,
+        };
+      } else if (scopeMode === 'chapter_cluster') {
+        const rawIds = Array.isArray(bodyObj.chapter_ids)
+          ? bodyObj.chapter_ids.filter((x): x is string => typeof x === 'string')
+          : [];
+        const uniqueIds = Array.from(new Set(rawIds)).sort();
+        if (uniqueIds.length < 2) {
+          throw new Error('Cần chọn tối thiểu 2 chương đã có bản tóm tắt để tổng hợp cụm chương.');
+        }
+        const selectedChapters = chaptersList.filter((ch) => uniqueIds.includes(ch.id));
+        if (
+          selectedChapters.length !== uniqueIds.length ||
+          selectedChapters.some((ch) => ch.status === 'pending' || !ch.detailed_summary.trim())
+        ) {
+          throw new Error('Chỉ có thể tổng hợp các chương đã có bản tóm tắt.');
+        }
+        const scopeKey = `cluster:course:${courseId}:${uniqueIds.join(',')}`;
+        const existingIdx = dynamicCourseScopedSummaries[courseId].findIndex(
+          (s) => s.scope_key === scopeKey,
+        );
+        if (
+          existingIdx >= 0 &&
+          dynamicCourseScopedSummaries[courseId][existingIdx].is_edited &&
+          !overwriteEdited
+        ) {
+          throw new Error(
+            '409: Bản tổng hợp cụm chương này đã được chỉnh sửa thủ công. Vui lòng xác nhận ghi đè.',
+          );
+        }
+        const clusterMd = `## 1. Mạch liên kết kiến thức giữa các chương\nTổng hợp xuyên suốt ${selectedChapters.map((c) => `Chương ${c.chapter_index}`).join(', ')} (0 đọc lại PDF gốc — ưu tiên bản đã chỉnh sửa).\n\n## 2. Hệ thống hóa khái niệm & Nguyên lý xuyên chương\n${selectedChapters.map((c) => `- **Chương ${c.chapter_index} (${c.title})${c.is_edited ? ' [Bản đã sửa tay]' : ''}:** ${c.short_description || 'Kiến thức cốt lõi.'}`).join('\n')}\n\n## 3. Trọng tâm ôn tập Thi & Kiểm tra liên chương\n- Câu hỏi so sánh cơ chế giữa các chương và bài toán tổng hợp cuối kỳ.`;
+        scopedSummary = {
+          id:
+            existingIdx >= 0
+              ? dynamicCourseScopedSummaries[courseId][existingIdx].id
+              : crypto.randomUUID(),
+          course_id: courseId,
+          document_id: typeof bodyObj.document_id === 'string' ? bodyObj.document_id : null,
+          user_id: MOCK_STUDENT_USER.id,
+          summary_type: 'detailed',
+          scope_mode: 'chapter_cluster',
+          chapter_id: null,
+          chapter_ids: uniqueIds,
+          scope_key: scopeKey,
+          content: clusterMd,
+          is_edited: false,
+          model_name: 'gemini-2.5-flash',
+          created_at:
+            existingIdx >= 0
+              ? dynamicCourseScopedSummaries[courseId][existingIdx].created_at
+              : nowIso,
+          updated_at: nowIso,
+        };
+        if (existingIdx >= 0) {
+          dynamicCourseScopedSummaries[courseId][existingIdx] = scopedSummary;
+        } else {
+          dynamicCourseScopedSummaries[courseId].unshift(scopedSummary);
+        }
+        overviewText = clusterMd;
+      } else if (scopeMode === 'document_outline') {
+        const docIdTarget = typeof bodyObj.document_id === 'string' ? bodyObj.document_id : null;
+        const scopeKey = docIdTarget
+          ? `outline:doc:${docIdTarget}`
+          : `outline:course:${courseId}`;
+        const existingIdx = dynamicCourseScopedSummaries[courseId].findIndex(
+          (s) => s.scope_key === scopeKey,
+        );
+        if (
+          existingIdx >= 0 &&
+          dynamicCourseScopedSummaries[courseId][existingIdx].is_edited &&
+          !overwriteEdited
+        ) {
+          throw new Error(
+            '409: Bản khung tổng quan này đã được chỉnh sửa thủ công. Vui lòng xác nhận ghi đè.',
+          );
+        }
+        const outlineMd = `## 1. Bức tranh tổng thể & Lộ trình học tập\nKhung kiến thức trích lọc từ mục lục, hệ thống tiêu đề và đoạn mở đầu.\n\n## 2. Sơ đồ khung kiến thức theo từng chương/phần\n${chaptersList.map((c) => `- **Chương ${c.chapter_index}: ${c.title}** — ${c.short_description || 'Khung chủ đề trọng tâm.'}`).join('\n')}\n\n## 3. Định hướng trọng tâm ôn tập Thi & Kiểm tra\n- Thứ tự ưu tiên ôn tập theo tiến độ học từng chương.`;
+        scopedSummary = {
+          id:
+            existingIdx >= 0
+              ? dynamicCourseScopedSummaries[courseId][existingIdx].id
+              : crypto.randomUUID(),
+          course_id: courseId,
+          document_id: docIdTarget,
+          user_id: MOCK_STUDENT_USER.id,
+          summary_type: 'detailed',
+          scope_mode: 'document_outline',
+          chapter_id: null,
+          chapter_ids: [],
+          scope_key: scopeKey,
+          content: outlineMd,
+          is_edited: false,
+          model_name: 'gemini-2.5-flash',
+          created_at:
+            existingIdx >= 0
+              ? dynamicCourseScopedSummaries[courseId][existingIdx].created_at
+              : nowIso,
+          updated_at: nowIso,
+        };
+        if (existingIdx >= 0) {
+          dynamicCourseScopedSummaries[courseId][existingIdx] = scopedSummary;
+        } else {
+          dynamicCourseScopedSummaries[courseId].unshift(scopedSummary);
+        }
+        overviewText = outlineMd;
+      } else {
+        throw new Error(`Chế độ phạm vi '${scopeMode}' không hợp lệ.`);
+      }
+
       const generated: CourseSummaryData = {
-        id: crypto.randomUUID(),
+        id: dynamicSummaries[courseId]?.id || crypto.randomUUID(),
         course_id: courseId,
-        overview: `Bản tóm tắt học phần được cập nhật tự động. Hệ thống đã phân tích toàn bộ giáo trình và thiết lập cấu trúc bài học cùng các khái niệm cốt lõi.`,
-        chapters: [
-          { chapter_index: 1, title: 'Tổng quan & Cơ sở lý thuyết', description: 'Giới thiệu các nguyên lý cơ bản và hệ thống hóa kiến thức nền tảng.' },
-          { chapter_index: 2, title: 'Kỹ thuật & Ứng dụng thực tiễn', description: 'Phân tích các giải thuật trọng tâm và ví dụ mẫu trong đề thi.' },
-          { chapter_index: 3, title: 'Chuyên đề nâng cao & Đề thi', description: 'Tổng hợp các dạng bài tập phân loại điểm cao và lưu ý làm bài.' },
-        ],
+        overview: overviewText,
+        is_edited: false,
+        chapters: chaptersList.map((c) => ({
+          chapter_index: c.chapter_index,
+          title: c.title,
+          description: c.short_description,
+          key_topics: c.key_topics,
+        })),
         key_concepts: [
-          { concept: 'Nguyên lý cốt lõi', term: 'Nguyên lý cốt lõi', definition: 'Khái niệm nền tảng xuyên suốt toàn bộ học phần.', chapter_index: 1 },
-          { concept: 'Kỹ thuật áp dụng', term: 'Kỹ thuật áp dụng', definition: 'Phương pháp giải quyết tình huống và câu hỏi thi điển hình.', chapter_index: 2 },
+          {
+            concept: 'Nguyên lý cốt lõi',
+            term: 'Nguyên lý cốt lõi',
+            definition: 'Khái niệm nền tảng xuyên suốt học phần.',
+            chapter_index: 1,
+          },
         ],
         status: 'completed',
-        source_document_ids: dynamicDocuments.filter((d) => d.course_id === courseId).map((d) => d.id),
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        source_document_ids: dynamicDocuments
+          .filter((d) => d.course_id === courseId)
+          .map((d) => d.id),
+        created_at: dynamicSummaries[courseId]?.created_at || nowIso,
+        updated_at: nowIso,
       };
       dynamicSummaries[courseId] = generated;
-      return envelope(generated, 'Tạo tóm tắt thành công.');
+      return {
+        success: true,
+        data: generated,
+        scoped_summary: scopedSummary,
+        message: 'Tạo tóm tắt theo tiến độ học thành công.',
+      };
     }
+  }
+
+  const courseScopedSummariesMatch = cleanPath.match(/^\/api\/v1\/courses\/([^/]+)\/summaries$/);
+  if (courseScopedSummariesMatch && method === 'GET') {
+    const courseId = courseScopedSummariesMatch[1];
+    const qp = new URLSearchParams((ctx.queryString || '').replace(/^\?/, ''));
+    const filterMode = qp.get('scope_mode');
+    const items = (dynamicCourseScopedSummaries[courseId] || []).filter(
+      (s) => !filterMode || s.scope_mode === filterMode,
+    );
+    return envelope(items, 'Lấy danh sách tóm tắt theo phạm vi thành công.');
   }
 
   const courseChaptersListMatch = cleanPath.match(/^\/api\/v1\/courses\/([^/]+)\/chapters$/);
@@ -436,12 +627,62 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
     });
   }
 
-  const courseChapterSummaryPatchMatch = cleanPath.match(
+  const courseChapterSummaryMatch = cleanPath.match(
     /^\/api\/v1\/courses\/([^/]+)\/chapters\/([^/]+)\/summary$/,
   );
-  if (courseChapterSummaryPatchMatch && method === 'PATCH') {
-    const courseId = courseChapterSummaryPatchMatch[1];
-    const chapterId = courseChapterSummaryPatchMatch[2];
+  if (courseChapterSummaryMatch && method === 'POST') {
+    const courseId = courseChapterSummaryMatch[1];
+    const chapterId = courseChapterSummaryMatch[2];
+    const overwriteEdited = Boolean(bodyObj.overwrite_edited);
+    const list = dynamicCourseChapters[courseId] || [];
+    const foundIdx = list.findIndex(
+      (ch) => ch.id === chapterId || String(ch.chapter_index) === chapterId,
+    );
+    const nowIso = new Date().toISOString();
+    if (foundIdx >= 0) {
+      if (list[foundIdx].is_edited && !overwriteEdited) {
+        throw new Error(
+          '409: Chương này đang có bản tóm tắt đã chỉnh sửa thủ công. Vui lòng xác nhận ghi đè trước khi tóm tắt lại.',
+        );
+      }
+      const examMd = `## 1. Mục tiêu & Khung kiến thức cốt lõi\nNắm vững mạch logic trọng tâm của **${list[foundIdx].title}**.\n\n## 2. Phân tích kiến thức chi tiết\n- Định nghĩa chuẩn xác, cơ chế hoạt động và công thức cốt lõi.\n- Ví dụ minh họa sát thực tế bài giảng.\n\n## 3. Trọng tâm ôn tập Thi & Kiểm tra\n- Câu hỏi trọng điểm hay ra thi và các điểm dễ nhầm lẫn cần lưu ý.`;
+      const regenerated: ChapterDetailData = {
+        ...list[foundIdx],
+        detailed_summary: examMd,
+        content: examMd,
+        short_description: `Tóm tắt trọng tâm ôn tập chương ${list[foundIdx].chapter_index}: ${list[foundIdx].title}.`,
+        is_edited: false,
+        status: 'ready',
+        updated_at: nowIso,
+      };
+      list[foundIdx] = regenerated;
+      return envelope(regenerated, 'Tóm tắt chương hiện tại thành công.');
+    }
+    const createdCh: ChapterDetailData = {
+      id: chapterId,
+      course_id: courseId,
+      course_title: MOCK_COURSES[0].name,
+      chapter_index: Number.isNaN(Number(chapterId)) ? 1 : Number(chapterId),
+      title: 'Chương 1: Kiến thức cốt lõi',
+      short_description: 'Tóm tắt trọng tâm ôn tập chương hiện tại.',
+      detailed_summary:
+        '## 1. Mục tiêu & Khung kiến thức cốt lõi\nNắm vững trọng tâm chương.\n\n## 2. Phân tích kiến thức chi tiết\nNội dung chi tiết.\n\n## 3. Trọng tâm ôn tập Thi & Kiểm tra\nCác dạng câu hỏi hay gặp.',
+      content:
+        '## 1. Mục tiêu & Khung kiến thức cốt lõi\nNắm vững trọng tâm chương.\n\n## 2. Phân tích kiến thức chi tiết\nNội dung chi tiết.\n\n## 3. Trọng tâm ôn tập Thi & Kiểm tra\nCác dạng câu hỏi hay gặp.',
+      is_edited: false,
+      key_topics: ['Trọng tâm thi'],
+      key_concepts: [],
+      source_mode: 'lecture_1to1',
+      status: 'ready',
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    dynamicCourseChapters[courseId] = [createdCh];
+    return envelope(createdCh, 'Tóm tắt chương hiện tại thành công.');
+  }
+  if (courseChapterSummaryMatch && method === 'PATCH') {
+    const courseId = courseChapterSummaryMatch[1];
+    const chapterId = courseChapterSummaryMatch[2];
     const nextContent = typeof bodyObj.content === 'string' ? bodyObj.content.trim() : '';
     const list = dynamicCourseChapters[courseId] || [];
     const foundIdx = list.findIndex(
@@ -921,9 +1162,12 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
   if (docSummariesMatch) {
     const docId = docSummariesMatch[1];
     if (!dynamicDocSummaries[docId]) {
-      dynamicDocSummaries[docId] = MOCK_SUMMARIES.map((s) => ({
+      dynamicDocSummaries[docId] = MOCK_SUMMARIES.slice(0, 1).map((s) => ({
         ...s,
         document_id: docId,
+        summary_type: 'detailed',
+        scope_mode: 'chapter_current',
+        scope_key: `chapter:doc:${docId}:1`,
         is_edited: false,
       }));
     }
@@ -932,21 +1176,81 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
     }
     if (method === 'POST') {
       const qp = new URLSearchParams((ctx.queryString || '').replace(/^\?/, ''));
-      const summaryType =
+      const legacyType =
         (typeof bodyObj.summary_type === 'string' && bodyObj.summary_type) ||
-        qp.get('summary_type') ||
-        'general';
-      const created: SummaryDTO = {
+        qp.get('summary_type');
+      if (legacyType === 'brief' || legacyType === 'general') {
+        throw new Error(
+          `Tùy chọn độ dài '${legacyType}' đã được gỡ bỏ. Đầu ra luôn cố định ở chế độ Chi tiết + Trọng tâm ôn tập.`,
+        );
+      }
+      const scopeMode =
+        (typeof bodyObj.scope_mode === 'string' && bodyObj.scope_mode) ||
+        qp.get('scope_mode') ||
+        'chapter_current';
+      if (!['chapter_current', 'chapter_cluster', 'document_outline'].includes(scopeMode)) {
+        throw new Error(`Chế độ phạm vi '${scopeMode}' không hợp lệ.`);
+      }
+      const overwriteEdited =
+        typeof bodyObj.overwrite_edited === 'boolean'
+          ? bodyObj.overwrite_edited
+          : qp.get('overwrite_edited') === 'true';
+      const chapterId =
+        (typeof bodyObj.chapter_id === 'string' && bodyObj.chapter_id) ||
+        qp.get('chapter_id') ||
+        null;
+      const chapterIds = Array.isArray(bodyObj.chapter_ids)
+        ? bodyObj.chapter_ids.filter((x): x is string => typeof x === 'string').sort()
+        : [];
+      if (scopeMode === 'chapter_cluster' && chapterIds.length < 2) {
+        throw new Error('Cần chọn tối thiểu 2 chương đã có bản tóm tắt để tổng hợp cụm chương.');
+      }
+
+      const scopeKey =
+        scopeMode === 'chapter_current'
+          ? chapterId
+            ? `chapter:${chapterId}`
+            : `chapter:doc:${docId}:1`
+          : scopeMode === 'chapter_cluster'
+            ? `cluster:doc:${docId}:${chapterIds.join(',')}`
+            : `outline:doc:${docId}`;
+
+      const list = dynamicDocSummaries[docId];
+      const existingIdx = list.findIndex((s) => s.scope_key === scopeKey);
+      if (existingIdx >= 0 && list[existingIdx].is_edited && !overwriteEdited) {
+        throw new Error(
+          '409: Bản tóm tắt hiện hành đã được chỉnh sửa thủ công. Vui lòng xác nhận ghi đè trước khi tạo lại.',
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const generatedContent =
+        scopeMode === 'document_outline'
+          ? '## 1. Bức tranh tổng thể & Lộ trình học tập\nKhung tổng quan trích từ mục lục và đoạn mở đầu.\n\n## 2. Sơ đồ khung kiến thức theo từng chương/phần\nCác chủ đề chính theo thứ tự học tập.\n\n## 3. Định hướng trọng tâm ôn tập Thi & Kiểm tra\nCác phần nền tảng cần ưu tiên.'
+          : scopeMode === 'chapter_cluster'
+            ? '## 1. Mạch liên kết kiến thức giữa các chương\nTổng hợp từ các bản tóm tắt chương đã học (0 đọc lại raw PDF).\n\n## 2. Hệ thống hóa khái niệm & Nguyên lý xuyên chương\nLiên kết lý thuyết và ứng dụng.\n\n## 3. Trọng tâm ôn tập Thi & Kiểm tra liên chương\nCác câu hỏi so sánh xuyên chương.'
+            : '## 1. Mục tiêu & Khung kiến thức cốt lõi\nTrọng tâm chương hiện tại.\n\n## 2. Phân tích kiến thức chi tiết\nĐịnh nghĩa, cơ chế và công thức chuẩn.\n\n## 3. Trọng tâm ôn tập Thi & Kiểm tra\nDạng bài hay ra thi và lỗi dễ nhầm lẫn.';
+
+      const upserted: SummaryDTO = {
         ...MOCK_SUMMARIES[0],
-        id: crypto.randomUUID(),
+        id: existingIdx >= 0 ? list[existingIdx].id : crypto.randomUUID(),
         document_id: docId,
-        summary_type: summaryType,
+        summary_type: 'detailed',
+        scope_mode: scopeMode,
+        chapter_id: chapterId,
+        chapter_ids: chapterIds,
+        scope_key: scopeKey,
+        content: generatedContent,
         is_edited: false,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: existingIdx >= 0 ? list[existingIdx].created_at : nowIso,
+        updated_at: nowIso,
       };
-      dynamicDocSummaries[docId].unshift(created);
-      return envelope(created);
+      if (existingIdx >= 0) {
+        list[existingIdx] = upserted;
+      } else {
+        list.unshift(upserted);
+      }
+      return envelope(upserted);
     }
   }
 
@@ -1133,8 +1437,12 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
   const singleSummaryMatch = cleanPath.match(/^\/api\/v1\/summaries\/([^/]+)$/);
   if (singleSummaryMatch) {
     const sumId = singleSummaryMatch[1];
+    const allSummaryBuckets = [
+      ...Object.values(dynamicDocSummaries),
+      ...Object.values(dynamicCourseScopedSummaries),
+    ];
     if (method === 'GET') {
-      for (const list of Object.values(dynamicDocSummaries)) {
+      for (const list of allSummaryBuckets) {
         const hit = list.find((s) => s.id === sumId);
         if (hit) return envelope(hit);
       }
@@ -1143,7 +1451,7 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
     if (method === 'PATCH') {
       const nextContent = typeof bodyObj.content === 'string' ? bodyObj.content.trim() : '';
       const nowIso = new Date().toISOString();
-      for (const list of Object.values(dynamicDocSummaries)) {
+      for (const list of allSummaryBuckets) {
         const idx = list.findIndex((s) => s.id === sumId);
         if (idx >= 0) {
           const updated: SummaryDTO = {
@@ -1170,6 +1478,11 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
     if (method === 'DELETE') {
       for (const docId of Object.keys(dynamicDocSummaries)) {
         dynamicDocSummaries[docId] = dynamicDocSummaries[docId].filter((s) => s.id !== sumId);
+      }
+      for (const courseId of Object.keys(dynamicCourseScopedSummaries)) {
+        dynamicCourseScopedSummaries[courseId] = dynamicCourseScopedSummaries[courseId].filter(
+          (s) => s.id !== sumId,
+        );
       }
       return { success: true, data: null, message: 'Đã xóa bản tóm tắt.' };
     }

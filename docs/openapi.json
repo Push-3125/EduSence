@@ -1369,6 +1369,73 @@
         }
       }
     },
+    "/api/v1/courses/{course_id}/summaries": {
+      "get": {
+        "tags": [
+          "courses"
+        ],
+        "summary": "List course-scoped progress summaries (cluster & outline, 0 AI tokens)",
+        "description": "List saved progress-based summaries ('chapter_cluster', 'document_outline') for a course.",
+        "operationId": "list_course_scoped_summaries_api_v1_courses__course_id__summaries_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          },
+          {
+            "name": "scope_mode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional filter ('chapter_cluster', 'document_outline', or 'chapter_current')",
+              "title": "Scope Mode"
+            },
+            "description": "Optional filter ('chapter_cluster', 'document_outline', or 'chapter_current')"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseScopedSummaryListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/courses/{course_id}/chapters": {
       "get": {
         "tags": [
@@ -1516,6 +1583,79 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SummaryContentUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CourseChapterDetailResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "courses"
+        ],
+        "summary": "Summarize or regenerate a single chapter ('chapter_current')",
+        "description": "Generate the single active exam-focused summary for the selected chapter only.",
+        "operationId": "summarize_course_chapter_api_v1_courses__course_id__chapters__chapter_id__summary_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "course_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Course Id"
+            }
+          },
+          {
+            "name": "chapter_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Chapter Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ChapterSummarizeRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
               }
             }
           }
@@ -4042,8 +4182,8 @@
         "tags": [
           "summaries"
         ],
-        "summary": "Generate document summary (Sync or Async Job)",
-        "description": "Generate or queue an AI-powered summary for a university study document.",
+        "summary": "Generate progress-based summary (chapter_current, chapter_cluster, document_outline)",
+        "description": "Generate or queue a fixed exam-focused summary according to the student's study progress.",
         "operationId": "create_document_summary_api_v1_documents__document_id__summaries_post",
         "security": [
           {
@@ -4074,16 +4214,65 @@
             "description": "Whether to queue processing in background Celery worker"
           },
           {
-            "name": "summary_type",
+            "name": "scope_mode",
             "in": "query",
             "required": false,
             "schema": {
               "type": "string",
-              "description": "Depth level ('brief', 'general', or 'detailed')",
-              "default": "general",
+              "description": "Progress scope mode ('chapter_current', 'chapter_cluster', or 'document_outline')",
+              "default": "chapter_current",
+              "title": "Scope Mode"
+            },
+            "description": "Progress scope mode ('chapter_current', 'chapter_cluster', or 'document_outline')"
+          },
+          {
+            "name": "chapter_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional chapter UUID for 'chapter_current'",
+              "title": "Chapter Id"
+            },
+            "description": "Optional chapter UUID for 'chapter_current'"
+          },
+          {
+            "name": "overwrite_edited",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Explicit confirmation to overwrite an edited summary",
+              "default": false,
+              "title": "Overwrite Edited"
+            },
+            "description": "Explicit confirmation to overwrite an edited summary"
+          },
+          {
+            "name": "summary_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Discontinued legacy depth option; 'brief' and 'general' are rejected",
               "title": "Summary Type"
             },
-            "description": "Depth level ('brief', 'general', or 'detailed')"
+            "description": "Discontinued legacy depth option; 'brief' and 'general' are rejected"
           }
         ],
         "requestBody": {
@@ -4235,7 +4424,7 @@
           "summaries"
         ],
         "summary": "Update document summary content inline (0 AI tokens)",
-        "description": "Overwrite a document summary's Markdown content directly and set is_edited=true.",
+        "description": "Overwrite a summary's Markdown content directly and set is_edited=true.",
         "operationId": "update_summary_api_v1_summaries__summary_id__patch",
         "security": [
           {
@@ -10408,6 +10597,19 @@
         "title": "ChapterListItemData",
         "description": "Lightweight chapter item for course chapter list view (0-token read)."
       },
+      "ChapterSummarizeRequest": {
+        "properties": {
+          "overwrite_edited": {
+            "type": "boolean",
+            "title": "Overwrite Edited",
+            "description": "Explicit confirmation to overwrite a manually edited chapter summary (is_edited=true)",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ChapterSummarizeRequest",
+        "description": "Payload schema for summarizing or regenerating a single chapter ('chapter_current')."
+      },
       "ChatActionResponse": {
         "properties": {
           "success": {
@@ -11399,6 +11601,33 @@
         "title": "CourseResponse",
         "description": "Standardized API single course success response envelope."
       },
+      "CourseScopedSummaryListResponse": {
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "title": "Success",
+            "default": true
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SummaryDTO"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": "Course scoped summaries retrieved successfully."
+          }
+        },
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "title": "CourseScopedSummaryListResponse",
+        "description": "Standardized API list response envelope for course-scoped cluster and outline summaries."
+      },
       "CourseSummaryData": {
         "properties": {
           "id": {
@@ -11496,6 +11725,54 @@
       },
       "CourseSummaryRequest": {
         "properties": {
+          "scope_mode": {
+            "type": "string",
+            "title": "Scope Mode",
+            "description": "Progress scope mode: 'chapter_current' (default), 'chapter_cluster', or 'document_outline'",
+            "default": "chapter_current"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id",
+            "description": "Target chapter UUID when scope_mode='chapter_current'"
+          },
+          "chapter_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Ids",
+            "description": "Selected ready chapter UUIDs (>= 2) when scope_mode='chapter_cluster'"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Id",
+            "description": "Optional target document UUID for 'document_outline' or 'chapter_current'"
+          },
           "force_refresh": {
             "type": "boolean",
             "title": "Force Refresh",
@@ -11505,13 +11782,13 @@
           "overwrite_edited": {
             "type": "boolean",
             "title": "Overwrite Edited",
-            "description": "Whether to overwrite user-edited chapter/course summaries when regenerating",
+            "description": "Whether to overwrite user-edited chapter/cluster/outline summaries when regenerating",
             "default": false
           }
         },
         "type": "object",
         "title": "CourseSummaryRequest",
-        "description": "Payload schema for generating course summary."
+        "description": "Payload schema for progress-based course summarization."
       },
       "CourseSummaryResponse": {
         "properties": {
@@ -11524,6 +11801,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/CourseSummaryData"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scoped_summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SummaryDTO"
               },
               {
                 "type": "null"
@@ -16996,6 +17283,47 @@
       },
       "SummaryCreateRequest": {
         "properties": {
+          "scope_mode": {
+            "type": "string",
+            "title": "Scope Mode",
+            "description": "Progress scope mode: 'chapter_current' (default), 'chapter_cluster', or 'document_outline'",
+            "default": "chapter_current"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id",
+            "description": "Target chapter UUID when scope_mode='chapter_current'"
+          },
+          "chapter_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Ids",
+            "description": "Selected ready chapter UUIDs (>= 2) when scope_mode='chapter_cluster'"
+          },
+          "overwrite_edited": {
+            "type": "boolean",
+            "title": "Overwrite Edited",
+            "description": "Explicit confirmation to overwrite a manually edited summary (is_edited=true)",
+            "default": false
+          },
           "summary_type": {
             "anyOf": [
               {
@@ -17006,12 +17334,12 @@
               }
             ],
             "title": "Summary Type",
-            "description": "Depth type of summary ('brief', 'general', 'detailed')"
+            "description": "Discontinued legacy depth option ('brief'/'general' are rejected)"
           }
         },
         "type": "object",
         "title": "SummaryCreateRequest",
-        "description": "Optional request body schema for creating a summary."
+        "description": "Request body schema for creating a progress-based summary."
       },
       "SummaryDTO": {
         "properties": {
@@ -17021,9 +17349,28 @@
             "title": "Id"
           },
           "document_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Document Id"
+          },
+          "course_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Course Id"
           },
           "user_id": {
             "type": "string",
@@ -17032,7 +17379,38 @@
           },
           "summary_type": {
             "type": "string",
-            "title": "Summary Type"
+            "title": "Summary Type",
+            "default": "detailed"
+          },
+          "scope_mode": {
+            "type": "string",
+            "title": "Scope Mode",
+            "default": "chapter_current"
+          },
+          "chapter_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Id"
+          },
+          "chapter_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Chapter Ids"
+          },
+          "scope_key": {
+            "type": "string",
+            "title": "Scope Key",
+            "default": "outline"
           },
           "content": {
             "type": "string",
@@ -17068,15 +17446,13 @@
         "type": "object",
         "required": [
           "id",
-          "document_id",
           "user_id",
-          "summary_type",
           "content",
           "created_at",
           "updated_at"
         ],
         "title": "SummaryDTO",
-        "description": "Data Transfer Object representing a document summary."
+        "description": "Data Transfer Object representing a progress-scoped summary."
       },
       "SummaryListResponse": {
         "properties": {
@@ -17143,7 +17519,7 @@
           "content"
         ],
         "title": "SummaryUpdateRequest",
-        "description": "Payload schema for inline editing of a document summary."
+        "description": "Payload schema for inline editing of a document, cluster, or outline summary."
       },
       "SystemJobsData": {
         "properties": {

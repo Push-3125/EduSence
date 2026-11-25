@@ -23,6 +23,7 @@ from sqlalchemy import (
     UniqueConstraint,
     delete,
     func,
+    or_,
     select,
     update,
 )
@@ -186,6 +187,35 @@ class DocumentChunkRepository:
             .options(defer(DocumentChunk.embedding))
             .where(DocumentChunk.document_id == document_id)
             .order_by(DocumentChunk.chunk_index.asc())
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def get_outline_chunks_by_document(
+        self,
+        document_id: uuid.UUID,
+        intro_chunk_count: int = 3,
+        max_chunks: int = 20,
+    ) -> list[DocumentChunk]:
+        """Fetch only opening TOC/intro chunks and heading-bearing chunks without loading full body chunks."""
+        if not hasattr(self, "session"):
+            all_chunks = await self.get_chunks_by_document(document_id)
+            return all_chunks[:max_chunks]
+        heading_pattern = (
+            r"(^|\n)\s*(#{1,4}\s+|(chương|chapter|phần|part|bài|mục|module|unit)\s+(\d+|[ivxlcdm]+)\b|\d+(\.\d+){0,2}[\.\)]\s+[A-ZÀ-Ỹ])"
+        )
+        stmt = (
+            select(DocumentChunk)
+            .options(defer(DocumentChunk.embedding))
+            .where(
+                DocumentChunk.document_id == document_id,
+                or_(
+                    DocumentChunk.chunk_index < intro_chunk_count,
+                    DocumentChunk.content.op("~*")(heading_pattern),
+                ),
+            )
+            .order_by(DocumentChunk.chunk_index.asc())
+            .limit(max_chunks)
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())

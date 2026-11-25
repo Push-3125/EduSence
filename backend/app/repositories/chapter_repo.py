@@ -102,7 +102,7 @@ class CourseChapter(Base):
             name="ck_course_chapters_source_mode",
         ),
         CheckConstraint(
-            "status IN ('generating', 'ready', 'failed')",
+            "status IN ('pending', 'generating', 'ready', 'failed')",
             name="ck_course_chapters_status",
         ),
     )
@@ -322,6 +322,25 @@ class ChapterRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def list_by_ids(
+        self,
+        chapter_ids: list[uuid.UUID],
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None = None,
+    ) -> list[CourseChapter]:
+        """List chapters matching chapter_ids strictly scoped to user_id (and optional course_id)."""
+        if not chapter_ids:
+            return []
+        stmt = select(CourseChapter).where(
+            CourseChapter.id.in_(chapter_ids),
+            CourseChapter.user_id == user_id,
+        )
+        if course_id is not None:
+            stmt = stmt.where(CourseChapter.course_id == course_id)
+        stmt = stmt.order_by(CourseChapter.chapter_index.asc())
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def get_next_chapter_index(
         self,
         course_id: uuid.UUID,
@@ -371,7 +390,7 @@ class ChapterRepository:
         if short_description is not None:
             chapter.short_description = short_description
         chapter.is_edited = True
-        if chapter.status == "failed":
+        if chapter.status in ("pending", "generating", "failed"):
             chapter.status = "ready"
         chapter.updated_at = datetime.now(UTC)
         await self.session.flush()

@@ -7,6 +7,7 @@ import type {
   Body_upload_document_api_v1_documents_upload_post,
   DocumentListQueryParams,
   SummaryCreateQueryParams,
+  SummaryCreateRequest,
   SummaryDTO,
   SummaryOrJobData,
   TagCreateRequest,
@@ -99,16 +100,34 @@ export function useCreateDocumentSummary() {
   return useMutation<
     SummaryOrJobData,
     Error,
-    { documentId: string; params?: SummaryCreateQueryParams }
+    {
+      documentId: string;
+      courseId?: string | null;
+      params?: SummaryCreateQueryParams;
+      payload?: SummaryCreateRequest;
+    }
   >({
-    mutationFn: ({ documentId, params }) =>
-      summariesApi.createDocumentSummary(documentId, params, {
-        summary_type: params?.summary_type ?? 'general',
-      }),
+    mutationFn: ({ documentId, params, payload }) => {
+      const scopeMode = payload?.scope_mode ?? params?.scope_mode ?? 'chapter_current';
+      return summariesApi.createDocumentSummary(documentId, params, {
+        scope_mode: scopeMode,
+        chapter_id: payload?.chapter_id ?? params?.chapter_id ?? null,
+        chapter_ids: payload?.chapter_ids ?? null,
+        overwrite_edited: payload?.overwrite_edited ?? params?.overwrite_edited ?? false,
+      });
+    },
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
         queryKey: ['documents', variables.documentId, 'summaries'],
       });
+      if (variables.courseId) {
+        void queryClient.invalidateQueries({
+          queryKey: ['courses', variables.courseId, 'chapters'],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ['courses', variables.courseId, 'scoped-summaries'],
+        });
+      }
     },
   });
 }

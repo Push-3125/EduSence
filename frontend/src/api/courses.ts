@@ -1,5 +1,6 @@
 import type {
   ChapterDetailData,
+  ChapterSummarizeRequest,
   CourseActionResponse,
   CourseChapterListData,
   CourseCreateRequest,
@@ -8,8 +9,11 @@ import type {
   CourseListQueryParams,
   CourseSummaryData,
   CourseSummaryRequest,
+  CourseSummaryResponse,
   CourseUpdateRequest,
   SummaryContentUpdateRequest,
+  SummaryDTO,
+  SummaryScopeMode,
 } from '../types';
 import { requestData, requestEnvelope } from './httpClient';
 
@@ -88,6 +92,29 @@ export async function generateCourseSummary(
   });
 }
 
+export async function generateProgressCourseSummary(
+  course_id: string,
+  payload: CourseSummaryRequest
+): Promise<CourseSummaryResponse> {
+  return requestEnvelope<CourseSummaryResponse>(`/api/v1/courses/${course_id}/summary`, {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 120000,
+  });
+}
+
+export async function listCourseScopedSummaries(
+  course_id: string,
+  scope_mode?: SummaryScopeMode
+): Promise<SummaryDTO[]> {
+  return requestData<SummaryDTO[]>(`/api/v1/courses/${course_id}/summaries`, {
+    method: 'GET',
+    query: {
+      scope_mode,
+    },
+  });
+}
+
 export async function listCourseChapters(course_id: string): Promise<CourseChapterListData> {
   return requestData<CourseChapterListData>(`/api/v1/courses/${course_id}/chapters`, {
     method: 'GET',
@@ -102,6 +129,21 @@ export async function getCourseChapterDetail(
     `/api/v1/courses/${course_id}/chapters/${chapter_id}`,
     {
       method: 'GET',
+    }
+  );
+}
+
+export async function generateCourseChapterSummary(
+  course_id: string,
+  chapter_id: string,
+  payload?: ChapterSummarizeRequest
+): Promise<ChapterDetailData> {
+  return requestData<ChapterDetailData>(
+    `/api/v1/courses/${course_id}/chapters/${chapter_id}/summary`,
+    {
+      method: 'POST',
+      body: payload ?? { overwrite_edited: false },
+      timeoutMs: 120000,
     }
   );
 }

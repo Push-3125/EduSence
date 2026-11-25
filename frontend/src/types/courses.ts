@@ -1,3 +1,5 @@
+import type { SummaryDTO, SummaryScopeMode } from './summaries';
+
 export interface CourseCreateRequest {
   name: string;
   course_code?: string | null;
@@ -49,7 +51,15 @@ export interface CourseActionResponse {
 }
 
 export interface CourseSummaryRequest {
+  scope_mode?: SummaryScopeMode;
+  chapter_id?: string | null;
+  chapter_ids?: string[] | null;
+  document_id?: string | null;
   force_refresh?: boolean;
+  overwrite_edited?: boolean;
+}
+
+export interface ChapterSummarizeRequest {
   overwrite_edited?: boolean;
 }
 
@@ -98,7 +108,7 @@ export interface ChapterListItemData {
   start_page?: number | null;
   end_page?: number | null;
   source_mode?: 'lecture_1to1' | 'textbook_toc' | string;
-  status?: string;
+  status?: 'pending' | 'generating' | 'ready' | 'failed' | string;
   is_edited?: boolean;
   updated_at: string;
 }
@@ -129,7 +139,7 @@ export interface ChapterDetailData {
   start_chunk_index?: number | null;
   end_chunk_index?: number | null;
   source_mode?: 'lecture_1to1' | 'textbook_toc' | string;
-  status?: string;
+  status?: 'pending' | 'generating' | 'ready' | 'failed' | string;
   created_at: string;
   updated_at: string;
 }
@@ -157,9 +167,16 @@ export interface CourseListResponse {
 export interface CourseSummaryResponse {
   success?: boolean;
   data?: CourseSummaryData | null;
+  scoped_summary?: SummaryDTO | null;
   has_syllabus?: boolean;
   reference_mode?: string;
   syllabus_status_message?: string | null;
+  message?: string;
+}
+
+export interface CourseScopedSummaryListResponse {
+  success?: boolean;
+  data: SummaryDTO[];
   message?: string;
 }
 
@@ -183,7 +200,9 @@ export interface DisplayChapterCardItem {
   chapter_index: number;
   title: string;
   short_description: string;
+  status?: 'pending' | 'generating' | 'ready' | 'failed' | string;
   is_edited?: boolean;
+  source_document_id?: string | null;
 }
 
 export function normalizeCourseChaptersList(
@@ -196,7 +215,9 @@ export function normalizeCourseChaptersList(
       chapter_index: chap.chapter_index,
       title: chap.title || `Chương ${chap.chapter_index}`,
       short_description: chap.short_description,
+      status: chap.status || 'ready',
       is_edited: Boolean(chap.is_edited),
+      source_document_id: chap.source_document_id ?? null,
     }));
   }
   return summaryChapters.map((chap, idx) => {
@@ -206,7 +227,9 @@ export function normalizeCourseChaptersList(
       chapter_index: chapNum,
       title: chap.title || `Chương ${chapNum}`,
       short_description: chap.description || chap.summary || '',
+      status: 'ready',
       is_edited: false,
+      source_document_id: null,
     };
   });
 }

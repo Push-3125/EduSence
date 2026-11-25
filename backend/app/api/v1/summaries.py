@@ -1,4 +1,4 @@
-"""Summaries API router for document AI summarization (US 2.14 / US 2.15).
+"""Summaries API router for progress-based document AI summarization (US 2.14 / US 2.15).
 
 Adheres strictly to:
 - Invariant 2: Router stays thin; delegates all logic to SummaryService. Never imports repositories.
@@ -24,10 +24,13 @@ from app.providers.gemini_adapter import (
 )
 from app.services.auth_service import UserDTO
 from app.services.summary_service import (
+    DEFAULT_SCOPE_MODE,
     MAX_SUMMARY_CONTENT_CHARS,
     DocumentNotFoundError,
+    EditedSummaryOverwriteConfirmationError,
     EmptyDocumentError,
     InvalidSummaryContentError,
+    InvalidSummaryScopeError,
     InvalidSummaryTypeError,
     JobDTO,
     QuotaExceededError,
@@ -47,16 +50,34 @@ router = APIRouter(prefix="/api/v1", tags=["summaries"])
 
 
 class SummaryCreateRequest(BaseModel):
-    """Optional request body schema for creating a summary."""
+    """Request body schema for creating a progress-based summary."""
 
+    scope_mode: str = Field(
+        default=DEFAULT_SCOPE_MODE,
+        description=(
+            "Progress scope mode: 'chapter_current' (default), 'chapter_cluster', or 'document_outline'"
+        ),
+    )
+    chapter_id: uuid.UUID | None = Field(
+        default=None,
+        description="Target chapter UUID when scope_mode='chapter_current'",
+    )
+    chapter_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="Selected ready chapter UUIDs (>= 2) when scope_mode='chapter_cluster'",
+    )
+    overwrite_edited: bool = Field(
+        default=False,
+        description="Explicit confirmation to overwrite a manually edited summary (is_edited=true)",
+    )
     summary_type: str | None = Field(
         default=None,
-        description="Depth type of summary ('brief', 'general', 'detailed')",
+        description="Discontinued legacy depth option ('brief'/'general' are rejected)",
     )
 
 
 class SummaryUpdateRequest(BaseModel):
-    """Payload schema for inline editing of a document summary."""
+    """Payload schema for inline editing of a document, cluster, or outline summary."""
 
     content: str = Field(
         ...,
@@ -118,7 +139,7 @@ class DeleteSummaryResponse(BaseModel):
 @router.post(
     "/documents/{document_id}/summaries",
     response_model=SummaryResponse | JobResponse,
-    summary="Generate document summary (Sync or Async Job)",
+    summary="Generate progress-based summary (chapter_current, chapter_cluster, document_outline)",
 )
 async def create_document_summary(
     document_id: uuid.UUID,
@@ -128,21 +149,62 @@ async def create_document_summary(
     async_mode: bool = Query(
         False, description="Whether to queue processing in background Celery worker"
     ),
-    summary_type: str = Query(
-        "general", description="Depth level ('brief', 'general', or 'detailed')"
+    scope_mode: str = Query(
+        DEFAULT_SCOPE_MODE,
+        description="Progress scope mode ('chapter_current', 'chapter_cluster', or 'document_outline')",
+    ),
+    chapter_id: uuid.UUID | None = Query(
+        None,
+        description="Optional chapter UUID for 'chapter_current'",
+    ),
+    overwrite_edited: bool = Query(
+        False,
+        description="Explicit confirmation to overwrite an edited summary",
+    ),
+    summary_type: str | None = Query(
+        None,
+        description="Discontinued legacy depth option; 'brief' and 'general' are rejected",
     ),
     body: SummaryCreateRequest | None = None,
 ) -> SummaryResponse | JobResponse:
-    """Generate or queue an AI-powered summary for a university study document."""
-    resolved_type = (body.summary_type if body and body.summary_type else summary_type).strip().lower()
+    """Generate or queue a fixed exam-focused summary according to the student's study progress."""
+    resolved_scope_mode = (
+        body.scope_mode
+        if (body is not None and "scope_mode" in body.model_fields_set)
+        else scope_mode
+    )
+    resolved_legacy_type = (
+        body.summary_type
+        if (body is not None and body.summary_type is not None)
+        else summary_type
+    )
+    resolved_chapter_id = (
+        body.chapter_id
+        if (body is not None and body.chapter_id is not None)
+        else chapter_id
+    )
+    resolved_chapter_ids = (
+        body.chapter_ids
+        if (body is not None and body.chapter_ids is not None)
+        else None
+    )
+    resolved_overwrite = (
+        bool(body.overwrite_edited)
+        if (body is not None and "overwrite_edited" in body.model_fields_set)
+        else overwrite_edited
+    )
 
     try:
         if async_mode:
             job = await summary_service.create_async_summary_job(
                 user_id=current_user.id,
                 document_id=document_id,
-                summary_type=resolved_type,
+                summary_type=resolved_legacy_type,
                 plan_code=current_user.current_plan_code,
+                scope_mode=resolved_scope_mode,
+                chapter_id=resolved_chapter_id,
+                chapter_ids=resolved_chapter_ids,
+                overwrite_edited=resolved_overwrite,
             )
             response.status_code = status.HTTP_202_ACCEPTED
             return JobResponse(
@@ -154,8 +216,12 @@ async def create_document_summary(
         summary = await summary_service.generate_summary(
             user_id=current_user.id,
             document_id=document_id,
-            summary_type=resolved_type,
+            summary_type=resolved_legacy_type,
             plan_code=current_user.current_plan_code,
+            scope_mode=resolved_scope_mode,
+            chapter_id=resolved_chapter_id,
+            chapter_ids=resolved_chapter_ids,
+            overwrite_edited=resolved_overwrite,
         )
         response.status_code = status.HTTP_201_CREATED
         return SummaryResponse(
@@ -165,7 +231,9 @@ async def create_document_summary(
         )
     except DocumentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except InvalidSummaryTypeError as exc:
+    except EditedSummaryOverwriteConfirmationError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (InvalidSummaryScopeError, InvalidSummaryTypeError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except EmptyDocumentError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -258,7 +326,7 @@ async def update_summary(
     current_user: Annotated[UserDTO, Depends(get_current_active_user)],
     summary_service: Annotated[SummaryService, Depends(get_summary_service)],
 ) -> SummaryResponse:
-    """Overwrite a document summary's Markdown content directly and set is_edited=true."""
+    """Overwrite a summary's Markdown content directly and set is_edited=true."""
     try:
         updated = await summary_service.update_summary(
             user_id=current_user.id,
