@@ -17,13 +17,14 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -34,13 +35,16 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, get_db
 
-VALID_REQUEST_STATUSES = frozenset({"success", "failed", "timeout", "rejected"})
+VALID_REQUEST_STATUSES = frozenset(
+    {"success", "failed", "timeout", "rejected", "refused_low_retrieval"}
+)
+VALID_CONFIDENCE_LEVELS = frozenset({"high", "medium", "low"})
 
 
 class AIUsageLog(Base):
@@ -77,9 +81,14 @@ class AIUsageLog(Base):
     )
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     request_status: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="success"
+        String(30), nullable=False, default="success"
     )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    confidence_breakdown: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -89,6 +98,12 @@ class AIUsageLog(Base):
         Index("idx_ai_usage_logs_conversation_id", "conversation_id"),
         Index("idx_ai_usage_logs_message_id", "message_id"),
         Index("idx_ai_usage_logs_feature_created", "feature", text("created_at DESC")),
+        Index(
+            "idx_ai_usage_logs_feature_conf_created",
+            "feature",
+            "confidence_level",
+            text("created_at DESC"),
+        ),
         Index("idx_ai_usage_logs_created_status", text("created_at DESC"), "request_status"),
         Index("idx_ai_usage_logs_status_created", "request_status", text("created_at DESC")),
         CheckConstraint(
@@ -99,8 +114,16 @@ class AIUsageLog(Base):
         CheckConstraint("estimated_cost >= 0", name="ck_ai_usage_logs_cost"),
         CheckConstraint("latency_ms IS NULL OR latency_ms >= 0", name="ck_ai_usage_logs_latency"),
         CheckConstraint(
-            "request_status IN ('success', 'failed', 'timeout', 'rejected')",
+            "request_status IN ('success', 'failed', 'timeout', 'rejected', 'refused_low_retrieval')",
             name="ck_ai_usage_logs_status",
+        ),
+        CheckConstraint(
+            "confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 1)",
+            name="ck_ai_usage_logs_confidence_score",
+        ),
+        CheckConstraint(
+            "confidence_level IS NULL OR confidence_level IN ('high', 'medium', 'low')",
+            name="ck_ai_usage_logs_confidence_level",
         ),
     )
 
@@ -136,6 +159,7 @@ class FeatureUsageBreakdown:
     total_tokens: int
     estimated_cost: float
     average_latency_ms: float
+    average_confidence_score: float | None = None
 
 
 @dataclass
@@ -208,6 +232,9 @@ class AIUsageRepository:
         message_id: uuid.UUID | None = None,
         estimated_cost: Decimal | float = 0.0,
         provider: str = "google",
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, Any] | None = None,
     ) -> AIUsageLog:
         """Create and persist an AI usage telemetry log entry.
 
@@ -276,6 +303,22 @@ class AIUsageRepository:
         # Quantize cost to 6 decimal places to match NUMERIC(12, 6)
         cost_decimal = cost_decimal.quantize(Decimal("0.000001"))
 
+        resolved_conf_score: float | None = None
+        if confidence_score is not None:
+            score_f = float(confidence_score)
+            if score_f < 0.0 or score_f > 1.0:
+                raise ValueError("confidence_score must be between 0.0 and 1.0")
+            resolved_conf_score = round(score_f, 4)
+
+        resolved_conf_level: str | None = None
+        if confidence_level is not None:
+            norm_level = confidence_level.strip().lower()
+            if norm_level not in VALID_CONFIDENCE_LEVELS:
+                raise ValueError(
+                    f"Invalid confidence_level '{confidence_level}'. Must be one of {sorted(VALID_CONFIDENCE_LEVELS)}"
+                )
+            resolved_conf_level = norm_level
+
         log_entry = AIUsageLog(
             id=uuid.uuid4(),
             user_id=user_id,
@@ -291,6 +334,9 @@ class AIUsageRepository:
             latency_ms=latency_ms,
             request_status=request_status,
             error_message=error_message,
+            confidence_score=resolved_conf_score,
+            confidence_level=resolved_conf_level,
+            confidence_breakdown=confidence_breakdown,
         )
 
         self.session.add(log_entry)
@@ -429,6 +475,7 @@ class AIUsageRepository:
                     "estimated_cost"
                 ),
                 func.coalesce(func.avg(AIUsageLog.latency_ms), 0.0).label("avg_latency"),
+                func.avg(AIUsageLog.confidence_score).label("avg_confidence"),
             )
             .where(
                 AIUsageLog.created_at >= start_time,
@@ -447,6 +494,11 @@ class AIUsageRepository:
                 total_tokens=int(r.total_tokens or 0),
                 estimated_cost=float(r.estimated_cost or 0.0),
                 average_latency_ms=round(float(r.avg_latency or 0.0), 2),
+                average_confidence_score=(
+                    round(float(r.avg_confidence), 4)
+                    if r.avg_confidence is not None
+                    else None
+                ),
             )
             for r in res_feature.all()
         ]
@@ -585,6 +637,7 @@ class AIUsageRepository:
         feature: str | None = None,
         request_status: str | None = None,
         user_id: uuid.UUID | None = None,
+        confidence_level: str | None = None,
     ) -> tuple[list[AIUsageLog], int]:
         """Fetch paginated AI telemetry logs with filters and total count.
 
@@ -594,6 +647,7 @@ class AIUsageRepository:
             feature: Optional feature filter.
             request_status: Optional request status filter.
             user_id: Optional user UUID filter.
+            confidence_level: Optional confidence level filter ('high', 'medium', 'low').
 
         Returns:
             Tuple of (list of AIUsageLog, total matching records count).
@@ -608,6 +662,8 @@ class AIUsageRepository:
             conditions.append(AIUsageLog.request_status == request_status.strip().lower())
         if user_id is not None:
             conditions.append(AIUsageLog.user_id == user_id)
+        if confidence_level:
+            conditions.append(AIUsageLog.confidence_level == confidence_level.strip().lower())
 
         count_stmt = select(func.count(AIUsageLog.id))
         if conditions:

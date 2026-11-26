@@ -182,6 +182,7 @@ class GroundingChecker:
         retrieved_chunks: list[RetrievedChunk],
         message_id: uuid.UUID | None = None,
         min_grounding_threshold: float = 0.5,
+        ensure_source_passages: bool = False,
     ) -> GroundingEvaluation:
         """Verify LLM response against retrieved chunks, score grounding, and persist citations.
 
@@ -445,6 +446,7 @@ class GroundingChecker:
         )
 
         for order, (chunk, quote, rel_score) in enumerate(sorted_chunks, start=1):
+            fallback_quote = quote or (chunk.content.strip()[:300] if chunk.content else None)
             verified_citations.append(
                 VerifiedCitation(
                     citation_order=order,
@@ -452,10 +454,26 @@ class GroundingChecker:
                     document_id=chunk.document_id,
                     document_title=chunk.document_title,
                     page_number=chunk.page_number,
-                    quoted_text=quote,
+                    quoted_text=fallback_quote,
                     relevance_score=rel_score,
                 )
             )
+
+        if ensure_source_passages and not verified_citations and retrieved_chunks:
+            for order, chunk in enumerate(retrieved_chunks[:3], start=1):
+                _, best_quote = compute_ngram_overlap(clean_text, chunk.content)
+                verbatim_quote = best_quote or (chunk.content.strip()[:300] if chunk.content else None)
+                verified_citations.append(
+                    VerifiedCitation(
+                        citation_order=order,
+                        chunk_id=chunk.chunk_id,
+                        document_id=chunk.document_id,
+                        document_title=chunk.document_title,
+                        page_number=chunk.page_number,
+                        quoted_text=verbatim_quote,
+                        relevance_score=round(max(0.0, min(1.0, float(chunk.similarity_score))), 4),
+                    )
+                )
 
         # Step 5: Check grounding threshold and construct final text
         is_grounded = grounding_score >= min_grounding_threshold

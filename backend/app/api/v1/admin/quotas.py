@@ -96,6 +96,7 @@ class FeatureAnalyticsData(BaseModel):
     total_tokens: int
     estimated_cost: float
     average_latency_ms: float
+    average_confidence_score: float | None = None
 
 
 class ModelAnalyticsData(BaseModel):
@@ -125,6 +126,7 @@ class AIAnalyticsData(BaseModel):
     total_tokens: int
     estimated_cost: float
     average_latency_ms: float
+    average_confidence_score: float | None = None
     by_feature: list[FeatureAnalyticsData]
     by_model: list[ModelAnalyticsData]
     by_status: list[StatusAnalyticsData]
@@ -178,6 +180,9 @@ class AITelemetryLogData(BaseModel):
     latency_ms: int | None = None
     request_status: str
     error_message: str | None = None
+    confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
     created_at: datetime
 
 
@@ -328,6 +333,7 @@ async def get_ai_analytics(
                 total_tokens=f.total_tokens,
                 estimated_cost=f.estimated_cost,
                 average_latency_ms=f.average_latency_ms,
+                average_confidence_score=getattr(f, "average_confidence_score", None),
             )
             for f in analytics.by_feature
         ],
@@ -431,6 +437,9 @@ async def get_ai_telemetry_logs(
     user_id: Annotated[
         uuid.UUID | None, Query(description="Filter by student user UUID")
     ] = None,
+    confidence_level: Annotated[
+        str | None, Query(description="Filter by confidence level ('high', 'medium', 'low')")
+    ] = None,
 ) -> AITelemetryLogsResponse:
     """Retrieve raw AI telemetry and audit logs with pagination and filters."""
     resolved_status = request_status or status_val
@@ -440,6 +449,7 @@ async def get_ai_telemetry_logs(
         feature=feature,
         request_status=resolved_status,
         user_id=user_id,
+        confidence_level=confidence_level,
     )
 
     data = [
@@ -458,6 +468,9 @@ async def get_ai_telemetry_logs(
             latency_ms=item.latency_ms,
             request_status=item.request_status,
             error_message=item.error_message,
+            confidence_score=getattr(item, "confidence_score", None),
+            confidence_level=getattr(item, "confidence_level", None),
+            confidence_breakdown=getattr(item, "confidence_breakdown", None),
             created_at=item.created_at,
         )
         for item in result.items

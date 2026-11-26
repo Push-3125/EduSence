@@ -48,6 +48,12 @@ from app.repositories.question_repo import (
     get_question_repo,
 )
 from app.repositories.summary_repo import SummaryRepository
+from app.services.confidence_service import (
+    ConfidenceEvaluation,
+    ConfidenceLevel,
+    ConfidenceService,
+    classify_confidence_level,
+)
 from app.services.quota_service import (
     AIQuotaService,
     QuotaExceededError,
@@ -340,6 +346,9 @@ class QuestionBankDTO(BaseModel):
     source_type: str | None = None
     is_fallback: bool = False
     fallback_message: str | None = None
+    confidence_score: float | None = None
+    confidence_level: ConfidenceLevel | None = None
+    confidence_breakdown: dict[str, Any] | None = None
     questions: list[QuestionDTO] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -367,6 +376,14 @@ class QuestionBankDTO(BaseModel):
         resolved_status = raw_status if isinstance(raw_status, str) and raw_status else "ACTIVE"
         raw_source_type = getattr(bank, "source_type", None)
         resolved_source_type = raw_source_type if isinstance(raw_source_type, str) else None
+        raw_conf = getattr(bank, "confidence_score", None)
+        conf_score = float(raw_conf) if raw_conf is not None else None
+        raw_lvl = getattr(bank, "confidence_level", None)
+        conf_level: ConfidenceLevel | None = (
+            raw_lvl
+            if raw_lvl in ("high", "medium", "low")
+            else (classify_confidence_level(conf_score) if conf_score is not None else None)
+        )
         return cls(
             id=bank.id,
             user_id=bank.user_id,
@@ -383,6 +400,9 @@ class QuestionBankDTO(BaseModel):
             source_type=resolved_source_type,
             is_fallback=is_fallback,
             fallback_message=fallback_message,
+            confidence_score=conf_score,
+            confidence_level=conf_level,
+            confidence_breakdown=getattr(bank, "confidence_breakdown", None),
             questions=[QuestionDTO.from_orm(q) for q in resolved_questions],
             created_at=bank.created_at,
             updated_at=bank.updated_at,
@@ -430,6 +450,9 @@ class PracticeQuestionBankDTO(BaseModel):
     source_type: str | None = None
     is_fallback: bool = False
     fallback_message: str | None = None
+    confidence_score: float | None = None
+    confidence_level: ConfidenceLevel | None = None
+    confidence_breakdown: dict[str, Any] | None = None
     questions: list[PracticeQuestionDTO] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
@@ -453,6 +476,9 @@ class PracticeQuestionBankDTO(BaseModel):
             source_type=bank.source_type,
             is_fallback=bank.is_fallback,
             fallback_message=bank.fallback_message,
+            confidence_score=bank.confidence_score,
+            confidence_level=bank.confidence_level,
+            confidence_breakdown=bank.confidence_breakdown,
             questions=[PracticeQuestionDTO.from_question_dto(q) for q in bank.questions],
             created_at=bank.created_at,
             updated_at=bank.updated_at,
@@ -532,6 +558,7 @@ class QuestionGenerationService:
         chapter_repo: ChapterRepository | None = None,
         summary_repo: SummaryRepository | None = None,
         course_summary_repo: CourseSummaryRepository | None = None,
+        confidence_service: ConfidenceService | None = None,
     ) -> None:
         self.question_repo = question_repo
         self.document_repo = document_repo
@@ -545,6 +572,75 @@ class QuestionGenerationService:
         self.chapter_repo = chapter_repo
         self.summary_repo = summary_repo
         self.course_summary_repo = course_summary_repo
+        self.confidence_service = confidence_service or ConfidenceService(
+            embedding_adapter=embedding_adapter or get_embedding_adapter()
+        )
+
+    async def _evaluate_and_persist_bank_confidence(
+        self,
+        *,
+        bank: QuestionBank,
+        questions_data: list[dict[str, Any]],
+        source_texts: list[str],
+        query_text: str,
+        extra_metadata: dict[str, Any] | None = None,
+    ) -> ConfidenceEvaluation:
+        """Compute Dense Embedding confidence for generated questions and persist on QuestionBank."""
+        statements: list[str] = []
+        pre_vecs: list[list[float]] = []
+        all_have_vecs = bool(questions_data)
+        for q_item in questions_data[:24]:
+            stmt_parts = [
+                str(q_item.get("content") or "").strip(),
+                str(q_item.get("correct_answer") or "").strip(),
+                str(q_item.get("explanation") or "").strip(),
+            ]
+            statements.append(" — ".join(p for p in stmt_parts if p)[:600])
+            vec = q_item.get("question_embedding")
+            if vec is not None and len(vec) > 0:
+                pre_vecs.append([float(x) for x in vec])
+            else:
+                all_have_vecs = False
+
+        conf_eval = await self.confidence_service.evaluate_flow_output(
+            flow="question_generation",
+            output_statements=statements,
+            source_texts=source_texts[:16],
+            query_text=query_text,
+            precomputed_claim_vectors=pre_vecs if all_have_vecs and pre_vecs else None,
+            extra_metadata=extra_metadata,
+        )
+
+        if self._can_use_repo_method(
+            self.question_repo, "update_bank_fields", QuestionRepository
+        ):
+            maybe_coro = self.question_repo.update_bank_fields(
+                bank.id,
+                confidence_score=conf_eval.confidence_score,
+                confidence_level=conf_eval.confidence_level,
+                confidence_breakdown=conf_eval.confidence_breakdown,
+            )
+            if inspect.isawaitable(maybe_coro):
+                await maybe_coro
+        try:
+            bank.confidence_score = conf_eval.confidence_score
+            bank.confidence_level = conf_eval.confidence_level
+            bank.confidence_breakdown = conf_eval.confidence_breakdown
+        except Exception:
+            pass
+        return conf_eval
+
+    async def _log_ai_call_compat(self, **kwargs: Any) -> Any:
+        try:
+            sig = inspect.signature(self.usage_logger.log_ai_call)
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            if not has_var_kw:
+                kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+        except (TypeError, ValueError):
+            pass
+        return await self.usage_logger.log_ai_call(**kwargs)
 
     async def _build_authoritative_summary_contexts(
         self,
@@ -1682,12 +1778,20 @@ class QuestionGenerationService:
         await self.question_repo.add_questions(bank.id, questions_data)
         await self._trigger_consolidation_if_needed(course_id=doc.course_id, user_id=user_id)
 
+        conf_eval = await self._evaluate_and_persist_bank_confidence(
+            bank=bank,
+            questions_data=questions_data,
+            source_texts=[*summary_contexts, *valid_chunks[:16]],
+            query_text=doc.title or "Tài liệu học tập",
+            extra_metadata={"mode": "document", "question_count": len(questions_data)},
+        )
+
         # 7. Record AI telemetry (Invariant 4 & 7: no prompts logged)
         prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
         completion_tokens = max(1, len(str(generated_set.model_dump()).split()))
         total_tokens = prompt_tokens + completion_tokens
 
-        await self.usage_logger.log_ai_call(
+        await self._log_ai_call_compat(
             user_id=user_id,
             feature="questions",
             model_name=self.gemini_adapter.model,
@@ -1696,6 +1800,9 @@ class QuestionGenerationService:
             total_tokens=total_tokens,
             latency_ms=latency_ms,
             request_status="success",
+            confidence_score=conf_eval.confidence_score,
+            confidence_level=conf_eval.confidence_level,
+            confidence_breakdown=conf_eval.confidence_breakdown,
         )
 
         # 8. Reload bank with eager questions and return DTO
@@ -2147,9 +2254,17 @@ class QuestionGenerationService:
         await self.question_repo.add_questions(bank.id, unique_questions)
         await self._trigger_consolidation_if_needed(course_id=course_id, user_id=user_id)
 
+        conf_eval = await self._evaluate_and_persist_bank_confidence(
+            bank=bank,
+            questions_data=unique_questions,
+            source_texts=sampled_chunks[:16],
+            query_text=f"{course.name} ({clean_diff})",
+            extra_metadata={"mode": "custom", "question_count": len(unique_questions)},
+        )
+
         prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
         completion_tokens = max(1, len(str(generated_set.model_dump()).split()))
-        await self.usage_logger.log_ai_call(
+        await self._log_ai_call_compat(
             user_id=user_id,
             feature="question_generation_custom",
             model_name=self.gemini_adapter.model,
@@ -2158,6 +2273,9 @@ class QuestionGenerationService:
             total_tokens=prompt_tokens + completion_tokens,
             latency_ms=latency_ms,
             request_status="success",
+            confidence_score=conf_eval.confidence_score,
+            confidence_level=conf_eval.confidence_level,
+            confidence_breakdown=conf_eval.confidence_breakdown,
         )
 
         reloaded_bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)
@@ -2476,8 +2594,20 @@ class QuestionGenerationService:
         await self.question_repo.add_questions(bank_id=bank.id, questions_data=questions_data)
         await self._trigger_consolidation_if_needed(course_id=course_id, user_id=user_id)
 
+        conf_eval = await self._evaluate_and_persist_bank_confidence(
+            bank=bank,
+            questions_data=questions_data,
+            source_texts=sampled_chunks[:16],
+            query_text=f"{course.name} - {bank_title}",
+            extra_metadata={
+                "mode": "course_preset",
+                "preset": clean_preset,
+                "question_count": len(questions_data),
+            },
+        )
+
         # 11. Log telemetry
-        await self.usage_logger.log_ai_call(
+        await self._log_ai_call_compat(
             user_id=user_id,
             feature="question_generation_course",
             model_name=self.gemini_adapter.model,
@@ -2486,6 +2616,9 @@ class QuestionGenerationService:
             total_tokens=0,
             latency_ms=latency_ms,
             request_status="success",
+            confidence_score=conf_eval.confidence_score,
+            confidence_level=conf_eval.confidence_level,
+            confidence_breakdown=conf_eval.confidence_breakdown,
         )
 
         full_bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank.id)

@@ -33,6 +33,7 @@ from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.prompts import AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
 from app.repositories.chapter_repo import ChapterRepository, CourseChapter
@@ -44,6 +45,13 @@ from app.repositories.summary_repo import (
     DocumentSummary,
     SummaryRepository,
     get_summary_repo,
+)
+from app.services.confidence_service import (
+    ConfidenceEvaluation,
+    ConfidenceLevel,
+    ConfidenceService,
+    classify_confidence_level,
+    get_confidence_service,
 )
 from app.services.quota_service import (
     AIQuotaService,
@@ -349,6 +357,9 @@ class SummaryDTO(BaseModel):
     content: str
     is_edited: bool = False
     model_name: str | None = None
+    confidence_score: float | None = None
+    confidence_level: ConfidenceLevel | None = None
+    confidence_breakdown: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -366,6 +377,15 @@ class SummaryDTO(BaseModel):
                 except ValueError:
                     continue
 
+        raw_conf = getattr(summary, "confidence_score", None)
+        conf_score = float(raw_conf) if raw_conf is not None else None
+        raw_lvl = getattr(summary, "confidence_level", None)
+        conf_level: ConfidenceLevel | None = (
+            raw_lvl
+            if raw_lvl in ("high", "medium", "low")
+            else (classify_confidence_level(conf_score) if conf_score is not None else None)
+        )
+
         return cls(
             id=summary.id,
             document_id=getattr(summary, "document_id", None),
@@ -379,6 +399,9 @@ class SummaryDTO(BaseModel):
             content=summary.content,
             is_edited=bool(getattr(summary, "is_edited", False)),
             model_name=summary.model_name,
+            confidence_score=conf_score,
+            confidence_level=conf_level,
+            confidence_breakdown=getattr(summary, "confidence_breakdown", None),
             created_at=summary.created_at,
             updated_at=summary.updated_at,
         )
@@ -439,6 +462,7 @@ class SummaryService:
         sanitizer: PromptSanitizer,
         chapter_repo: ChapterRepository | None = None,
         course_repo: CourseRepository | None = None,
+        confidence_service: ConfidenceService | None = None,
     ) -> None:
         self.summary_repo = summary_repo
         self.document_repo = document_repo
@@ -450,6 +474,21 @@ class SummaryService:
         self.sanitizer = sanitizer
         self.chapter_repo = chapter_repo
         self.course_repo = course_repo
+        self.confidence_service = confidence_service or ConfidenceService(
+            embedding_adapter=get_embedding_adapter()
+        )
+
+    async def _log_ai_call_compat(self, **kwargs: Any) -> Any:
+        try:
+            sig = inspect.signature(self.usage_logger.log_ai_call)
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            if not has_var_kw:
+                kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+        except (TypeError, ValueError):
+            pass
+        return await self.usage_logger.log_ai_call(**kwargs)
 
     @staticmethod
     def _validate_scope_and_reject_legacy(
@@ -490,21 +529,41 @@ class SummaryService:
         course_id: uuid.UUID | None = None,
         chapter_id: uuid.UUID | None = None,
         chapter_ids: list[uuid.UUID] | None = None,
+        confidence_eval: ConfidenceEvaluation | None = None,
     ) -> DocumentSummary:
         """Upsert scoped summary or fallback to create_summary for minimal test doubles."""
+        conf_score = confidence_eval.confidence_score if confidence_eval else None
+        conf_level = confidence_eval.confidence_level if confidence_eval else None
+        conf_bd = confidence_eval.confidence_breakdown if confidence_eval else None
+
         if hasattr(self.summary_repo, "upsert_scoped_summary"):
-            return await self.summary_repo.upsert_scoped_summary(
-                user_id=user_id,
-                scope_mode=scope_mode,
-                scope_key=scope_key,
-                content=content,
-                model_name=model_name,
-                document_id=document_id,
-                course_id=course_id,
-                chapter_id=chapter_id,
-                chapter_ids=chapter_ids,
-                is_edited=False,
-            )
+            upsert_sig = inspect.signature(self.summary_repo.upsert_scoped_summary)
+            upsert_kwargs: dict[str, Any] = {
+                "user_id": user_id,
+                "scope_mode": scope_mode,
+                "scope_key": scope_key,
+                "content": content,
+                "model_name": model_name,
+                "document_id": document_id,
+                "course_id": course_id,
+                "chapter_id": chapter_id,
+                "chapter_ids": chapter_ids,
+                "is_edited": False,
+            }
+            if "confidence_score" in upsert_sig.parameters:
+                upsert_kwargs["confidence_score"] = conf_score
+                upsert_kwargs["confidence_level"] = conf_level
+                upsert_kwargs["confidence_breakdown"] = conf_bd
+            saved_row = await self.summary_repo.upsert_scoped_summary(**upsert_kwargs)
+            if conf_score is not None and getattr(saved_row, "confidence_score", None) is None:
+                try:
+                    saved_row.confidence_score = conf_score
+                    saved_row.confidence_level = conf_level
+                    saved_row.confidence_breakdown = conf_bd
+                except Exception:
+                    pass
+            return saved_row
+
         create_sig = inspect.signature(self.summary_repo.create_summary)
         kwargs: dict[str, Any] = {
             "document_id": document_id,
@@ -523,7 +582,19 @@ class SummaryService:
             kwargs["chapter_ids"] = chapter_ids
         if "scope_key" in create_sig.parameters:
             kwargs["scope_key"] = scope_key
-        return await self.summary_repo.create_summary(**kwargs)
+        if "confidence_score" in create_sig.parameters:
+            kwargs["confidence_score"] = conf_score
+            kwargs["confidence_level"] = conf_level
+            kwargs["confidence_breakdown"] = conf_bd
+        created_row = await self.summary_repo.create_summary(**kwargs)
+        if conf_score is not None and getattr(created_row, "confidence_score", None) is None:
+            try:
+                created_row.confidence_score = conf_score
+                created_row.confidence_level = conf_level
+                created_row.confidence_breakdown = conf_bd
+            except Exception:
+                pass
+        return created_row
 
     async def _get_existing_by_scope_key(
         self,
@@ -671,6 +742,13 @@ class SummaryService:
             latency_ms = int((time.monotonic() - start_time) * 1000)
 
             clean_md = normalize_summary_markdown(response.text)
+            conf_eval = await self.confidence_service.evaluate_flow_output(
+                flow="chapter_summary",
+                output_statements=clean_md,
+                source_chunks=chapter_chunks[:20],
+                query_text=target_chapter.title,
+                extra_metadata={"scope_mode": "chapter_current", "chapter_id": str(target_chapter.id)},
+            )
             if self.chapter_repo is not None:
                 preview = self._build_plain_preview(clean_md)
                 await self.chapter_repo.update(
@@ -679,6 +757,9 @@ class SummaryService:
                     short_description=preview or target_chapter.short_description,
                     is_edited=False,
                     status="ready",
+                    confidence_score=conf_eval.confidence_score,
+                    confidence_level=conf_eval.confidence_level,
+                    confidence_breakdown=conf_eval.confidence_breakdown,
                 )
 
             saved = await self._persist_scoped_summary(
@@ -691,9 +772,10 @@ class SummaryService:
                 course_id=target_chapter.course_id,
                 chapter_id=target_chapter.id,
                 chapter_ids=[target_chapter.id],
+                confidence_eval=conf_eval,
             )
 
-            await self.usage_logger.log_ai_call(
+            await self._log_ai_call_compat(
                 user_id=user_id,
                 feature="summary",
                 model_name=response.model,
@@ -702,6 +784,9 @@ class SummaryService:
                 total_tokens=response.total_tokens,
                 latency_ms=latency_ms,
                 request_status="success",
+                confidence_score=conf_eval.confidence_score,
+                confidence_level=conf_eval.confidence_level,
+                confidence_breakdown=conf_eval.confidence_breakdown,
             )
             return SummaryDTO.from_orm(saved)
 
@@ -752,6 +837,13 @@ class SummaryService:
         latency_ms = int((time.monotonic() - start_time) * 1000)
 
         clean_md = normalize_summary_markdown(response.text)
+        conf_eval = await self.confidence_service.evaluate_flow_output(
+            flow="chapter_summary",
+            output_statements=clean_md,
+            source_texts=section_texts[:20],
+            query_text=str(getattr(doc, "title", "Tài liệu học tập")),
+            extra_metadata={"scope_mode": "chapter_current"},
+        )
         saved = await self._persist_scoped_summary(
             user_id=user_id,
             scope_mode="chapter_current",
@@ -762,9 +854,10 @@ class SummaryService:
             course_id=doc_course_id,
             chapter_id=None,
             chapter_ids=[],
+            confidence_eval=conf_eval,
         )
 
-        await self.usage_logger.log_ai_call(
+        await self._log_ai_call_compat(
             user_id=user_id,
             feature="summary",
             model_name=response.model,
@@ -773,6 +866,9 @@ class SummaryService:
             total_tokens=response.total_tokens,
             latency_ms=latency_ms,
             request_status="success",
+            confidence_score=conf_eval.confidence_score,
+            confidence_level=conf_eval.confidence_level,
+            confidence_breakdown=conf_eval.confidence_breakdown,
         )
         return SummaryDTO.from_orm(saved)
 
@@ -885,6 +981,13 @@ class SummaryService:
         latency_ms = int((time.monotonic() - start_time) * 1000)
 
         clean_md = normalize_summary_markdown(response.text)
+        conf_eval = await self.confidence_service.evaluate_flow_output(
+            flow="chapter_summary",
+            output_statements=clean_md,
+            source_texts=chapter_contexts,
+            query_text=chapter_labels,
+            extra_metadata={"scope_mode": "chapter_cluster", "chapter_count": len(ordered_ids)},
+        )
         saved = await self._persist_scoped_summary(
             user_id=user_id,
             scope_mode="chapter_cluster",
@@ -895,9 +998,10 @@ class SummaryService:
             course_id=resolved_course_id,
             chapter_id=None,
             chapter_ids=ordered_ids,
+            confidence_eval=conf_eval,
         )
 
-        await self.usage_logger.log_ai_call(
+        await self._log_ai_call_compat(
             user_id=user_id,
             feature="summary_cluster",
             model_name=response.model,
@@ -906,6 +1010,9 @@ class SummaryService:
             total_tokens=response.total_tokens,
             latency_ms=latency_ms,
             request_status="success",
+            confidence_score=conf_eval.confidence_score,
+            confidence_level=conf_eval.confidence_level,
+            confidence_breakdown=conf_eval.confidence_breakdown,
         )
         return SummaryDTO.from_orm(saved)
 
@@ -1002,6 +1109,13 @@ class SummaryService:
         latency_ms = int((time.monotonic() - start_time) * 1000)
 
         clean_md = normalize_summary_markdown(response.text)
+        conf_eval = await self.confidence_service.evaluate_flow_output(
+            flow="chapter_summary",
+            output_statements=clean_md,
+            source_texts=outline_contexts[:16],
+            query_text=target_label,
+            extra_metadata={"scope_mode": "document_outline"},
+        )
         saved = await self._persist_scoped_summary(
             user_id=user_id,
             scope_mode="document_outline",
@@ -1012,9 +1126,10 @@ class SummaryService:
             course_id=resolved_course_id,
             chapter_id=None,
             chapter_ids=[],
+            confidence_eval=conf_eval,
         )
 
-        await self.usage_logger.log_ai_call(
+        await self._log_ai_call_compat(
             user_id=user_id,
             feature="summary_outline",
             model_name=response.model,
@@ -1023,6 +1138,9 @@ class SummaryService:
             total_tokens=response.total_tokens,
             latency_ms=latency_ms,
             request_status="success",
+            confidence_score=conf_eval.confidence_score,
+            confidence_level=conf_eval.confidence_level,
+            confidence_breakdown=conf_eval.confidence_breakdown,
         )
         return SummaryDTO.from_orm(saved)
 
@@ -1271,6 +1389,7 @@ async def get_summary_service(
     usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
+    confidence_service: Annotated[ConfidenceService, Depends(get_confidence_service)],
 ) -> SummaryService:
     """FastAPI dependency provider for SummaryService (derives secondary repos from existing session)."""
     db_session = getattr(summary_repo, "session", None)
@@ -1287,4 +1406,5 @@ async def get_summary_service(
         sanitizer=sanitizer,
         chapter_repo=chapter_repo,
         course_repo=course_repo,
+        confidence_service=confidence_service,
     )

@@ -331,6 +331,9 @@ class ChapterListItemData(BaseModel):
     source_mode: str = "lecture_1to1"
     status: str = "ready"
     is_edited: bool = False
+    confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
     updated_at: datetime
 
 
@@ -373,6 +376,9 @@ class ChapterDetailData(BaseModel):
     end_chunk_index: int | None = None
     source_mode: str = "lecture_1to1"
     status: str = "ready"
+    confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -988,6 +994,9 @@ async def list_course_chapters(
                     source_mode=ch.source_mode,
                     status=ch.status,
                     is_edited=bool(getattr(ch, "is_edited", False)),
+                    confidence_score=getattr(ch, "confidence_score", None),
+                    confidence_level=getattr(ch, "confidence_level", None),
+                    confidence_breakdown=getattr(ch, "confidence_breakdown", None),
                     updated_at=ch.updated_at,
                 )
                 for ch in items
@@ -1047,6 +1056,9 @@ async def get_course_chapter_detail(
             end_chunk_index=detail.end_chunk_index,
             source_mode=detail.source_mode,
             status=detail.status,
+            confidence_score=getattr(detail, "confidence_score", None),
+            confidence_level=getattr(detail, "confidence_level", None),
+            confidence_breakdown=getattr(detail, "confidence_breakdown", None),
             created_at=detail.created_at,
             updated_at=detail.updated_at,
         ),
@@ -1107,6 +1119,9 @@ async def update_course_chapter_summary(
             end_chunk_index=detail.end_chunk_index,
             source_mode=detail.source_mode,
             status=detail.status,
+            confidence_score=getattr(detail, "confidence_score", None),
+            confidence_level=getattr(detail, "confidence_level", None),
+            confidence_breakdown=getattr(detail, "confidence_breakdown", None),
             created_at=detail.created_at,
             updated_at=detail.updated_at,
         ),
@@ -1203,6 +1218,9 @@ async def summarize_course_chapter(
             end_chunk_index=detail.end_chunk_index,
             source_mode=detail.source_mode,
             status=detail.status,
+            confidence_score=getattr(detail, "confidence_score", None),
+            confidence_level=getattr(detail, "confidence_level", None),
+            confidence_breakdown=getattr(detail, "confidence_breakdown", None),
             created_at=detail.created_at,
             updated_at=detail.updated_at,
         ),

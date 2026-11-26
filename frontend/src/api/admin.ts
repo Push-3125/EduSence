@@ -131,6 +131,7 @@ export async function getAiTelemetryLogs(
       feature: params?.feature,
       status: params?.status,
       request_status: params?.request_status,
+      confidence_level: params?.confidence_level,
       user_id: params?.user_id,
     },
   });

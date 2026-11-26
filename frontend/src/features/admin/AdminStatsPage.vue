@@ -16,6 +16,7 @@ import {
 import Card from '../../components/ui/Card.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Button from '../../components/ui/Button.vue';
+import ConfidenceBadge from '../../components/ui/ConfidenceBadge.vue';
 import Input from '../../components/ui/Input.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import {
@@ -37,6 +38,7 @@ const logPage = ref<number>(1);
 const logPageSize = 20;
 const logFeature = ref<string>('');
 const logStatus = ref<string>('');
+const logConfidenceLevel = ref<string>('');
 const logUserId = ref<string>('');
 
 const {
@@ -66,6 +68,7 @@ const logsParams = computed(() => ({
   feature: logFeature.value || null,
   status: logStatus.value || null,
   request_status: logStatus.value || null,
+  confidence_level: logConfidenceLevel.value || null,
   user_id: logUserId.value.trim() || null,
 }));
 
@@ -105,6 +108,11 @@ const handleLogFeatureChange = (event: Event) => {
 
 const handleLogStatusChange = (event: Event) => {
   logStatus.value = (event.target as HTMLSelectElement).value;
+  logPage.value = 1;
+};
+
+const handleLogConfidenceChange = (event: Event) => {
+  logConfidenceLevel.value = (event.target as HTMLSelectElement).value;
   logPage.value = 1;
 };
 
@@ -412,23 +420,39 @@ const getFeaturePct = (featureTokens: number) =>
           <select
             aria-label="Lọc nhật ký theo tính năng"
             :value="logFeature"
-            class="px-3 py-1.5 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#334155]"
+            class="px-3 py-1.5 rounded-xl border border-border bg-surface-container-low text-xs font-medium text-text-primary"
             @change="handleLogFeatureChange"
           >
             <option value="">Mọi tính năng</option>
-            <option value="rag_chat">rag_chat</option>
-            <option value="question_generation">question_generation</option>
-            <option value="document_summarization">document_summarization</option>
+            <option value="rag">rag (RAG Chat)</option>
+            <option value="grading">grading (Chấm bài)</option>
+            <option value="summary">summary (Tóm tắt)</option>
+            <option value="chapter_summary_cache">chapter_summary_cache</option>
+            <option value="questions">questions (Sinh câu hỏi)</option>
+            <option value="question_generation_course">question_generation_course</option>
+          </select>
+
+          <select
+            aria-label="Lọc nhật ký theo độ tin cậy"
+            :value="logConfidenceLevel"
+            class="px-3 py-1.5 rounded-xl border border-border bg-surface-container-low text-xs font-medium text-text-primary"
+            @change="handleLogConfidenceChange"
+          >
+            <option value="">Mọi độ tin cậy</option>
+            <option value="high">Cao (&ge; 75%)</option>
+            <option value="medium">Trung bình (50–74%)</option>
+            <option value="low">Thấp (&lt; 50%)</option>
           </select>
 
           <select
             aria-label="Lọc nhật ký theo trạng thái"
             :value="logStatus"
-            class="px-3 py-1.5 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#334155]"
+            class="px-3 py-1.5 rounded-xl border border-border bg-surface-container-low text-xs font-medium text-text-primary"
             @change="handleLogStatusChange"
           >
             <option value="">Mọi trạng thái</option>
             <option value="success">Thành công (success)</option>
+            <option value="refused_low_retrieval">Từ chối &lt; 0.35 (refused_low_retrieval)</option>
             <option value="failed">Thất bại (failed)</option>
           </select>
 
@@ -461,33 +485,52 @@ const getFeaturePct = (featureTokens: number) =>
                 <th class="py-2.5 px-3 font-semibold">Tính năng</th>
                 <th class="py-2.5 px-3 font-semibold">Mô hình</th>
                 <th class="py-2.5 px-3 font-semibold">Tokens</th>
+                <th class="py-2.5 px-3 font-semibold">Độ tin cậy</th>
                 <th class="py-2.5 px-3 font-semibold">Độ trễ</th>
                 <th class="py-2.5 px-3 font-semibold">Chi phí</th>
                 <th class="py-2.5 px-3 font-semibold">Trạng thái</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-[#E5E7EB]">
-              <tr v-for="log in logs" :key="log.id" class="hover:bg-[#F8FAFC]">
-                <td class="py-2.5 px-3 font-mono text-[#64748B]">
+            <tbody class="divide-y divide-border">
+              <tr v-for="log in logs" :key="log.id" class="hover:bg-surface-container-low">
+                <td class="py-2.5 px-3 font-mono text-text-secondary">
                   {{ new Date(log.created_at).toLocaleString('vi-VN') }}
                 </td>
-                <td class="py-2.5 px-3 font-mono font-bold text-[#334155]">
+                <td class="py-2.5 px-3 font-mono font-bold text-text-primary">
                   {{ log.feature }}
                 </td>
-                <td class="py-2.5 px-3 font-mono text-[#6D28D9]">
+                <td class="py-2.5 px-3 font-mono text-primary-text">
                   {{ log.model_name }}
                 </td>
                 <td class="py-2.5 px-3 font-mono">
                   {{ log.total_tokens }} ({{ log.prompt_tokens }}/{{ log.completion_tokens }})
                 </td>
+                <td class="py-2.5 px-3">
+                  <ConfidenceBadge
+                    v-if="log.confidence_score != null || log.confidence_level"
+                    :score="log.confidence_score"
+                    :level="log.confidence_level"
+                    :breakdown="log.confidence_breakdown"
+                    compact
+                  />
+                  <span v-else class="font-mono text-text-muted">—</span>
+                </td>
                 <td class="py-2.5 px-3 font-mono">
                   {{ log.latency_ms ?? 0 }}ms
                 </td>
-                <td class="py-2.5 px-3 font-mono text-emerald-600">
+                <td class="py-2.5 px-3 font-mono text-success">
                   ${{ log.estimated_cost }}
                 </td>
                 <td class="py-2.5 px-3">
-                  <Badge :variant="log.request_status === 'success' ? 'success' : 'danger'">
+                  <Badge
+                    :variant="
+                      log.request_status === 'success'
+                        ? 'success'
+                        : log.request_status === 'refused_low_retrieval'
+                          ? 'warning'
+                          : 'danger'
+                    "
+                  >
                     {{ log.request_status }}
                   </Badge>
                 </td>

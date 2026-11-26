@@ -11,9 +11,11 @@ const props = withDefaults(
     citations: CitationItem[];
     activeCitationKey: string | null;
     effectiveCourseId?: string | null;
+    forceExpandVerbatim?: boolean;
   }>(),
   {
     effectiveCourseId: null,
+    forceExpandVerbatim: false,
   },
 );
 
@@ -36,10 +38,54 @@ const getRelevancePct = (score?: number | null) =>
   <div v-if="citations && citations.length > 0" class="mt-3 pt-2.5 border-t border-border space-y-2">
     <div class="flex items-center gap-1.5 text-[11px] font-semibold text-text-secondary">
       <BookOpen class="w-3.5 h-3.5 text-primary-text shrink-0" aria-hidden="true" />
-      <span>Nguồn trích dẫn ({{ citations.length }})</span>
+      <span>
+        {{
+          forceExpandVerbatim
+            ? `Đoạn trích nguyên văn để tự đối chiếu (${citations.length})`
+            : `Nguồn trích dẫn (${citations.length})`
+        }}
+      </span>
     </div>
 
-    <div class="flex flex-wrap items-center gap-2">
+    <div
+      v-if="forceExpandVerbatim"
+      data-testid="verbatim-source-passages"
+      class="space-y-2"
+    >
+      <div
+        v-for="(c, idx) in citations"
+        :key="`verbatim-${getCitationKey(c, idx)}`"
+        class="p-2.5 rounded-xl bg-surface-container-low border border-error-border text-xs space-y-1.5"
+      >
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <span class="font-bold text-text-primary">
+            [{{ c.citation_order ?? idx + 1 }}] {{ getShortTitle(c.document_title) }}
+          </span>
+          <div class="flex items-center gap-1.5">
+            <span
+              v-if="c.page_number"
+              class="px-2 py-0.5 rounded-full bg-primary-container text-on-primary-container border border-primary-border text-[11px] font-semibold tabular-nums"
+            >
+              Trang {{ c.page_number }}
+            </span>
+            <span
+              v-if="getRelevancePct(c.relevance_score) !== null"
+              class="text-[11px] font-mono text-text-muted tabular-nums"
+            >
+              Khớp {{ getRelevancePct(c.relevance_score) }}%
+            </span>
+          </div>
+        </div>
+        <blockquote
+          v-if="c.excerpt"
+          class="pl-2.5 border-l-2 border-error italic text-text-secondary leading-relaxed whitespace-pre-wrap"
+        >
+          &ldquo;{{ c.excerpt }}&rdquo;
+        </blockquote>
+      </div>
+    </div>
+
+    <div v-else class="flex flex-wrap items-center gap-2">
       <button
         v-for="(c, idx) in citations"
         :key="getCitationKey(c, idx)"
@@ -61,7 +107,7 @@ const getRelevancePct = (score?: number | null) =>
 
     <template v-for="(c, idx) in citations" :key="`preview-${getCitationKey(c, idx)}`">
       <div
-        v-if="activeCitationKey === getCitationKey(c, idx)"
+        v-if="!forceExpandVerbatim && activeCitationKey === getCitationKey(c, idx)"
         :id="`citation-popover-${getCitationKey(c, idx)}`"
         role="region"
         :aria-label="`Chi tiết trích dẫn từ ${getShortTitle(c.document_title)}`"

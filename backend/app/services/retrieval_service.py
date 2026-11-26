@@ -53,6 +53,7 @@ class RetrievedChunk:
     page_number: int | None
     content: str
     similarity_score: float
+    embedding: list[float] | None = None
 
 
 @dataclass
@@ -64,6 +65,7 @@ class RetrievalResult:
     total_found: int
     has_relevant_context: bool
     formatted_context: str
+    query_embedding: list[float] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +190,13 @@ class RetrievalService:
             elif hasattr(chunk, "document_title") and chunk.document_title:
                 doc_title = str(chunk.document_title)
 
+            raw_emb = getattr(chunk, "embedding", None)
+            chunk_emb = (
+                [float(x) for x in raw_emb]
+                if raw_emb is not None and len(raw_emb) > 0
+                else None
+            )
+
             filtered_chunks.append(
                 RetrievedChunk(
                     chunk_id=chunk.id,
@@ -197,6 +206,7 @@ class RetrievalService:
                     page_number=chunk.page_number,
                     content=chunk.content,
                     similarity_score=score_float,
+                    embedding=chunk_emb,
                 )
             )
 
@@ -210,6 +220,7 @@ class RetrievalService:
                 total_found=0,
                 has_relevant_context=False,
                 formatted_context="",
+                query_embedding=query_vector,
             )
 
         context_blocks = [format_context_block(c) for c in final_chunks]
@@ -221,6 +232,7 @@ class RetrievalService:
             total_found=len(final_chunks),
             has_relevant_context=True,
             formatted_context=formatted_context,
+            query_embedding=query_vector,
         )
 
 

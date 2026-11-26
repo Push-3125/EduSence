@@ -18,6 +18,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -84,6 +85,11 @@ class QuestionBank(Base):
         Integer, server_default=text("0"), default=0, nullable=False
     )
     source_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    confidence_breakdown: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -125,6 +131,14 @@ class QuestionBank(Base):
     __table_args__ = (
         Index("idx_question_banks_user_created", "user_id", text("created_at DESC")),
         Index("idx_question_banks_course_preset", "course_id", "preset_type"),
+        CheckConstraint(
+            "confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 1)",
+            name="ck_question_banks_confidence_score",
+        ),
+        CheckConstraint(
+            "confidence_level IS NULL OR confidence_level IN ('high', 'medium', 'low')",
+            name="ck_question_banks_confidence_level",
+        ),
     )
 
 
@@ -330,6 +344,9 @@ class QuestionRepository:
         status: str = "ACTIVE",
         question_count: int = 0,
         source_type: str | None = None,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, Any] | None = None,
     ) -> QuestionBank:
         """Create and persist a new question bank."""
         bank = QuestionBank(
@@ -345,6 +362,9 @@ class QuestionRepository:
             status=status,
             question_count=question_count,
             source_type=source_type or bank_type,
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            confidence_breakdown=confidence_breakdown,
         )
         self.session.add(bank)
         await self.session.flush()

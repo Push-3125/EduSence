@@ -1,3 +1,4 @@
+import type { ConfidenceBreakdown, ConfidenceLevel } from '../utils/confidence';
 import type { SummaryDTO, SummaryScopeMode } from './summaries';
 
 export interface CourseCreateRequest {
@@ -110,6 +111,9 @@ export interface ChapterListItemData {
   source_mode?: 'lecture_1to1' | 'textbook_toc' | string;
   status?: 'pending' | 'generating' | 'ready' | 'failed' | string;
   is_edited?: boolean;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
   updated_at: string;
 }
 
@@ -140,6 +144,9 @@ export interface ChapterDetailData {
   end_chunk_index?: number | null;
   source_mode?: 'lecture_1to1' | 'textbook_toc' | string;
   status?: 'pending' | 'generating' | 'ready' | 'failed' | string;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
   created_at: string;
   updated_at: string;
 }

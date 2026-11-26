@@ -125,6 +125,7 @@ class ResponseNormalizer:
         provider: Literal["primary_rag", "notebooklm_fallback"],
         retrieved_chunks: list[RetrievedChunk],
         raw_references: list[dict[str, Any]] | None = None,
+        ensure_source_passages: bool = False,
     ) -> NormalizedChatResponse:
         """Normalize raw provider response into EduSense's unified content + citations schema."""
         clean_markdown = _normalize_markdown(raw_text)
@@ -134,12 +135,32 @@ class ResponseNormalizer:
                 grounding_eval = await self.grounding_checker.verify_and_ground(
                     generated_text=clean_markdown,
                     retrieved_chunks=retrieved_chunks,
+                    ensure_source_passages=ensure_source_passages,
                 )
                 return NormalizedChatResponse(
                     content=grounding_eval.final_text,
                     citations=self._to_normalized_citations(grounding_eval.verified_citations),
                     provider=provider,
                     verified_citations=grounding_eval.verified_citations,
+                )
+            if ensure_source_passages and retrieved_chunks:
+                fallback_verified = [
+                    VerifiedCitation(
+                        citation_order=idx,
+                        chunk_id=chunk.chunk_id,
+                        document_id=chunk.document_id,
+                        document_title=chunk.document_title,
+                        page_number=chunk.page_number,
+                        quoted_text=chunk.content.strip()[:300] if chunk.content else None,
+                        relevance_score=round(max(0.0, min(1.0, float(chunk.similarity_score))), 4),
+                    )
+                    for idx, chunk in enumerate(retrieved_chunks[:3], start=1)
+                ]
+                return NormalizedChatResponse(
+                    content=clean_markdown,
+                    citations=self._to_normalized_citations(fallback_verified),
+                    provider=provider,
+                    verified_citations=fallback_verified,
                 )
             return NormalizedChatResponse(
                 content=clean_markdown,

@@ -16,6 +16,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     String,
@@ -84,6 +85,11 @@ class DocumentSummary(Base):
         Boolean, default=False, server_default=text("false"), nullable=False
     )
     model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    confidence_breakdown: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -121,6 +127,14 @@ class DocumentSummary(Base):
             "length(btrim(content)) > 0",
             name="ck_document_summaries_content_nonempty",
         ),
+        CheckConstraint(
+            "confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 1)",
+            name="ck_document_summaries_confidence_score",
+        ),
+        CheckConstraint(
+            "confidence_level IS NULL OR confidence_level IN ('high', 'medium', 'low')",
+            name="ck_document_summaries_confidence_level",
+        ),
         Index("idx_document_summaries_document_id", "document_id"),
         Index("idx_document_summaries_course_id", "course_id"),
         Index("idx_document_summaries_user_created", "user_id", text("created_at DESC")),
@@ -145,6 +159,9 @@ class SummaryRepository:
         chapter_id: uuid.UUID | None = None,
         chapter_ids: list[uuid.UUID] | list[str] | None = None,
         scope_key: str | None = None,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, Any] | None = None,
     ) -> DocumentSummary:
         """Create and persist a new document summary."""
         summary_id = uuid.uuid4()
@@ -162,6 +179,9 @@ class SummaryRepository:
             scope_key=resolved_scope_key,
             content=content,
             model_name=model_name,
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            confidence_breakdown=confidence_breakdown,
         )
         self.session.add(summary)
         await self.session.flush()
@@ -192,6 +212,9 @@ class SummaryRepository:
         chapter_id: uuid.UUID | None = None,
         chapter_ids: list[uuid.UUID] | list[str] | None = None,
         is_edited: bool = False,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, Any] | None = None,
     ) -> DocumentSummary:
         """Insert or overwrite the single active summary for (user_id, scope_key)."""
         normalized_chapter_ids = [str(cid) for cid in (chapter_ids or [])]
@@ -207,6 +230,9 @@ class SummaryRepository:
             existing.content = content
             existing.is_edited = is_edited
             existing.model_name = model_name
+            existing.confidence_score = confidence_score
+            existing.confidence_level = confidence_level
+            existing.confidence_breakdown = confidence_breakdown
             existing.updated_at = now
             await self.session.flush()
             return existing
@@ -224,6 +250,9 @@ class SummaryRepository:
             content=content,
             is_edited=is_edited,
             model_name=model_name,
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            confidence_breakdown=confidence_breakdown,
             created_at=now,
             updated_at=now,
         )

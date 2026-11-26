@@ -25,6 +25,13 @@ export function normalizeChatMessage(message: MessageData): MessageData {
     degraded: Boolean(message.degraded || message.model_name === 'edusense-degraded'),
     reason: message.reason ?? null,
     degraded_message: message.degraded_message ?? null,
+    confidence_score: message.confidence_score ?? null,
+    confidence_level: message.confidence_level ?? null,
+    confidence_breakdown: message.confidence_breakdown ?? null,
+    low_confidence_warning: Boolean(message.low_confidence_warning),
+    refused_due_to_low_retrieval: Boolean(
+      message.refused_due_to_low_retrieval || message.model_name === 'edusense-rag-retrieval'
+    ),
   };
 }
 
@@ -45,6 +52,18 @@ export function normalizeChatResponse(data: ChatResponseData): ChatResponseData 
   const degraded = Boolean(data.degraded);
   const reason = data.reason ?? null;
   const degradedMessage = data.degraded_message ?? null;
+  const confidenceScore = data.confidence_score ?? data.message?.confidence_score ?? null;
+  const confidenceLevel = data.confidence_level ?? data.message?.confidence_level ?? null;
+  const confidenceBreakdown =
+    data.confidence_breakdown ?? data.message?.confidence_breakdown ?? null;
+  const lowConfidenceWarning = Boolean(
+    data.low_confidence_warning ?? data.message?.low_confidence_warning
+  );
+  const refusedDueToLowRetrieval = Boolean(
+    data.refused_due_to_low_retrieval ??
+      data.message?.refused_due_to_low_retrieval ??
+      data.message?.model_name === 'edusense-rag-retrieval'
+  );
 
   const normalizedMessage = data.message
     ? normalizeChatMessage({
@@ -54,6 +73,12 @@ export function normalizeChatResponse(data: ChatResponseData): ChatResponseData 
         degraded: data.message.degraded ?? degraded,
         reason: data.message.reason ?? reason,
         degraded_message: data.message.degraded_message ?? degradedMessage,
+        confidence_score: data.message.confidence_score ?? confidenceScore,
+        confidence_level: data.message.confidence_level ?? confidenceLevel,
+        confidence_breakdown: data.message.confidence_breakdown ?? confidenceBreakdown,
+        low_confidence_warning: data.message.low_confidence_warning ?? lowConfidenceWarning,
+        refused_due_to_low_retrieval:
+          data.message.refused_due_to_low_retrieval ?? refusedDueToLowRetrieval,
       })
     : null;
 
@@ -65,6 +90,11 @@ export function normalizeChatResponse(data: ChatResponseData): ChatResponseData 
     degraded,
     reason,
     degraded_message: degradedMessage,
+    confidence_score: confidenceScore,
+    confidence_level: confidenceLevel,
+    confidence_breakdown: confidenceBreakdown,
+    low_confidence_warning: lowConfidenceWarning,
+    refused_due_to_low_retrieval: refusedDueToLowRetrieval,
   };
 }
 

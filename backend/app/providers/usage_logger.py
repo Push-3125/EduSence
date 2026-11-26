@@ -15,11 +15,12 @@ import re
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 
 from app.repositories.ai_usage_repo import (
+    VALID_CONFIDENCE_LEVELS,
     VALID_REQUEST_STATUSES,
     AIUsageLog,
     AIUsageRepository,
@@ -242,6 +243,9 @@ class AIUsageLogger:
         estimated_cost: float | Decimal | None = None,
         provider: str = "google",
         repository: AIUsageRepository | None = None,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, Any] | None = None,
     ) -> AIUsageLog | None:
         """Record an AI invocation to the database with token metrics and cost.
 
@@ -307,6 +311,23 @@ class AIUsageLogger:
         # Sanitize error message
         sanitized_error = sanitize_error_message(error_message)
 
+        safe_conf_score: float | None = None
+        if confidence_score is not None:
+            safe_conf_score = round(max(0.0, min(1.0, float(confidence_score))), 4)
+
+        safe_conf_level: str | None = None
+        if confidence_level is not None:
+            cand_level = confidence_level.strip().lower()
+            if cand_level in VALID_CONFIDENCE_LEVELS:
+                safe_conf_level = cand_level
+        elif safe_conf_score is not None:
+            if safe_conf_score >= 0.75:
+                safe_conf_level = "high"
+            elif safe_conf_score >= 0.50:
+                safe_conf_level = "medium"
+            else:
+                safe_conf_level = "low"
+
         try:
             return await target_repo.create_log(
                 user_id=user_id,
@@ -322,6 +343,9 @@ class AIUsageLogger:
                 message_id=message_id,
                 estimated_cost=Decimal(str(cost_value)),
                 provider=provider,
+                confidence_score=safe_conf_score,
+                confidence_level=safe_conf_level,
+                confidence_breakdown=confidence_breakdown,
             )
         except Exception:
             # Graceful degradation: never crash student AI flow because of telemetry logging failure

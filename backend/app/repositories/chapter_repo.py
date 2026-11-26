@@ -11,6 +11,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -83,6 +84,11 @@ class CourseChapter(Base):
     status: Mapped[str] = mapped_column(
         String(20), default="ready", server_default="ready", nullable=False
     )
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    confidence_breakdown: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -104,6 +110,14 @@ class CourseChapter(Base):
         CheckConstraint(
             "status IN ('pending', 'generating', 'ready', 'failed')",
             name="ck_course_chapters_status",
+        ),
+        CheckConstraint(
+            "confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 1)",
+            name="ck_course_chapters_confidence_score",
+        ),
+        CheckConstraint(
+            "confidence_level IS NULL OR confidence_level IN ('high', 'medium', 'low')",
+            name="ck_course_chapters_confidence_level",
         ),
     )
 
@@ -132,6 +146,9 @@ class ChapterRepository:
         source_mode: str = "lecture_1to1",
         status: str = "ready",
         is_edited: bool = False,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, Any] | None = None,
         id: uuid.UUID | None = None,
     ) -> CourseChapter:
         """Create and persist a new course chapter record."""
@@ -153,6 +170,9 @@ class ChapterRepository:
             end_chunk_index=end_chunk_index,
             source_mode=source_mode,
             status=status,
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            confidence_breakdown=confidence_breakdown,
         )
         self.session.add(chapter)
         await self.session.flush()
@@ -177,6 +197,9 @@ class ChapterRepository:
         status: str = "ready",
         is_edited: bool = False,
         preserve_edited: bool = False,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, Any] | None = None,
     ) -> CourseChapter:
         """Idempotently insert or update a chapter keyed on (course_id, chapter_index)."""
         if preserve_edited:
@@ -218,6 +241,9 @@ class ChapterRepository:
             "end_chunk_index": end_chunk_index,
             "source_mode": source_mode,
             "status": status,
+            "confidence_score": confidence_score,
+            "confidence_level": confidence_level,
+            "confidence_breakdown": confidence_breakdown,
         }
         insert_stmt = pg_insert(CourseChapter).values(values)
         upsert_stmt = insert_stmt.on_conflict_do_update(
@@ -236,6 +262,9 @@ class ChapterRepository:
                 "end_chunk_index": insert_stmt.excluded.end_chunk_index,
                 "source_mode": insert_stmt.excluded.source_mode,
                 "status": insert_stmt.excluded.status,
+                "confidence_score": insert_stmt.excluded.confidence_score,
+                "confidence_level": insert_stmt.excluded.confidence_level,
+                "confidence_breakdown": insert_stmt.excluded.confidence_breakdown,
                 "updated_at": func.now(),
             },
         ).returning(CourseChapter)
@@ -371,6 +400,9 @@ class ChapterRepository:
             "end_chunk_index",
             "source_mode",
             "status",
+            "confidence_score",
+            "confidence_level",
+            "confidence_breakdown",
         }
         for key, value in kwargs.items():
             if key in allowed_fields:

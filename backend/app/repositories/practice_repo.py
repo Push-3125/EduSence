@@ -172,6 +172,10 @@ class PracticeAnswerResult(Base):
     reference_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     grader_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    confidence_breakdown: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB, nullable=True
+    )
     needs_review: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false"), default=False, nullable=False
     )
@@ -214,6 +218,14 @@ class PracticeAnswerResult(Base):
             "AND (max_score IS NULL OR max_score >= 0) "
             "AND (score IS NULL OR max_score IS NULL OR score <= max_score)",
             name="ck_practice_answer_results_scores",
+        ),
+        CheckConstraint(
+            "confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 1)",
+            name="ck_practice_answer_results_confidence_score",
+        ),
+        CheckConstraint(
+            "confidence_level IS NULL OR confidence_level IN ('high', 'medium', 'low')",
+            name="ck_practice_answer_results_confidence_level",
         ),
     )
 
@@ -527,6 +539,8 @@ class PracticeRepository:
                 reference_answer=data.get("reference_answer"),
                 grader_model=data.get("grader_model"),
                 confidence_score=data.get("confidence_score"),
+                confidence_level=data.get("confidence_level"),
+                confidence_breakdown=data.get("confidence_breakdown"),
                 needs_review=bool(data.get("needs_review", False)),
                 cited_chunk_ids=data.get("cited_chunk_ids"),
                 graded_at=now if status != "grading" else None,

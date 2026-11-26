@@ -15,6 +15,7 @@ from fastapi import Depends
 from pydantic import BaseModel, Field
 
 from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import (
     GeminiAdapter,
     GeminiAdapterError,
@@ -37,6 +38,13 @@ from app.repositories.course_summary_repo import (
     get_course_summary_repo,
 )
 from app.repositories.document_repo import Document, DocumentRepository
+from app.services.confidence_service import (
+    ConfidenceEvaluation,
+    ConfidenceLevel,
+    ConfidenceService,
+    classify_confidence_level,
+    get_confidence_service,
+)
 from app.services.quota_service import AIQuotaService, QuotaError, get_quota_service
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.summary_service import (
@@ -116,6 +124,9 @@ class ChapterSummaryDTO:
     status: str
     updated_at: datetime
     is_edited: bool = False
+    confidence_score: float | None = None
+    confidence_level: ConfidenceLevel | None = None
+    confidence_breakdown: dict[str, Any] | None = None
 
 
 @dataclass
@@ -141,6 +152,9 @@ class ChapterDetailDTO:
     created_at: datetime
     updated_at: datetime
     is_edited: bool = False
+    confidence_score: float | None = None
+    confidence_level: ConfidenceLevel | None = None
+    confidence_breakdown: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +224,7 @@ class ChapterService:
         usage_logger: AIUsageLogger | None = None,
         sanitizer: PromptSanitizer | None = None,
         quota_service: AIQuotaService | None = None,
+        confidence_service: ConfidenceService | None = None,
     ) -> None:
         self.course_repo = course_repo
         self.chapter_repo = chapter_repo
@@ -219,6 +234,12 @@ class ChapterService:
         self.usage_logger = usage_logger
         self.sanitizer = sanitizer
         self.quota_service = quota_service
+        if confidence_service is not None:
+            self.confidence_service: ConfidenceService | None = confidence_service
+        elif gemini_adapter is not None:
+            self.confidence_service = ConfidenceService(embedding_adapter=get_embedding_adapter())
+        else:
+            self.confidence_service = None
 
     async def _fetch_owned_course(
         self,
@@ -436,6 +457,9 @@ class ChapterService:
                 status=ch.status,
                 updated_at=ch.updated_at,
                 is_edited=bool(getattr(ch, "is_edited", False)),
+                confidence_score=getattr(ch, "confidence_score", None),
+                confidence_level=getattr(ch, "confidence_level", None),
+                confidence_breakdown=getattr(ch, "confidence_breakdown", None),
             )
             for ch in chapters
         ]
@@ -517,6 +541,14 @@ class ChapterService:
         return f"{truncated}..." if truncated else f"{combined[:max_chars]}..."
 
     def _to_detail_dto(self, chapter: CourseChapter, course_title: str) -> ChapterDetailDTO:
+        raw_conf = getattr(chapter, "confidence_score", None)
+        conf_score = float(raw_conf) if raw_conf is not None else None
+        raw_lvl = getattr(chapter, "confidence_level", None)
+        conf_level: ConfidenceLevel | None = (
+            raw_lvl
+            if raw_lvl in ("high", "medium", "low")
+            else (classify_confidence_level(conf_score) if conf_score is not None else None)
+        )
         return ChapterDetailDTO(
             id=chapter.id,
             course_id=chapter.course_id,
@@ -537,6 +569,9 @@ class ChapterService:
             created_at=chapter.created_at,
             updated_at=chapter.updated_at,
             is_edited=bool(getattr(chapter, "is_edited", False)),
+            confidence_score=conf_score,
+            confidence_level=conf_level,
+            confidence_breakdown=getattr(chapter, "confidence_breakdown", None),
         )
 
     async def get_chapter_detail(
@@ -655,16 +690,23 @@ class ChapterService:
             generated.short_description.strip()
             or self._extract_short_description_from_markdown(clean_md)
         )
-        updated = await self.chapter_repo.update(
-            chapter,
-            title=generated.title.strip() or chapter.title,
-            short_description=short_desc,
-            detailed_summary=clean_md,
-            key_topics=list(generated.key_topics or []),
-            key_concepts=[c.model_dump() for c in (generated.key_concepts or [])],
-            is_edited=False,
-            status=status_str,
-        )
+
+        conf_eval: ConfidenceEvaluation | None = getattr(self, "_last_chapter_conf_eval", None)
+        update_kwargs: dict[str, Any] = {
+            "title": generated.title.strip() or chapter.title,
+            "short_description": short_desc,
+            "detailed_summary": clean_md,
+            "key_topics": list(generated.key_topics or []),
+            "key_concepts": [c.model_dump() for c in (generated.key_concepts or [])],
+            "is_edited": False,
+            "status": status_str,
+        }
+        if conf_eval is not None:
+            update_kwargs["confidence_score"] = conf_eval.confidence_score
+            update_kwargs["confidence_level"] = conf_eval.confidence_level
+            update_kwargs["confidence_breakdown"] = conf_eval.confidence_breakdown
+
+        updated = await self.chapter_repo.update(chapter, **update_kwargs)
 
         if self.summary_repo is not None and hasattr(self.summary_repo, "sync_chapter_preview"):
             await self.summary_repo.sync_chapter_preview(
@@ -1263,17 +1305,29 @@ class ChapterService:
         )
 
         start_time = time.monotonic()
+        self._last_chapter_conf_eval: ConfidenceEvaluation | None = None
         try:
             generated: GeneratedChapterContent = await self.gemini_adapter.agenerate_structured(
                 prompt=isolated.user_content,
                 response_schema=GeneratedChapterContent,
                 system_instruction=isolated.system_instruction,
             )
+            conf_eval: ConfidenceEvaluation | None = None
+            if self.confidence_service is not None:
+                conf_eval = await self.confidence_service.evaluate_flow_output(
+                    flow="chapter_summary",
+                    output_statements=generated.detailed_summary,
+                    source_chunks=chunks[:20],
+                    query_text=f"{course.name} - {default_title}",
+                    extra_metadata={"scope_mode": "chapter_current"},
+                )
+                self._last_chapter_conf_eval = conf_eval
             await self._log_usage(
                 user_id=user_id,
                 feature="chapter_summary_cache",
                 latency_ms=int((time.monotonic() - start_time) * 1000),
                 status="success",
+                confidence_eval=conf_eval,
             )
             return generated, "ready"
         except (QuotaError, GeminiAdapterError) as exc:
@@ -1378,6 +1432,7 @@ class ChapterService:
         latency_ms: int,
         status: str,
         error_message: str | None = None,
+        confidence_eval: ConfidenceEvaluation | None = None,
     ) -> None:
         if self.usage_logger is None:
             return
@@ -1387,17 +1442,30 @@ class ChapterService:
             if isinstance(adapter_model, str) and adapter_model.strip()
             else "gemini-structured"
         )
-        await self.usage_logger.log_ai_call(
-            user_id=user_id,
-            feature=feature,
-            model_name=model_name,
-            prompt_tokens=0,
-            completion_tokens=0,
-            total_tokens=0,
-            latency_ms=latency_ms,
-            request_status=status,
-            error_message=error_message,
-        )
+        log_kwargs: dict[str, Any] = {
+            "user_id": user_id,
+            "feature": feature,
+            "model_name": model_name,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "latency_ms": latency_ms,
+            "request_status": status,
+            "error_message": error_message,
+        }
+        if confidence_eval is not None:
+            try:
+                sig = inspect.signature(self.usage_logger.log_ai_call)
+                has_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+                if has_var_kw or "confidence_score" in sig.parameters:
+                    log_kwargs["confidence_score"] = confidence_eval.confidence_score
+                    log_kwargs["confidence_level"] = confidence_eval.confidence_level
+                    log_kwargs["confidence_breakdown"] = confidence_eval.confidence_breakdown
+            except (TypeError, ValueError):
+                pass
+        await self.usage_logger.log_ai_call(**log_kwargs)
 
 
 def get_chapter_read_service(
@@ -1433,6 +1501,7 @@ def get_chapter_service(
     usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
+    confidence_service: Annotated[ConfidenceService, Depends(get_confidence_service)],
 ) -> ChapterService:
     """FastAPI dependency provider for full ChapterService."""
     return ChapterService(
@@ -1444,6 +1513,7 @@ def get_chapter_service(
         usage_logger=usage_logger,
         sanitizer=sanitizer,
         quota_service=quota_service,
+        confidence_service=confidence_service,
     )
 
 

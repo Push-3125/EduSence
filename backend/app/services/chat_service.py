@@ -13,6 +13,7 @@ Adheres strictly to:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import time
 import uuid
@@ -35,6 +36,7 @@ from app.providers.chat_provider import (
     FailoverChatProvider,
     PrimaryRAGProvider,
 )
+from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import (
     ChatMessage,
     GeminiAdapter,
@@ -65,6 +67,11 @@ from app.repositories.notebook_mapping_repo import (
 )
 from app.repositories.notification_repo import NotificationRepository, get_notification_repo
 from app.repositories.user_repo import UserRepository, get_user_repo
+from app.services.confidence_service import (
+    ConfidenceLevel,
+    ConfidenceService,
+    get_confidence_service,
+)
 from app.services.email_service import EmailService, get_email_service
 from app.services.grounding_checker import (
     GroundingChecker,
@@ -145,6 +152,11 @@ class MessageDTO:
     created_at: datetime
     citations: list[CitationDTO] = field(default_factory=list)
     provider: str | None = None
+    confidence_score: float | None = None
+    confidence_level: ConfidenceLevel | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    low_confidence_warning: bool = False
+    refused_due_to_low_retrieval: bool = False
 
 
 @dataclass
@@ -176,6 +188,11 @@ class ChatResponseDTO:
     degraded: bool = False
     reason: str | None = None
     degraded_message: str | None = None
+    confidence_score: float | None = None
+    confidence_level: ConfidenceLevel | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    low_confidence_warning: bool = False
+    refused_due_to_low_retrieval: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -201,8 +218,55 @@ def _to_message_dto(
     *,
     citations: list[CitationDTO] | None = None,
     provider: str | None = None,
+    confidence_score: float | None = None,
+    confidence_level: ConfidenceLevel | None = None,
+    confidence_breakdown: dict[str, Any] | None = None,
+    low_confidence_warning: bool | None = None,
+    refused_due_to_low_retrieval: bool | None = None,
 ) -> MessageDTO:
     """Map AIMessage ORM model to MessageDTO."""
+    raw_score = (
+        confidence_score
+        if confidence_score is not None
+        else getattr(msg, "confidence_score", None)
+    )
+    resolved_score = float(raw_score) if raw_score is not None else None
+
+    raw_level = (
+        confidence_level
+        if confidence_level is not None
+        else getattr(msg, "confidence_level", None)
+    )
+    resolved_level: ConfidenceLevel | None = (
+        raw_level if raw_level in ("high", "medium", "low") else None  # type: ignore[assignment]
+    )
+
+    resolved_breakdown = (
+        confidence_breakdown
+        if confidence_breakdown is not None
+        else getattr(msg, "confidence_breakdown", None)
+    )
+    rag_gate = (
+        resolved_breakdown.get("rag_gate")
+        if isinstance(resolved_breakdown, dict)
+        else None
+    )
+    gate_action = rag_gate.get("action") if isinstance(rag_gate, dict) else None
+
+    resolved_refused = (
+        refused_due_to_low_retrieval
+        if refused_due_to_low_retrieval is not None
+        else (gate_action == "refuse" or msg.model_name == "edusense-rag-retrieval")
+    )
+    resolved_warn = (
+        low_confidence_warning
+        if low_confidence_warning is not None
+        else bool(
+            gate_action in ("warn_low_confidence", "refuse")
+            or resolved_level == "low"
+        )
+    )
+
     return MessageDTO(
         id=msg.id,
         conversation_id=msg.conversation_id,
@@ -215,6 +279,11 @@ def _to_message_dto(
         created_at=msg.created_at,
         citations=citations if citations is not None else [],
         provider=provider,
+        confidence_score=resolved_score,
+        confidence_level=resolved_level,
+        confidence_breakdown=resolved_breakdown,
+        low_confidence_warning=resolved_warn if msg.role == "assistant" else False,
+        refused_due_to_low_retrieval=resolved_refused if msg.role == "assistant" else False,
     )
 
 
@@ -279,6 +348,7 @@ class ChatService:
         user_repo: UserRepository | None = None,
         email_service: EmailService | None = None,
         sync_dispatcher: Callable[..., bool] | None = None,
+        confidence_service: ConfidenceService | None = None,
     ) -> None:
         self.chat_repo = chat_repo
         self.gemini_adapter = gemini_adapter
@@ -299,6 +369,73 @@ class ChatService:
         self.user_repo = user_repo
         self.email_service = email_service
         self.sync_dispatcher = sync_dispatcher or enqueue_notebooklm_sync
+        if confidence_service is not None:
+            self.confidence_service = confidence_service
+        else:
+            emb_adapter = (
+                getattr(retrieval_service, "embedding_adapter", None)
+                if retrieval_service is not None
+                else None
+            ) or get_embedding_adapter()
+            self.confidence_service = ConfidenceService(embedding_adapter=emb_adapter)
+
+    async def _persist_message_compat(
+        self,
+        *,
+        conversation_id: uuid.UUID,
+        role: str,
+        content: str,
+        model_name: str | None = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        latency_ms: int | None = None,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, Any] | None = None,
+    ) -> AIMessage:
+        """Persist AIMessage while remaining compatible with lightweight test doubles."""
+        kwargs: dict[str, Any] = {
+            "conversation_id": conversation_id,
+            "role": role,
+            "content": content,
+            "model_name": model_name,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "latency_ms": latency_ms,
+        }
+        try:
+            sig = inspect.signature(self.chat_repo.add_message)
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            if has_var_kw or "confidence_score" in sig.parameters:
+                kwargs["confidence_score"] = confidence_score
+                kwargs["confidence_level"] = confidence_level
+                kwargs["confidence_breakdown"] = confidence_breakdown
+        except (TypeError, ValueError):
+            pass
+        msg = await self.chat_repo.add_message(**kwargs)
+        if confidence_score is not None and getattr(msg, "confidence_score", None) is None:
+            try:
+                msg.confidence_score = confidence_score
+                msg.confidence_level = confidence_level
+                msg.confidence_breakdown = confidence_breakdown
+            except Exception:
+                pass
+        return msg
+
+    async def _log_ai_call_compat(self, **kwargs: Any) -> Any:
+        """Invoke usage_logger.log_ai_call while remaining compatible with test doubles."""
+        try:
+            sig = inspect.signature(self.usage_logger.log_ai_call)
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            if not has_var_kw:
+                kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+        except (TypeError, ValueError):
+            pass
+        return await self.usage_logger.log_ai_call(**kwargs)
 
     async def _verify_course_access(
         self,
@@ -933,8 +1070,14 @@ class ChatService:
                 )
                 total_latency_ms = int((time.perf_counter() - start_time) * 1000)
 
-                if not provider_result.has_relevant_context:
-                    assistant_msg = await self.chat_repo.add_message(
+                if (
+                    not provider_result.has_relevant_context
+                    or provider_result.rag_gate_action == "refuse"
+                ):
+                    refusal_eval = self.confidence_service.build_rag_refusal_evaluation(
+                        provider_result.retrieved_chunks
+                    )
+                    assistant_msg = await self._persist_message_compat(
                         conversation_id=conversation_id,
                         role="assistant",
                         content=provider_result.raw_text,
@@ -942,8 +1085,11 @@ class ChatService:
                         prompt_tokens=0,
                         completion_tokens=0,
                         latency_ms=total_latency_ms,
+                        confidence_score=refusal_eval.confidence_score,
+                        confidence_level=refusal_eval.confidence_level,
+                        confidence_breakdown=refusal_eval.confidence_breakdown,
                     )
-                    await self.usage_logger.log_ai_call(
+                    await self._log_ai_call_compat(
                         user_id=user_id,
                         feature="rag",
                         model_name=provider_result.model_name,
@@ -951,31 +1097,55 @@ class ChatService:
                         completion_tokens=0,
                         total_tokens=0,
                         latency_ms=total_latency_ms,
-                        request_status="success",
+                        request_status="refused_low_retrieval",
                         conversation_id=conversation_id,
                         message_id=assistant_msg.id,
+                        confidence_score=refusal_eval.confidence_score,
+                        confidence_level=refusal_eval.confidence_level,
+                        confidence_breakdown=refusal_eval.confidence_breakdown,
+                    )
+                    msg_dto = _to_message_dto(
+                        assistant_msg,
+                        citations=[],
+                        provider=provider_result.provider,
+                        confidence_score=refusal_eval.confidence_score,
+                        confidence_level=refusal_eval.confidence_level,
+                        confidence_breakdown=refusal_eval.confidence_breakdown,
+                        low_confidence_warning=True,
+                        refused_due_to_low_retrieval=True,
                     )
                     return ChatResponseDTO(
-                        message=_to_message_dto(
-                            assistant_msg,
-                            citations=[],
-                            provider=provider_result.provider,
-                        ),
-                        is_ai_generated=True,
-                        disclaimer="AI-Generated response based on document retrieval.",
+                        message=msg_dto,
+                        is_ai_generated=False,
+                        disclaimer="Tài liệu môn học hiện tại không có thông tin liên quan đến câu hỏi này.",
                         provider=provider_result.provider,
                         citations=[],
                         degraded=False,
+                        confidence_score=refusal_eval.confidence_score,
+                        confidence_level=refusal_eval.confidence_level,
+                        confidence_breakdown=refusal_eval.confidence_breakdown,
+                        low_confidence_warning=True,
+                        refused_due_to_low_retrieval=True,
                     )
+
+                conf_eval = await self.confidence_service.evaluate_rag_answer(
+                    answer_text=provider_result.raw_text,
+                    retrieved_chunks=provider_result.retrieved_chunks,
+                )
+                ensure_passages = (
+                    provider_result.rag_gate_action == "warn_low_confidence"
+                    or conf_eval.low_confidence_warning
+                )
 
                 normalized = await self.response_normalizer.normalize(
                     raw_text=provider_result.raw_text,
                     provider=provider_result.provider,
                     retrieved_chunks=provider_result.retrieved_chunks,
                     raw_references=provider_result.raw_references,
+                    ensure_source_passages=ensure_passages,
                 )
 
-                assistant_msg = await self.chat_repo.add_message(
+                assistant_msg = await self._persist_message_compat(
                     conversation_id=conversation_id,
                     role="assistant",
                     content=normalized.content,
@@ -983,6 +1153,9 @@ class ChatService:
                     prompt_tokens=provider_result.prompt_tokens,
                     completion_tokens=provider_result.completion_tokens,
                     latency_ms=total_latency_ms,
+                    confidence_score=conf_eval.confidence_score,
+                    confidence_level=conf_eval.confidence_level,
+                    confidence_breakdown=conf_eval.confidence_breakdown,
                 )
 
                 if (
@@ -1004,7 +1177,7 @@ class ChatService:
                         citations_data=citation_records,
                     )
 
-                await self.usage_logger.log_ai_call(
+                await self._log_ai_call_compat(
                     user_id=user_id,
                     feature="rag",
                     model_name=provider_result.model_name,
@@ -1015,20 +1188,39 @@ class ChatService:
                     request_status="success",
                     conversation_id=conversation_id,
                     message_id=assistant_msg.id,
+                    confidence_score=conf_eval.confidence_score,
+                    confidence_level=conf_eval.confidence_level,
+                    confidence_breakdown=conf_eval.confidence_breakdown,
                 )
 
                 citation_dtos = [_to_citation_dto(c) for c in normalized.citations]
+                disclaimer_text = (
+                    "Cảnh báo độ tin cậy thấp: Tài liệu môn học chỉ khớp một phần (0.35–0.49). Vui lòng đối chiếu trực tiếp đoạn trích nguyên văn."
+                    if conf_eval.low_confidence_warning
+                    else "AI-Generated response grounded in study documents."
+                )
+                msg_dto = _to_message_dto(
+                    assistant_msg,
+                    citations=citation_dtos,
+                    provider=normalized.provider,
+                    confidence_score=conf_eval.confidence_score,
+                    confidence_level=conf_eval.confidence_level,
+                    confidence_breakdown=conf_eval.confidence_breakdown,
+                    low_confidence_warning=conf_eval.low_confidence_warning,
+                    refused_due_to_low_retrieval=False,
+                )
                 return ChatResponseDTO(
-                    message=_to_message_dto(
-                        assistant_msg,
-                        citations=citation_dtos,
-                        provider=normalized.provider,
-                    ),
+                    message=msg_dto,
                     is_ai_generated=True,
-                    disclaimer="AI-Generated response grounded in study documents.",
+                    disclaimer=disclaimer_text,
                     provider=normalized.provider,
                     citations=citation_dtos,
                     degraded=False,
+                    confidence_score=conf_eval.confidence_score,
+                    confidence_level=conf_eval.confidence_level,
+                    confidence_breakdown=conf_eval.confidence_breakdown,
+                    low_confidence_warning=conf_eval.low_confidence_warning,
+                    refused_due_to_low_retrieval=False,
                 )
 
         except NotebookLMError as nlm_exc:
@@ -1106,6 +1298,7 @@ def get_chat_service(
     audit_repo: Annotated[AuditRepository, Depends(get_audit_repo)],
     notification_repo: Annotated[NotificationRepository, Depends(get_notification_repo)],
     user_repo: Annotated[UserRepository, Depends(get_user_repo)],
+    confidence_service: Annotated[ConfidenceService, Depends(get_confidence_service)],
 ) -> ChatService:
     """FastAPI dependency provider for ChatService with fully resolved dependencies."""
     return ChatService(
@@ -1123,6 +1316,7 @@ def get_chat_service(
         notification_repo=notification_repo,
         user_repo=user_repo,
         email_service=get_email_service(test_mode=(settings.app_env == "test")),
+        confidence_service=confidence_service,
     )
 
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
@@ -157,6 +157,11 @@ class MessageData(BaseModel):
     created_at: datetime
     citations: list[CitationData] = Field(default_factory=list)
     provider: str | None = None
+    confidence_score: float | None = None
+    confidence_level: Literal["high", "medium", "low"] | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    low_confidence_warning: bool = False
+    refused_due_to_low_retrieval: bool = False
 
 
 class ConversationData(BaseModel):
@@ -193,6 +198,11 @@ class ChatResponseData(BaseModel):
     degraded: bool = False
     reason: str | None = None
     degraded_message: str | None = None
+    confidence_score: float | None = None
+    confidence_level: Literal["high", "medium", "low"] | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    low_confidence_warning: bool = False
+    refused_due_to_low_retrieval: bool = False
 
 
 class ConversationResponse(BaseModel):
@@ -290,6 +300,11 @@ def _to_message_data(dto: MessageDTO) -> MessageData:
         created_at=dto.created_at,
         citations=[_to_citation_data(c) for c in dto.citations],
         provider=dto.provider,
+        confidence_score=dto.confidence_score,
+        confidence_level=dto.confidence_level,
+        confidence_breakdown=dto.confidence_breakdown,
+        low_confidence_warning=dto.low_confidence_warning,
+        refused_due_to_low_retrieval=dto.refused_due_to_low_retrieval,
     )
 
 
@@ -304,6 +319,11 @@ def _to_chat_response_data(dto: ChatResponseDTO) -> ChatResponseData:
         degraded=dto.degraded,
         reason=dto.reason,
         degraded_message=dto.degraded_message,
+        confidence_score=dto.confidence_score,
+        confidence_level=dto.confidence_level,
+        confidence_breakdown=dto.confidence_breakdown,
+        low_confidence_warning=dto.low_confidence_warning,
+        refused_due_to_low_retrieval=dto.refused_due_to_low_retrieval,
     )
 
 

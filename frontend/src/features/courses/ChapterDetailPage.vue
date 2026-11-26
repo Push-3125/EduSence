@@ -13,6 +13,7 @@ import AIMarkdown from '../../components/ui/AIMarkdown.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Button from '../../components/ui/Button.vue';
 import Card from '../../components/ui/Card.vue';
+import ConfidenceBadge from '../../components/ui/ConfidenceBadge.vue';
 import ConfirmDialog from '../../components/ui/ConfirmDialog.vue';
 import InlineSummaryEditor from '../../components/ui/InlineSummaryEditor.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
@@ -229,6 +230,15 @@ const pageRangeLabel = computed(() => {
       <div class="flex flex-wrap items-center gap-2">
         <Badge variant="lavender">Chương {{ chapter.chapter_index }}</Badge>
         <Badge :variant="progressBadge.variant">{{ progressBadge.label }}</Badge>
+        <ConfidenceBadge
+          v-if="
+            !chapter.is_edited &&
+            (chapter.confidence_score != null || chapter.confidence_level)
+          "
+          :score="chapter.confidence_score"
+          :level="chapter.confidence_level"
+          :breakdown="chapter.confidence_breakdown"
+        />
         <Badge variant="neutral">
           {{ chapter.source_mode === 'textbook_toc' ? 'Mục lục giáo trình' : 'Bài giảng' }}
         </Badge>

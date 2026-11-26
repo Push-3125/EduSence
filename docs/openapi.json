@@ -3,15 +3,7 @@
   "info": {
     "title": "EduSense API",
     "description": "\n# EduSense API — Intelligent University Self-Study Support System\n\nEduSense is an AI-powered personal learning support platform for university students.\nIt provides academic management (courses, assignments, exams, schedules), secure document ingestion with MinIO and pgvector embeddings, and intelligent Google Gemini AI capabilities (RAG tutoring, summarization, question generation, essay grading, and study planning).\n\n## 🚀 Postman / API Client Quickstart\n\n1. **Base URL**: `http://localhost:8000` (or variable `{{baseUrl}}`).\n2. **Authentication**:\n   - Register a student account via `POST /api/v1/auth/register` or log in via `POST /api/v1/auth/login`.\n   - Copy the `access_token` from the response.\n   - Set Authorization Header: `Authorization: Bearer <access_token>`.\n3. **Response Envelope**:\n   - **Success**: `{\"success\": true, \"data\": <payload>, \"meta\": <pagination_or_extra>}`\n   - **Error**: `{\"success\": false, \"error\": {\"code\": \"ERROR_CODE\", \"message\": \"Reason\", \"details\": ...}}`\n",
-    "version": "1.0.0",
-    "contact": {
-      "name": "EduSense Engineering Team",
-      "email": "contact@edusense.edu.vn",
-      "url": "https://github.com/C1SE-64-EduSense/EduSense"
-    },
-    "license": {
-      "name": "Proprietary"
-    }
+    "version": "1.0.0"
   },
   "servers": [
     {
@@ -8293,6 +8285,24 @@
               "title": "User Id"
             },
             "description": "Filter by student user UUID"
+          },
+          {
+            "name": "confidence_level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by confidence level ('high', 'medium', 'low')",
+              "title": "Confidence Level"
+            },
+            "description": "Filter by confidence level ('high', 'medium', 'low')"
           }
         ],
         "responses": {
@@ -8593,6 +8603,17 @@
             "type": "number",
             "title": "Average Latency Ms"
           },
+          "average_confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Confidence Score"
+          },
           "by_feature": {
             "items": {
               "$ref": "#/components/schemas/FeatureAnalyticsData"
@@ -8754,6 +8775,40 @@
               }
             ],
             "title": "Error Message"
+          },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "confidence_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Level"
+          },
+          "confidence_breakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Breakdown"
           },
           "created_at": {
             "type": "string",
@@ -8956,6 +9011,34 @@
               }
             ],
             "title": "Confidence Score"
+          },
+          "confidence_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Level"
+          },
+          "confidence_breakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Breakdown"
           },
           "needs_review": {
             "type": "boolean",
@@ -10484,6 +10567,40 @@
             "title": "Status",
             "default": "ready"
           },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "confidence_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Level"
+          },
+          "confidence_breakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Breakdown"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -10579,6 +10696,40 @@
             "type": "boolean",
             "title": "Is Edited",
             "default": false
+          },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "confidence_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Level"
+          },
+          "confidence_breakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Breakdown"
           },
           "updated_at": {
             "type": "string",
@@ -10688,6 +10839,55 @@
               }
             ],
             "title": "Degraded Message"
+          },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "confidence_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Level"
+          },
+          "confidence_breakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Breakdown"
+          },
+          "low_confidence_warning": {
+            "type": "boolean",
+            "title": "Low Confidence Warning",
+            "default": false
+          },
+          "refused_due_to_low_retrieval": {
+            "type": "boolean",
+            "title": "Refused Due To Low Retrieval",
+            "default": false
           }
         },
         "type": "object",
@@ -12967,6 +13167,17 @@
           "average_latency_ms": {
             "type": "number",
             "title": "Average Latency Ms"
+          },
+          "average_confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Confidence Score"
           }
         },
         "type": "object",
@@ -13958,6 +14169,55 @@
               }
             ],
             "title": "Provider"
+          },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "confidence_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Level"
+          },
+          "confidence_breakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Breakdown"
+          },
+          "low_confidence_warning": {
+            "type": "boolean",
+            "title": "Low Confidence Warning",
+            "default": false
+          },
+          "refused_due_to_low_retrieval": {
+            "type": "boolean",
+            "title": "Refused Due To Low Retrieval",
+            "default": false
           }
         },
         "type": "object",
@@ -14866,6 +15126,45 @@
               }
             ],
             "title": "Fallback Message"
+          },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "confidence_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Level"
+          },
+          "confidence_breakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Breakdown"
           },
           "questions": {
             "items": {
@@ -17432,6 +17731,45 @@
             ],
             "title": "Model Name"
           },
+          "confidence_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Score"
+          },
+          "confidence_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Level"
+          },
+          "confidence_breakdown": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence Breakdown"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -18682,7 +19020,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "JWT",
-        "description": "Enter JWT Bearer token obtained from POST /api/v1/auth/login"
+        "description": "Enter JWT Access Token obtained from POST /api/v1/auth/login"
       }
     }
   },

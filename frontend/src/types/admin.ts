@@ -1,3 +1,4 @@
+import type { ConfidenceBreakdown, ConfidenceLevel } from '../utils/confidence';
 import type { PaginationMeta } from './common';
 
 export interface StudentListItemData {
@@ -105,6 +106,7 @@ export interface FeatureAnalyticsData {
   total_tokens: number;
   estimated_cost: number;
   average_latency_ms: number;
+  average_confidence_score?: number | null;
 }
 
 export interface ModelAnalyticsData {
@@ -159,6 +161,9 @@ export interface AITelemetryLogData {
   latency_ms?: number | null;
   request_status: string;
   error_message?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
   created_at: string;
 }
 
@@ -169,6 +174,7 @@ export interface AdminAILogsQueryParams {
   status?: string | null;
   request_status?: string | null;
   user_id?: string | null;
+  confidence_level?: ConfidenceLevel | string | null;
 }
 
 export interface SystemOverviewData {

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 import math
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 
@@ -178,6 +179,9 @@ class TelemetryLogItemDTO:
     request_status: str
     error_message: str | None
     created_at: datetime
+    confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
 
 
 @dataclass
@@ -649,19 +653,28 @@ class AdminAIService:
         feature: str | None = None,
         request_status: str | None = None,
         user_id: uuid.UUID | None = None,
+        confidence_level: str | None = None,
     ) -> PaginatedTelemetryLogsDTO:
         """Fetch paginated AI telemetry logs with filters."""
         clamped_page = max(1, page)
         clamped_page_size = max(1, min(page_size, 100))
         skip = (clamped_page - 1) * clamped_page_size
 
-        logs, total_count = await self.ai_usage_repo.get_telemetry_logs(
-            limit=clamped_page_size,
-            skip=skip,
-            feature=feature,
-            request_status=request_status,
-            user_id=user_id,
-        )
+        repo_kwargs: dict[str, Any] = {
+            "limit": clamped_page_size,
+            "skip": skip,
+            "feature": feature,
+            "request_status": request_status,
+            "user_id": user_id,
+        }
+        try:
+            sig = inspect.signature(self.ai_usage_repo.get_telemetry_logs)
+            if "confidence_level" in sig.parameters:
+                repo_kwargs["confidence_level"] = confidence_level
+        except (TypeError, ValueError):
+            pass
+
+        logs, total_count = await self.ai_usage_repo.get_telemetry_logs(**repo_kwargs)
 
         total_pages = math.ceil(total_count / clamped_page_size) if total_count > 0 else 0
 
@@ -682,6 +695,9 @@ class AdminAIService:
                 request_status=log.request_status,
                 error_message=log.error_message,
                 created_at=log.created_at,
+                confidence_score=getattr(log, "confidence_score", None),
+                confidence_level=getattr(log, "confidence_level", None),
+                confidence_breakdown=getattr(log, "confidence_breakdown", None),
             )
             for log in logs
         ]

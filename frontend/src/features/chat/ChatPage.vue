@@ -15,11 +15,14 @@ import {
   Info,
   PanelLeftOpen,
   PanelLeftClose,
+  ShieldAlert,
+  AlertTriangle,
   X,
 } from 'lucide-vue-next';
 import Card from '../../components/ui/Card.vue';
 import Button from '../../components/ui/Button.vue';
 import Badge from '../../components/ui/Badge.vue';
+import ConfidenceBadge from '../../components/ui/ConfidenceBadge.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/edusenseAssets';
 import { useUIStore } from '../../stores/ui';
@@ -40,6 +43,7 @@ import ProviderIndicatorBadge from './ProviderIndicatorBadge.vue';
 import { getProviderBadgeMeta, type DegradationNoticeState } from './chatPresentationUtils';
 import { ApiError, type MessageData } from '../../types';
 import { resolveConversationType } from '../../types/chat';
+import { isRagLowConfidenceWarning, isRagRefusedMessage } from '../../utils/confidence';
 import { buildSuggestedPrompts } from './suggestedPromptsUtils';
 
 const route = useRoute();
@@ -722,7 +726,11 @@ const toggleCitation = (citationKey: string) => {
               <Bot
                 v-if="m.role !== 'user'"
                 :class="`w-6 h-6 shrink-0 mt-1 ${
-                  m.degraded || m.model_name === 'edusense-degraded' ? 'text-warning' : 'text-primary-text'
+                  m.degraded || m.model_name === 'edusense-degraded'
+                    ? 'text-warning'
+                    : isRagRefusedMessage(m) || isRagLowConfidenceWarning(m)
+                      ? 'text-error'
+                      : 'text-primary-text'
                 }`"
                 :stroke-width="2.2"
                 aria-hidden="true"
@@ -734,7 +742,11 @@ const toggleCitation = (citationKey: string) => {
                     ? 'bg-primary text-on-primary rounded-tr-xs shadow-xs'
                     : m.degraded || m.model_name === 'edusense-degraded'
                       ? 'bg-warning-container text-on-warning-container border border-warning-border rounded-tl-xs shadow-xs'
-                      : 'bg-surface text-text-primary border border-border border-l-[3px] border-l-primary rounded-tl-xs shadow-xs'
+                      : isRagRefusedMessage(m)
+                        ? 'bg-error-container text-on-error-container border border-error-border rounded-tl-xs shadow-xs'
+                        : isRagLowConfidenceWarning(m)
+                          ? 'bg-surface text-text-primary border border-error-border border-l-[3px] border-l-error rounded-tl-xs shadow-xs'
+                          : 'bg-surface text-text-primary border border-border border-l-[3px] border-l-primary rounded-tl-xs shadow-xs'
                 }`"
               >
                 <div v-if="m.degraded || m.model_name === 'edusense-degraded'" class="space-y-2">
@@ -744,14 +756,61 @@ const toggleCitation = (citationKey: string) => {
                   </div>
                   <p class="text-sm leading-relaxed">{{ m.content }}</p>
                 </div>
-                <FormattedMessage v-else :content="m.content" :is-user="m.role === 'user'" />
+
+                <div
+                  v-else-if="m.role !== 'user' && isRagRefusedMessage(m)"
+                  data-testid="rag-low-retrieval-refusal"
+                  class="space-y-2"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5 text-xs font-extrabold">
+                      <ShieldAlert class="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Từ chối trả lời ngoài tài liệu môn học</span>
+                    </div>
+                    <ConfidenceBadge
+                      v-if="m.confidence_score != null || m.confidence_level"
+                      :score="m.confidence_score"
+                      :level="m.confidence_level"
+                      :breakdown="m.confidence_breakdown"
+                      compact
+                    />
+                  </div>
+                  <p class="text-sm leading-relaxed">{{ m.content }}</p>
+                  <p class="text-xs opacity-90">
+                    Hệ thống đã dừng trước bước gọi mô hình ngôn ngữ (0 LLM token) vì độ tương đồng ngữ cảnh thấp hơn ngưỡng an toàn 35%.
+                  </p>
+                </div>
+
+                <template v-else>
+                  <div
+                    v-if="m.role !== 'user' && isRagLowConfidenceWarning(m)"
+                    data-testid="rag-low-confidence-warning"
+                    role="alert"
+                    class="mb-3 p-3 rounded-xl bg-error-container text-on-error-container border border-error-border text-xs space-y-1"
+                  >
+                    <div class="font-extrabold flex items-center gap-1.5">
+                      <AlertTriangle class="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>Cảnh báo độ tin cậy thấp — Vui lòng tự đối chiếu đoạn gốc</span>
+                    </div>
+                    <p class="leading-relaxed">
+                      Tài liệu môn học chỉ khớp một phần với câu hỏi (ngưỡng truy xuất 0.35–0.49). Hãy kiểm tra trực tiếp đoạn trích nguyên văn đính kèm bên dưới.
+                    </p>
+                  </div>
+
+                  <FormattedMessage :content="m.content" :is-user="m.role === 'user'" />
+                </template>
 
                 <CitationChipsSection
-                  v-if="m.role !== 'user' && !(m.degraded || m.model_name === 'edusense-degraded')"
+                  v-if="
+                    m.role !== 'user' &&
+                    !(m.degraded || m.model_name === 'edusense-degraded') &&
+                    !isRagRefusedMessage(m)
+                  "
                   :message-id="m.id"
                   :citations="Array.isArray(m.citations) ? m.citations : []"
                   :active-citation-key="activeCitationKey"
                   :effective-course-id="effectiveCourseId"
+                  :force-expand-verbatim="isRagLowConfidenceWarning(m)"
                   @toggle-citation="toggleCitation"
                   @close-citation="activeCitationKey = null"
                 />
@@ -760,13 +819,26 @@ const toggleCitation = (citationKey: string) => {
                   v-if="
                     m.role !== 'user' &&
                     !(m.degraded || m.model_name === 'edusense-degraded') &&
-                    getProviderBadgeMeta(m.provider, m.model_name)
+                    !isRagRefusedMessage(m) &&
+                    (getProviderBadgeMeta(m.provider, m.model_name) ||
+                      m.confidence_score != null ||
+                      m.confidence_level)
                   "
                   class="mt-2.5 pt-2 border-t border-border flex items-center justify-between gap-2 flex-wrap text-[11px]"
                 >
                   <div class="flex items-center gap-1.5 flex-wrap">
-                    <ProviderIndicatorBadge :provider="m.provider" :model-name="m.model_name" />
+                    <ProviderIndicatorBadge
+                      v-if="getProviderBadgeMeta(m.provider, m.model_name)"
+                      :provider="m.provider"
+                      :model-name="m.model_name"
+                    />
                   </div>
+                  <ConfidenceBadge
+                    v-if="m.confidence_score != null || m.confidence_level"
+                    :score="m.confidence_score"
+                    :level="m.confidence_level"
+                    :breakdown="m.confidence_breakdown"
+                  />
                 </div>
               </div>
 

@@ -14,6 +14,7 @@ import {
 import Badge from '../../components/ui/Badge.vue';
 import Button from '../../components/ui/Button.vue';
 import Card from '../../components/ui/Card.vue';
+import ConfidenceBadge from '../../components/ui/ConfidenceBadge.vue';
 import ConfirmDialog from '../../components/ui/ConfirmDialog.vue';
 import InlineSummaryEditor from '../../components/ui/InlineSummaryEditor.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
@@ -481,6 +482,19 @@ const cleanTitle = (raw: string) =>
               <Badge v-if="activeChapterMeta" :variant="getChapterProgressBadge(activeChapterMeta).variant">
                 {{ getChapterProgressBadge(activeChapterMeta).label }}
               </Badge>
+              <ConfidenceBadge
+                v-if="
+                  !isCurrentChapterEdited &&
+                  (selectedChapterDetail?.confidence_score != null ||
+                    selectedChapterDetail?.confidence_level ||
+                    activeChapterMeta?.confidence_score != null ||
+                    activeChapterMeta?.confidence_level)
+                "
+                :score="selectedChapterDetail?.confidence_score ?? activeChapterMeta?.confidence_score"
+                :level="selectedChapterDetail?.confidence_level ?? activeChapterMeta?.confidence_level"
+                :breakdown="selectedChapterDetail?.confidence_breakdown ?? activeChapterMeta?.confidence_breakdown"
+                compact
+              />
               <RouterLink
                 v-if="selectedChapterId"
                 :to="`/courses/${courseId}/chapters/${selectedChapterId}`"
@@ -668,7 +682,21 @@ const cleanTitle = (raw: string) =>
           subtitle="Tổng hợp trực tiếp từ các bản tóm tắt chương (ưu tiên bản chỉnh sửa thủ công)"
           @save="(txt) => activeClusterSummary && handleSaveScopedSummaryInline(activeClusterSummary, txt)"
           @cancel="inlineSaveError = null"
-        />
+        >
+          <template #headerActions>
+            <ConfidenceBadge
+              v-if="
+                !activeClusterSummary.is_edited &&
+                (activeClusterSummary.confidence_score != null ||
+                  activeClusterSummary.confidence_level)
+              "
+              :score="activeClusterSummary.confidence_score"
+              :level="activeClusterSummary.confidence_level"
+              :breakdown="activeClusterSummary.confidence_breakdown"
+              compact
+            />
+          </template>
+        </InlineSummaryEditor>
       </div>
     </div>
 
@@ -735,7 +763,21 @@ const cleanTitle = (raw: string) =>
           subtitle="Trích lọc gọn từ mục lục, hệ thống tiêu đề lớn và đoạn mở đầu"
           @save="(txt) => activeOutlineSummary && handleSaveScopedSummaryInline(activeOutlineSummary, txt)"
           @cancel="inlineSaveError = null"
-        />
+        >
+          <template #headerActions>
+            <ConfidenceBadge
+              v-if="
+                !activeOutlineSummary.is_edited &&
+                (activeOutlineSummary.confidence_score != null ||
+                  activeOutlineSummary.confidence_level)
+              "
+              :score="activeOutlineSummary.confidence_score"
+              :level="activeOutlineSummary.confidence_level"
+              :breakdown="activeOutlineSummary.confidence_breakdown"
+              compact
+            />
+          </template>
+        </InlineSummaryEditor>
       </div>
     </div>
 

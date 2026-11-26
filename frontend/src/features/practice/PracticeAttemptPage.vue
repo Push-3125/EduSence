@@ -16,6 +16,7 @@ import {
 import Card from '../../components/ui/Card.vue';
 import Button from '../../components/ui/Button.vue';
 import Badge from '../../components/ui/Badge.vue';
+import ConfidenceBadge from '../../components/ui/ConfidenceBadge.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import AIMarkdown from '../../components/ui/AIMarkdown.vue';
 import ExportExamModal from './components/ExportExamModal.vue';
@@ -541,6 +542,13 @@ const questionCards = computed(() =>
           <span class="text-xs font-mono text-[#64748B]">
             {{ questions.length }} câu hỏi
           </span>
+          <ConfidenceBadge
+            v-if="bankData?.confidence_score != null || bankData?.confidence_level"
+            :score="bankData?.confidence_score"
+            :level="bankData?.confidence_level"
+            :breakdown="bankData?.confidence_breakdown"
+            compact
+          />
         </div>
 
         <h1 class="text-xl font-extrabold text-[#334155] tracking-tight break-words">
@@ -696,7 +704,7 @@ const questionCards = computed(() =>
           <span class="text-xs font-mono font-bold text-[#7C3AED] uppercase">
             Câu 0{{ item.idx + 1 }}{{ item.q.difficulty ? ` • Mức độ: ${formatDifficultyLabel(item.q.difficulty)}` : '' }}
           </span>
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex items-center gap-2 flex-wrap shrink-0">
             <Badge variant="neutral">
               {{
                 item.isEssay
@@ -706,9 +714,26 @@ const questionCards = computed(() =>
                     : 'TRẮC NGHIỆM'
               }}
             </Badge>
+            <ConfidenceBadge
+              v-if="
+                isGraded &&
+                item.resultItem &&
+                (item.resultItem.confidence_score != null || item.resultItem.confidence_level)
+              "
+              :score="item.resultItem.confidence_score"
+              :level="item.resultItem.confidence_level"
+              :breakdown="item.resultItem.confidence_breakdown"
+              compact
+            />
+            <Badge
+              v-if="isGraded && item.resultItem?.needs_review"
+              variant="danger"
+            >
+              Cần đối chiếu lại
+            </Badge>
             <span
               v-if="isGraded && item.resultItem"
-              class="text-xs font-mono font-bold text-[#7C3AED]"
+              class="text-xs font-mono font-bold text-primary-text"
             >
               {{ item.resultItem.score ?? 0 }} / {{ item.resultItem.max_score ?? (item.isEssay ? 3 : 1) }} điểm
             </span>

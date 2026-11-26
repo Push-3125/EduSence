@@ -1,3 +1,4 @@
+import type { ConfidenceBreakdown, ConfidenceLevel } from '../utils/confidence';
 import type { JobDTO } from './jobs';
 
 export type SummaryScopeMode = 'chapter_current' | 'chapter_cluster' | 'document_outline';
@@ -35,6 +36,9 @@ export interface SummaryDTO {
   content: string;
   is_edited?: boolean;
   model_name?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
   created_at: string;
   updated_at: string;
 }

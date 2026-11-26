@@ -1,3 +1,5 @@
+import type { ConfidenceBreakdown, ConfidenceLevel } from '../utils/confidence';
+
 export type BackendQuizPreset = 'chapter_review' | 'midterm' | 'final';
 export type FrontendQuizPreset = 'chapter_quiz' | 'midterm_exam' | 'final_exam' | BackendQuizPreset;
 export type QuestionType = 'multiple_choice' | 'short_answer' | 'essay';
@@ -187,6 +189,9 @@ export interface PracticeQuestionBankDTO {
   chapter_name?: string | null;
   is_fallback?: boolean;
   fallback_message?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
   questions?: PracticeQuestionDTO[];
   created_at: string;
   updated_at: string;

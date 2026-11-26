@@ -1,3 +1,4 @@
+import type { ConfidenceBreakdown, ConfidenceLevel } from '../utils/confidence';
 import type { PracticeQuestionDTO } from './questionBanks';
 
 export type PracticeAttemptStatus =
@@ -39,6 +40,11 @@ export interface AnswerResultDTO {
   rubric_breakdown?: Array<Record<string, unknown> | RubricCriterionGrade> | null;
   reference_answer?: string | null;
   grader_model?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
+  needs_review?: boolean;
+  cited_chunk_ids?: string[] | null;
   graded_at?: string | null;
 }
 

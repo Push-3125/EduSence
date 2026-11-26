@@ -273,6 +273,9 @@ CREATE TABLE ai_messages (
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     latency_ms INTEGER,
     role VARCHAR(20) NOT NULL,
+    confidence_score DOUBLE PRECISION,
+    confidence_level VARCHAR(10),
+    confidence_breakdown JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_ai_messages_conversation FOREIGN KEY (conversation_id)
@@ -281,7 +284,9 @@ CREATE TABLE ai_messages (
     CONSTRAINT ck_ai_messages_prompt_tokens CHECK (prompt_tokens >= 0),
     CONSTRAINT ck_ai_messages_completion_tokens CHECK (completion_tokens >= 0),
     CONSTRAINT ck_ai_messages_latency CHECK (latency_ms IS NULL OR latency_ms >= 0),
-    CONSTRAINT ck_ai_messages_content CHECK (length(btrim(content)) > 0)
+    CONSTRAINT ck_ai_messages_content CHECK (length(btrim(content)) > 0),
+    CONSTRAINT ck_ai_messages_confidence_score CHECK (confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 1)),
+    CONSTRAINT ck_ai_messages_confidence_level CHECK (confidence_level IS NULL OR confidence_level IN ('high', 'medium', 'low'))
 );
 
 -- 14. answer_citations: maps an assistant answer to the source chunks used
@@ -513,8 +518,11 @@ CREATE TABLE ai_usage_logs (
     total_tokens INTEGER NOT NULL DEFAULT 0,
     estimated_cost NUMERIC(12,6) NOT NULL DEFAULT 0,
     latency_ms INTEGER,
-    request_status VARCHAR(20) NOT NULL DEFAULT 'success',
+    request_status VARCHAR(30) NOT NULL DEFAULT 'success',
     error_message TEXT,
+    confidence_score DOUBLE PRECISION,
+    confidence_level VARCHAR(10),
+    confidence_breakdown JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_ai_usage_logs_user FOREIGN KEY (user_id)
         REFERENCES users(id) ON DELETE CASCADE,
@@ -528,7 +536,9 @@ CREATE TABLE ai_usage_logs (
     ),
     CONSTRAINT ck_ai_usage_logs_cost CHECK (estimated_cost >= 0),
     CONSTRAINT ck_ai_usage_logs_latency CHECK (latency_ms IS NULL OR latency_ms >= 0),
-    CONSTRAINT ck_ai_usage_logs_status CHECK (request_status IN ('success', 'failed', 'timeout', 'rejected'))
+    CONSTRAINT ck_ai_usage_logs_status CHECK (request_status IN ('success', 'failed', 'timeout', 'rejected', 'refused_low_retrieval')),
+    CONSTRAINT ck_ai_usage_logs_confidence_score CHECK (confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 1)),
+    CONSTRAINT ck_ai_usage_logs_confidence_level CHECK (confidence_level IS NULL OR confidence_level IN ('high', 'medium', 'low'))
 );
 
 -- 24. quota_policies: plan-level quota defaults, editable by Admin without application restart.
@@ -731,6 +741,11 @@ CREATE TABLE practice_answer_results (
     rubric_breakdown JSONB,
     reference_answer TEXT,
     grader_model VARCHAR(100),
+    confidence_score DOUBLE PRECISION,
+    confidence_level VARCHAR(10),
+    confidence_breakdown JSONB,
+    needs_review BOOLEAN NOT NULL DEFAULT FALSE,
+    cited_chunk_ids JSONB,
     graded_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -743,7 +758,9 @@ CREATE TABLE practice_answer_results (
         (score IS NULL OR score >= 0)
         AND (max_score IS NULL OR max_score >= 0)
         AND (score IS NULL OR max_score IS NULL OR score <= max_score)
-    )
+    ),
+    CONSTRAINT ck_practice_answer_results_confidence_score CHECK (confidence_score IS NULL OR (confidence_score >= 0 AND confidence_score <= 1)),
+    CONSTRAINT ck_practice_answer_results_confidence_level CHECK (confidence_level IS NULL OR confidence_level IN ('high', 'medium', 'low'))
 );
 
 -- 34. tags: tags are owned by individual users; composite FK below prevents cross-user document tagging.

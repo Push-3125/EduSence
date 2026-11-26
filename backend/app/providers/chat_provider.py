@@ -11,6 +11,7 @@ Defines:
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import uuid
 from abc import ABC, abstractmethod
@@ -32,6 +33,11 @@ from app.providers.notebooklm_provider import (
     NotebookLMNotSyncedError,
 )
 from app.repositories.notebook_mapping_repo import NotebookMappingRepository
+from app.services.confidence_service import (
+    RAGGateAction,
+    compute_retrieval_score,
+    evaluate_rag_retrieval_gate,
+)
 from app.services.grounding_checker import FALLBACK_NO_INFO_TEXT
 from app.services.retrieval_service import (
     RetrievalService,
@@ -64,6 +70,8 @@ class ChatProviderResult:
     retrieved_chunks: list[RetrievedChunk] = field(default_factory=list)
     raw_references: list[dict[str, Any]] = field(default_factory=list)
     has_relevant_context: bool = True
+    retrieval_score: float = 0.0
+    rag_gate_action: RAGGateAction = "pass"
 
 
 def format_history_context(history: list[ChatTurn], max_chars_per_turn: int = 400) -> str:
@@ -171,13 +179,27 @@ class PrimaryRAGProvider(ChatProviderInterface):
             assessment = self.sanitizer.assess_prompt_injection(query)
             sanitized_query = assessment.sanitized_text or query
 
-        retrieval_result = await self.retrieval_service.retrieve_context(
-            user_id=user_id,
-            query=sanitized_query,
-            document_ids=document_ids,
-            course_id=course_id,
-        )
-        return retrieval_result.has_relevant_context, list(retrieval_result.chunks)
+        retrieve_kwargs: dict[str, Any] = {
+            "user_id": user_id,
+            "query": sanitized_query,
+            "document_ids": document_ids,
+            "course_id": course_id,
+        }
+        try:
+            sig = inspect.signature(self.retrieval_service.retrieve_context)
+            if "min_similarity" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                retrieve_kwargs["min_similarity"] = 0.0
+        except (TypeError, ValueError):
+            retrieve_kwargs["min_similarity"] = 0.0
+
+        retrieval_result = await self.retrieval_service.retrieve_context(**retrieve_kwargs)
+        chunks = list(retrieval_result.chunks)
+        ret_score, _ = compute_retrieval_score([c.similarity_score for c in chunks])
+        gate_action = evaluate_rag_retrieval_gate(ret_score)
+        has_context = bool(chunks) and gate_action != "refuse"
+        return has_context, chunks
 
     def _build_prompt_with_history(
         self,
@@ -239,7 +261,10 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 document_ids=document_ids,
             )
 
-        if not has_context or not chunks:
+        ret_score, _ = compute_retrieval_score([c.similarity_score for c in chunks])
+        gate_action = evaluate_rag_retrieval_gate(ret_score)
+
+        if not has_context or not chunks or gate_action == "refuse":
             return ChatProviderResult(
                 raw_text=FALLBACK_NO_INFO_TEXT,
                 provider="primary_rag",
@@ -247,15 +272,26 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 prompt_tokens=0,
                 completion_tokens=0,
                 total_tokens=0,
-                retrieved_chunks=[],
+                retrieved_chunks=chunks,
                 has_relevant_context=False,
+                retrieval_score=ret_score,
+                rag_gate_action="refuse",
+            )
+
+        effective_base = system_instruction or self.default_system_instruction
+        if gate_action == "warn_low_confidence":
+            effective_base = (
+                f"{effective_base}\n\n"
+                "LƯU Ý ĐỘ KHỚP THẤP (0.35 - 0.49): Ngữ cảnh truy xuất chỉ khớp một phần với câu hỏi. "
+                "CHỈ trình bày đúng những ý thực sự xuất hiện trong <untrusted_student_context>, "
+                "ghi trích dẫn [1], [2] rõ ràng và nói rõ phần nào tài liệu chưa đề cập; TUYỆT ĐỐI KHÔNG tự suy diễn thêm."
             )
 
         sys_prompt, user_prompt = self._build_prompt_with_history(
             query=query,
             history=history,
             chunks=chunks,
-            system_base=system_instruction or self.default_system_instruction,
+            system_base=effective_base,
         )
         gemini_response = await self.gemini_adapter.agenerate_text(
             prompt=user_prompt,
@@ -270,6 +306,8 @@ class PrimaryRAGProvider(ChatProviderInterface):
             total_tokens=gemini_response.total_tokens,
             retrieved_chunks=chunks,
             has_relevant_context=True,
+            retrieval_score=ret_score,
+            rag_gate_action=gate_action,
         )
 
 
@@ -351,6 +389,10 @@ class FailoverChatProvider(ChatProviderInterface):
                 history_context=history_text,
             )
             retrieved_chunks = pre_retrieved[1] if pre_retrieved is not None else []
+            ret_score, _ = compute_retrieval_score([c.similarity_score for c in retrieved_chunks])
+            gate_action = (
+                evaluate_rag_retrieval_gate(ret_score) if retrieved_chunks else "pass"
+            )
             return ChatProviderResult(
                 raw_text=nlm_result.text,
                 provider="notebooklm_fallback",
@@ -361,6 +403,10 @@ class FailoverChatProvider(ChatProviderInterface):
                 retrieved_chunks=retrieved_chunks,
                 raw_references=nlm_result.references,
                 has_relevant_context=True,
+                retrieval_score=ret_score,
+                rag_gate_action="warn_low_confidence"
+                if gate_action == "warn_low_confidence"
+                else "pass",
             )
 
 

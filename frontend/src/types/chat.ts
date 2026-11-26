@@ -1,3 +1,5 @@
+import type { ConfidenceBreakdown, ConfidenceLevel } from '../utils/confidence';
+
 export type ConversationType = 'general' | 'rag';
 
 export type ChatProvider = 'primary_rag' | 'notebooklm_fallback';
@@ -72,6 +74,11 @@ export interface MessageData {
   degraded?: boolean;
   reason?: ChatDegradationReason | string | null;
   degraded_message?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
+  low_confidence_warning?: boolean;
+  refused_due_to_low_retrieval?: boolean;
 }
 
 export interface ConversationWithMessagesData {
@@ -94,6 +101,11 @@ export interface ChatResponseData {
   degraded?: boolean;
   reason?: ChatDegradationReason | string | null;
   degraded_message?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: ConfidenceBreakdown | null;
+  low_confidence_warning?: boolean;
+  refused_due_to_low_retrieval?: boolean;
 }
 
 export interface ChatActionResponse {

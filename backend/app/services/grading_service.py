@@ -11,6 +11,7 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import time
@@ -25,6 +26,7 @@ from sqlalchemy import select
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
 from app.core.config import settings
 from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
 from app.providers.jev_adapter import (
     JevAdapter,
@@ -52,6 +54,12 @@ from app.repositories.question_repo import (
     QuestionBank,
     QuestionRepository,
     get_question_repo,
+)
+from app.services.confidence_service import (
+    ConfidenceLevel,
+    ConfidenceService,
+    classify_confidence_level,
+    get_confidence_service,
 )
 from app.services.extraction_service import ExtractionService, get_extraction_service
 from app.services.quota_service import (
@@ -230,6 +238,8 @@ class AnswerResultDTO(BaseModel):
     reference_answer: str | None = None
     grader_model: str | None = None
     confidence_score: float | None = None
+    confidence_level: ConfidenceLevel | None = None
+    confidence_breakdown: dict[str, Any] | None = None
     needs_review: bool = False
     cited_chunk_ids: list[str] | None = None
     graded_at: datetime | None = None
@@ -245,6 +255,13 @@ class AnswerResultDTO(BaseModel):
         q_type = obj.question.question_type if obj.question else None
         q_content = obj.question.content if obj.question else None
         raw_conf = getattr(obj, "confidence_score", None)
+        conf_score = float(raw_conf) if raw_conf is not None else None
+        raw_level = getattr(obj, "confidence_level", None)
+        conf_level: ConfidenceLevel | None = (
+            raw_level
+            if raw_level in ("high", "medium", "low")
+            else (classify_confidence_level(conf_score) if conf_score is not None else None)
+        )
         return cls(
             id=obj.id,
             attempt_id=obj.attempt_id,
@@ -259,7 +276,9 @@ class AnswerResultDTO(BaseModel):
             rubric_breakdown=obj.rubric_breakdown,
             reference_answer=obj.reference_answer,
             grader_model=obj.grader_model,
-            confidence_score=float(raw_conf) if raw_conf is not None else None,
+            confidence_score=conf_score,
+            confidence_level=conf_level,
+            confidence_breakdown=getattr(obj, "confidence_breakdown", None),
             needs_review=bool(getattr(obj, "needs_review", False)),
             cited_chunk_ids=getattr(obj, "cited_chunk_ids", None),
             graded_at=obj.graded_at,
@@ -359,6 +378,7 @@ class GradingService:
         extraction_service: ExtractionService | None = None,
         jev_adapter: JevAdapter | None = None,
         retrieval_service: RetrievalService | None = None,
+        confidence_service: ConfidenceService | None = None,
     ) -> None:
         self.practice_repo = practice_repo
         self.question_repo = question_repo
@@ -371,6 +391,30 @@ class GradingService:
         self.extraction_service = extraction_service or get_extraction_service()
         self.jev_adapter = jev_adapter if jev_adapter is not None else get_jev_adapter()
         self.retrieval_service = retrieval_service
+        self._explicit_confidence_service = confidence_service is not None
+        if confidence_service is not None:
+            self.confidence_service: ConfidenceService | None = confidence_service
+        elif not self.jev_adapter.is_configured():
+            emb_adapter = (
+                getattr(retrieval_service, "embedding_adapter", None)
+                if retrieval_service is not None
+                else None
+            ) or get_embedding_adapter()
+            self.confidence_service = ConfidenceService(embedding_adapter=emb_adapter)
+        else:
+            self.confidence_service = None
+
+    async def _log_ai_call_compat(self, **kwargs: Any) -> Any:
+        try:
+            sig = inspect.signature(self.usage_logger.log_ai_call)
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            if not has_var_kw:
+                kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+        except (TypeError, ValueError):
+            pass
+        return await self.usage_logger.log_ai_call(**kwargs)
 
     async def _send_graded_notification(
         self,
@@ -957,7 +1001,63 @@ class GradingService:
         completion_tokens = max(1, len(str(telemetry_dump).split()))
         total_tokens = prompt_tokens + completion_tokens
 
-        await self.usage_logger.log_ai_call(
+        confidence_level: ConfidenceLevel | None = (
+            classify_confidence_level(confidence_score)
+            if confidence_score is not None
+            else None
+        )
+        confidence_breakdown: dict[str, Any] | None = None
+
+        if self.confidence_service is not None:
+            eval_chunks = clean_chunks if clean_chunks else candidate_chunks
+            output_parts = [
+                part
+                for part in [
+                    feedback_msg,
+                    rationale_msg,
+                    *(str(c.get("comment") or "") for c in rubric_list),
+                ]
+                if part and part.strip()
+            ]
+            fallback_src = [
+                s
+                for s in [q.content, reference_ans, explanation]
+                if s and s.strip()
+            ]
+            pre_sims = (
+                [c.similarity_score for c in eval_chunks]
+                if eval_chunks
+                else None
+            )
+            extra_meta: dict[str, Any] = {
+                "question_id": str(q.id),
+                "question_type": "short_answer" if is_short_answer else "essay",
+            }
+            if jev_result is not None:
+                extra_meta["jev_confidence"] = round(float(jev_result.confidence), 4)
+
+            conf_eval = await self.confidence_service.evaluate_flow_output(
+                flow="essay_grading",
+                output_statements="\n".join(output_parts),
+                source_chunks=eval_chunks if eval_chunks else None,
+                source_texts=fallback_src if not eval_chunks else None,
+                query_text=f"{q.content} {reference_ans}".strip(),
+                precomputed_retrieval_similarities=pre_sims,
+                extra_metadata=extra_meta,
+            )
+            confidence_score = conf_eval.confidence_score
+            confidence_level = conf_eval.confidence_level
+            confidence_breakdown = conf_eval.confidence_breakdown
+            if confidence_level == "low":
+                needs_review = True
+        elif jev_result is not None and confidence_score is not None:
+            confidence_breakdown = {
+                "version": "1.0",
+                "flow": "essay_grading",
+                "jev_confidence": round(float(confidence_score), 4),
+            }
+
+        await self._log_ai_call_compat(
             user_id=user_id,
             feature="grading",
             model_name=grader_model_name,
@@ -966,6 +1066,9 @@ class GradingService:
             total_tokens=total_tokens,
             latency_ms=latency_ms,
             request_status="success",
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            confidence_breakdown=confidence_breakdown,
         )
 
         # Backend Guardrail: Python calculates total score from rubric breakdown and clamps to [0.0, max_score_per_q]
@@ -989,6 +1092,8 @@ class GradingService:
             "reference_answer": reference_ans,
             "grader_model": grader_model_name,
             "confidence_score": confidence_score,
+            "confidence_level": confidence_level,
+            "confidence_breakdown": confidence_breakdown,
             "needs_review": needs_review,
             "cited_chunk_ids": cited_chunk_ids,
         }
@@ -1727,7 +1832,9 @@ class GradingService:
             if not source_file:
                 source_file = getattr(bank, "name", "") or ""
 
-        chapter_str = getattr(q, "chapter_name", None) or (bank.chapter_name if bank else None)
+        chapter_str = getattr(q, "chapter_name", None) or (
+            getattr(bank, "chapter_name", None) if bank else None
+        )
 
         loc_parts: list[str] = []
         if chapter_str:
@@ -1852,6 +1959,7 @@ async def get_grading_service(
     extraction_service: Annotated[ExtractionService, Depends(get_extraction_service)],
     jev_adapter: Annotated[JevAdapter, Depends(get_jev_adapter)],
     retrieval_service: Annotated[RetrievalService, Depends(get_retrieval_service)],
+    confidence_service: Annotated[ConfidenceService, Depends(get_confidence_service)],
 ) -> GradingService:
     """FastAPI dependency yielding a GradingService instance."""
     return GradingService(
@@ -1866,4 +1974,5 @@ async def get_grading_service(
         extraction_service=extraction_service,
         jev_adapter=jev_adapter,
         retrieval_service=retrieval_service,
+        confidence_service=confidence_service,
     )
