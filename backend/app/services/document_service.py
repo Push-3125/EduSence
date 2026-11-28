@@ -55,8 +55,8 @@ from app.services.extraction_service import (
 
 logger = logging.getLogger("edusense.documents")
 
-# Maximum upload file size: 20 MB per DECISION-PROP-03
-MAX_FILE_SIZE_BYTES: int = 20 * 1024 * 1024
+# Maximum upload file size: 50 MB (configurable via MAX_DOCUMENT_SIZE_MB per YC 2)
+MAX_FILE_SIZE_BYTES: int = max(1, int(getattr(settings, "max_document_size_mb", 50))) * 1024 * 1024
 
 # Permitted MIME types and file extensions
 ALLOWED_EXTENSIONS: dict[str, str] = {

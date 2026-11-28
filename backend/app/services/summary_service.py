@@ -28,6 +28,7 @@ from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.prompts import AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.providers.ai_gateway import ai_routing_scope
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
 from app.repositories.chapter_repo import ChapterRepository, CourseChapter, get_chapter_repo
@@ -52,6 +53,12 @@ from app.services.quota_service import (
     get_quota_service,
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from app.services.token_budget_service import (
+    TokenBudgetService,
+    TokenBudgetUnavailableError,
+    count_tokens,
+    get_token_budget_service,
+)
 
 logger = logging.getLogger("edusense.services.summaries")
 
@@ -218,6 +225,9 @@ class JobDTO(BaseModel):
     job_type: str = "document_summarization"
     status: str
     progress_percent: int = 0
+    completed_batches: int = 0
+    total_batches: int = 0
+    current_stage: str = "queued"
     result_payload: dict[str, Any] | None = None
     error_code: str | None = None
     error_message: str | None = None
@@ -228,12 +238,28 @@ class JobDTO(BaseModel):
     @classmethod
     def from_orm(cls, job: BackgroundJob) -> JobDTO:
         """Create JobDTO from SQLAlchemy BackgroundJob model."""
+        payload = job.result_payload or {}
+        completed_batches = int(payload.get("completed_batches", 0) or 0)
+        total_batches = int(payload.get("total_batches", 0) or 0)
+        default_stage = (
+            "completed"
+            if job.api_status == "completed"
+            else "failed"
+            if job.api_status == "failed"
+            else "processing"
+            if job.api_status == "running"
+            else "queued"
+        )
+        current_stage = str(payload.get("current_stage") or default_stage)
         return cls(
             id=job.id,
             user_id=job.user_id,
             job_type=job.job_type,
             status=job.api_status,
             progress_percent=job.progress_percent,
+            completed_batches=completed_batches,
+            total_batches=total_batches,
+            current_stage=current_stage,
             result_payload=job.result_payload,
             error_code=job.error_code,
             error_message=job.error_message,
@@ -291,6 +317,7 @@ class SummaryService:
         sanitizer: PromptSanitizer,
         chapter_repo: ChapterRepository | None = None,
         clo_repo: CLORepository | None = None,
+        token_budget_service: TokenBudgetService | None = None,
     ) -> None:
         self.summary_repo = summary_repo
         self.document_repo = document_repo
@@ -302,6 +329,7 @@ class SummaryService:
         self.sanitizer = sanitizer
         self.chapter_repo = chapter_repo
         self.clo_repo = clo_repo
+        self.token_budget_service = token_budget_service
 
     @staticmethod
     def _validate_scope_mode(summary_scope_mode: str) -> str:
@@ -511,13 +539,40 @@ class SummaryService:
             retrieved_contexts=valid_contexts,
         )
 
-        # 4. Atomic quota reservation with auto-refund on failure (Invariant 7)
+        # 4. Atomic quota reservation with auto-refund on failure (Invariant 7) + YC 3 budget routing
+        route_to_ollama = False
+        budget_reason: str = "none"
+        if (
+            self.token_budget_service is not None
+            and getattr(self.token_budget_service, "_redis", None) is not None
+        ):
+            est_tokens = max(
+                200,
+                count_tokens(isolated_prompt.system_instruction)
+                + count_tokens(isolated_prompt.user_content),
+            )
+            try:
+                decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                    user_id=user_id,
+                    estimated_tokens=est_tokens,
+                    plan_code=plan_code,
+                )
+                if decision.route_to_ollama:
+                    route_to_ollama = True
+                    budget_reason = "budget_exceeded"
+            except TokenBudgetUnavailableError:
+                pass
+
         start_time = time.monotonic()
         async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-            response = await self.gemini_adapter.agenerate_text(
-                prompt=isolated_prompt.user_content,
-                system_instruction=isolated_prompt.system_instruction,
-            )
+            with ai_routing_scope(
+                route_to_ollama=route_to_ollama,
+                fallback_reason="budget_exceeded" if budget_reason == "budget_exceeded" else "none",
+            ):
+                response = await self.gemini_adapter.agenerate_text(
+                    prompt=isolated_prompt.user_content,
+                    system_instruction=isolated_prompt.system_instruction,
+                )
 
         latency_ms = int((time.monotonic() - start_time) * 1000)
 
@@ -546,16 +601,30 @@ class SummaryService:
         summary = await self.summary_repo.create_summary(**create_kwargs)
 
         # 6. Record telemetry (Invariant 4 & 7: no prompts logged)
-        await self.usage_logger.log_ai_call(
-            user_id=user_id,
-            feature="summary",
-            model_name=response.model,
-            prompt_tokens=response.prompt_tokens,
-            completion_tokens=response.completion_tokens,
-            total_tokens=response.total_tokens,
-            latency_ms=latency_ms,
-            request_status="success",
-        )
+        try:
+            await self.usage_logger.log_ai_call(
+                user_id=user_id,
+                feature="summary",
+                model_name=response.model,
+                prompt_tokens=response.prompt_tokens,
+                completion_tokens=response.completion_tokens,
+                total_tokens=response.total_tokens,
+                latency_ms=latency_ms,
+                request_status="success",
+                provider_used=getattr(response, "provider_used", None),
+                fallback_reason=getattr(response, "fallback_reason", None),
+            )
+        except TypeError:
+            await self.usage_logger.log_ai_call(
+                user_id=user_id,
+                feature="summary",
+                model_name=response.model,
+                prompt_tokens=response.prompt_tokens,
+                completion_tokens=response.completion_tokens,
+                total_tokens=response.total_tokens,
+                latency_ms=latency_ms,
+                request_status="success",
+            )
 
         return SummaryDTO.from_orm(summary, clo_codes=clo_code_strings)
 
@@ -708,6 +777,7 @@ async def get_summary_service(
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
     clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
+    token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
 ) -> SummaryService:
     """FastAPI dependency provider for SummaryService."""
     return SummaryService(
@@ -721,4 +791,5 @@ async def get_summary_service(
         sanitizer=sanitizer,
         chapter_repo=chapter_repo,
         clo_repo=clo_repo,
+        token_budget_service=token_budget_service,
     )

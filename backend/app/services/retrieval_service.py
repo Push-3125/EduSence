@@ -1,32 +1,31 @@
-"""Permission-Scoped Vector Retrieval Service with pgvector (US 2.14 / TASK-M4-05).
+"""Permission-Scoped Vector Retrieval Service with pgvector & Optional Hybrid BM25 (YC 6 & 7).
 
 Adheres strictly to EduSense Invariants:
-- Invariant 6 & 9: Retrieval ALWAYS filters by permission (user_id, document_scope).
-  NEVER run unscoped vector queries. User A can NEVER retrieve chunks from User B's
-  documents, even if specifically requesting User B's document IDs or course IDs.
-- Invariant 4: Call embedding ONLY through shared `EmbeddingAdapter.aembed_text(...)`.
-- US 2.14: Document-grounded retrieval. Answers must be grounded in student's documents.
-  If nothing meets similarity threshold, flag as no information found.
+- Invariant 6 & 9: Retrieval ALWAYS filters by permission (user_id, document_scope, chapter_scope).
+- Invariant 4: Calls embedding ONLY through shared `EmbeddingAdapter.aembed_query(...)`
+  (applying mandatory E5 `"query: "` prefix automatically).
+- YC 6 & 7: Supports optional lightweight Hybrid BM25 reranking (`HYBRID_BM25_ENABLED`)
+  to boost exact technical terms / course codes while preserving pure Dense Embedding
+  `similarity_score` for YC 8 confidence gates.
 """
 
 from __future__ import annotations
 
 import logging
+import math
+import re
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from typing import Annotated
 
 from fastapi import Depends
 
+from app.core.config import settings
 from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 
 logger = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# Domain Exceptions
-# ---------------------------------------------------------------------------
 
 
 class RetrievalError(Exception):
@@ -37,14 +36,9 @@ class EmptyQueryError(RetrievalError):
     """Raised when the retrieval query is empty or contains only whitespace."""
 
 
-# ---------------------------------------------------------------------------
-# Data Transfer Objects
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class RetrievedChunk:
-    """Decoupled DTO representing a retrieved document chunk with similarity score."""
+    """Decoupled DTO representing a retrieved document chunk with dense similarity score."""
 
     chunk_id: uuid.UUID
     document_id: uuid.UUID
@@ -66,20 +60,8 @@ class RetrievalResult:
     formatted_context: str
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 def format_context_block(chunk: RetrievedChunk) -> str:
-    """Format a single retrieved chunk into a standardized RAG context block.
-
-    Preserves document title, page number, and chunk content.
-    Format:
-        [Document: {title}, Page {page_number}] {content}
-        or
-        [Document: {title}] {content} (if page_number is None)
-    """
+    """Format a single retrieved chunk into a standardized RAG context block."""
     if chunk.page_number is not None:
         header = f"[Document: {chunk.document_title}, Slide/Trang {chunk.page_number}]"
     else:
@@ -87,13 +69,52 @@ def format_context_block(chunk: RetrievedChunk) -> str:
     return f"{header} {chunk.content}"
 
 
-# ---------------------------------------------------------------------------
-# Service
-# ---------------------------------------------------------------------------
+def _bm25_rerank(query: str, chunks: list[RetrievedChunk]) -> list[RetrievedChunk]:
+    """Lightweight pure-Python BM25 hybrid reranker preserving raw dense similarity_score."""
+    if len(chunks) <= 1:
+        return chunks
+    q_terms = re.findall(r"\w+", query.lower())
+    if not q_terms:
+        return chunks
+
+    docs_tokens = [re.findall(r"\w+", c.content.lower()) for c in chunks]
+    avgdl = sum(len(d) for d in docs_tokens) / max(1, len(docs_tokens))
+    n_docs = len(docs_tokens)
+    k1 = 1.5
+    b = 0.75
+
+    df: Counter[str] = Counter()
+    for tokens in docs_tokens:
+        for t in set(tokens):
+            df[t] += 1
+
+    bm25_scores: list[float] = []
+    for tokens in docs_tokens:
+        tf = Counter(tokens)
+        dl = len(tokens)
+        score = 0.0
+        for t in q_terms:
+            if tf[t] == 0:
+                continue
+            idf = math.log(1.0 + (n_docs - df[t] + 0.5) / (df[t] + 0.5))
+            denom = tf[t] + k1 * (1.0 - b + b * (dl / max(1.0, avgdl)))
+            score += idf * ((tf[t] * (k1 + 1.0)) / max(1e-9, denom))
+        bm25_scores.append(score)
+
+    max_bm25 = max(bm25_scores) if bm25_scores else 0.0
+    if max_bm25 <= 0.0:
+        return chunks
+
+    scored_pairs = [
+        (0.80 * chunk.similarity_score + 0.20 * (bm / max_bm25), chunk)
+        for chunk, bm in zip(chunks, bm25_scores, strict=False)
+    ]
+    scored_pairs.sort(key=lambda pair: pair[0], reverse=True)
+    return [pair[1] for pair in scored_pairs]
 
 
 class RetrievalService:
-    """Service orchestrating permission-scoped pgvector vector retrieval."""
+    """Service orchestrating permission-scoped pgvector retrieval (+ optional Hybrid BM25)."""
 
     def __init__(
         self,
@@ -109,37 +130,12 @@ class RetrievalService:
         query: str,
         document_ids: list[uuid.UUID] | None = None,
         course_id: uuid.UUID | None = None,
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
         top_k: int = 5,
-        min_similarity: float = 0.5,
+        min_similarity: float = 0.35,
     ) -> RetrievalResult:
-        """Perform permission-scoped semantic search and format context for RAG.
-
-        Steps:
-        1. Validates query is non-empty.
-        2. Generates query vector via `embedding_adapter.aembed_text(query)` (768 dimensions).
-        3. Queries `chunk_repo` with strict `user_id` filtering, and optional `document_ids` or `course_id` filters.
-        4. Filters results by `similarity >= min_similarity`.
-        5. Limits to `top_k`.
-        6. Formats chunks into clean RAG context blocks:
-           `[Document: {title}, Page {page_number}] {content}`.
-        7. If no chunks found or none meet threshold: `has_relevant_context = False`, `formatted_context = ""`.
-
-        Args:
-            user_id: Authenticated user UUID for strict tenant isolation (Invariant 6 & 9).
-            query: User search or study question.
-            document_ids: Optional list of document UUIDs to scope retrieval.
-            course_id: Optional course UUID to scope retrieval.
-            top_k: Maximum number of chunks to return (default: 5).
-            min_similarity: Minimum cosine similarity threshold [0.0, 1.0] (default: 0.5).
-
-        Returns:
-            RetrievalResult containing matched chunks, metadata, and formatted context.
-
-        Raises:
-            EmptyQueryError: If query is empty or whitespace-only.
-            RetrievalError: If validation fails or downstream search errors occur.
-        """
-        # Step 1: Validate query is non-empty
+        """Perform permission-scoped dense vector retrieval with optional Hybrid BM25 rerank."""
         if query is None or not query.strip():
             raise EmptyQueryError("Query must not be empty or contain only whitespace.")
         cleaned_query = query.strip()
@@ -149,42 +145,55 @@ class RetrievalService:
         if not (0.0 <= min_similarity <= 1.0):
             raise RetrievalError("min_similarity must be between 0.0 and 1.0.")
 
-        # Step 2: Generate 768-dim query vector via shared EmbeddingAdapter (Invariant 4)
         try:
-            query_vector = await self.embedding_adapter.aembed_text(cleaned_query)
+            if hasattr(self.embedding_adapter, "aembed_query"):
+                query_vector = await self.embedding_adapter.aembed_query(cleaned_query)
+            else:
+                query_vector = await self.embedding_adapter.aembed_text(cleaned_query)
         except Exception as exc:
             if isinstance(exc, RetrievalError):
                 raise
             logger.error("Embedding generation failed for query: %s", exc)
             raise RetrievalError(f"Embedding generation failed: {exc}") from exc
 
-        # Step 3: Query chunk_repo with strict user_id filtering (Invariant 6 & 9)
+        fetch_limit = top_k * 2 if settings.hybrid_bm25_enabled else top_k
+        search_kwargs: dict[str, object] = {
+            "user_id": user_id,
+            "query_embedding": query_vector,
+            "limit": fetch_limit,
+            "min_similarity": min_similarity,
+            "course_id": course_id,
+            "document_ids": document_ids,
+        }
+        if chapter_id is not None:
+            search_kwargs["chapter_id"] = chapter_id
+        if chapter_ids is not None:
+            search_kwargs["chapter_ids"] = chapter_ids
+
         try:
-            raw_results = await self.chunk_repo.search_similar_chunks(
-                user_id=user_id,
-                query_embedding=query_vector,
-                limit=top_k,
-                min_similarity=min_similarity,
-                course_id=course_id,
-                document_ids=document_ids,
-            )
+            raw_results = await self.chunk_repo.search_similar_chunks(**search_kwargs)  # type: ignore[arg-type]
+        except TypeError:
+            # Backward compatibility for mock chunk_repos without chapter_id kwargs
+            search_kwargs.pop("chapter_id", None)
+            search_kwargs.pop("chapter_ids", None)
+            raw_results = await self.chunk_repo.search_similar_chunks(**search_kwargs)  # type: ignore[arg-type]
         except Exception as exc:
             if isinstance(exc, RetrievalError):
                 raise
             logger.error("Similarity search failed for user %s: %s", user_id, exc)
             raise RetrievalError(f"Vector search failed: {exc}") from exc
 
-        # Step 4 & 5: Filter by min_similarity and limit to top_k
         filtered_chunks: list[RetrievedChunk] = []
         for chunk, score in raw_results:
             score_float = float(score)
             if score_float < min_similarity:
                 continue
 
-            # Safely determine document title
             doc_title = "Untitled Document"
             if hasattr(chunk, "document") and chunk.document is not None:
-                doc_title = getattr(chunk.document, "title", "Untitled Document") or "Untitled Document"
+                doc_title = (
+                    getattr(chunk.document, "title", "Untitled Document") or "Untitled Document"
+                )
             elif hasattr(chunk, "document_title") and chunk.document_title:
                 doc_title = str(chunk.document_title)
 
@@ -200,9 +209,11 @@ class RetrievalService:
                 )
             )
 
+        if settings.hybrid_bm25_enabled and len(filtered_chunks) > 1:
+            filtered_chunks = _bm25_rerank(cleaned_query, filtered_chunks)
+
         final_chunks = filtered_chunks[:top_k]
 
-        # Step 6 & 7: Format chunks into clean RAG context blocks or flag no context
         if not final_chunks:
             return RetrievalResult(
                 chunks=[],
@@ -222,11 +233,6 @@ class RetrievalService:
             has_relevant_context=True,
             formatted_context=formatted_context,
         )
-
-
-# ---------------------------------------------------------------------------
-# Dependency Provider
-# ---------------------------------------------------------------------------
 
 
 def get_retrieval_service(

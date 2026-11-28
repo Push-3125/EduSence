@@ -35,13 +35,14 @@ from sqlalchemy.dialects.postgresql import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, backref, contains_eager, defer, mapped_column, relationship
 
+from app.core.config import settings
 from app.core.database import Base, get_db
 from app.repositories.chapter_repo import CourseChapter  # noqa: F401
 from app.repositories.document_repo import Document
 
 
 class DocumentChunk(Base):
-    """DocumentChunk model representing document_chunks table with 768-dim pgvector embeddings."""
+    """DocumentChunk model representing document_chunks table with pgvector embeddings."""
 
     __tablename__ = "document_chunks"
 
@@ -62,7 +63,9 @@ class DocumentChunk(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     token_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    embedding: Mapped[list[float]] = mapped_column(Vector(768), nullable=False)
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(settings.embedding_dimension), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

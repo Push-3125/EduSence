@@ -127,7 +127,7 @@ class PracticeAttempt(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('in_progress', 'submitted', 'grading', 'graded', 'failed', 'grading_failed')",
+            "status IN ('in_progress', 'submitted', 'grading', 'graded', 'failed', 'grading_failed', 'pending_regrade')",
             name="ck_practice_attempts_status",
         ),
         CheckConstraint(
@@ -172,6 +172,10 @@ class PracticeAnswerResult(Base):
     reference_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     grader_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    confidence_breakdown: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    grading_tier: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    semantic_similarity: Mapped[float | None] = mapped_column(Float, nullable=True)
     needs_review: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false"), default=False, nullable=False
     )
@@ -320,6 +324,115 @@ class PracticeRepository:
         )
         res = await self.session.execute(stmt)
         return res.scalar_one()
+
+    async def has_graded_attempt(
+        self,
+        user_id: uuid.UUID,
+        bank_id: uuid.UUID,
+    ) -> bool:
+        """Return True if the student has at least one graded practice attempt for the bank."""
+        stmt = (
+            select(func.count(PracticeAttempt.id))
+            .where(
+                PracticeAttempt.user_id == user_id,
+                PracticeAttempt.question_bank_id == bank_id,
+                (PracticeAttempt.status == "graded") | PracticeAttempt.graded_at.is_not(None),
+            )
+        )
+        count = await self.session.scalar(stmt)
+        return int(count or 0) > 0
+
+    async def get_latest_in_progress_attempt(
+        self,
+        user_id: uuid.UUID,
+        bank_id: uuid.UUID,
+    ) -> PracticeAttempt | None:
+        """Fetch the most recent in_progress practice attempt for a student and question bank."""
+        stmt = (
+            select(PracticeAttempt)
+            .where(
+                PracticeAttempt.user_id == user_id,
+                PracticeAttempt.question_bank_id == bank_id,
+                PracticeAttempt.status == "in_progress",
+            )
+            .order_by(PracticeAttempt.updated_at.desc(), PracticeAttempt.created_at.desc())
+            .limit(1)
+            .options(
+                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
+            )
+        )
+        res = await self.session.execute(stmt)
+        return res.scalar_one_or_none()
+
+    async def save_draft_answers(
+        self,
+        user_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+        answers_data: list[dict[str, Any]],
+    ) -> PracticeAttempt:
+        """Persist draft student answers for an in_progress attempt without changing its status.
+
+        Upserts PracticeAnswerResult rows by (attempt_id, question_id) while keeping score and
+        graded_at as NULL.
+        """
+        stmt = select(PracticeAttempt).where(
+            PracticeAttempt.id == attempt_id,
+            PracticeAttempt.user_id == user_id,
+        )
+        res = await self.session.execute(stmt)
+        attempt = res.scalar_one_or_none()
+        if attempt is None:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+
+        now = datetime.now(UTC)
+        attempt.updated_at = now
+
+        if answers_data:
+            existing_stmt = select(PracticeAnswerResult).where(
+                PracticeAnswerResult.attempt_id == attempt_id
+            )
+            existing_res = await self.session.execute(existing_stmt)
+            existing_by_q: dict[uuid.UUID, PracticeAnswerResult] = {
+                r.question_id: r for r in existing_res.scalars().all()
+            }
+
+            for item in answers_data:
+                q_id: uuid.UUID = item["question_id"]
+                ans_text: str | None = item.get("answer_text")
+                existing_row = existing_by_q.get(q_id)
+                if existing_row is not None:
+                    existing_row.answer_text = ans_text
+                    existing_row.updated_at = now
+                else:
+                    new_row = PracticeAnswerResult(
+                        attempt_id=attempt.id,
+                        question_id=q_id,
+                        answer_text=ans_text,
+                        score=None,
+                        max_score=item.get("max_score"),
+                        graded_at=None,
+                    )
+                    self.session.add(new_row)
+                    existing_by_q[q_id] = new_row
+
+        await self.session.flush()
+
+        reload_stmt = (
+            select(PracticeAttempt)
+            .where(PracticeAttempt.id == attempt_id)
+            .options(
+                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
+            )
+            .execution_options(populate_existing=True)
+        )
+        reloaded_res = await self.session.execute(reload_stmt)
+        return reloaded_res.scalar_one()
 
     async def get_attempt(
         self,
@@ -504,7 +617,7 @@ class PracticeRepository:
         now = datetime.now(UTC)
         attempt.total_score = total_score
         attempt.status = status
-        attempt.graded_at = now if status != "grading" else None
+        attempt.graded_at = now if status not in ("grading", "pending_regrade") else None
         if attempt.submitted_at is None:
             attempt.submitted_at = now
 
@@ -515,6 +628,11 @@ class PracticeRepository:
         await self.session.flush()
 
         for data in results_data:
+            row_graded_at = (
+                now
+                if (status != "grading" and data.get("score") is not None)
+                else None
+            )
             answer_result = PracticeAnswerResult(
                 attempt_id=attempt.id,
                 question_id=data["question_id"],
@@ -527,15 +645,74 @@ class PracticeRepository:
                 reference_answer=data.get("reference_answer"),
                 grader_model=data.get("grader_model"),
                 confidence_score=data.get("confidence_score"),
+                confidence_level=data.get("confidence_level"),
+                confidence_breakdown=data.get("confidence_breakdown"),
+                grading_tier=data.get("grading_tier"),
+                semantic_similarity=data.get("semantic_similarity"),
                 needs_review=bool(data.get("needs_review", False)),
                 cited_chunk_ids=data.get("cited_chunk_ids"),
-                graded_at=now if status != "grading" else None,
+                graded_at=row_graded_at,
             )
             self.session.add(answer_result)
 
         await self.session.flush()
 
         # Reload with full associations
+        reload_stmt = (
+            select(PracticeAttempt)
+            .where(PracticeAttempt.id == attempt_id)
+            .options(
+                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
+                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
+            )
+            .execution_options(populate_existing=True)
+        )
+        reloaded_res = await self.session.execute(reload_stmt)
+        return reloaded_res.scalar_one()
+
+    async def mark_pending_regrade(
+        self,
+        attempt_id: uuid.UUID,
+        error_message: str | None = None,
+    ) -> PracticeAttempt:
+        """Mark attempt as 'pending_regrade' preserving instant MCQ/Tier 1-2 scores (YC 12 & 13)."""
+        stmt = select(PracticeAttempt).where(PracticeAttempt.id == attempt_id)
+        res = await self.session.execute(stmt)
+        attempt = res.scalar_one_or_none()
+        if attempt is None:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+
+        attempt.status = "pending_regrade"
+        attempt.graded_at = None
+
+        stmt_results = select(PracticeAnswerResult).where(PracticeAnswerResult.attempt_id == attempt_id)
+        res_results = await self.session.execute(stmt_results)
+        rows = list(res_results.scalars().all())
+        partial_total = 0.0
+        has_any_scored = False
+        for r in rows:
+            if r.score is not None:
+                partial_total += float(r.score)
+                has_any_scored = True
+            else:
+                r.grader_model = "pending_regrade"
+                r.grading_tier = "pending_regrade"
+                r.needs_review = True
+                r.feedback = (
+                    "Hệ thống AI đang tạm gián đoạn. Câu trả lời của bạn đã được lưu an toàn "
+                    "ở trạng thái Chờ chấm lại (pending_regrade)."
+                )
+                r.rationale = (error_message or "Chờ hệ thống AI khôi phục để chấm lại.")[:500]
+
+        max_s = float(attempt.max_score or 10.0)
+        attempt.total_score = (
+            max(0.0, min(round(partial_total, 2), max_s)) if has_any_scored else None
+        )
+
+        await self.session.flush()
+
         reload_stmt = (
             select(PracticeAttempt)
             .where(PracticeAttempt.id == attempt_id)

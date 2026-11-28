@@ -232,6 +232,7 @@ class AttemptDetailDTO(BaseModel):
     max_score: float
     percentage: float | None = None
     started_at: datetime
+    updated_at: datetime | None = None
     submitted_at: datetime | None = None
     graded_at: datetime | None = None
     questions: list[PracticeQuestionDTO] = Field(default_factory=list)
@@ -277,7 +278,44 @@ class AttemptDetailDTO(BaseModel):
             files_by_q.setdefault(af.question_id, []).append(af)
 
         raw_results = getattr(obj, "results", None) or []
-        if raw_results:
+        if obj.status == "in_progress" and bank_questions:
+            saved_by_q = {r.question_id: r for r in raw_results}
+            q_cnt = len(bank_questions)
+            max_per_q = (
+                round(float(obj.max_score or 10.0) / q_cnt, 2)
+                if q_cnt > 0
+                else 0.0
+            )
+            results = []
+            for q in bank_questions:
+                saved = saved_by_q.get(q.id)
+                if saved is not None:
+                    results.append(
+                        AnswerResultDTO.from_orm_model(
+                            saved, files=files_by_q.get(q.id, [])
+                        )
+                    )
+                else:
+                    results.append(
+                        AnswerResultDTO(
+                            id=uuid.uuid4(),
+                            attempt_id=obj.id,
+                            question_id=q.id,
+                            question_type=q.question_type,
+                            question_content=q.content,
+                            answer_text=None,
+                            score=None,
+                            max_score=max_per_q,
+                            feedback=None,
+                            rationale=None,
+                            rubric_breakdown=None,
+                            reference_answer=None,
+                            grader_model=None,
+                            graded_at=None,
+                            files=files_by_q.get(q.id, []),
+                        )
+                    )
+        elif raw_results:
             results = [
                 AnswerResultDTO.from_orm_model(r, files=files_by_q.get(r.question_id, []))
                 for r in raw_results
@@ -329,6 +367,7 @@ class AttemptDetailDTO(BaseModel):
             max_score=mx,
             percentage=pct,
             started_at=obj.started_at,
+            updated_at=getattr(obj, "updated_at", None),
             submitted_at=obj.submitted_at,
             graded_at=obj.graded_at,
             questions=practice_questions,
@@ -376,12 +415,14 @@ class PracticeService:
         self,
         user_id: uuid.UUID,
         bank_id: uuid.UUID,
+        resume_in_progress: bool = False,
     ) -> StartAttemptDTO:
-        """Start a new practice attempt for a student on a question bank.
+        """Start a new practice attempt (or resume an existing in_progress attempt) on a question bank.
 
         Args:
             user_id: Authenticated student UUID (strict tenant isolation).
             bank_id: Target question bank UUID.
+            resume_in_progress: When True, return the latest in_progress attempt if one exists.
 
         Returns:
             StartAttemptDTO containing attempt metadata.
@@ -445,11 +486,39 @@ class PracticeService:
             q_count = len(raw_effective)
         else:
             q_count = len(bank.questions) if getattr(bank, "questions", None) else 0
-        attempt = await self.practice_repo.create_attempt(
-            user_id=user_id,
-            question_bank_id=bank_id,
-            max_score=10.0,
-        )
+
+        existing_attempt: PracticeAttempt | None = None
+        if resume_in_progress:
+            if hasattr(self.practice_repo, "get_latest_in_progress_attempt"):
+                existing_attempt = await self.practice_repo.get_latest_in_progress_attempt(
+                    user_id=user_id,
+                    bank_id=bank_id,
+                )
+            elif hasattr(self.practice_repo, "list_attempts"):
+                listed = await self.practice_repo.list_attempts(
+                    user_id=user_id, bank_id=bank_id, skip=0, limit=50
+                )
+                candidates = listed[0] if isinstance(listed, tuple) else []
+                existing_attempt = next(
+                    (
+                        a
+                        for a in candidates
+                        if getattr(a, "status", None) == "in_progress"
+                        and getattr(a, "submitted_at", None) is None
+                        and getattr(a, "graded_at", None) is None
+                    ),
+                    None,
+                )
+
+        if existing_attempt is not None:
+            attempt = existing_attempt
+        else:
+            attempt = await self.practice_repo.create_attempt(
+                user_id=user_id,
+                question_bank_id=bank_id,
+                max_score=10.0,
+            )
+
         return StartAttemptDTO(
             attempt_id=attempt.id,
             bank_id=bank.id,
@@ -459,6 +528,82 @@ class PracticeService:
             max_score=float(attempt.max_score or 10.0),
             question_count=q_count,
         )
+
+    async def save_draft_answers(
+        self,
+        user_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+        answers: list[AnswerSubmissionDTO],
+    ) -> AttemptDetailDTO:
+        """Persist draft student answers for an in_progress practice attempt."""
+        attempt = await self.practice_repo.get_attempt(
+            user_id=user_id, attempt_id=attempt_id
+        )
+        if attempt is None:
+            raise AttemptNotFoundError(f"Practice attempt {attempt_id} not found.")
+
+        if attempt.status != "in_progress":
+            raise AttemptNotInProgressError(
+                f"Không thể lưu nháp cho bài làm có trạng thái '{attempt.status}'. Chỉ cho phép khi bài làm đang 'in_progress'."
+            )
+
+        bank_questions: list[Question] = []
+        raw_effective = (
+            getattr(attempt.bank, "effective_questions", None)
+            if getattr(attempt, "bank", None)
+            else None
+        )
+        if isinstance(raw_effective, list) and raw_effective:
+            bank_questions = raw_effective
+        elif getattr(attempt, "bank", None) and getattr(attempt.bank, "questions", None):
+            bank_questions = list(attempt.bank.questions)
+        else:
+            bank = await self.question_repo.get_bank(
+                user_id=user_id, bank_id=attempt.question_bank_id
+            )
+            if bank:
+                attempt.bank = bank
+                bank_eff = getattr(bank, "effective_questions", None)
+                if isinstance(bank_eff, list):
+                    bank_questions = bank_eff
+                elif getattr(bank, "questions", None):
+                    bank_questions = list(bank.questions)
+
+        valid_q_ids = {q.id for q in bank_questions}
+        for ans in answers:
+            if ans.question_id not in valid_q_ids:
+                raise InvalidSubmissionError(
+                    f"Question {ans.question_id} does not belong to this practice bank."
+                )
+
+        q_cnt = len(bank_questions)
+        max_per_q = (
+            round(float(attempt.max_score or 10.0) / q_cnt, 2) if q_cnt > 0 else 0.0
+        )
+        answers_payload = [
+            {
+                "question_id": ans.question_id,
+                "answer_text": ans.answer_text or "",
+                "max_score": max_per_q,
+            }
+            for ans in answers
+        ]
+
+        updated_attempt = await self.practice_repo.save_draft_answers(
+            user_id=user_id,
+            attempt_id=attempt_id,
+            answers_data=answers_payload,
+        )
+        bank_name = updated_attempt.bank.name if getattr(updated_attempt, "bank", None) else ""
+        if not bank_name or not getattr(updated_attempt.bank, "questions", None):
+            bank = await self.question_repo.get_bank(
+                user_id=user_id, bank_id=updated_attempt.question_bank_id
+            )
+            if bank:
+                bank_name = bank.name
+                updated_attempt.bank = bank
+
+        return AttemptDetailDTO.from_orm_model(updated_attempt, bank_name=bank_name)
 
     async def get_attempt(
         self,

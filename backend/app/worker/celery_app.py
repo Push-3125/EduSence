@@ -44,6 +44,7 @@ celery_app.conf.update(
         "app.worker.tasks.payment_tasks.*": {"queue": "subscriptions"},
         "app.worker.tasks.practice.*": {"queue": "default"},
         "app.worker.tasks.practice_tasks.*": {"queue": "default"},
+        "app.worker.tasks.ollama.*": {"queue": "ollama"},
     },
     beat_schedule={
         "scan-assignment-deadlines-hourly": {

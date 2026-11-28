@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
+import { useQuery } from '@tanstack/vue-query';
+import { getWeaknessAnalysis, syncWeaknessesToStudyPlan } from '../../api/progress';
 import {
   BookOpen,
   Calendar as CalendarIcon,
@@ -45,6 +47,39 @@ const {
 } = useDashboardCalendar();
 
 const { data: subscription } = useDashboardSubscription();
+
+const { data: weaknessData, refetch: refetchWeaknesses } = useQuery({
+  queryKey: ['progress', 'weaknesses'],
+  queryFn: () => getWeaknessAnalysis(),
+  staleTime: 60_000,
+});
+const isSyncingWeakPlan = ref(false);
+
+const handlePushWeaknessesToPlan = async () => {
+  const firstWeak = weaknessData.value?.weak_items?.[0];
+  if (!firstWeak || isSyncingWeakPlan.value) return;
+  isSyncingWeakPlan.value = true;
+  try {
+    const res = await syncWeaknessesToStudyPlan(firstWeak.course_id);
+    uiStore.addToast({
+      title: 'Đã đồng bộ Kế hoạch học tập',
+      description:
+        res.added_items > 0
+          ? `Đã đẩy ${res.added_items} chặng ôn bù ưu tiên lên đầu kế hoạch học tập.`
+          : 'Các phần yếu ưu tiên đã có sẵn trong kế hoạch học tập của bạn.',
+      variant: 'success',
+    });
+    void refetchWeaknesses();
+  } catch (err: unknown) {
+    uiStore.addToast({
+      title: 'Không thể cập nhật Kế hoạch học tập',
+      description: err instanceof Error ? err.message : 'Vui lòng thử lại sau.',
+      variant: 'error',
+    });
+  } finally {
+    isSyncingWeakPlan.value = false;
+  }
+};
 
 watch([isProgressError, isCalendarError], ([pErr, cErr]) => {
   if (pErr || cErr) {
@@ -341,6 +376,75 @@ const formatShortDate = (iso: string) =>
     </div>
 
     <!-- 2-Column Asymmetric Bento -->
+    <div
+      v-if="weaknessData?.has_weaknesses && weaknessData.weak_items.length > 0"
+      class="bg-surface p-6 rounded-2xl border border-warning-border shadow-2xs space-y-4"
+    >
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="space-y-1">
+          <div class="flex items-center gap-2">
+            <AlertCircle class="w-5 h-5 text-warning shrink-0" aria-hidden="true" />
+            <h2 class="text-base font-extrabold text-text-primary">
+              Phần kiến thức cần ôn bù ({{ weaknessData.weak_items.length }})
+            </h2>
+          </div>
+          <p class="text-xs text-text-secondary">
+            {{
+              weaknessData.review_plan?.summary_message ||
+              'Các chương/CLO dưới 60% được ưu tiên ôn bù theo lộ trình 70% phần yếu + 30% củng cố.'
+            }}
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            :is-loading="isSyncingWeakPlan"
+            @click="handlePushWeaknessesToPlan"
+          >
+            Đẩy lên đầu Kế hoạch học
+          </Button>
+          <RouterLink
+            v-if="weaknessData.review_plan"
+            :to="weaknessData.review_plan.practice_url"
+          >
+            <Button variant="primary" size="sm">
+              Ôn bù 70/30 ngay
+              <template #rightIcon>
+                <ArrowRight class="w-3.5 h-3.5" />
+              </template>
+            </Button>
+          </RouterLink>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div
+          v-for="item in weaknessData.weak_items.slice(0, 6)"
+          :key="`${item.course_id}-${item.chapter_id || item.clo_id || item.label}`"
+          class="p-3.5 rounded-xl border border-border bg-surface-container-low/70 flex flex-col justify-between gap-2"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <p class="text-xs font-bold text-text-primary line-clamp-2">
+              #{{ item.priority_rank }} · {{ item.label }}
+            </p>
+            <Badge variant="danger" class="shrink-0">
+              {{ Math.round(item.weighted_percentage) }}%
+            </Badge>
+          </div>
+          <div class="flex items-center justify-between gap-2 text-[11px] text-text-secondary">
+            <span>{{ item.questions_answered }} câu đã làm</span>
+            <RouterLink
+              :to="item.summary_link"
+              class="font-semibold text-primary-text hover:underline"
+            >
+              Xem tóm tắt →
+            </RouterLink>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-1">
       <!-- Left Column -->
       <div class="lg:col-span-7 bg-white p-6 rounded-3xl border border-[#E5E7EB] shadow-2xs space-y-5 flex flex-col justify-between">

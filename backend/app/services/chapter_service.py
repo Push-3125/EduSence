@@ -52,7 +52,8 @@ CONTENT_DRIVEN_STATUS_MESSAGE = (
 )
 
 _HEADING_FALLBACK_RE = re.compile(
-    r"^(?:chương|chapter|phần|part|module|unit)\s+(?:\d+|[ivxlcdm]+)\b[:.\-\s]*(.*)$",
+    r"^\s*(?:#{1,4}\s*)?(?P<kind>chương|chapter|bài|tuần|week|phần|part|module|unit|lesson|section)"
+    r"\s+(?P<num>\d+|[ivxlcdm]+)\b[:.\-–\s]*(?P<rest>.*)$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -505,8 +506,9 @@ class ChapterService:
 
         clean_title = self._clean_document_chapter_title(document.title)
 
-        if doc_role == "textbook":
-            raw_entries = self._fallback_split_textbook(chunks, clean_title)
+        # Phương án 1 (0 AI tokens): detect multi-chapter headings for BOTH lecture and textbook
+        raw_entries = self._fallback_split_textbook(chunks, clean_title)
+        if doc_role == "textbook" or len(raw_entries) >= 2:
             normalized_entries = self._normalize_toc_entries(raw_entries, chunks)
             next_idx = await self.chapter_repo.get_next_chapter_index(
                 course_id=document.course_id,
@@ -1101,26 +1103,58 @@ class ChapterService:
         chunks: list[DocumentChunk],
         default_title: str,
     ) -> list[TextbookTOCEntry]:
-        """Regex-based heading fallback when AI TOC extraction is unavailable."""
+        """Zero-token heading boundary splitter supporting multi-chapter lectures & textbooks.
+
+        Detects Vietnamese/English chapter headings (Chương, Chapter, Bài, Tuần, Week,
+        Phần, Part, Module, Unit, Lesson, Section), ignores dense Table-of-Contents
+        chunks (>=3 headings stacked in one chunk), and deduplicates repeated slide headers.
+        """
+        ordered_chunks = sorted(chunks, key=lambda c: c.chunk_index)
         markers: list[tuple[int, str]] = []
-        for c in chunks:
-            first_line = c.content.strip().splitlines()[0] if c.content.strip() else ""
-            if _HEADING_FALLBACK_RE.match(first_line):
-                markers.append((c.chunk_index, first_line[:200]))
+        seen_heading_keys: set[tuple[str, str]] = set()
+
+        for c in ordered_chunks:
+            lines = [ln.strip() for ln in (c.content or "").splitlines() if ln.strip()]
+            if not lines:
+                continue
+
+            # Skip Table-of-Contents / index chunks listing 3+ chapters together
+            heading_hits_in_chunk = sum(
+                1 for ln in lines if _HEADING_FALLBACK_RE.match(ln)
+            )
+            if heading_hits_in_chunk >= 3:
+                continue
+
+            # Inspect the first 3 non-empty lines (handles slide numbers/headers before title)
+            for candidate in lines[:3]:
+                match = _HEADING_FALLBACK_RE.match(candidate)
+                if not match:
+                    continue
+                kind_key = (match.group("kind") or "").lower()
+                num_key = (match.group("num") or "").lower()
+                heading_key = (kind_key, num_key)
+                if heading_key in seen_heading_keys:
+                    break
+                seen_heading_keys.add(heading_key)
+                clean_heading = re.sub(r"^#{1,4}\s*", "", candidate).strip()[:200]
+                markers.append((c.chunk_index, clean_heading))
+                break
 
         if len(markers) <= 1:
             return [
                 TextbookTOCEntry(
                     title=default_title,
-                    start_chunk_index=chunks[0].chunk_index,
-                    end_chunk_index=chunks[-1].chunk_index,
+                    start_chunk_index=ordered_chunks[0].chunk_index,
+                    end_chunk_index=ordered_chunks[-1].chunk_index,
                 )
             ]
 
         entries: list[TextbookTOCEntry] = []
         for i, (start_idx, heading) in enumerate(markers):
             end_idx = (
-                markers[i + 1][0] - 1 if i + 1 < len(markers) else chunks[-1].chunk_index
+                markers[i + 1][0] - 1
+                if i + 1 < len(markers)
+                else ordered_chunks[-1].chunk_index
             )
             if end_idx >= start_idx:
                 entries.append(

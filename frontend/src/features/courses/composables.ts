@@ -27,6 +27,10 @@ import type {
   GenerateCourseQuestionsRequest,
   PaginatedResult,
   PracticeQuestionBankDTO,
+  SummarySessionCreateRequest,
+  SummarySessionData,
+  SummarySessionListData,
+  SummarySessionRerunRequest,
 } from '../../types';
 
 export function useCourses(params?: MaybeRefOrGetter<CourseListQueryParams | undefined>) {
@@ -168,6 +172,7 @@ export function useGenerateCourseSummary() {
       chapter_id = null,
       chapter_ids = null,
       confirm_overwrite = false,
+      reuse_existing_chapters = true,
     }: {
       courseId: string;
     } & CourseSummaryRequest) =>
@@ -177,6 +182,7 @@ export function useGenerateCourseSummary() {
         chapter_id,
         chapter_ids,
         confirm_overwrite,
+        reuse_existing_chapters,
       }),
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
@@ -192,11 +198,122 @@ export function useGenerateCourseSummary() {
 export function useUpdateCourseSummaryInline() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ courseId, content }: { courseId: string; content: string }) =>
-      coursesApi.updateCourseSummaryInline(courseId, { content }),
+    mutationFn: ({
+      courseId,
+      content,
+      scope_mode = 'document_outline',
+    }: {
+      courseId: string;
+      content: string;
+      scope_mode?: 'document_outline' | 'chapter_cluster';
+    }) => coursesApi.updateCourseSummaryInline(courseId, { content, scope_mode }),
     onSuccess: (_data, variables) => {
       void queryClient.invalidateQueries({
         queryKey: ['courses', variables.courseId, 'summary'],
+      });
+    },
+  });
+}
+
+export function useSummarySessions(courseId: MaybeRefOrGetter<string | undefined>) {
+  const resolvedId = computed(() => toValue(courseId));
+  return useQuery<SummarySessionListData>({
+    queryKey: computed(() => ['courses', resolvedId.value, 'summary-sessions']),
+    queryFn: () => coursesApi.listSummarySessions(resolvedId.value!),
+    enabled: computed(() => Boolean(resolvedId.value)),
+    staleTime: 15 * 1000,
+  });
+}
+
+export function useCreateSummarySession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    retry: false,
+    mutationFn: ({
+      courseId,
+      payload,
+    }: {
+      courseId: string;
+      payload: SummarySessionCreateRequest;
+    }): Promise<SummarySessionData> => coursesApi.createSummarySession(courseId, payload),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary-sessions'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters'],
+      });
+    },
+  });
+}
+
+export function useRerunSummarySession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    retry: false,
+    mutationFn: ({
+      courseId,
+      sessionId,
+      payload,
+    }: {
+      courseId: string;
+      sessionId: string;
+      payload: SummarySessionRerunRequest;
+    }): Promise<SummarySessionData> => coursesApi.rerunSummarySession(courseId, sessionId, payload),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary-sessions'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters'],
+      });
+    },
+  });
+}
+
+export function useUpdateSummarySessionInline() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      courseId,
+      sessionId,
+      content,
+      title,
+    }: {
+      courseId: string;
+      sessionId: string;
+      content: string;
+      title?: string | null;
+    }): Promise<SummarySessionData> =>
+      coursesApi.updateSummarySessionInline(courseId, sessionId, { content, title }),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary-sessions'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary'],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'chapters'],
+      });
+    },
+  });
+}
+
+export function useDeleteSummarySession() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ courseId, sessionId }: { courseId: string; sessionId: string }) =>
+      coursesApi.deleteSummarySession(courseId, sessionId),
+    onSuccess: (_data, variables) => {
+      void queryClient.invalidateQueries({
+        queryKey: ['courses', variables.courseId, 'summary-sessions'],
       });
     },
   });
@@ -383,7 +500,12 @@ export function useBankAttempts(bankId: MaybeRefOrGetter<string | undefined>) {
 export function useStartPracticeAttempt() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (bankId: string) => practiceApi.startAttempt(bankId),
+    mutationFn: (input: string | { bankId: string; resume?: boolean }) => {
+      if (typeof input === 'string') {
+        return practiceApi.startAttempt(input);
+      }
+      return practiceApi.startAttempt(input.bankId, { resume: input.resume });
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['practice', 'attempts'] });
     },

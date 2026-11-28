@@ -17,6 +17,10 @@ import type {
   CourseSummaryRequest,
   CourseUpdateRequest,
   SummaryInlineEditRequest,
+  SummarySessionCreateRequest,
+  SummarySessionData,
+  SummarySessionListData,
+  SummarySessionRerunRequest,
 } from '../types';
 import { requestData, requestEnvelope } from './httpClient';
 
@@ -225,6 +229,68 @@ export async function setChapterCLOs(
     {
       method: 'PUT',
       body: payload,
+    }
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Document-Scoped Summary Sessions API (YC 1 + YC 4 + YC 5)
+// ---------------------------------------------------------------------------
+
+export async function listSummarySessions(course_id: string): Promise<SummarySessionListData> {
+  return requestData<SummarySessionListData>(`/api/v1/courses/${course_id}/summary-sessions`, {
+    method: 'GET',
+  });
+}
+
+export async function createSummarySession(
+  course_id: string,
+  payload: SummarySessionCreateRequest
+): Promise<SummarySessionData> {
+  return requestData<SummarySessionData>(`/api/v1/courses/${course_id}/summary-sessions`, {
+    method: 'POST',
+    body: payload,
+    timeoutMs: 120000,
+  });
+}
+
+export async function rerunSummarySession(
+  course_id: string,
+  session_id: string,
+  payload: SummarySessionRerunRequest
+): Promise<SummarySessionData> {
+  return requestData<SummarySessionData>(
+    `/api/v1/courses/${course_id}/summary-sessions/${session_id}/rerun`,
+    {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 120000,
+    }
+  );
+}
+
+export async function updateSummarySessionInline(
+  course_id: string,
+  session_id: string,
+  payload: SummaryInlineEditRequest
+): Promise<SummarySessionData> {
+  return requestData<SummarySessionData>(
+    `/api/v1/courses/${course_id}/summary-sessions/${session_id}`,
+    {
+      method: 'PATCH',
+      body: payload,
+    }
+  );
+}
+
+export async function deleteSummarySession(
+  course_id: string,
+  session_id: string
+): Promise<CourseActionResponse> {
+  return requestEnvelope<CourseActionResponse>(
+    `/api/v1/courses/${course_id}/summary-sessions/${session_id}`,
+    {
+      method: 'DELETE',
     }
   );
 }

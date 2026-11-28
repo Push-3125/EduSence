@@ -40,6 +40,29 @@ describe('YC 1, YC 4, YC 5 Frontend Contracts: Inline Edit, 3-Scope Progress Sum
     assert.ok(src.includes('handleExtractCLOsFromSyllabus'), 'Must support AI CLO extraction from syllabus');
     assert.ok(src.includes('missingCLOBannerMessage'), 'Must render fallback banner when CLOs are missing');
     assert.ok(!src.includes('Tóm tắt lại toàn bộ tài liệu môn học'), 'Must not expose full-document summarization');
+    assert.ok(!src.includes('Tạo phiên tóm tắt theo phạm vi tài liệu'), 'Must remove document-scope session builder');
+    assert.ok(!src.includes('Các phiên tóm tắt'), 'Must remove multi-session switcher');
+    assert.ok(src.includes('Tóm tắt tài liệu học tập bằng AI'), 'Must render single AI summarize button');
+    assert.ok(src.includes('Tóm tắt lại'), 'Must render single re-summarize button above 3 horizontal tabs');
+    assert.ok(
+      src.includes('Bạn có muốn sử dụng lại nội dung chương cũ đã tóm tắt không?'),
+      'Must prompt reuse existing chapters choice on re-summarize',
+    );
+    assert.ok(src.includes('handleConfirmResummarize(true)'), 'Must support Có (reuse old chapters)');
+    assert.ok(src.includes('handleConfirmResummarize(false)'), 'Must support Không (reset old chapters)');
+    assert.ok(src.includes('id="tab-chapter-summary-editor"'), 'Must support inline chapter summary editor in Tab 2');
+    assert.ok(src.includes('id="cluster-summary-editor"'), 'Must support inline cluster summary editor in Tab 3');
+    assert.ok(src.includes('isClusterDropdownOpen'), 'Tab 3 chapter selector must be a multi-select dropdown');
+    assert.ok(!src.includes('cơ sở dữ liệu'), 'Re-summarize modal copy must avoid technical jargon');
+    assert.ok(
+      src.includes('Sử dụng lại nội dung những chương đã tóm tắt trước đó.'),
+      'Có option must use plain description',
+    );
+    assert.ok(src.includes('Tóm tắt lại từ đầu.'), 'Không option must use plain description');
+    assert.ok(
+      !src.includes('Đang tổng hợp nội dung tóm tắt theo định dạng trọng tâm ôn thi...'),
+      'Must not render a large loading banner card above the 3 horizontal tabs',
+    );
 
     const normalized = normalizeCourseChaptersList([
       {

@@ -6,6 +6,7 @@ import inspect
 import logging
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
@@ -25,7 +26,10 @@ from app.repositories.course_repo import CourseRepository, get_course_repo
 from app.repositories.course_summary_repo import (
     CourseSummaryDTO,
     CourseSummaryRepository,
+    CourseSummarySessionDTO,
+    CourseSummarySessionRepository,
     get_course_summary_repo,
+    get_course_summary_session_repo,
 )
 from app.repositories.document_repo import DocumentRepository, get_document_repo
 from app.services.chapter_service import (
@@ -64,6 +68,10 @@ class CourseNotFoundError(CourseSummaryError):
 
 class CourseSummaryNotFoundError(CourseSummaryError):
     """Raised when no course summary exists yet for inline editing."""
+
+
+class SummarySessionNotFoundError(CourseSummaryError):
+    """Raised when a target summary session does not exist or access is denied."""
 
 
 class CourseSummaryValidationError(CourseSummaryError):
@@ -153,6 +161,7 @@ class CourseSummaryService:
         sanitizer: PromptSanitizer,
         chapter_repo: ChapterRepository | None = None,
         clo_repo: CLORepository | None = None,
+        session_repo: CourseSummarySessionRepository | None = None,
     ) -> None:
         self.course_repo = course_repo
         self.document_repo = document_repo
@@ -164,6 +173,7 @@ class CourseSummaryService:
         self.sanitizer = sanitizer
         self.chapter_repo = chapter_repo
         self.clo_repo = clo_repo
+        self.session_repo = session_repo
 
     @staticmethod
     def _validate_scope_mode(summary_scope_mode: str) -> str:
@@ -276,8 +286,9 @@ class CourseSummaryService:
         user_id: uuid.UUID,
         course_id: uuid.UUID,
         content: str,
+        scope_mode: str = "document_outline",
     ) -> CourseSummaryDTO:
-        """Directly overwrite course summary overview and mark is_edited=True (YC 1)."""
+        """Directly overwrite course summary overview (or cluster overview) and mark is_edited=True (YC 1)."""
         if not (content or "").strip():
             raise CourseSummaryValidationError("Nội dung tóm tắt môn học không được để trống.")
 
@@ -285,11 +296,21 @@ class CourseSummaryService:
         if not course:
             raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
 
-        updated = await self.summary_repo.update_overview_content(
-            course_id=course_id,
-            user_id=user_id,
-            content=content,
-        )
+        clean_scope = (scope_mode or "document_outline").strip().lower()
+        if clean_scope == "chapter_cluster" and hasattr(
+            self.summary_repo, "update_cluster_overview_content"
+        ):
+            updated = await self.summary_repo.update_cluster_overview_content(
+                course_id=course_id,
+                user_id=user_id,
+                content=content,
+            )
+        else:
+            updated = await self.summary_repo.update_overview_content(
+                course_id=course_id,
+                user_id=user_id,
+                content=content,
+            )
         if not updated:
             raise CourseSummaryNotFoundError(
                 f"Course summary for course {course_id} not found."
@@ -650,6 +671,7 @@ class CourseSummaryService:
         chapter_id: uuid.UUID | None = None,
         chapter_ids: list[uuid.UUID] | None = None,
         confirm_overwrite: bool = False,
+        reuse_existing_chapters: bool = True,
     ) -> CourseSummaryDTO:
         """Generate progress-scoped course summary (YC 4 & YC 5).
 
@@ -915,19 +937,62 @@ class CourseSummaryService:
                 generated.overview or f"Tổng hợp cụm {chapter_labels}",
                 allowed_clos=cluster_clos,
             )
-            summary = await self.summary_repo.upsert_summary(
-                course_id=course_id,
-                user_id=user_id,
-                overview=clean_cluster_overview,
-                chapters=chapters_payload,
-                key_concepts=concepts_payload,
-                source_document_ids=source_docs,
-                model_name=resolved_model,
-                status="completed",
-                is_edited=False,
-                clo_ids=clo_id_strings,
-                summary_scope_mode="chapter_cluster",
+            cluster_payload: dict[str, Any] = {
+                "overview": clean_cluster_overview,
+                "chapter_ids": [str(ch.id) for ch in ordered_cluster],
+                "key_concepts": concepts_payload,
+                "clo_ids": clo_id_strings,
+                "clo_codes": clo_code_strings,
+                "is_edited": False,
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+            existing_cs = await self.summary_repo.get_by_course_id(
+                course_id=course_id, user_id=user_id
             )
+            if (
+                existing_cs is not None
+                and getattr(existing_cs, "summary_scope_mode", None) == "document_outline"
+                and hasattr(self.summary_repo, "update_cluster_summary")
+            ):
+                updated_cs = await self.summary_repo.update_cluster_summary(
+                    course_id=course_id,
+                    user_id=user_id,
+                    cluster_summary=cluster_payload,
+                )
+                summary = updated_cs or existing_cs
+                resolved_return_clos = await self._resolve_clo_codes(
+                    user_id=user_id,
+                    clo_ids=getattr(summary, "clo_ids", None),
+                )
+            else:
+                cluster_upsert_kwargs: dict[str, Any] = {
+                    "course_id": course_id,
+                    "user_id": user_id,
+                    "overview": clean_cluster_overview,
+                    "chapters": chapters_payload,
+                    "key_concepts": concepts_payload,
+                    "source_document_ids": source_docs,
+                    "model_name": resolved_model,
+                    "status": "completed",
+                    "is_edited": False,
+                    "clo_ids": clo_id_strings,
+                    "summary_scope_mode": "chapter_cluster",
+                    "cluster_summary": cluster_payload,
+                    "preserve_cluster_summary": False,
+                }
+                try:
+                    sig = inspect.signature(self.summary_repo.upsert_summary)
+                    if not any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                    ):
+                        cluster_upsert_kwargs = {
+                            k: v for k, v in cluster_upsert_kwargs.items() if k in sig.parameters
+                        }
+                except (TypeError, ValueError):
+                    pass
+                summary = await self.summary_repo.upsert_summary(**cluster_upsert_kwargs)
+                resolved_return_clos = clo_code_strings
+
             await self.usage_logger.log_ai_call(
                 user_id=user_id,
                 feature="course_summary_cluster",
@@ -938,7 +1003,7 @@ class CourseSummaryService:
                 latency_ms=latency_ms,
                 request_status="success",
             )
-            return CourseSummaryDTO.from_orm(summary, clo_codes=clo_code_strings)
+            return CourseSummaryDTO.from_orm(summary, clo_codes=resolved_return_clos)
 
         # -------------------------------------------------------------------
         # MODE 3: document_outline (TOC / headings / opening chunks ONLY)
@@ -1118,6 +1183,8 @@ class CourseSummaryService:
             "is_edited": False,
             "clo_ids": clo_id_strings,
             "summary_scope_mode": "document_outline",
+            "cluster_summary": None,
+            "preserve_cluster_summary": reuse_existing_chapters,
         }
         try:
             sig = inspect.signature(self.summary_repo.upsert_summary)
@@ -1128,7 +1195,27 @@ class CourseSummaryService:
 
         summary = await self.summary_repo.upsert_summary(**upsert_kwargs)
 
-        # Sync chapter skeletons into course_chapters, preserving source_document_id & edited summaries
+        # When user chooses NOT to reuse previously summarized chapters, reset all existing chapters
+        # back to skeleton state (detailed_summary="", is_edited=False) so user selectively re-summarizes.
+        if not reuse_existing_chapters and self.chapter_repo is not None:
+            existing_all_chapters = await self.chapter_repo.list_by_course(
+                course_id=course_id,
+                user_id=user_id,
+            )
+            for existing_item in existing_all_chapters:
+                await self.chapter_repo.update(
+                    existing_item,
+                    detailed_summary="",
+                    key_topics=[],
+                    key_concepts=[],
+                    is_edited=False,
+                    summary_scope_mode="chapter_current",
+                )
+
+        # Sync chapter skeletons into course_chapters:
+        # - If reuse_existing_chapters=True: preserve any previously summarized or hand-edited chapters;
+        #   keep newly discovered chapters as skeletons (detailed_summary="") until user explicitly summarizes.
+        # - If reuse_existing_chapters=False: all chapters start as skeletons (detailed_summary="").
         updated_ch_indices: set[int] = set()
         if self.chapter_repo is not None:
             for pos, chap in enumerate(chapters_data, start=1):
@@ -1154,30 +1241,17 @@ class CourseSummaryService:
                 existing_is_edited = (
                     bool(getattr(existing_ch, "is_edited", False)) if existing_ch else False
                 )
-                existing_scope = (
-                    str(getattr(existing_ch, "summary_scope_mode", None) or "")
-                    if existing_ch
-                    else ""
-                )
                 existing_detailed = (
                     (getattr(existing_ch, "detailed_summary", None) or "").strip()
                     if existing_ch
                     else ""
                 )
-                # Preserve hand-edited summaries AND full chapter_current summaries;
-                # keep 0-token skeletons empty so UI prompts chapter_current summarization,
-                # or update outline-only placeholders cleanly.
-                if existing_ch is not None:
-                    if existing_is_edited or (
-                        existing_detailed and existing_scope == "chapter_current"
-                    ):
-                        detailed_md = existing_ch.detailed_summary
-                    elif not existing_detailed and existing_ch.source_document_id is not None:
-                        detailed_md = ""
-                    else:
-                        detailed_md = f"## {chap_title}\n\n{chap_desc}"
-                else:
-                    detailed_md = f"## {chap_title}\n\n{chap_desc}"
+                preserve_this_chapter = bool(
+                    reuse_existing_chapters
+                    and existing_ch is not None
+                    and (existing_is_edited or bool(existing_detailed))
+                )
+                detailed_md = existing_ch.detailed_summary if preserve_this_chapter and existing_ch else ""
 
                 resolved_src_doc_id = (
                     existing_ch.source_document_id
@@ -1191,29 +1265,41 @@ class CourseSummaryService:
                     chapter_index=chap_idx,
                     title=(
                         existing_ch.title
-                        if existing_ch
-                        and existing_ch.source_document_id is not None
-                        and existing_is_edited
+                        if preserve_this_chapter and existing_ch is not None and (existing_ch.title or "").strip()
                         else chap_title
                     ),
                     source_document_id=resolved_src_doc_id,
-                    short_description=chap_desc or (existing_ch.short_description if existing_ch else ""),
+                    short_description=(
+                        existing_ch.short_description
+                        if preserve_this_chapter
+                        and existing_ch is not None
+                        and (existing_ch.short_description or "").strip()
+                        else (chap_desc or (existing_ch.short_description if existing_ch else ""))
+                    ),
                     detailed_summary=detailed_md,
-                    key_topics=chap_topics or (list(existing_ch.key_topics or []) if existing_ch else []),
-                    key_concepts=chap_concepts or (list(existing_ch.key_concepts or []) if existing_ch else []),
+                    key_topics=(
+                        list(existing_ch.key_topics or [])
+                        if preserve_this_chapter and existing_ch is not None and existing_ch.key_topics
+                        else (chap_topics if preserve_this_chapter else [])
+                    ),
+                    key_concepts=(
+                        list(existing_ch.key_concepts or [])
+                        if preserve_this_chapter and existing_ch is not None and existing_ch.key_concepts
+                        else (chap_concepts if preserve_this_chapter else [])
+                    ),
                     start_page=existing_ch.start_page if existing_ch else None,
                     end_page=existing_ch.end_page if existing_ch else None,
                     start_chunk_index=existing_ch.start_chunk_index if existing_ch else None,
                     end_chunk_index=existing_ch.end_chunk_index if existing_ch else None,
                     source_mode=existing_ch.source_mode if existing_ch else "lecture_1to1",
                     status="ready",
-                    is_edited=existing_is_edited,
+                    is_edited=existing_is_edited if preserve_this_chapter else False,
                     clo_ids=list(getattr(existing_ch, "clo_ids", None) or []) if existing_ch else [],
                     summary_scope_mode=str(
-                        getattr(existing_ch, "summary_scope_mode", None) or "document_outline"
+                        getattr(existing_ch, "summary_scope_mode", None) or "chapter_current"
                     )
                     if existing_ch
-                    else "document_outline",
+                    else "chapter_current",
                 )
 
         await self.usage_logger.log_ai_call(
@@ -1250,6 +1336,934 @@ class CourseSummaryService:
 
         return CourseSummaryDTO.from_orm(summary, clo_codes=clo_code_strings)
 
+    # -----------------------------------------------------------------------
+    # Document-Scoped Summary Sessions (Multi-Session + YC 1 + YC 4 + YC 5)
+    # -----------------------------------------------------------------------
+
+    async def _build_document_titles_map(
+        self, *, user_id: uuid.UUID, course_id: uuid.UUID
+    ) -> dict[str, str]:
+        raw_call = self.document_repo.list_documents(
+            user_id=user_id,
+            course_id=course_id,
+            limit=200,
+        )
+        res = await raw_call if inspect.isawaitable(raw_call) else None
+        docs = res[0] if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], list) else []
+        return {str(d.id): (d.title or d.original_file_name or "Tài liệu") for d in docs}
+
+    @staticmethod
+    def _build_default_session_title(
+        *,
+        scope_mode: str,
+        selected_docs: list[Any],
+        target_chapter: Any | None = None,
+        custom_title: str | None = None,
+    ) -> str:
+        if custom_title and custom_title.strip():
+            return custom_title.strip()[:255]
+        if scope_mode == "chapter_current" and target_chapter is not None:
+            return f"Chương {target_chapter.chapter_index}: {target_chapter.title}"[:255]
+        doc_names = [
+            (getattr(d, "title", None) or getattr(d, "original_file_name", None) or "Tài liệu").strip()
+            for d in selected_docs
+        ]
+        short_names = ", ".join(doc_names[:2])
+        if len(doc_names) > 2:
+            short_names = f"{short_names} (+{len(doc_names) - 2})"
+        prefix = {
+            "chapter_current": "Tóm tắt chương",
+            "chapter_cluster": "Cụm chương",
+            "document_outline": "Khung tài liệu",
+        }.get(scope_mode, "Tóm tắt")
+        return f"{prefix} • {short_names}"[:255] if short_names else prefix
+
+    async def _resolve_selected_embedded_documents(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        document_ids: list[uuid.UUID],
+    ) -> list[Any]:
+        if not document_ids:
+            raise CourseSummaryValidationError(
+                "Vui lòng chọn ít nhất 1 tài liệu đã phân tích xong để bắt đầu tóm tắt."
+            )
+        raw_call = self.document_repo.list_documents(
+            user_id=user_id,
+            course_id=course_id,
+            status="embedded",
+            limit=200,
+        )
+        res = await raw_call if inspect.isawaitable(raw_call) else None
+        embedded_docs = (
+            res[0] if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], list) else []
+        )
+        by_id = {d.id: d for d in embedded_docs}
+        selected: list[Any] = []
+        seen: set[uuid.UUID] = set()
+        missing: list[str] = []
+        for doc_id in document_ids:
+            if doc_id in seen:
+                continue
+            seen.add(doc_id)
+            doc = by_id.get(doc_id)
+            if doc is None:
+                missing.append(str(doc_id))
+            else:
+                selected.append(doc)
+        if missing:
+            raise CourseSummaryValidationError(
+                "Một số tài liệu được chọn không thuộc môn học này hoặc chưa hoàn tất phân tích (embedded)."
+            )
+        selected.sort(
+            key=lambda d: (
+                getattr(d, "created_at", None) or 0,
+                (getattr(d, "original_file_name", None) or getattr(d, "title", None) or "").lower(),
+            )
+        )
+        return selected
+
+    async def _commit_repositories(self, *repos: Any) -> None:
+        seen_sessions: set[int] = set()
+        for repo in repos:
+            if repo is None:
+                continue
+            sess = getattr(repo, "session", None)
+            if sess is not None and id(sess) not in seen_sessions and hasattr(sess, "commit"):
+                seen_sessions.add(id(sess))
+                commit_res = sess.commit()
+                if inspect.isawaitable(commit_res):
+                    await commit_res
+
+    async def _execute_document_scoped_summary(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course: Any,
+        selected_docs: list[Any],
+        summary_scope_mode: str,
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
+        plan_code: str = "free",
+        confirm_overwrite: bool = False,
+    ) -> dict[str, Any]:
+        """Run fixed YC 4 exam-review summarization strictly within `selected_docs`."""
+        course_id = course.id
+        clean_scope = self._validate_scope_mode(summary_scope_mode)
+        selected_doc_ids = [d.id for d in selected_docs]
+        selected_doc_id_set = set(selected_doc_ids)
+
+        # MODE 1: chapter_current (scoped to selected_docs)
+        if clean_scope == "chapter_current":
+            await self._ensure_unlinked_study_doc_chapters(
+                user_id=user_id,
+                course_id=course_id,
+            )
+            scoped_chapters: list[CourseChapter] = []
+            if self.chapter_repo is not None:
+                all_ch = await self.chapter_repo.list_by_course(
+                    course_id=course_id, user_id=user_id
+                )
+                scoped_chapters = [
+                    ch for ch in all_ch if ch.source_document_id in selected_doc_id_set
+                ]
+
+            # Case A: Selected documents have linked chapter(s) (lecture/textbook)
+            if scoped_chapters:
+                target_ch: CourseChapter | None = None
+                if chapter_id is not None:
+                    target_ch = next((c for c in scoped_chapters if c.id == chapter_id), None)
+                    if target_ch is None:
+                        raise CourseChapterNotFoundError(
+                            "Chương được chọn không thuộc phạm vi tài liệu của phiên tóm tắt này."
+                        )
+                else:
+                    unsummarized = [
+                        ch
+                        for ch in scoped_chapters
+                        if not (getattr(ch, "detailed_summary", None) or "").strip()
+                    ]
+                    target_ch = unsummarized[0] if unsummarized else scoped_chapters[0]
+
+                chapter_detail = await self.summarize_chapter_current(
+                    user_id=user_id,
+                    course_id=course_id,
+                    chapter_identifier=target_ch.id,
+                    plan_code=plan_code,
+                    confirm_overwrite=confirm_overwrite,
+                )
+                refreshed_all = (
+                    await self.chapter_repo.list_by_course(course_id=course_id, user_id=user_id)
+                    if self.chapter_repo is not None
+                    else []
+                )
+                refreshed_scoped = [
+                    ch for ch in refreshed_all if ch.source_document_id in selected_doc_id_set
+                ]
+                chapters_payload = [
+                    {
+                        "chapter_index": ch.chapter_index,
+                        "title": ch.title,
+                        "description": ch.short_description,
+                        "key_topics": list(ch.key_topics or []),
+                        "clo_ids": list(getattr(ch, "clo_ids", None) or []),
+                    }
+                    for ch in refreshed_scoped
+                ]
+                adapter_model = getattr(self.gemini_adapter, "model", None) or "gemini-structured"
+                return {
+                    "overview": chapter_detail.detailed_summary,
+                    "chapters": chapters_payload,
+                    "key_concepts": chapter_detail.key_concepts,
+                    "clo_ids": chapter_detail.clo_ids,
+                    "clo_codes": chapter_detail.clo_codes,
+                    "model_name": str(adapter_model),
+                    "chapter_id": chapter_detail.id,
+                    "chapter_ids": [],
+                    "target_chapter": target_ch,
+                }
+
+            # Case B: Selected documents are syllabus/other (no course_chapters rows)
+            doc_texts: list[str] = []
+            for doc in selected_docs:
+                chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
+                for c in chunks[:20]:
+                    txt = (getattr(c, "content", None) or "").strip()
+                    if txt:
+                        doc_texts.append(f"[Tài liệu: {doc.title}] {txt}")
+            if not doc_texts:
+                raise NoEmbeddedDocumentsError(
+                    "Các tài liệu được chọn chưa có văn bản đã nhúng để tóm tắt."
+                )
+
+            scoped_clos: list[CourseCLO] = []
+            has_syllabus_selected = any(
+                (getattr(d, "document_role", None) or "") == "syllabus" for d in selected_docs
+            )
+            if has_syllabus_selected and self.clo_repo is not None:
+                scoped_clos = await self.clo_repo.list_by_course(
+                    course_id=course_id, user_id=user_id
+                )
+            clo_block = format_chapter_clo_prompt_block(scoped_clos)
+            clo_hint = (
+                " (gắn đúng thẻ mã CLO từ danh sách trên vào từng mục tương ứng)"
+                if clo_block
+                else ""
+            )
+            doc_titles = ", ".join(d.title for d in selected_docs)
+            sys_prompt = (
+                f"{FIXED_EXAM_REVIEW_SYSTEM_INSTRUCTION}\n\n"
+                f"Bạn đang tóm tắt riêng phạm vi tài liệu đã chọn ({doc_titles}) của môn '{course.name}'.\n"
+                + (f"\n{clo_block}\n" if clo_block else f"\n{NO_CLO_PROMPT_GUARD}\n")
+                + "Yêu cầu đầu ra JSON:\n"
+                + f"- 'title': Tiêu đề ngắn gọn cho phần tóm tắt ({doc_titles}).\n"
+                + "- 'description': Tóm lược 3-4 câu trọng tâm ôn thi.\n"
+                + f"- 'detailed_summary': Bản tóm tắt **Chi tiết + Trọng tâm ôn tập (thi, kiểm tra)** dạng Markdown{clo_hint}.\n"
+                + "- 'key_topics': 3-6 chủ đề trọng tâm.\n"
+                + "- 'key_concepts': 3-6 khái niệm cốt lõi.\n\n"
+                + f"{AI_JSON_FORMAT_INSTRUCTIONS}"
+            )
+            isolated = self.sanitizer.build_isolated_prompt(
+                system_base=sys_prompt,
+                user_query=f"Tóm tắt chi tiết trọng tâm ôn thi cho tài liệu: {doc_titles}.",
+                retrieved_contexts=doc_texts[:40],
+            )
+            start_time = time.monotonic()
+            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+                try:
+                    res_obj: SingleLectureSummary = await self.gemini_adapter.agenerate_structured(
+                        prompt=isolated.user_content,
+                        response_schema=SingleLectureSummary,
+                        system_instruction=isolated.system_instruction,
+                    )
+                except (QuotaError, GeminiAdapterError):
+                    raise
+                except Exception as exc:
+                    raise CourseSummaryError(f"Không thể tóm tắt tài liệu qua AI: {exc}") from exc
+            latency_ms = int((time.monotonic() - start_time) * 1000)
+            adapter_model = getattr(self.gemini_adapter, "model", None) or "gemini-structured"
+            clean_overview = sanitize_summary_clo_tags(
+                (res_obj.detailed_summary or res_obj.description or "").strip(),
+                allowed_clos=scoped_clos,
+            )
+            await self.usage_logger.log_ai_call(
+                user_id=user_id,
+                feature="course_summary_session",
+                model_name=str(adapter_model),
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_ms=latency_ms,
+                request_status="success",
+            )
+            return {
+                "overview": clean_overview,
+                "chapters": [],
+                "key_concepts": [kc.model_dump() for kc in (res_obj.key_concepts or [])],
+                "clo_ids": [str(c.id) for c in scoped_clos],
+                "clo_codes": [c.code for c in scoped_clos],
+                "model_name": str(adapter_model),
+                "chapter_id": None,
+                "chapter_ids": [],
+                "target_chapter": None,
+            }
+
+        # MODE 2: chapter_cluster (ZERO raw PDF reads; strictly within selected_docs)
+        if clean_scope == "chapter_cluster":
+            if self.chapter_repo is None:
+                raise NoEmbeddedDocumentsError("Môn học chưa có chương nào để tổng hợp cụm chương.")
+            all_chapters = await self.chapter_repo.list_by_course(
+                course_id=course_id, user_id=user_id
+            )
+            scoped_chapters = [
+                ch for ch in all_chapters if ch.source_document_id in selected_doc_id_set
+            ]
+            if not scoped_chapters:
+                raise NoEmbeddedDocumentsError(
+                    "Các tài liệu bạn chọn chưa có chương nào để tổng hợp cụm chương. "
+                    "Hãy chọn chế độ 'Tổng quan khung tài liệu' hoặc tóm tắt từng chương trước."
+                )
+            if chapter_ids:
+                id_set = set(chapter_ids)
+                selected_chapters = [ch for ch in scoped_chapters if ch.id in id_set]
+                if not selected_chapters:
+                    raise CourseChapterNotFoundError(
+                        "Không tìm thấy các chương đã chọn trong phạm vi tài liệu của phiên này."
+                    )
+            else:
+                selected_chapters = [
+                    ch for ch in scoped_chapters if (ch.detailed_summary or "").strip()
+                ]
+                if not selected_chapters:
+                    raise NoEmbeddedDocumentsError(
+                        "Các chương thuộc tài liệu bạn chọn chưa có bản tóm tắt chi tiết. "
+                        "Vui lòng chạy 'Tóm tắt chương hiện tại' cho từng chương trước khi tổng hợp cụm chương."
+                    )
+
+            ordered_cluster = sorted(
+                selected_chapters,
+                key=lambda ch: (not bool(getattr(ch, "is_edited", False)), ch.chapter_index),
+            )
+            cluster_contexts: list[str] = []
+            for ch in ordered_cluster:
+                body = (ch.detailed_summary or ch.short_description or "").strip()
+                if not body:
+                    continue
+                edited_marker = (
+                    " [Ưu tiên - Bản đã chỉnh sửa tay bởi học viên]"
+                    if getattr(ch, "is_edited", False)
+                    else ""
+                )
+                cluster_contexts.append(
+                    f"## Chương {ch.chapter_index}: {ch.title}{edited_marker}\n{body}"
+                )
+            if not cluster_contexts:
+                raise NoEmbeddedDocumentsError(
+                    "Các chương được chọn chưa có nội dung tóm tắt. "
+                    "Vui lòng chạy chế độ 'Tóm tắt chương hiện tại' cho từng chương mới trước khi tổng hợp cụm chương."
+                )
+
+            cluster_clos: list[CourseCLO] = []
+            if self.clo_repo is not None:
+                grouped_clos = await self.clo_repo.list_clos_for_chapters(
+                    chapter_ids=[ch.id for ch in ordered_cluster],
+                    user_id=user_id,
+                )
+                unmapped_cluster = [ch for ch in ordered_cluster if not grouped_clos.get(ch.id)]
+                if unmapped_cluster:
+                    available_course_clos = await self.clo_repo.list_by_course(
+                        course_id=course_id, user_id=user_id
+                    )
+                    if available_course_clos:
+                        clo_svc = CLOService(
+                            clo_repo=self.clo_repo,
+                            course_repo=self.course_repo,
+                            chapter_repo=self.chapter_repo,
+                            chunk_repo=None,
+                            gemini_adapter=self.gemini_adapter,
+                            sanitizer=self.sanitizer,
+                        )
+                        await clo_svc.auto_map_clos_to_chapters(
+                            user_id=user_id,
+                            course_id=course_id,
+                            clos=available_course_clos,
+                            chapters=unmapped_cluster,
+                            read_chunks=False,
+                        )
+                        grouped_clos = await self.clo_repo.list_clos_for_chapters(
+                            chapter_ids=[ch.id for ch in ordered_cluster],
+                            user_id=user_id,
+                        )
+                seen_clo_ids: set[uuid.UUID] = set()
+                for ch in ordered_cluster:
+                    for clo in grouped_clos.get(ch.id, []):
+                        if clo.id not in seen_clo_ids:
+                            seen_clo_ids.add(clo.id)
+                            cluster_clos.append(clo)
+
+            clo_block = format_chapter_clo_prompt_block(cluster_clos)
+            cluster_clo_hint = (
+                ", gắn đúng mã CLO từ danh sách trên vào từng mục tương ứng" if clo_block else ""
+            )
+            chapter_labels = ", ".join(f"Chương {ch.chapter_index}" for ch in ordered_cluster)
+            system_base = (
+                f"{FIXED_EXAM_REVIEW_SYSTEM_INSTRUCTION}\n\n"
+                f"Nhiệm vụ: **Tổng hợp cụm chương đã học ({chapter_labels})** của môn '{course.name}' "
+                f"dựa trực tiếp trên các bản tóm tắt chương sẵn có (TUYỆT ĐỐI ưu tiên nội dung từ các bản có đánh dấu chỉnh sửa tay).\n"
+                + (f"\n{clo_block}\n" if clo_block else f"\n{NO_CLO_PROMPT_GUARD}\n")
+                + "Yêu cầu đầu ra JSON:\n"
+                + f"1. 'overview': Bản tổng hợp liên kết kiến thức xuyên suốt các chương đã chọn theo định dạng **Chi tiết + Trọng tâm ôn tập (thi, kiểm tra)**{cluster_clo_hint}.\n"
+                + "2. 'chapters': Danh sách các chương thuộc cụm kèm mô tả trọng tâm liên kết.\n"
+                + "3. 'key_concepts': Các khái niệm trọng yếu giao thoa giữa các chương.\n\n"
+                + f"{AI_JSON_FORMAT_INSTRUCTIONS}"
+            )
+            isolated_prompt = self.sanitizer.build_isolated_prompt(
+                system_base=system_base,
+                user_query=f"Tổng hợp liên kết kiến thức cụm {chapter_labels} của môn '{course.name}'.",
+                retrieved_contexts=cluster_contexts,
+            )
+            start_time = time.monotonic()
+            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+                try:
+                    generated: GeneratedCourseSummary = await self.gemini_adapter.agenerate_structured(
+                        prompt=isolated_prompt.user_content,
+                        response_schema=GeneratedCourseSummary,
+                        system_instruction=isolated_prompt.system_instruction,
+                    )
+                except (QuotaError, GeminiAdapterError):
+                    raise
+                except Exception as exc:
+                    raise CourseSummaryError(f"Không thể tổng hợp cụm chương qua AI: {exc}") from exc
+            latency_ms = int((time.monotonic() - start_time) * 1000)
+            adapter_model = getattr(self.gemini_adapter, "model", None) or "gemini-structured"
+            clean_overview = sanitize_summary_clo_tags(
+                generated.overview or f"Tổng hợp cụm {chapter_labels}",
+                allowed_clos=cluster_clos,
+            )
+            chapters_payload = [
+                {
+                    "chapter_index": ch.chapter_index,
+                    "title": ch.title,
+                    "description": ch.short_description,
+                    "key_topics": list(ch.key_topics or []),
+                    "clo_ids": list(getattr(ch, "clo_ids", None) or []),
+                }
+                for ch in ordered_cluster
+            ]
+            await self.usage_logger.log_ai_call(
+                user_id=user_id,
+                feature="course_summary_cluster",
+                model_name=str(adapter_model),
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_ms=latency_ms,
+                request_status="success",
+            )
+            return {
+                "overview": clean_overview,
+                "chapters": chapters_payload,
+                "key_concepts": [k.model_dump() for k in (generated.key_concepts or [])],
+                "clo_ids": [str(c.id) for c in cluster_clos],
+                "clo_codes": [c.code for c in cluster_clos],
+                "model_name": str(adapter_model),
+                "chapter_id": None,
+                "chapter_ids": [ch.id for ch in ordered_cluster],
+                "target_chapter": None,
+            }
+
+        # MODE 3: document_outline (TOC / headings / opening chunks ONLY of selected_docs)
+        await self._ensure_unlinked_study_doc_chapters(
+            user_id=user_id,
+            course_id=course_id,
+        )
+        per_doc_limit = max(3, min(8, 30 // max(1, len(selected_docs))))
+        outline_contexts: list[str] = []
+        total_docs = len(selected_docs)
+        for doc_pos, doc in enumerate(selected_docs, start=1):
+            chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
+            doc_outline_chunks = extract_outline_chunks(chunks, max_chunks=per_doc_limit)
+            for snippet in doc_outline_chunks:
+                outline_contexts.append(
+                    f"[Tài liệu {doc_pos}/{total_docs}: {doc.title}] {snippet}"
+                )
+        if not outline_contexts:
+            raise NoEmbeddedDocumentsError(
+                "Không tìm thấy nội dung văn bản trong các tài liệu bạn chọn."
+            )
+
+        capped_outline = outline_contexts[: max(30, total_docs * 3)]
+        doc_titles_list = ", ".join(
+            f"({idx}) {d.title}" for idx, d in enumerate(selected_docs, start=1)
+        )
+
+        # YC 5: Collect CLOs strictly scoped to chapters of selected_docs (or course CLOs if syllabus selected)
+        scoped_chapters_outline: list[CourseChapter] = []
+        if self.chapter_repo is not None:
+            all_ch_outline = await self.chapter_repo.list_by_course(
+                course_id=course_id, user_id=user_id
+            )
+            scoped_chapters_outline = [
+                ch for ch in all_ch_outline if ch.source_document_id in selected_doc_id_set
+            ]
+
+        scoped_clos_outline: list[CourseCLO] = []
+        has_syllabus_doc = any(
+            (getattr(d, "document_role", None) or "") == "syllabus" for d in selected_docs
+        )
+        if self.clo_repo is not None:
+            if has_syllabus_doc:
+                scoped_clos_outline = await self.clo_repo.list_by_course(
+                    course_id=course_id, user_id=user_id
+                )
+            elif scoped_chapters_outline:
+                grouped_outline = await self.clo_repo.list_clos_for_chapters(
+                    chapter_ids=[ch.id for ch in scoped_chapters_outline],
+                    user_id=user_id,
+                )
+                unmapped_outline = [
+                    ch for ch in scoped_chapters_outline if not grouped_outline.get(ch.id)
+                ]
+                if unmapped_outline and self.chapter_repo is not None:
+                    all_course_clos = await self.clo_repo.list_by_course(
+                        course_id=course_id, user_id=user_id
+                    )
+                    if all_course_clos:
+                        clo_svc = CLOService(
+                            clo_repo=self.clo_repo,
+                            course_repo=self.course_repo,
+                            chapter_repo=self.chapter_repo,
+                            chunk_repo=self.chunk_repo,
+                            gemini_adapter=self.gemini_adapter,
+                            sanitizer=self.sanitizer,
+                        )
+                        await clo_svc.auto_map_clos_to_chapters(
+                            user_id=user_id,
+                            course_id=course_id,
+                            clos=all_course_clos,
+                            chapters=unmapped_outline,
+                            read_chunks=True,
+                        )
+                        grouped_outline = await self.clo_repo.list_clos_for_chapters(
+                            chapter_ids=[ch.id for ch in scoped_chapters_outline],
+                            user_id=user_id,
+                        )
+                seen_ids: set[uuid.UUID] = set()
+                for ch in scoped_chapters_outline:
+                    for clo in grouped_outline.get(ch.id, []):
+                        if clo.id not in seen_ids:
+                            seen_ids.add(clo.id)
+                            scoped_clos_outline.append(clo)
+
+        clo_block = format_chapter_clo_prompt_block(scoped_clos_outline)
+        outline_clo_hint = (
+            " (gắn đúng mã CLO từ danh sách trên vào các mục tương ứng)" if clo_block else ""
+        )
+        system_base = (
+            f"{FIXED_EXAM_REVIEW_SYSTEM_INSTRUCTION}\n\n"
+            f"Chế độ: **Tổng quan khung tài liệu (`document_outline`)** cho phạm vi tài liệu đã chọn của môn '{course.name}'. "
+            f"Chỉ dựng bản đồ khung kiến thức tổng quan, bóc tách cây chương mục theo thứ tự logic sư phạm "
+            f"và khái niệm cốt lõi từ mục lục/tiêu đề/đoạn mở đầu.\n"
+            f"BẮT BUỘC tổng hợp đầy đủ nội dung của TẤT CẢ {total_docs} tài liệu sau trong 'overview' và 'chapters': {doc_titles_list}.\n"
+            + (f"\n{clo_block}\n" if clo_block else f"\n{NO_CLO_PROMPT_GUARD}\n")
+            + "Yêu cầu đầu ra JSON:\n"
+            + f"1. 'overview': Bản tổng quan khung kiến thức trọng tâm ôn tập bao quát tất cả {total_docs} tài liệu đã chọn{outline_clo_hint}.\n"
+            + "2. 'chapters': Danh sách các chương học (chapter_index từ 1, title, description trọng tâm, key_topics).\n"
+            + "3. 'key_concepts': Các khái niệm cốt lõi kèm định nghĩa và chapter_index tương ứng.\n\n"
+            + f"{AI_JSON_FORMAT_INSTRUCTIONS}"
+        )
+        isolated_prompt = self.sanitizer.build_isolated_prompt(
+            system_base=system_base,
+            user_query=(
+                f"Dựng tổng quan khung tài liệu bao quát đầy đủ {total_docs} tài liệu "
+                f"({doc_titles_list}) cho môn '{course.name}'."
+            ),
+            retrieved_contexts=capped_outline,
+        )
+        start_time = time.monotonic()
+        async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+            try:
+                generated_outline: GeneratedCourseSummary = (
+                    await self.gemini_adapter.agenerate_structured(
+                        prompt=isolated_prompt.user_content,
+                        response_schema=GeneratedCourseSummary,
+                        system_instruction=isolated_prompt.system_instruction,
+                    )
+                )
+            except (QuotaError, GeminiAdapterError):
+                raise
+            except Exception as exc:
+                raise CourseSummaryError(f"Không thể tạo tổng quan khung tài liệu qua AI: {exc}") from exc
+        latency_ms = int((time.monotonic() - start_time) * 1000)
+        adapter_model = getattr(self.gemini_adapter, "model", None) or "gemini-structured"
+        overview_text = sanitize_summary_clo_tags(
+            generated_outline.overview or f"Tổng quan khung tài liệu {doc_titles_list}",
+            allowed_clos=scoped_clos_outline,
+        )
+        chapters_data = [c.model_dump() for c in (generated_outline.chapters or [])]
+        concepts_data = [k.model_dump() for k in (generated_outline.key_concepts or [])]
+
+        # Enrich short_description/key_topics on skeleton chapters belonging to selected_docs only
+        if self.chapter_repo is not None and scoped_chapters_outline and chapters_data:
+            for idx_pos, ch in enumerate(scoped_chapters_outline):
+                if bool(getattr(ch, "is_edited", False)):
+                    continue
+                if idx_pos < len(chapters_data):
+                    ai_ch = chapters_data[idx_pos]
+                    if not (ch.short_description or "").strip():
+                        await self.chapter_repo.update(
+                            ch,
+                            short_description=str(ai_ch.get("description") or ""),
+                            key_topics=list(ai_ch.get("key_topics") or [])
+                            or list(ch.key_topics or []),
+                        )
+
+        await self.usage_logger.log_ai_call(
+            user_id=user_id,
+            feature="course_summary_outline",
+            model_name=str(adapter_model),
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            latency_ms=latency_ms,
+            request_status="success",
+        )
+        return {
+            "overview": overview_text,
+            "chapters": chapters_data,
+            "key_concepts": concepts_data,
+            "clo_ids": [str(c.id) for c in scoped_clos_outline],
+            "clo_codes": [c.code for c in scoped_clos_outline],
+            "model_name": str(adapter_model),
+            "chapter_id": None,
+            "chapter_ids": [ch.id for ch in scoped_chapters_outline],
+            "target_chapter": None,
+        }
+
+    async def list_summary_sessions(
+        self, *, user_id: uuid.UUID, course_id: uuid.UUID
+    ) -> list[CourseSummarySessionDTO]:
+        """List all document-scoped summary sessions for a course (newest first)."""
+        course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+        if self.session_repo is None:
+            return []
+
+        sessions = await self.session_repo.list_by_course(course_id=course_id, user_id=user_id)
+        doc_titles_map = await self._build_document_titles_map(
+            user_id=user_id, course_id=course_id
+        )
+        dtos: list[CourseSummarySessionDTO] = []
+        for sess in sessions:
+            clo_codes = await self._resolve_clo_codes(
+                user_id=user_id, clo_ids=getattr(sess, "clo_ids", None)
+            )
+            dtos.append(
+                CourseSummarySessionDTO.from_orm(
+                    sess,
+                    clo_codes=clo_codes,
+                    document_titles_map=doc_titles_map,
+                )
+            )
+        return dtos
+
+    async def get_summary_session(
+        self, *, user_id: uuid.UUID, course_id: uuid.UUID, session_id: uuid.UUID
+    ) -> CourseSummarySessionDTO:
+        """Fetch a single summary session strictly scoped to user and course."""
+        course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+        if self.session_repo is None:
+            raise SummarySessionNotFoundError(f"Summary session {session_id} not found.")
+        sess = await self.session_repo.get_by_id(
+            session_id=session_id, course_id=course_id, user_id=user_id
+        )
+        if not sess:
+            raise SummarySessionNotFoundError(f"Summary session {session_id} not found.")
+        doc_titles_map = await self._build_document_titles_map(
+            user_id=user_id, course_id=course_id
+        )
+        clo_codes = await self._resolve_clo_codes(
+            user_id=user_id, clo_ids=getattr(sess, "clo_ids", None)
+        )
+        return CourseSummarySessionDTO.from_orm(
+            sess,
+            clo_codes=clo_codes,
+            document_titles_map=doc_titles_map,
+        )
+
+    async def create_summary_session(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        document_ids: list[uuid.UUID],
+        summary_scope_mode: str = "document_outline",
+        title: str | None = None,
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
+        plan_code: str = "free",
+        confirm_overwrite: bool = False,
+    ) -> CourseSummarySessionDTO:
+        """Create a new document-scoped summary session running full YC 4 + YC 5 logic."""
+        clean_scope = self._validate_scope_mode(summary_scope_mode)
+        course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+        if self.session_repo is None:
+            raise CourseSummaryError("Summary session repository unavailable.")
+
+        selected_docs = await self._resolve_selected_embedded_documents(
+            user_id=user_id,
+            course_id=course_id,
+            document_ids=document_ids,
+        )
+        result = await self._execute_document_scoped_summary(
+            user_id=user_id,
+            course=course,
+            selected_docs=selected_docs,
+            summary_scope_mode=clean_scope,
+            chapter_id=chapter_id,
+            chapter_ids=chapter_ids,
+            plan_code=plan_code,
+            confirm_overwrite=confirm_overwrite,
+        )
+        session_title = self._build_default_session_title(
+            scope_mode=clean_scope,
+            selected_docs=selected_docs,
+            target_chapter=result["target_chapter"],
+            custom_title=title,
+        )
+        selected_doc_ids = [d.id for d in selected_docs]
+        created = await self.session_repo.create_session(
+            course_id=course_id,
+            user_id=user_id,
+            title=session_title,
+            selected_document_ids=selected_doc_ids,
+            summary_scope_mode=clean_scope,
+            chapter_id=result["chapter_id"],
+            chapter_ids=result["chapter_ids"],
+            overview=result["overview"],
+            chapters=result["chapters"],
+            key_concepts=result["key_concepts"],
+            model_name=result["model_name"],
+            status="completed",
+            is_edited=False,
+            clo_ids=result["clo_ids"],
+        )
+        # Keep latest course_summaries row mirrored for backward compatibility
+        await self.summary_repo.upsert_summary(
+            course_id=course_id,
+            user_id=user_id,
+            overview=result["overview"],
+            chapters=result["chapters"],
+            key_concepts=result["key_concepts"],
+            source_document_ids=selected_doc_ids,
+            model_name=result["model_name"],
+            status="completed",
+            is_edited=False,
+            clo_ids=result["clo_ids"],
+            summary_scope_mode=clean_scope,
+        )
+        await self._commit_repositories(self.session_repo, self.summary_repo, self.chapter_repo)
+
+        doc_titles_map = {
+            str(d.id): (d.title or d.original_file_name or "Tài liệu") for d in selected_docs
+        }
+        return CourseSummarySessionDTO.from_orm(
+            created,
+            clo_codes=result["clo_codes"],
+            document_titles_map=doc_titles_map,
+        )
+
+    async def rerun_summary_session(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        session_id: uuid.UUID,
+        summary_scope_mode: str | None = None,
+        document_ids: list[uuid.UUID] | None = None,
+        title: str | None = None,
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
+        plan_code: str = "free",
+        confirm_overwrite: bool = False,
+    ) -> CourseSummarySessionDTO:
+        """Re-run or switch YC 4 scope mode inside an existing summary session."""
+        course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+        if self.session_repo is None:
+            raise SummarySessionNotFoundError(f"Summary session {session_id} not found.")
+
+        existing_sess = await self.session_repo.get_by_id(
+            session_id=session_id, course_id=course_id, user_id=user_id
+        )
+        if not existing_sess:
+            raise SummarySessionNotFoundError(f"Summary session {session_id} not found.")
+
+        # YC 4 overwrite protection if the session itself was hand-edited
+        if bool(getattr(existing_sess, "is_edited", False)) and not confirm_overwrite:
+            raise EditedSummaryOverwriteRequiredError(
+                f"Phiên tóm tắt '{existing_sess.title}' đang có nội dung bạn đã chỉnh sửa tay. "
+                "Vui lòng xác nhận ghi đè để chạy tóm tắt lại."
+            )
+
+        clean_scope = self._validate_scope_mode(
+            summary_scope_mode or existing_sess.summary_scope_mode
+        )
+        raw_doc_ids: list[uuid.UUID] = []
+        if document_ids is not None:
+            raw_doc_ids = list(document_ids)
+        else:
+            for raw in existing_sess.selected_document_ids or []:
+                try:
+                    raw_doc_ids.append(uuid.UUID(str(raw)))
+                except ValueError:
+                    continue
+
+        selected_docs = await self._resolve_selected_embedded_documents(
+            user_id=user_id,
+            course_id=course_id,
+            document_ids=raw_doc_ids,
+        )
+        result = await self._execute_document_scoped_summary(
+            user_id=user_id,
+            course=course,
+            selected_docs=selected_docs,
+            summary_scope_mode=clean_scope,
+            chapter_id=chapter_id,
+            chapter_ids=chapter_ids,
+            plan_code=plan_code,
+            confirm_overwrite=confirm_overwrite,
+        )
+        new_title = title.strip()[:255] if (title and title.strip()) else existing_sess.title
+        selected_doc_ids = [d.id for d in selected_docs]
+        updated = await self.session_repo.update_session(
+            existing_sess,
+            title=new_title,
+            selected_document_ids=selected_doc_ids,
+            summary_scope_mode=clean_scope,
+            chapter_id=result["chapter_id"],
+            chapter_ids=result["chapter_ids"],
+            overview=result["overview"],
+            chapters=result["chapters"],
+            key_concepts=result["key_concepts"],
+            model_name=result["model_name"],
+            status="completed",
+            is_edited=False,
+            clo_ids=result["clo_ids"],
+        )
+        await self.summary_repo.upsert_summary(
+            course_id=course_id,
+            user_id=user_id,
+            overview=result["overview"],
+            chapters=result["chapters"],
+            key_concepts=result["key_concepts"],
+            source_document_ids=selected_doc_ids,
+            model_name=result["model_name"],
+            status="completed",
+            is_edited=False,
+            clo_ids=result["clo_ids"],
+            summary_scope_mode=clean_scope,
+        )
+        await self._commit_repositories(self.session_repo, self.summary_repo, self.chapter_repo)
+
+        doc_titles_map = {
+            str(d.id): (d.title or d.original_file_name or "Tài liệu") for d in selected_docs
+        }
+        return CourseSummarySessionDTO.from_orm(
+            updated,
+            clo_codes=result["clo_codes"],
+            document_titles_map=doc_titles_map,
+        )
+
+    async def update_summary_session_inline(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        session_id: uuid.UUID,
+        content: str,
+        title: str | None = None,
+    ) -> CourseSummarySessionDTO:
+        """Inline-edit a summary session's content (YC 1) and sync downstream chapter/course summary."""
+        if not (content or "").strip():
+            raise CourseSummaryValidationError("Nội dung tóm tắt không được để trống.")
+        course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+        if self.session_repo is None:
+            raise SummarySessionNotFoundError(f"Summary session {session_id} not found.")
+
+        updated = await self.session_repo.update_session_content(
+            session_id=session_id,
+            course_id=course_id,
+            user_id=user_id,
+            content=content,
+            title=title,
+        )
+        if not updated:
+            raise SummarySessionNotFoundError(f"Summary session {session_id} not found.")
+
+        # YC 1 downstream sync: if this session is a chapter_current session, sync the chapter directly
+        if (
+            updated.summary_scope_mode == "chapter_current"
+            and updated.chapter_id is not None
+            and self.chapter_repo is not None
+        ):
+            ch = await self.chapter_repo.get_by_course_and_id(
+                course_id=course_id,
+                chapter_id=updated.chapter_id,
+                user_id=user_id,
+            )
+            if ch is not None:
+                await self.chapter_repo.update_summary_content(ch, content=content)
+
+        # Also mirror into latest course_summaries if present so legacy reads stay synced
+        existing_cs = await self.summary_repo.get_by_course_id(
+            course_id=course_id, user_id=user_id
+        )
+        if existing_cs is not None:
+            await self.summary_repo.update_overview_content(
+                course_id=course_id, user_id=user_id, content=content
+            )
+
+        await self._commit_repositories(self.session_repo, self.summary_repo, self.chapter_repo)
+
+        doc_titles_map = await self._build_document_titles_map(
+            user_id=user_id, course_id=course_id
+        )
+        clo_codes = await self._resolve_clo_codes(
+            user_id=user_id, clo_ids=getattr(updated, "clo_ids", None)
+        )
+        return CourseSummarySessionDTO.from_orm(
+            updated,
+            clo_codes=clo_codes,
+            document_titles_map=doc_titles_map,
+        )
+
+    async def delete_summary_session(
+        self, *, user_id: uuid.UUID, course_id: uuid.UUID, session_id: uuid.UUID
+    ) -> bool:
+        """Delete a summary session strictly scoped to owner & course."""
+        course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+        if self.session_repo is None:
+            raise SummarySessionNotFoundError(f"Summary session {session_id} not found.")
+        deleted = await self.session_repo.delete_session(
+            session_id=session_id, course_id=course_id, user_id=user_id
+        )
+        if not deleted:
+            raise SummarySessionNotFoundError(f"Summary session {session_id} not found.")
+        await self._commit_repositories(self.session_repo)
+        return True
+
 
 def get_course_summary_service(
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
@@ -1258,6 +2272,9 @@ def get_course_summary_service(
     summary_repo: Annotated[CourseSummaryRepository, Depends(get_course_summary_repo)],
     chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
     clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
+    session_repo: Annotated[
+        CourseSummarySessionRepository, Depends(get_course_summary_session_repo)
+    ],
     gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
     usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
@@ -1275,6 +2292,7 @@ def get_course_summary_service(
         sanitizer=sanitizer,
         chapter_repo=chapter_repo,
         clo_repo=clo_repo,
+        session_repo=session_repo,
     )
 
 
@@ -1292,5 +2310,6 @@ __all__ = [
     "InvalidSummaryScopeError",
     "NoEmbeddedDocumentsError",
     "SingleLectureSummary",
+    "SummarySessionNotFoundError",
     "get_course_summary_service",
 ]

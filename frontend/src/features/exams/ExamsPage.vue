@@ -28,6 +28,7 @@ import {
   useStartAttempt,
 } from '../practice/composables';
 import { getCompletedBankIds, getExamUnlockStatus } from '../practice/examUnlockUtils';
+import { getBankPracticeState } from '../practice/draftStorage';
 
 function formatShortExamNote(note: string): string {
   return note
@@ -109,11 +110,15 @@ const examCards = computed(() =>
     const unlock = matchedBank
       ? getExamUnlockStatus(matchedBank, banks.value, completedBankIds.value)
       : null;
+    const practiceState = matchedBank
+      ? getBankPracticeState(attemptsData.value?.data, matchedBank.id)
+      : null;
     const examMs = new Date(exam.exam_at).getTime();
     const isUrgent = !Number.isNaN(examMs) && (examMs - Date.now()) / (1000 * 60 * 60 * 24) <= 5;
     return {
       exam,
       unlock,
+      practiceState,
       isUrgent,
       isStarting: startingExamId.value === exam.id,
       formattedExamAt: new Date(exam.exam_at).toLocaleString('vi-VN', {
@@ -151,9 +156,22 @@ const handleOpenExam = async (exam: ExamData) => {
     return;
   }
 
+  const state = getBankPracticeState(attemptsData.value?.data, matchedBank.id);
+  if (state.status === 'continue' && state.inProgressAttempt) {
+    router.push(`/practice/${matchedBank.id}/attempt?attempt_id=${state.inProgressAttempt.id}`);
+    return;
+  }
+  if (state.status === 'completed' && state.latestGradedAttempt) {
+    router.push(`/practice/${matchedBank.id}/attempt?attempt_id=${state.latestGradedAttempt.id}`);
+    return;
+  }
+
   startingExamId.value = exam.id;
   try {
-    const res = await startAttemptMutation.mutateAsync(matchedBank.id);
+    const res = await startAttemptMutation.mutateAsync({
+      bankId: matchedBank.id,
+      resume: true,
+    });
     router.push(`/practice/${matchedBank.id}/attempt?attempt_id=${res.attempt_id}`);
   } catch (err) {
     uiStore.addToast({
@@ -360,10 +378,27 @@ const handleSubmitExam = () => {
             </span>
             <span
               v-else
-              class="inline-flex items-center gap-1 text-xs font-semibold text-[#6D28D9] bg-[#EDE9FE]/60 px-2.5 py-1 rounded-lg shrink-0"
+              :class="[
+                'inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1 rounded-lg shrink-0 border border-black',
+                item.practiceState?.status === 'continue'
+                  ? 'bg-yellow-100 text-slate-900'
+                  : item.practiceState?.status === 'completed'
+                    ? 'bg-green-600 text-white'
+                    : 'text-[#6D28D9] bg-[#EDE9FE]/60',
+              ]"
             >
               <Play class="w-3.5 h-3.5" />
-              <span>{{ item.isStarting ? 'Đang mở...' : 'Làm bài' }}</span>
+              <span>
+                {{
+                  item.isStarting
+                    ? 'Đang mở...'
+                    : item.practiceState?.status === 'continue'
+                      ? 'Tiếp tục'
+                      : item.practiceState?.status === 'completed'
+                        ? 'Xem kết quả'
+                        : 'Làm bài'
+                }}
+              </span>
             </span>
           </div>
 

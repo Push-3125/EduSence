@@ -38,3 +38,41 @@ export interface CourseProgressResponse {
   data: CourseProgressResponseData;
   message?: string;
 }
+
+export interface WeakItemDTO {
+  course_id: string;
+  chapter_id?: string | null;
+  chapter_index?: number | null;
+  clo_id?: string | null;
+  clo_code?: string | null;
+  label: string;
+  weighted_score: number;
+  weighted_percentage: number;
+  questions_answered: number;
+  is_weak: boolean;
+  priority_rank: number;
+  summary_link: string;
+  last_attempt_at?: string | null;
+}
+
+export interface WeaknessReviewPlanDTO {
+  weak_ratio: number;
+  reinforcement_ratio: number;
+  recommended_difficulty: string;
+  difficulty_progression: string[];
+  weak_chapter_ids: string[];
+  weak_clo_ids: string[];
+  practice_url: string;
+  summary_message: string;
+}
+
+export interface WeaknessAnalysisDTO {
+  course_id?: string | null;
+  weak_items: WeakItemDTO[];
+  all_items: WeakItemDTO[];
+  has_weaknesses: boolean;
+  weakness_threshold: number;
+  recovery_threshold: number;
+  min_questions: number;
+  review_plan?: WeaknessReviewPlanDTO | null;
+}

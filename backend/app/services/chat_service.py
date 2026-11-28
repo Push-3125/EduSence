@@ -29,6 +29,7 @@ from app.core.prompts import (
     AI_OUTPUT_FORMAT_INSTRUCTIONS,
     EDUSENSE_AUDIENCE_AND_TONE_INSTRUCTION,
 )
+from app.providers.ai_gateway import ai_routing_scope
 from app.providers.chat_provider import (
     ChatProviderInterface,
     ChatTurn,
@@ -36,6 +37,7 @@ from app.providers.chat_provider import (
     PrimaryRAGProvider,
 )
 from app.providers.gemini_adapter import (
+    AllAIProvidersUnavailableError,
     ChatMessage,
     GeminiAdapter,
     get_gemini_adapter,
@@ -78,11 +80,19 @@ from app.services.quota_service import (
 )
 from app.services.retrieval_service import (
     RetrievalService,
+    RetrievedChunk,
     get_retrieval_service,
 )
 from app.services.sanitizer import (
     PromptSanitizer,
     get_prompt_sanitizer,
+)
+from app.services.token_budget_service import (
+    TokenBudgetExceededError,
+    TokenBudgetService,
+    TokenBudgetUnavailableError,
+    count_tokens,
+    get_token_budget_service,
 )
 from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
 
@@ -145,6 +155,10 @@ class MessageDTO:
     created_at: datetime
     citations: list[CitationDTO] = field(default_factory=list)
     provider: str | None = None
+    confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    gate_decision: str | None = None
 
 
 @dataclass
@@ -176,6 +190,10 @@ class ChatResponseDTO:
     degraded: bool = False
     reason: str | None = None
     degraded_message: str | None = None
+    confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    gate_decision: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +233,10 @@ def _to_message_dto(
         created_at=msg.created_at,
         citations=citations if citations is not None else [],
         provider=provider,
+        confidence_score=getattr(msg, "confidence_score", None),
+        confidence_level=getattr(msg, "confidence_level", None),
+        confidence_breakdown=getattr(msg, "confidence_breakdown", None),
+        gate_decision=getattr(msg, "gate_decision", None),
     )
 
 
@@ -279,6 +301,7 @@ class ChatService:
         user_repo: UserRepository | None = None,
         email_service: EmailService | None = None,
         sync_dispatcher: Callable[..., bool] | None = None,
+        token_budget_service: TokenBudgetService | None = None,
     ) -> None:
         self.chat_repo = chat_repo
         self.gemini_adapter = gemini_adapter
@@ -299,6 +322,77 @@ class ChatService:
         self.user_repo = user_repo
         self.email_service = email_service
         self.sync_dispatcher = sync_dispatcher or enqueue_notebooklm_sync
+        self.token_budget_service = token_budget_service
+
+    async def _resolve_token_budget_routing(
+        self,
+        *,
+        user_id: uuid.UUID,
+        estimated_tokens: int,
+        plan_code: str,
+    ) -> tuple[bool, Literal["none", "cloud_outage", "budget_exceeded"]]:
+        """Check YC 3 daily token budget; return (route_to_ollama, fallback_reason)."""
+        if self.token_budget_service is None or getattr(self.token_budget_service, "_redis", None) is None:
+            return False, "none"
+        try:
+            decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                user_id=user_id,
+                estimated_tokens=max(1, estimated_tokens),
+                plan_code=plan_code,
+            )
+            if decision.route_to_ollama:
+                return True, "budget_exceeded"
+            return False, "none"
+        except TokenBudgetUnavailableError:
+            return False, "none"
+
+    @staticmethod
+    def _build_rag_degraded_excerpts(
+        chunks: list[RetrievedChunk],
+        fallback_reason: str,
+    ) -> tuple[str, list[CitationDTO], str]:
+        """Build Tier 4 Graceful Degradation reply showing direct Vector DB document excerpts."""
+        if fallback_reason == "budget_exceeded":
+            notice = (
+                "Bạn đã chạm giới hạn ngân sách token AI trong ngày và hệ thống Local AI dự phòng "
+                "đang tạm không khả dụng. Dưới đây là các đoạn trích tài liệu gốc liên quan nhất "
+                "từ học liệu của bạn để bạn tham khảo trực tiếp:"
+            )
+        else:
+            notice = (
+                "Hệ thống AI hiện đang tạm gián đoạn. Dưới đây là các đoạn trích tài liệu gốc "
+                "liên quan nhất từ kho học liệu môn học của bạn để bạn đối chiếu trực tiếp:"
+            )
+
+        if not chunks:
+            fallback_text = (
+                f"{notice}\n\n"
+                "Hiện chưa tìm thấy đoạn trích tài liệu trực tiếp cho câu hỏi này. "
+                "Bạn có thể thử lại sau ít phút hoặc xem lại mục Tóm tắt chương."
+            )
+            return fallback_text, [], notice
+
+        lines = [notice, ""]
+        citations: list[CitationDTO] = []
+        for idx, ch in enumerate(chunks[:4], start=1):
+            page_label = f" (Trang {ch.page_number})" if ch.page_number else ""
+            excerpt = (ch.content or "").strip()
+            short_excerpt = excerpt[:450].rstrip() + ("..." if len(excerpt) > 450 else "")
+            lines.append(f"**[{idx}] {ch.document_title}{page_label}**")
+            lines.append(f"> {short_excerpt}")
+            lines.append("")
+            citations.append(
+                CitationDTO(
+                    chunk_id=ch.chunk_id,
+                    document_id=ch.document_id,
+                    document_title=ch.document_title,
+                    page_number=ch.page_number,
+                    excerpt=short_excerpt,
+                    relevance_score=round(float(ch.similarity_score or 0.0), 4),
+                    citation_order=idx,
+                )
+            )
+        return "\n".join(lines).strip(), citations, notice
 
     async def _verify_course_access(
         self,
@@ -588,73 +682,146 @@ class ChatService:
             )
 
         # 3. Wraps with atomic quota reservation (auto refunds on failure)
-        async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-            # 4. Saves student user message in DB (role="user")
-            await self.chat_repo.add_message(
-                conversation_id=conversation_id,
-                role="user",
-                content=clean_content,
-            )
+        try:
+            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+                # 4. Saves student user message in DB (role="user")
+                await self.chat_repo.add_message(
+                    conversation_id=conversation_id,
+                    role="user",
+                    content=clean_content,
+                )
 
-            # 5. Retrieves recent messages history (format as ChatMessage for GeminiAdapter)
-            history = await self.chat_repo.get_messages(
-                user_id=user_id,
-                conversation_id=conversation_id,
-                limit=50,
-            )
-            chat_messages: list[ChatMessage] = []
-            for msg in history:
-                role = "model" if msg.role == "assistant" else "user"
-                chat_messages.append(ChatMessage(role=role, content=msg.content))
+                # 5. Retrieves recent messages history (format as ChatMessage for GeminiAdapter)
+                history = await self.chat_repo.get_messages(
+                    user_id=user_id,
+                    conversation_id=conversation_id,
+                    limit=50,
+                )
+                chat_messages: list[ChatMessage] = []
+                for msg in history:
+                    role = "model" if msg.role == "assistant" else "user"
+                    chat_messages.append(ChatMessage(role=role, content=msg.content))
 
-            # 6. Measures latency, calls gemini_adapter.agenerate_chat(...)
-            start_time = time.perf_counter()
-            gemini_response = await self.gemini_adapter.agenerate_chat(
-                messages=chat_messages,
-                system_instruction=self.DEFAULT_SYSTEM_INSTRUCTION,
-            )
-            latency_ms = int((time.perf_counter() - start_time) * 1000)
+                est_tokens = max(50, count_tokens(clean_content) + 400)
+                route_to_ollama, budget_reason = await self._resolve_token_budget_routing(
+                    user_id=user_id,
+                    estimated_tokens=est_tokens,
+                    plan_code=plan_code,
+                )
 
-            # 7. Saves assistant message in DB
-            assistant_msg = await self.chat_repo.add_message(
+                # 6. Measures latency, calls gemini_adapter.agenerate_chat(...)
+                start_time = time.perf_counter()
+                with ai_routing_scope(
+                    route_to_ollama=route_to_ollama,
+                    fallback_reason=budget_reason,
+                ):
+                    gemini_response = await self.gemini_adapter.agenerate_chat(
+                        messages=chat_messages,
+                        system_instruction=self.DEFAULT_SYSTEM_INSTRUCTION,
+                    )
+                latency_ms = int((time.perf_counter() - start_time) * 1000)
+
+                # 7. Saves assistant message in DB
+                assistant_msg = await self.chat_repo.add_message(
+                    conversation_id=conversation_id,
+                    role="assistant",
+                    content=gemini_response.text,
+                    model_name=gemini_response.model,
+                    prompt_tokens=gemini_response.prompt_tokens,
+                    completion_tokens=gemini_response.completion_tokens,
+                    latency_ms=latency_ms,
+                )
+
+                # 8. Logs usage asynchronously via usage_logger.log_ai_call(...)
+                try:
+                    await self.usage_logger.log_ai_call(
+                        user_id=user_id,
+                        feature="chat",
+                        model_name=gemini_response.model,
+                        prompt_tokens=gemini_response.prompt_tokens,
+                        completion_tokens=gemini_response.completion_tokens,
+                        total_tokens=gemini_response.total_tokens,
+                        latency_ms=latency_ms,
+                        request_status="success",
+                        conversation_id=conversation_id,
+                        message_id=assistant_msg.id,
+                        provider_used=getattr(gemini_response, "provider_used", None),
+                        fallback_reason=getattr(gemini_response, "fallback_reason", None),
+                    )
+                except TypeError:
+                    await self.usage_logger.log_ai_call(
+                        user_id=user_id,
+                        feature="chat",
+                        model_name=gemini_response.model,
+                        prompt_tokens=gemini_response.prompt_tokens,
+                        completion_tokens=gemini_response.completion_tokens,
+                        total_tokens=gemini_response.total_tokens,
+                        latency_ms=latency_ms,
+                        request_status="success",
+                        conversation_id=conversation_id,
+                        message_id=assistant_msg.id,
+                    )
+
+                # 9. If conversation has default/no title, set short title from first prompt
+                if not conv.title or conv.title.strip() in ("", "New Conversation", "Untitled"):
+                    first_line = clean_content.splitlines()[0].strip()
+                    auto_title = (first_line[:47] + "...") if len(first_line) > 50 else first_line
+                    await self.chat_repo.update_conversation_title(
+                        user_id=user_id,
+                        conversation_id=conversation_id,
+                        title=auto_title,
+                    )
+
+                # 10. Returns ChatResponseDTO
+                return ChatResponseDTO(
+                    message=_to_message_dto(assistant_msg),
+                    is_ai_generated=True,
+                    disclaimer="AI-Generated response. Please verify critical academic information.",
+                )
+        except (AllAIProvidersUnavailableError, TokenBudgetExceededError) as deg_exc:
+            fb_reason = (
+                deg_exc.fallback_reason
+                if isinstance(deg_exc, AllAIProvidersUnavailableError)
+                else "budget_exceeded"
+            )
+            degraded_notice = (
+                "Hệ thống AI hiện đang tạm gián đoạn (Cloud AI & Local Ollama tạm không khả dụng). "
+                "Vui lòng thử lại sau ít phút nhé."
+            )
+            degraded_msg = await self.chat_repo.add_message(
                 conversation_id=conversation_id,
                 role="assistant",
-                content=gemini_response.text,
-                model_name=gemini_response.model,
-                prompt_tokens=gemini_response.prompt_tokens,
-                completion_tokens=gemini_response.completion_tokens,
-                latency_ms=latency_ms,
+                content=degraded_notice,
+                model_name="edusense-degraded",
+                prompt_tokens=0,
+                completion_tokens=0,
+                latency_ms=0,
             )
-
-            # 8. Logs usage asynchronously via usage_logger.log_ai_call(...)
             await self.usage_logger.log_ai_call(
                 user_id=user_id,
                 feature="chat",
-                model_name=gemini_response.model,
-                prompt_tokens=gemini_response.prompt_tokens,
-                completion_tokens=gemini_response.completion_tokens,
-                total_tokens=gemini_response.total_tokens,
-                latency_ms=latency_ms,
-                request_status="success",
+                model_name="edusense-degraded",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_ms=0,
+                request_status="failed",
+                error_message=str(deg_exc),
                 conversation_id=conversation_id,
-                message_id=assistant_msg.id,
+                message_id=degraded_msg.id,
+                provider="degraded",
+                provider_used="degraded",
+                fallback_reason=fb_reason,
             )
-
-            # 9. If conversation has default/no title, set short title from first prompt
-            if not conv.title or conv.title.strip() in ("", "New Conversation", "Untitled"):
-                first_line = clean_content.splitlines()[0].strip()
-                auto_title = (first_line[:47] + "...") if len(first_line) > 50 else first_line
-                await self.chat_repo.update_conversation_title(
-                    user_id=user_id,
-                    conversation_id=conversation_id,
-                    title=auto_title,
-                )
-
-            # 10. Returns ChatResponseDTO
             return ChatResponseDTO(
-                message=_to_message_dto(assistant_msg),
-                is_ai_generated=True,
-                disclaimer="AI-Generated response. Please verify critical academic information.",
+                message=_to_message_dto(degraded_msg, citations=[], provider="degraded"),
+                is_ai_generated=False,
+                disclaimer=degraded_notice,
+                provider="degraded",
+                citations=[],
+                degraded=True,
+                reason=fb_reason,
+                degraded_message=degraded_notice,
             )
 
     def _resolve_rag_provider(self) -> ChatProviderInterface:
@@ -907,27 +1074,69 @@ class ChatService:
         try:
             # Atomic quota reservation (auto-refunded if both Primary & NotebookLM fail)
             async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                start_time = time.perf_counter()
-                provider_result = await provider.generate_reply(
+                est_tokens = max(100, count_tokens(effective_query) + 800)
+                route_to_ollama, budget_reason = await self._resolve_token_budget_routing(
                     user_id=user_id,
-                    course_id=conv.course_id,
-                    query=effective_query,
-                    history=history_turns,
-                    document_ids=effective_doc_ids,
-                    system_instruction=effective_system_instruction,
+                    estimated_tokens=est_tokens,
+                    plan_code=plan_code,
                 )
+                start_time = time.perf_counter()
+                with ai_routing_scope(
+                    route_to_ollama=route_to_ollama,
+                    fallback_reason=budget_reason,
+                ):
+                    try:
+                        provider_result = await provider.generate_reply(
+                            user_id=user_id,
+                            course_id=conv.course_id,
+                            query=effective_query,
+                            history=history_turns,
+                            document_ids=effective_doc_ids,
+                            system_instruction=effective_system_instruction,
+                            chapter_id=chapter_id,  # type: ignore[call-arg]
+                        )
+                    except TypeError:
+                        provider_result = await provider.generate_reply(
+                            user_id=user_id,
+                            course_id=conv.course_id,
+                            query=effective_query,
+                            history=history_turns,
+                            document_ids=effective_doc_ids,
+                            system_instruction=effective_system_instruction,
+                        )
                 total_latency_ms = int((time.perf_counter() - start_time) * 1000)
 
                 if not provider_result.has_relevant_context:
-                    assistant_msg = await self.chat_repo.add_message(
-                        conversation_id=conversation_id,
-                        role="assistant",
-                        content=provider_result.raw_text,
-                        model_name=provider_result.model_name,
-                        prompt_tokens=0,
-                        completion_tokens=0,
-                        latency_ms=total_latency_ms,
-                    )
+                    abstain_breakdown = {
+                        "retrieval_score": 0.0,
+                        "top_retrieval_score": 0.0,
+                        "grounding_score": 0.0,
+                        "gate_decision": "abstain",
+                    }
+                    try:
+                        assistant_msg = await self.chat_repo.add_message(
+                            conversation_id=conversation_id,
+                            role="assistant",
+                            content=provider_result.raw_text,
+                            model_name=provider_result.model_name,
+                            prompt_tokens=0,
+                            completion_tokens=0,
+                            latency_ms=total_latency_ms,
+                            confidence_score=0.0,
+                            confidence_level="low",
+                            confidence_breakdown=abstain_breakdown,
+                            gate_decision="abstain",
+                        )
+                    except TypeError:
+                        assistant_msg = await self.chat_repo.add_message(
+                            conversation_id=conversation_id,
+                            role="assistant",
+                            content=provider_result.raw_text,
+                            model_name=provider_result.model_name,
+                            prompt_tokens=0,
+                            completion_tokens=0,
+                            latency_ms=total_latency_ms,
+                        )
                     await self.usage_logger.log_ai_call(
                         user_id=user_id,
                         feature="rag",
@@ -939,6 +1148,9 @@ class ChatService:
                         request_status="success",
                         conversation_id=conversation_id,
                         message_id=assistant_msg.id,
+                        confidence_score=0.0,
+                        confidence_level="low",
+                        confidence_breakdown=abstain_breakdown,
                     )
                     return ChatResponseDTO(
                         message=_to_message_dto(
@@ -951,24 +1163,57 @@ class ChatService:
                         provider=provider_result.provider,
                         citations=[],
                         degraded=False,
+                        confidence_score=0.0,
+                        confidence_level="low",
+                        confidence_breakdown=abstain_breakdown,
+                        gate_decision="abstain",
                     )
 
-                normalized = await self.response_normalizer.normalize(
-                    raw_text=provider_result.raw_text,
-                    provider=provider_result.provider,
-                    retrieved_chunks=provider_result.retrieved_chunks,
-                    raw_references=provider_result.raw_references,
-                )
+                gate_decision = getattr(provider_result, "gate_decision", "answer") or "answer"
+                try:
+                    normalized = await self.response_normalizer.normalize(
+                        raw_text=provider_result.raw_text,
+                        provider=provider_result.provider,
+                        retrieved_chunks=provider_result.retrieved_chunks,
+                        raw_references=provider_result.raw_references,
+                        gate_decision=gate_decision,
+                    )
+                except TypeError:
+                    normalized = await self.response_normalizer.normalize(
+                        raw_text=provider_result.raw_text,
+                        provider=provider_result.provider,
+                        retrieved_chunks=provider_result.retrieved_chunks,
+                        raw_references=provider_result.raw_references,
+                    )
 
-                assistant_msg = await self.chat_repo.add_message(
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    content=normalized.content,
-                    model_name=provider_result.model_name,
-                    prompt_tokens=provider_result.prompt_tokens,
-                    completion_tokens=provider_result.completion_tokens,
-                    latency_ms=total_latency_ms,
-                )
+                conf_score = getattr(normalized, "confidence_score", None)
+                conf_level = getattr(normalized, "confidence_level", None)
+                conf_breakdown = getattr(normalized, "confidence_breakdown", None)
+
+                try:
+                    assistant_msg = await self.chat_repo.add_message(
+                        conversation_id=conversation_id,
+                        role="assistant",
+                        content=normalized.content,
+                        model_name=provider_result.model_name,
+                        prompt_tokens=provider_result.prompt_tokens,
+                        completion_tokens=provider_result.completion_tokens,
+                        latency_ms=total_latency_ms,
+                        confidence_score=conf_score,
+                        confidence_level=conf_level,
+                        confidence_breakdown=conf_breakdown,
+                        gate_decision=gate_decision,
+                    )
+                except TypeError:
+                    assistant_msg = await self.chat_repo.add_message(
+                        conversation_id=conversation_id,
+                        role="assistant",
+                        content=normalized.content,
+                        model_name=provider_result.model_name,
+                        prompt_tokens=provider_result.prompt_tokens,
+                        completion_tokens=provider_result.completion_tokens,
+                        latency_ms=total_latency_ms,
+                    )
 
                 if (
                     normalized.verified_citations
@@ -989,18 +1234,37 @@ class ChatService:
                         citations_data=citation_records,
                     )
 
-                await self.usage_logger.log_ai_call(
-                    user_id=user_id,
-                    feature="rag",
-                    model_name=provider_result.model_name,
-                    prompt_tokens=provider_result.prompt_tokens,
-                    completion_tokens=provider_result.completion_tokens,
-                    total_tokens=provider_result.total_tokens,
-                    latency_ms=total_latency_ms,
-                    request_status="success",
-                    conversation_id=conversation_id,
-                    message_id=assistant_msg.id,
-                )
+                try:
+                    await self.usage_logger.log_ai_call(
+                        user_id=user_id,
+                        feature="rag",
+                        model_name=provider_result.model_name,
+                        prompt_tokens=provider_result.prompt_tokens,
+                        completion_tokens=provider_result.completion_tokens,
+                        total_tokens=provider_result.total_tokens,
+                        latency_ms=total_latency_ms,
+                        request_status="success",
+                        conversation_id=conversation_id,
+                        message_id=assistant_msg.id,
+                        confidence_score=conf_score,
+                        confidence_level=conf_level,
+                        confidence_breakdown=conf_breakdown,
+                        provider_used=getattr(provider_result, "provider_used", None),
+                        fallback_reason=getattr(provider_result, "fallback_reason", None),
+                    )
+                except TypeError:
+                    await self.usage_logger.log_ai_call(
+                        user_id=user_id,
+                        feature="rag",
+                        model_name=provider_result.model_name,
+                        prompt_tokens=provider_result.prompt_tokens,
+                        completion_tokens=provider_result.completion_tokens,
+                        total_tokens=provider_result.total_tokens,
+                        latency_ms=total_latency_ms,
+                        request_status="success",
+                        conversation_id=conversation_id,
+                        message_id=assistant_msg.id,
+                    )
 
                 citation_dtos = [_to_citation_dto(c) for c in normalized.citations]
                 return ChatResponseDTO(
@@ -1014,7 +1278,99 @@ class ChatService:
                     provider=normalized.provider,
                     citations=citation_dtos,
                     degraded=False,
+                    confidence_score=conf_score,
+                    confidence_level=conf_level,
+                    confidence_breakdown=conf_breakdown,
+                    gate_decision=gate_decision,
                 )
+
+        except (AllAIProvidersUnavailableError, TokenBudgetExceededError) as deg_exc:
+            # YC 12 & 13 Tier 4 Graceful Degradation: Return direct Vector DB excerpts (HTTP 200)
+            fb_reason = (
+                deg_exc.fallback_reason
+                if isinstance(deg_exc, AllAIProvidersUnavailableError)
+                else "budget_exceeded"
+            )
+            retrieved_chunks: list[RetrievedChunk] = list(
+                getattr(deg_exc, "retrieved_chunks", None) or []
+            )
+            if not retrieved_chunks and self.retrieval_service is not None:
+                try:
+                    fallback_ret = await self.retrieval_service.retrieve_context(
+                        user_id=user_id,
+                        query=effective_query,
+                        document_ids=effective_doc_ids,
+                        course_id=conv.course_id,
+                        chapter_id=chapter_id,
+                        min_similarity=0.0,
+                    )
+                    retrieved_chunks = list(fallback_ret.chunks)
+                except Exception:
+                    retrieved_chunks = []
+
+            degraded_content, citation_dtos, degraded_notice = self._build_rag_degraded_excerpts(
+                retrieved_chunks, fb_reason
+            )
+            degraded_msg = await self.chat_repo.add_message(
+                conversation_id=conversation_id,
+                role="assistant",
+                content=degraded_content,
+                model_name="edusense-degraded",
+                prompt_tokens=0,
+                completion_tokens=0,
+                latency_ms=0,
+            )
+            if (
+                citation_dtos
+                and self.grounding_checker is not None
+                and self.grounding_checker.citation_repo is not None
+            ):
+                try:
+                    await self.grounding_checker.citation_repo.create_citations(
+                        message_id=degraded_msg.id,
+                        citations_data=[
+                            {
+                                "chunk_id": c.chunk_id,
+                                "citation_order": c.citation_order,
+                                "relevance_score": c.relevance_score,
+                                "quoted_text": c.excerpt,
+                            }
+                            for c in citation_dtos
+                        ],
+                    )
+                except Exception:
+                    logger.warning("Failed to persist citations on degraded RAG response.")
+
+            await self.usage_logger.log_ai_call(
+                user_id=user_id,
+                feature="rag",
+                model_name="edusense-degraded",
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_ms=0,
+                request_status="failed",
+                error_message=str(deg_exc),
+                conversation_id=conversation_id,
+                message_id=degraded_msg.id,
+                provider="degraded",
+                provider_used="degraded",
+                fallback_reason=fb_reason,
+            )
+            return ChatResponseDTO(
+                message=_to_message_dto(
+                    degraded_msg,
+                    citations=citation_dtos,
+                    provider="degraded",
+                ),
+                is_ai_generated=False,
+                disclaimer=degraded_notice,
+                provider="degraded",
+                citations=citation_dtos,
+                degraded=True,
+                reason=fb_reason,
+                degraded_message=degraded_notice,
+            )
 
         except NotebookLMError as nlm_exc:
             # Task 4.4: GlobalChatExceptionHandler after quota_service.reserve() refunded quota
@@ -1091,6 +1447,7 @@ def get_chat_service(
     audit_repo: Annotated[AuditRepository, Depends(get_audit_repo)],
     notification_repo: Annotated[NotificationRepository, Depends(get_notification_repo)],
     user_repo: Annotated[UserRepository, Depends(get_user_repo)],
+    token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
 ) -> ChatService:
     """FastAPI dependency provider for ChatService with fully resolved dependencies."""
     return ChatService(
@@ -1108,6 +1465,7 @@ def get_chat_service(
         notification_repo=notification_repo,
         user_repo=user_repo,
         email_service=get_email_service(test_mode=(settings.app_env == "test")),
+        token_budget_service=token_budget_service,
     )
 
 

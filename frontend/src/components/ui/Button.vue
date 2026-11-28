@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { Loader2 } from 'lucide-vue-next';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger';
+export type ButtonVariant =
+  | 'primary'
+  | 'secondary'
+  | 'outline'
+  | 'ghost'
+  | 'danger'
+  | 'success'
+  | 'warning';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
 withDefaults(
@@ -32,6 +39,10 @@ const variantClasses: Record<ButtonVariant, string> = {
     'bg-transparent text-text-primary hover:bg-primary-container/60 dark:hover:bg-surface-elevated hover:text-primary-text border border-transparent',
   danger:
     'bg-error text-on-error hover:opacity-90 border border-transparent shadow-sm',
+  success:
+    'bg-green-600 text-white hover:bg-green-700 active:bg-green-800 border border-transparent shadow-sm',
+  warning:
+    'bg-yellow-100 text-slate-900 hover:bg-yellow-200 active:bg-yellow-300 border border-yellow-300 font-semibold shadow-sm',
 };
 
 const sizeClasses: Record<ButtonSize, string> = {

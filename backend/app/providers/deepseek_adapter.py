@@ -42,7 +42,7 @@ class DeepSeekAdapter:
         api_key: str | None = None,
         base_url: str | None = None,
         model: str | None = None,
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float | None = None,
     ) -> None:
         self._api_key = (api_key if api_key is not None else settings.deepseek_api_key) or ""
         self._base_url = (
@@ -50,7 +50,12 @@ class DeepSeekAdapter:
             or "https://api.deepseek.com"
         ).rstrip("/")
         self._model = (model if model is not None else settings.deepseek_model) or "deepseek-chat"
-        self._timeout = timeout_seconds
+        resolved_timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else float(getattr(settings, "cloud_llm_timeout_seconds", 20.0))
+        )
+        self._timeout = max(1.0, float(resolved_timeout))
 
     @property
     def is_configured(self) -> bool:
@@ -103,6 +108,8 @@ class DeepSeekAdapter:
             completion_tokens=int(usage.get("completion_tokens") or 0),
             total_tokens=int(usage.get("total_tokens") or 0),
             finish_reason=str(finish_reason) if finish_reason is not None else None,
+            provider_used="deepseek",
+            fallback_reason="none",
         )
 
     @staticmethod
@@ -292,6 +299,16 @@ class DeepSeekAdapter:
         }
         data = await self._apost(payload)
         parsed = self._parse_response(data)
+        from app.providers.usage_logger import record_last_llm_usage
+
+        record_last_llm_usage(
+            prompt_tokens=parsed.prompt_tokens,
+            completion_tokens=parsed.completion_tokens,
+            total_tokens=parsed.total_tokens,
+            model_name=parsed.model,
+            provider_used="deepseek",
+            fallback_reason="none",
+        )
         return self._validate_structured_output(parsed.text, response_schema)
 
     def generate_structured(
@@ -314,4 +331,14 @@ class DeepSeekAdapter:
         }
         data = self._post(payload)
         parsed = self._parse_response(data)
+        from app.providers.usage_logger import record_last_llm_usage
+
+        record_last_llm_usage(
+            prompt_tokens=parsed.prompt_tokens,
+            completion_tokens=parsed.completion_tokens,
+            total_tokens=parsed.total_tokens,
+            model_name=parsed.model,
+            provider_used="deepseek",
+            fallback_reason="none",
+        )
         return self._validate_structured_output(parsed.text, response_schema)

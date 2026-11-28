@@ -760,12 +760,42 @@ const toggleCitation = (citationKey: string) => {
                   v-if="
                     m.role !== 'user' &&
                     !(m.degraded || m.model_name === 'edusense-degraded') &&
-                    getProviderBadgeMeta(m.provider, m.model_name)
+                    (getProviderBadgeMeta(m.provider, m.model_name) || m.confidence_level)
                   "
                   class="mt-2.5 pt-2 border-t border-border flex items-center justify-between gap-2 flex-wrap text-[11px]"
                 >
                   <div class="flex items-center gap-1.5 flex-wrap">
-                    <ProviderIndicatorBadge :provider="m.provider" :model-name="m.model_name" />
+                    <ProviderIndicatorBadge
+                      v-if="getProviderBadgeMeta(m.provider, m.model_name)"
+                      :provider="m.provider"
+                      :model-name="m.model_name"
+                    />
+                    <Badge
+                      v-if="m.confidence_level"
+                      :variant="
+                        m.confidence_level === 'high'
+                          ? 'success'
+                          : m.confidence_level === 'medium'
+                            ? 'warning'
+                            : 'danger'
+                      "
+                    >
+                      Độ tin cậy:
+                      {{
+                        m.confidence_level === 'high'
+                          ? 'Cao'
+                          : m.confidence_level === 'medium'
+                            ? 'Trung bình'
+                            : 'Thấp'
+                      }}{{
+                        typeof m.confidence_score === 'number'
+                          ? ` (${Math.round(m.confidence_score * 100)}%)`
+                          : ''
+                      }}
+                    </Badge>
+                    <Badge v-if="m.gate_decision === 'caution'" variant="danger">
+                      Cần đối chiếu trích dẫn gốc
+                    </Badge>
                   </div>
                 </div>
               </div>

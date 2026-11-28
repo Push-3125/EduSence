@@ -1,8 +1,7 @@
-"""Response Normalizer converting Primary & NotebookLM outputs into unified EduSense format (Task 4.3).
+"""Response Normalizer converting Primary & NotebookLM outputs into unified EduSense format (YC 6, 7, 8).
 
 Normalizes Markdown text and cross-checks citations against authorized `retrieved_chunks`
-via `GroundingChecker` so both `primary_rag` and `notebooklm_fallback` return identical payloads:
-    { content, citations: [{ chunk_id, document_id, document_title, page_number, excerpt }], provider }
+via Dense-Embedding `GroundingChecker`, preserving transparent confidence scores and breakdowns.
 """
 
 from __future__ import annotations
@@ -12,10 +11,11 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from app.services.confidence_service import ConfidenceLevel, compute_rag_confidence
 from app.services.grounding_checker import (
     GroundingChecker,
     VerifiedCitation,
-    compute_ngram_overlap,
+    compute_semantic_grounding,
 )
 from app.services.retrieval_service import RetrievedChunk
 
@@ -35,12 +35,17 @@ class NormalizedCitation:
 
 @dataclass
 class NormalizedChatResponse:
-    """Unified chat payload produced by ResponseNormalizer."""
+    """Unified chat payload produced by ResponseNormalizer with YC 8 confidence metrics."""
 
     content: str
     citations: list[NormalizedCitation] = field(default_factory=list)
     provider: Literal["primary_rag", "notebooklm_fallback"] = "primary_rag"
     verified_citations: list[VerifiedCitation] = field(default_factory=list)
+    grounding_score: float = 0.0
+    is_grounded: bool = True
+    confidence_score: float = 0.0
+    confidence_level: ConfidenceLevel = "low"
+    confidence_breakdown: dict[str, Any] = field(default_factory=dict)
 
 
 def _normalize_markdown(text: str) -> str:
@@ -58,7 +63,6 @@ class ResponseNormalizer:
     def _to_normalized_citations(
         self, verified: list[VerifiedCitation]
     ) -> list[NormalizedCitation]:
-        """Convert GroundingChecker VerifiedCitation objects to NormalizedCitation."""
         return [
             NormalizedCitation(
                 chunk_id=vc.chunk_id,
@@ -78,7 +82,7 @@ class ResponseNormalizer:
         retrieved_chunks: list[RetrievedChunk],
         raw_references: list[dict[str, Any]] | None = None,
     ) -> list[VerifiedCitation]:
-        """Match NotebookLM references or answer content against authorized retrieved chunks."""
+        """Match references or answer content against authorized retrieved chunks via Dense Embedding."""
         if not retrieved_chunks:
             return []
 
@@ -92,16 +96,23 @@ class ResponseNormalizer:
         probe_texts = ref_snippets if ref_snippets else [text]
         matched: dict[uuid.UUID, tuple[RetrievedChunk, str | None, float]] = {}
 
+        adapter = (
+            self.grounding_checker.embedding_adapter
+            if self.grounding_checker is not None
+            else None
+        )
         for probe in probe_texts:
             for chunk in retrieved_chunks:
-                overlap, quote = compute_ngram_overlap(probe, chunk.content)
-                if overlap >= 0.15:
+                sim_score, quote = compute_semantic_grounding(
+                    probe, chunk.content, embedding_adapter=adapter
+                )
+                if sim_score >= 0.25:
                     existing = matched.get(chunk.chunk_id)
-                    if existing is None or overlap > existing[2]:
+                    if existing is None or sim_score > existing[2]:
                         matched[chunk.chunk_id] = (
                             chunk,
                             quote or chunk.content[:200].strip(),
-                            overlap,
+                            sim_score,
                         )
 
         ordered = sorted(matched.values(), key=lambda item: item[2], reverse=True)
@@ -125,9 +136,11 @@ class ResponseNormalizer:
         provider: Literal["primary_rag", "notebooklm_fallback"],
         retrieved_chunks: list[RetrievedChunk],
         raw_references: list[dict[str, Any]] | None = None,
+        gate_decision: Literal["answer", "caution", "abstain"] | None = None,
     ) -> NormalizedChatResponse:
-        """Normalize raw provider response into EduSense's unified content + citations schema."""
+        """Normalize raw provider response into EduSense's unified content + citations + confidence schema."""
         clean_markdown = _normalize_markdown(raw_text)
+        ret_scores = [c.similarity_score for c in retrieved_chunks]
 
         if provider == "primary_rag":
             if self.grounding_checker is not None and retrieved_chunks:
@@ -135,24 +148,59 @@ class ResponseNormalizer:
                     generated_text=clean_markdown,
                     retrieved_chunks=retrieved_chunks,
                 )
+                conf = compute_rag_confidence(
+                    retrieval_scores=ret_scores,
+                    grounding_score=grounding_eval.grounding_score,
+                    gate_decision=gate_decision,
+                )
+                verified_list = list(grounding_eval.verified_citations)
+                # Ensure caution zone always shows verbatim source excerpts for student verification
+                if not verified_list and retrieved_chunks:
+                    verified_list = [
+                        VerifiedCitation(
+                            citation_order=idx,
+                            chunk_id=ch.chunk_id,
+                            document_id=ch.document_id,
+                            document_title=ch.document_title,
+                            page_number=ch.page_number,
+                            quoted_text=ch.content[:240].strip(),
+                            relevance_score=round(ch.similarity_score, 4),
+                        )
+                        for idx, ch in enumerate(retrieved_chunks[:3], start=1)
+                    ]
                 return NormalizedChatResponse(
                     content=grounding_eval.final_text,
-                    citations=self._to_normalized_citations(grounding_eval.verified_citations),
+                    citations=self._to_normalized_citations(verified_list),
                     provider=provider,
-                    verified_citations=grounding_eval.verified_citations,
+                    verified_citations=verified_list,
+                    grounding_score=grounding_eval.grounding_score,
+                    is_grounded=grounding_eval.is_grounded,
+                    confidence_score=conf.confidence_score,
+                    confidence_level=conf.confidence_level,
+                    confidence_breakdown=conf.confidence_breakdown,
                 )
+            conf = compute_rag_confidence(
+                retrieval_scores=ret_scores,
+                grounding_score=0.0,
+                gate_decision=gate_decision,
+            )
             return NormalizedChatResponse(
                 content=clean_markdown,
                 citations=[],
                 provider=provider,
                 verified_citations=[],
+                grounding_score=0.0,
+                is_grounded=False,
+                confidence_score=conf.confidence_score,
+                confidence_level=conf.confidence_level,
+                confidence_breakdown=conf.confidence_breakdown,
             )
 
-        # NotebookLM Fallback normalization:
-        # Ground against authorized retrieved_chunks without erasing valid NotebookLM Markdown
-        # when retrieved_chunks are sparse or absent.
+        # NotebookLM Fallback normalization
         verified: list[VerifiedCitation] = []
         final_content = clean_markdown
+        g_score = 0.65
+        is_grounded = True
 
         if self.grounding_checker is not None and retrieved_chunks:
             grounding_eval = await self.grounding_checker.verify_and_ground(
@@ -160,6 +208,8 @@ class ResponseNormalizer:
                 retrieved_chunks=retrieved_chunks,
             )
             verified = list(grounding_eval.verified_citations)
+            g_score = grounding_eval.grounding_score
+            is_grounded = grounding_eval.is_grounded
             if grounding_eval.is_grounded and grounding_eval.final_text:
                 final_content = grounding_eval.final_text
 
@@ -168,11 +218,21 @@ class ResponseNormalizer:
                 clean_markdown, retrieved_chunks, raw_references=raw_references
             )
 
+        conf = compute_rag_confidence(
+            retrieval_scores=ret_scores,
+            grounding_score=g_score,
+            gate_decision=gate_decision,
+        )
         return NormalizedChatResponse(
             content=final_content,
             citations=self._to_normalized_citations(verified),
             provider=provider,
             verified_citations=verified,
+            grounding_score=g_score,
+            is_grounded=is_grounded,
+            confidence_score=conf.confidence_score,
+            confidence_level=conf.confidence_level,
+            confidence_breakdown=conf.confidence_breakdown,
         )
 
 

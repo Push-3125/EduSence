@@ -12,13 +12,45 @@ x-common-env: &common-env
   WEBHOOK_EVENT_LOCK_TIMEOUT_SECONDS:
   ADMIN_ALERT_EMAIL:
   PAYMENTS_ENABLED:
+  LLM_PRIMARY_PROVIDER: ${LLM_PRIMARY_PROVIDER:-deepseek}
+  GEMINI_API_KEYS: ${GEMINI_API_KEYS:-}
+  GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash}
   DEEPSEEK_ENABLED:
   DEEPSEEK_API_KEY:
   DEEPSEEK_BASE_URL:
   DEEPSEEK_MODEL:
   WEB_CONCURRENCY:
   FORWARDED_ALLOW_IPS:
-  MAX_PDF_PAGES: ${MAX_PDF_PAGES:-200}
+  MAX_PDF_PAGES: ${MAX_PDF_PAGES:-500}
+  MAX_DOCUMENT_SIZE_MB: ${MAX_DOCUMENT_SIZE_MB:-50}
+  MAX_DOCUMENT_PAGES: ${MAX_DOCUMENT_PAGES:-500}
+  MAX_SCAN_OCR_PAGES: ${MAX_SCAN_OCR_PAGES:-30}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_dense}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+  HYBRID_BM25_ENABLED: ${HYBRID_BM25_ENABLED:-true}
+  DAILY_USER_TOKEN_BUDGET: ${DAILY_USER_TOKEN_BUDGET:-100000}
+  MAX_INPUT_TOKENS_SUMMARY: ${MAX_INPUT_TOKENS_SUMMARY:-6000}
+  MAX_INPUT_TOKENS_QUESTION_GEN: ${MAX_INPUT_TOKENS_QUESTION_GEN:-4000}
+  MAX_INPUT_TOKENS_GRADING: ${MAX_INPUT_TOKENS_GRADING:-3000}
+  MAX_INPUT_TOKENS_CHAT: ${MAX_INPUT_TOKENS_CHAT:-4000}
+  CONFIDENCE_HIGH_THRESHOLD: ${CONFIDENCE_HIGH_THRESHOLD:-0.75}
+  CONFIDENCE_MEDIUM_THRESHOLD: ${CONFIDENCE_MEDIUM_THRESHOLD:-0.50}
+  RAG_CHAT_ABSTAIN_THRESHOLD: ${RAG_CHAT_ABSTAIN_THRESHOLD:-0.35}
+  GRADING_SEMANTIC_HIGH_THRESHOLD: ${GRADING_SEMANTIC_HIGH_THRESHOLD:-0.82}
+  GRADING_SEMANTIC_LOW_THRESHOLD: ${GRADING_SEMANTIC_LOW_THRESHOLD:-0.45}
+  WEAKNESS_SCORE_THRESHOLD: ${WEAKNESS_SCORE_THRESHOLD:-0.60}
+  WEAKNESS_RECOVERY_THRESHOLD: ${WEAKNESS_RECOVERY_THRESHOLD:-0.75}
+  WEAKNESS_MIN_QUESTIONS: ${WEAKNESS_MIN_QUESTIONS:-3}
+  QUESTION_DEDUP_SIMILARITY_THRESHOLD: ${QUESTION_DEDUP_SIMILARITY_THRESHOLD:-0.88}
+  OLLAMA_ENABLED: ${OLLAMA_ENABLED:-true}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+  OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-75}
+  OLLAMA_MAX_CONCURRENCY: ${OLLAMA_MAX_CONCURRENCY:-2}
+  CLOUD_LLM_TIMEOUT_SECONDS: ${CLOUD_LLM_TIMEOUT_SECONDS:-20}
+  CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-3}
+  CIRCUIT_BREAKER_RECOVERY_SECONDS: ${CIRCUIT_BREAKER_RECOVERY_SECONDS:-180}
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -123,7 +155,8 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
-      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-768}
+      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-384}
+      FASTEMBED_CACHE_PATH: /app/.fastembed_cache
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/auth/google/callback}
@@ -134,6 +167,10 @@ services:
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@edusense.edu.vn}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-EduSense}
       SMTP_TLS: ${SMTP_TLS:-true}
+    volumes:
+      - fastembed_cache:/app/.fastembed_cache
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8000:8000"
     depends_on:
@@ -151,7 +188,9 @@ services:
       dockerfile: Dockerfile
     container_name: edusense-worker
     restart: unless-stopped
-    command: celery -A app.worker.celery_app worker --loglevel=info -Q default,documents,summaries,emails,subscriptions -c 2
+    command: celery -A app.worker.celery_app worker --loglevel=info -Q default,documents,summaries,emails,subscriptions,ollama -c 2
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       <<: *common-env
       APP_NAME: ${APP_NAME:-EduSense Worker}
@@ -167,7 +206,8 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
-      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-768}
+      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-384}
+      FASTEMBED_CACHE_PATH: /app/.fastembed_cache
       SMTP_HOST: ${SMTP_HOST:-localhost}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -175,6 +215,8 @@ services:
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@edusense.edu.vn}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-EduSense}
       SMTP_TLS: ${SMTP_TLS:-true}
+    volumes:
+      - fastembed_cache:/app/.fastembed_cache
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME"]
       interval: 20s
@@ -226,6 +268,15 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+  ollama:
+    image: ollama/ollama:latest
+    container_name: edusense-ollama
+    profiles: ["ollama"]
+    restart: unless-stopped
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollamadata:/root/.ollama
   ngrok:
     image: ngrok/ngrok:latest
     container_name: edusense-ngrok
@@ -248,3 +299,7 @@ volumes:
     name: edusense_redisdata
   miniodata:
     name: edusense_miniodata
+  fastembed_cache:
+    name: edusense_fastembed_cache
+  ollamadata:
+    name: edusense_ollamadata

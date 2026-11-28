@@ -17,6 +17,7 @@ import type {
   PersonalQuestionBankListData,
   PersonalQuestionBankQueryParams,
   QuestionBankListQueryParams,
+  SaveDraftAttemptRequest,
   SubmitAttemptRequest,
 } from '../../types';
 
@@ -137,12 +138,35 @@ export function useGenerateCourseQuestions() {
   });
 }
 
+export type StartAttemptInput = string | { bankId: string; resume?: boolean };
+
 export function useStartAttempt() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (bankId: string) => practiceApi.startAttempt(bankId),
+    mutationFn: (input: StartAttemptInput) => {
+      if (typeof input === 'string') {
+        return practiceApi.startAttempt(input);
+      }
+      return practiceApi.startAttempt(input.bankId, { resume: input.resume });
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['practice', 'attempts'] });
+    },
+  });
+}
+
+export function useSaveAttemptDraft() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      attemptId,
+      payload,
+    }: {
+      attemptId: string;
+      payload: SaveDraftAttemptRequest;
+    }) => practiceApi.saveAttemptDraft(attemptId, payload),
+    onSuccess: (data, variables) => {
+      queryClient.setQueryData(['practice', 'attempt', variables.attemptId], data);
     },
   });
 }

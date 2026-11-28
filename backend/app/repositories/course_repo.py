@@ -62,6 +62,9 @@ class Course(Base):
     reference_mode: Mapped[str] = mapped_column(
         String(30), default="content_driven", server_default="content_driven", nullable=False
     )
+    final_exam_prompted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

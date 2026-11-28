@@ -12,12 +12,13 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any, Literal, NoReturn, Self
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, model_validator
 from pydantic_core import PydanticCustomError
 
 from app.core.security import get_current_active_user
 from app.providers.gemini_adapter import (
+    AllAIProvidersUnavailableError,
     GeminiAdapterError,
     GeminiCircuitOpenError,
     GeminiRateLimitError,
@@ -25,6 +26,14 @@ from app.providers.gemini_adapter import (
     GeminiTimeoutError,
 )
 from app.services.auth_service import UserDTO
+from app.services.export_service import (
+    ExportAnswersLockedError,
+    ExportFormat,
+    ExportMode,
+    ExportNotFoundError,
+    ExportService,
+    get_export_service,
+)
 from app.services.practice_service import PracticeService, get_practice_service
 from app.services.question_generation_service import (
     CourseNotFoundError,
@@ -44,6 +53,7 @@ from app.services.question_generation_service import (
     QuotaServiceUnavailableError,
     get_question_service,
 )
+from app.services.token_budget_service import TokenBudgetExceededError
 
 router = APIRouter(prefix="/api/v1", tags=["question-banks"])
 
@@ -92,6 +102,10 @@ class GenerateQuestionsRequest(BaseModel):
     )
     bank_id: uuid.UUID | None = Field(
         default=None, description="Alias for quiz_set_id for in-place regeneration"
+    )
+    preset_type: Literal["chapter_review"] | None = Field(
+        default=None,
+        description="Optional preset classification (e.g. 'chapter_review' when generated from a chapter summary)",
     )
 
     @model_validator(mode="after")
@@ -142,6 +156,10 @@ class GenerateCustomQuestionsRequest(BaseModel):
     bank_id: uuid.UUID | None = Field(
         default=None, description="Alias for quiz_set_id for in-place regeneration"
     )
+    preset_type: Literal["chapter_review"] | None = Field(
+        default=None,
+        description="Optional preset classification (e.g. 'chapter_review' when generated from a chapter summary)",
+    )
 
     @model_validator(mode="after")
     def validate_total_questions(self) -> Self:
@@ -186,6 +204,10 @@ class GenerateCourseCustomQuestionsRequest(BaseModel):
     )
     bank_id: uuid.UUID | None = Field(
         default=None, description="Alias for quiz_set_id for in-place regeneration"
+    )
+    preset_type: Literal["chapter_review"] | None = Field(
+        default=None,
+        description="Optional preset classification (e.g. 'chapter_review' when generated from a chapter summary)",
     )
 
     @model_validator(mode="after")
@@ -425,6 +447,13 @@ def _raise_generation_http_error(exc: Exception) -> NoReturn:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+    if isinstance(exc, AllAIProvidersUnavailableError):
+        raise exc
+    if isinstance(exc, TokenBudgetExceededError):
+        raise AllAIProvidersUnavailableError(
+            "Daily token budget exceeded and Local Ollama is unavailable.",
+            fallback_reason="budget_exceeded",
+        ) from exc
     if isinstance(exc, GeminiRateLimitError):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -497,6 +526,7 @@ async def generate_question_bank(
                 difficulty=body.difficulty,
                 plan_code=current_user.current_plan_code or "free",
                 quiz_set_id=body.quiz_set_id or body.bank_id,
+                preset_type=body.preset_type,
             )
         else:
             assert body.document_id is not None
@@ -538,6 +568,7 @@ async def generate_custom_question_bank(
             difficulty=body.difficulty,
             plan_code=current_user.current_plan_code or "free",
             quiz_set_id=body.quiz_set_id or body.bank_id,
+            preset_type=body.preset_type,
         )
         return _build_bank_response(bank, "Custom question bank generated successfully.")
     except Exception as exc:
@@ -569,6 +600,7 @@ async def generate_course_custom_question_bank(
             difficulty=body.difficulty,
             plan_code=current_user.current_plan_code or "free",
             quiz_set_id=body.quiz_set_id or body.bank_id,
+            preset_type=body.preset_type,
         )
         return _build_bank_response(bank, "Custom question bank generated successfully.")
     except Exception as exc:
@@ -970,3 +1002,47 @@ async def create_quiz_from_personal_bank(
         ) from exc
     except QuestionBankNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/question-banks/{bank_id}/export",
+    summary="Export a question bank to DOCX (YC 10)",
+    description="Exports a student-owned question bank as DOCX in 'questions_only' or 'with_answers' mode. Exporting 'with_answers' requires at least one graded attempt for the bank.",
+)
+async def export_question_bank(
+    bank_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    export_service: Annotated[ExportService, Depends(get_export_service)],
+    format: ExportFormat = Query(default="docx", description="Output format: 'docx'"),
+    mode: ExportMode | None = Query(
+        default=None,
+        description="Export mode: 'questions_only' or 'with_answers'",
+    ),
+    include_answers: bool | None = Query(
+        default=None,
+        description="Optional boolean alias for mode ('with_answers' when True)",
+    ),
+) -> Response:
+    """Export question bank strictly scoped to authenticated student."""
+    if format != "docx":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Hiện tại chức năng xuất file bài tập chỉ hỗ trợ định dạng Word (DOCX).",
+        )
+    resolved_mode: ExportMode = mode or ("with_answers" if include_answers else "questions_only")
+    try:
+        exported = await export_service.export_question_bank(
+            user_id=current_user.id,
+            bank_id=bank_id,
+            fmt=format,
+            mode=resolved_mode,
+        )
+        return Response(
+            content=exported.content,
+            media_type=exported.media_type,
+            headers={"Content-Disposition": f'attachment; filename="{exported.filename}"'},
+        )
+    except ExportNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ExportAnswersLockedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

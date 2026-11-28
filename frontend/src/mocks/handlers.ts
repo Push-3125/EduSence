@@ -1098,8 +1098,28 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
   const startAttemptMatch = cleanPath.match(/^\/api\/v1\/practice\/banks\/([^/]+)\/attempts$/);
   if (startAttemptMatch && method === 'POST') {
     const bankId = startAttemptMatch[1];
+    const queryParams = new URLSearchParams((ctx.queryString || '').replace(/^\?/, ''));
+    const resume = queryParams.get('resume') === 'true';
     const bank =
       dynamicQuestionBanks.find((b) => b.id === bankId) || MOCK_QUESTION_BANKS[0];
+
+    if (resume) {
+      const existing = dynamicAttempts.find(
+        (a) => a.bank_id === bankId && a.status === 'in_progress' && !a.submitted_at && !a.graded_at
+      );
+      if (existing) {
+        return envelope({
+          attempt_id: existing.id,
+          bank_id: bankId,
+          bank_name: existing.bank_name || bank.name,
+          status: existing.status,
+          started_at: existing.started_at,
+          max_score: existing.max_score || 10,
+          question_count: (existing.questions || bank.questions || MOCK_QUESTIONS).length,
+        });
+      }
+    }
+
     const newAttemptId = crypto.randomUUID();
     const newAttempt: AttemptDetailDTO = {
       id: newAttemptId,
@@ -1110,6 +1130,7 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
       total_score: null,
       max_score: 10,
       started_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
       submitted_at: null,
       graded_at: null,
       questions: bank.questions || MOCK_QUESTIONS,
@@ -1126,6 +1147,48 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
       max_score: 10,
       question_count: (bank.questions || MOCK_QUESTIONS).length,
     });
+  }
+
+  const saveDraftMatch = cleanPath.match(/^\/api\/v1\/practice\/attempts\/([^/]+)\/draft$/);
+  if (saveDraftMatch && method === 'PATCH') {
+    const attemptId = saveDraftMatch[1];
+    const attempt = dynamicAttempts.find((a) => a.id === attemptId);
+    const answers = Array.isArray(bodyObj.answers)
+      ? (bodyObj.answers as Array<{ question_id: string; answer_text?: string }>)
+      : [];
+    if (attempt && attempt.status === 'in_progress') {
+      const nowIso = new Date().toISOString();
+      attempt.updated_at = nowIso;
+      const questions =
+        attempt.questions && attempt.questions.length > 0 ? attempt.questions : MOCK_QUESTIONS;
+      const ansMap = new Map<string, string>();
+      for (const r of attempt.results || []) {
+        if (typeof r.answer_text === 'string') {
+          ansMap.set(r.question_id, r.answer_text);
+        }
+      }
+      for (const a of answers) {
+        ansMap.set(a.question_id, a.answer_text ?? '');
+      }
+      attempt.results = questions.map((q) => ({
+        id: `draft-${attemptId}-${q.id}`,
+        attempt_id: attemptId,
+        question_id: q.id,
+        question_type: q.question_type,
+        question_content: q.content,
+        answer_text: ansMap.get(q.id) ?? null,
+        score: null,
+        max_score: q.question_type === 'essay' ? 3 : 1,
+        feedback: null,
+        rationale: null,
+        rubric_breakdown: null,
+        reference_answer: null,
+        grader_model: null,
+        graded_at: null,
+      }));
+      return envelope(attempt, 'Đã lưu nháp bài làm thành công.');
+    }
+    return envelope(attempt ?? { ...MOCK_ATTEMPTS[0], id: attemptId }, 'Đã lưu nháp bài làm thành công.');
   }
 
   const bankStatsMatch = cleanPath.match(/^\/api\/v1\/practice\/banks\/([^/]+)\/statistics$/);

@@ -284,6 +284,84 @@ class FakePracticeRepository(PracticeRepository):
             attempt.bank = self.question_repo.banks[attempt.question_bank_id]
         return attempt
 
+    async def has_graded_attempt(
+        self,
+        user_id: uuid.UUID,
+        bank_id: uuid.UUID,
+    ) -> bool:
+        return any(
+            a.user_id == user_id
+            and a.question_bank_id == bank_id
+            and (a.status == "graded" or a.graded_at is not None)
+            for a in self.attempts.values()
+        )
+
+    async def get_latest_in_progress_attempt(
+        self,
+        user_id: uuid.UUID,
+        bank_id: uuid.UUID,
+    ) -> PracticeAttempt | None:
+        candidates = [
+            a
+            for a in self.attempts.values()
+            if a.user_id == user_id
+            and a.question_bank_id == bank_id
+            and a.status == "in_progress"
+        ]
+        if not candidates:
+            return None
+        candidates.sort(key=lambda a: (a.updated_at or a.created_at), reverse=True)
+        latest = candidates[0]
+        latest.results = list(self.results.get(latest.id, []))
+        if self.question_repo and latest.question_bank_id in self.question_repo.banks:
+            latest.bank = self.question_repo.banks[latest.question_bank_id]
+        return latest
+
+    async def save_draft_answers(
+        self,
+        user_id: uuid.UUID,
+        attempt_id: uuid.UUID,
+        answers_data: list[dict[str, Any]],
+    ) -> PracticeAttempt:
+        attempt = self.attempts.get(attempt_id)
+        if not attempt or attempt.user_id != user_id:
+            raise ValueError(f"Practice attempt {attempt_id} not found.")
+
+        now = datetime.now(UTC)
+        attempt.updated_at = now
+        existing_rows = list(self.results.get(attempt_id, []))
+        by_q = {r.question_id: r for r in existing_rows}
+
+        for item in answers_data:
+            q_id = item["question_id"]
+            ans_text = item.get("answer_text")
+            if q_id in by_q:
+                by_q[q_id].answer_text = ans_text
+                by_q[q_id].updated_at = now
+            else:
+                q_obj = self.question_repo.questions.get(q_id) if self.question_repo else None
+                new_row = PracticeAnswerResult(
+                    id=uuid.uuid4(),
+                    attempt_id=attempt_id,
+                    question_id=q_id,
+                    answer_text=ans_text,
+                    score=None,
+                    max_score=item.get("max_score"),
+                    graded_at=None,
+                    created_at=now,
+                    updated_at=now,
+                )
+                if q_obj is not None:
+                    new_row.question = q_obj
+                existing_rows.append(new_row)
+                by_q[q_id] = new_row
+
+        self.results[attempt_id] = existing_rows
+        attempt.results = list(existing_rows)
+        if self.question_repo and attempt.question_bank_id in self.question_repo.banks:
+            attempt.bank = self.question_repo.banks[attempt.question_bank_id]
+        return attempt
+
     async def list_attempts(
         self,
         user_id: uuid.UUID,
@@ -1326,4 +1404,127 @@ async def test_regrade_attempt_api_endpoints(
     r2 = await client.post(f"/api/v1/practice/attempts/{attempt_id}/regrade", headers=headers)
     assert r2.status_code == 202
     assert r2.json()["data"]["status"] == "grading"
+
+
+@pytest.mark.asyncio
+async def test_draft_autosave_resume_and_security_isolation(
+    client: AsyncClient,
+    fake_user_repo: FakeUserRepository,
+    fake_question_repo: FakeQuestionRepository,
+) -> None:
+    """Verify PATCH /attempts/{id}/draft persistence, resume=true reuse, tenant isolation, and submit flow."""
+    student_a = await fake_user_repo.create_user(email="draft_a@university.edu")
+    student_b = await fake_user_repo.create_user(email="draft_b@university.edu")
+    headers_a = make_auth_headers(student_a.id)
+    headers_b = make_auth_headers(student_b.id)
+
+    bank = await fake_question_repo.create_bank(user_id=student_a.id, name="Draft Auto-Save Bank")
+    questions = await fake_question_repo.add_questions(
+        bank_id=bank.id,
+        questions_data=[
+            {
+                "question_type": "multiple_choice",
+                "content": "Ngăn xếp (Stack) hoạt động theo cơ chế nào?",
+                "options": ["A. FIFO", "B. LIFO", "C. Random", "D. Priority"],
+                "correct_answer": "B. LIFO",
+            },
+            {
+                "question_type": "multiple_choice",
+                "content": "Hàng đợi (Queue) hoạt động theo cơ chế nào?",
+                "options": ["A. FIFO", "B. LIFO", "C. Tree", "D. Graph"],
+                "correct_answer": "A. FIFO",
+            },
+        ],
+    )
+    q1, q2 = questions
+
+    # 1. Start attempt with resume=true -> creates first attempt
+    start_1 = await client.post(
+        f"/api/v1/practice/banks/{bank.id}/attempts?resume=true",
+        headers=headers_a,
+    )
+    assert start_1.status_code == 201
+    attempt_id = start_1.json()["data"]["attempt_id"]
+
+    # 2. Save partial draft for q1
+    draft_1 = await client.patch(
+        f"/api/v1/practice/attempts/{attempt_id}/draft",
+        headers=headers_a,
+        json={"answers": [{"question_id": str(q1.id), "answer_text": "B. LIFO"}]},
+    )
+    assert draft_1.status_code == 200
+    d1_data = draft_1.json()["data"]
+    assert d1_data["status"] == "in_progress"
+    assert d1_data["updated_at"] is not None
+    res_map_1 = {r["question_id"]: r["answer_text"] for r in d1_data["results"]}
+    assert res_map_1[str(q1.id)] == "B. LIFO"
+    assert res_map_1[str(q2.id)] is None
+
+    # 3. Calling start with resume=true returns the EXACT same attempt_id (no duplicate created)
+    start_2 = await client.post(
+        f"/api/v1/practice/banks/{bank.id}/attempts?resume=true",
+        headers=headers_a,
+    )
+    assert start_2.status_code == 201
+    assert start_2.json()["data"]["attempt_id"] == attempt_id
+
+    # 4. Update draft (overwrite q1 and add q2) & verify GET /attempts/{id} restores saved state
+    draft_2 = await client.patch(
+        f"/api/v1/practice/attempts/{attempt_id}/draft",
+        headers=headers_a,
+        json={
+            "answers": [
+                {"question_id": str(q1.id), "answer_text": "B. LIFO"},
+                {"question_id": str(q2.id), "answer_text": "A. FIFO"},
+            ]
+        },
+    )
+    assert draft_2.status_code == 200
+
+    reloaded = await client.get(
+        f"/api/v1/practice/attempts/{attempt_id}",
+        headers=headers_a,
+    )
+    assert reloaded.status_code == 200
+    res_map_2 = {r["question_id"]: r["answer_text"] for r in reloaded.json()["data"]["results"]}
+    assert res_map_2[str(q1.id)] == "B. LIFO"
+    assert res_map_2[str(q2.id)] == "A. FIFO"
+
+    # 5. Tenant isolation: Student B cannot save draft on Student A's attempt -> 404
+    forbidden_draft = await client.patch(
+        f"/api/v1/practice/attempts/{attempt_id}/draft",
+        headers=headers_b,
+        json={"answers": [{"question_id": str(q1.id), "answer_text": "A. FIFO"}]},
+    )
+    assert forbidden_draft.status_code == 404
+
+    # 6. Invalid question_id rejected with 422
+    invalid_q_draft = await client.patch(
+        f"/api/v1/practice/attempts/{attempt_id}/draft",
+        headers=headers_a,
+        json={"answers": [{"question_id": str(uuid.uuid4()), "answer_text": "hack"}]},
+    )
+    assert invalid_q_draft.status_code == 422
+
+    # 7. Submit the attempt cleanly -> 200 graded, then saving draft again returns 409 Conflict
+    submit_resp = await client.post(
+        f"/api/v1/practice/attempts/{attempt_id}/submit",
+        headers=headers_a,
+        json={
+            "answers": [
+                {"question_id": str(q1.id), "answer_text": "B. LIFO"},
+                {"question_id": str(q2.id), "answer_text": "A. FIFO"},
+            ]
+        },
+    )
+    assert submit_resp.status_code == 200
+    assert submit_resp.json()["data"]["status"] == "graded"
+
+    after_submit_draft = await client.patch(
+        f"/api/v1/practice/attempts/{attempt_id}/draft",
+        headers=headers_a,
+        json={"answers": [{"question_id": str(q1.id), "answer_text": "A. FIFO"}]},
+    )
+    assert after_submit_draft.status_code == 409
+
 

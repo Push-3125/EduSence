@@ -40,7 +40,12 @@ from app.repositories.chapter_repo import CourseChapter, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunk, get_chunk_repo
 from app.repositories.clo_repo import CourseCLO, get_clo_repo
 from app.repositories.course_repo import Course, get_course_repo
-from app.repositories.course_summary_repo import CourseSummary, get_course_summary_repo
+from app.repositories.course_summary_repo import (
+    CourseSummary,
+    CourseSummarySession,
+    get_course_summary_repo,
+    get_course_summary_session_repo,
+)
 from app.repositories.document_repo import Document, get_document_repo
 from app.repositories.question_repo import Question, QuestionBank
 from app.repositories.summary_repo import DocumentSummary, get_summary_repo
@@ -428,6 +433,34 @@ class InMemoryCourseSummaryRepo:
         s.updated_at = datetime.now(UTC)
         return s
 
+    async def update_cluster_summary(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        cluster_summary: dict[str, Any] | None,
+    ) -> CourseSummary | None:
+        s = await self.get_by_course_id(course_id, user_id)
+        if not s:
+            return None
+        s.cluster_summary = cluster_summary
+        s.updated_at = datetime.now(UTC)
+        return s
+
+    async def update_cluster_overview_content(
+        self, course_id: uuid.UUID, user_id: uuid.UUID, content: str
+    ) -> CourseSummary | None:
+        s = await self.get_by_course_id(course_id, user_id)
+        if not s:
+            return None
+        now = datetime.now(UTC)
+        base = dict(s.cluster_summary) if isinstance(s.cluster_summary, dict) else {}
+        base["overview"] = content
+        base["is_edited"] = True
+        base["updated_at"] = now.isoformat()
+        s.cluster_summary = base
+        s.updated_at = now
+        return s
+
     async def upsert_summary(
         self,
         course_id: uuid.UUID,
@@ -441,6 +474,8 @@ class InMemoryCourseSummaryRepo:
         is_edited: bool = False,
         clo_ids: list[str] | None = None,
         summary_scope_mode: str = "document_outline",
+        cluster_summary: dict[str, Any] | None = None,
+        preserve_cluster_summary: bool = True,
     ) -> CourseSummary:
         now = datetime.now(UTC)
         existing = self.by_course.get(course_id)
@@ -454,6 +489,8 @@ class InMemoryCourseSummaryRepo:
             existing.is_edited = is_edited
             existing.clo_ids = list(clo_ids or [])
             existing.summary_scope_mode = summary_scope_mode
+            if cluster_summary is not None or not preserve_cluster_summary:
+                existing.cluster_summary = cluster_summary
             existing.updated_at = now
             return existing
         summary = CourseSummary(
@@ -469,6 +506,7 @@ class InMemoryCourseSummaryRepo:
             is_edited=is_edited,
             clo_ids=list(clo_ids or []),
             summary_scope_mode=summary_scope_mode,
+            cluster_summary=cluster_summary,
             created_at=now,
             updated_at=now,
         )
@@ -1515,3 +1553,480 @@ async def test_yc5_cross_lingual_semantic_clo_auto_mapping_and_dotted_codes(
     # 3. Direct unit check of dotted-code normalization in sanitize_summary_clo_tags
     cleaned = sanitize_summary_clo_tags("Mục A [CLO1] và [CLO.3]", allowed_clos=[clo1])
     assert cleaned == "Mục A [CLO.1] và"
+
+
+class InMemoryCourseSummarySessionRepo:
+    def __init__(self) -> None:
+        self.sessions: dict[uuid.UUID, CourseSummarySession] = {}
+
+    async def list_by_course(
+        self, course_id: uuid.UUID, user_id: uuid.UUID
+    ) -> list[CourseSummarySession]:
+        items = [
+            s
+            for s in self.sessions.values()
+            if s.course_id == course_id and s.user_id == user_id
+        ]
+        items.sort(key=lambda s: s.created_at, reverse=True)
+        return items
+
+    async def get_by_id(
+        self, session_id: uuid.UUID, course_id: uuid.UUID, user_id: uuid.UUID
+    ) -> CourseSummarySession | None:
+        s = self.sessions.get(session_id)
+        if s and s.course_id == course_id and s.user_id == user_id:
+            return s
+        return None
+
+    async def get_latest_edited_for_course(
+        self, course_id: uuid.UUID, user_id: uuid.UUID
+    ) -> CourseSummarySession | None:
+        items = [
+            s
+            for s in self.sessions.values()
+            if s.course_id == course_id and s.user_id == user_id and s.is_edited
+        ]
+        if not items:
+            return None
+        items.sort(key=lambda s: s.updated_at, reverse=True)
+        return items[0]
+
+    async def create_session(
+        self,
+        *,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        title: str,
+        selected_document_ids: list[uuid.UUID],
+        summary_scope_mode: str,
+        overview: str,
+        chapters: list[dict[str, Any]],
+        key_concepts: list[dict[str, Any]],
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
+        model_name: str | None = None,
+        status: str = "completed",
+        is_edited: bool = False,
+        clo_ids: list[str] | None = None,
+    ) -> CourseSummarySession:
+        now = datetime.now(UTC)
+        rec = CourseSummarySession(
+            id=uuid.uuid4(),
+            course_id=course_id,
+            user_id=user_id,
+            title=title[:255],
+            selected_document_ids=[str(d) for d in selected_document_ids],
+            summary_scope_mode=summary_scope_mode,
+            chapter_id=chapter_id,
+            chapter_ids=[str(c) for c in (chapter_ids or [])],
+            overview=overview,
+            chapters=chapters,
+            key_concepts=key_concepts,
+            status=status,
+            model_name=model_name,
+            is_edited=is_edited,
+            clo_ids=[str(c) for c in (clo_ids or [])],
+            created_at=now,
+            updated_at=now,
+        )
+        self.sessions[rec.id] = rec
+        return rec
+
+    async def update_session(
+        self,
+        sess: CourseSummarySession,
+        **kwargs: Any,
+    ) -> CourseSummarySession:
+        if kwargs.get("title") is not None:
+            sess.title = str(kwargs["title"])[:255]
+        if kwargs.get("selected_document_ids") is not None:
+            sess.selected_document_ids = [str(d) for d in kwargs["selected_document_ids"]]
+        if kwargs.get("summary_scope_mode") is not None:
+            sess.summary_scope_mode = kwargs["summary_scope_mode"]
+        sess.chapter_id = kwargs.get("chapter_id")
+        if kwargs.get("chapter_ids") is not None:
+            sess.chapter_ids = [str(c) for c in kwargs["chapter_ids"]]
+        for field in ("overview", "chapters", "key_concepts", "model_name", "status", "is_edited"):
+            if kwargs.get(field) is not None:
+                setattr(sess, field, kwargs[field])
+        if kwargs.get("clo_ids") is not None:
+            sess.clo_ids = [str(c) for c in kwargs["clo_ids"]]
+        sess.updated_at = datetime.now(UTC)
+        return sess
+
+    async def update_session_content(
+        self,
+        *,
+        session_id: uuid.UUID,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        content: str,
+        title: str | None = None,
+    ) -> CourseSummarySession | None:
+        s = await self.get_by_id(session_id, course_id, user_id)
+        if not s:
+            return None
+        s.overview = content
+        if title and title.strip():
+            s.title = title.strip()[:255]
+        s.is_edited = True
+        s.updated_at = datetime.now(UTC)
+        return s
+
+    async def delete_session(
+        self, *, session_id: uuid.UUID, course_id: uuid.UUID, user_id: uuid.UUID
+    ) -> bool:
+        s = await self.get_by_id(session_id, course_id, user_id)
+        if not s:
+            return False
+        del self.sessions[s.id]
+        return True
+
+
+@pytest.mark.asyncio
+async def test_document_scoped_summary_sessions_yc1_yc4_yc5_and_tenant_isolation(
+    env: dict[str, Any],
+) -> None:
+    """Verify full multi-session workflow:
+    - Session 1 scoped strictly to Doc 1 (document_outline) excludes Doc 2 & Doc 2's CLOs.
+    - Session 2 scoped strictly to Doc 2 (chapter_current) creates a 2nd independent session.
+    - YC 1 inline edit on Session 2 sets is_edited=True & syncs to chapter_2 for Practice tab.
+    - YC 4 rerun overwrite guard returns 409 on edited session unless confirm_overwrite=True.
+    - Strict tenant isolation prevents User B from accessing/modifying/deleting User A's sessions.
+    """
+    session_repo = InMemoryCourseSummarySessionRepo()
+    app.dependency_overrides[get_course_summary_session_repo] = lambda: session_repo
+
+    user_a = env["user_a"]
+    token_a = env["token_a"]
+    token_b = env["token_b"]
+    course_repo: InMemoryCourseRepo = env["course_repo"]
+    doc_repo: InMemoryDocumentRepo = env["doc_repo"]
+    chunk_repo: InMemoryChunkRepo = env["chunk_repo"]
+    chapter_repo: InMemoryChapterRepo = env["chapter_repo"]
+    clo_repo: InMemoryCLORepo = env["clo_repo"]
+    gemini: RecordingGeminiAdapter = env["gemini"]
+
+    course = course_repo.add_course(user_a.id, name="SPQM Sessions Course")
+    doc1 = doc_repo.add_doc(user_a.id, course.id, "SPQM01.pptx", document_role="lecture")
+    doc2 = doc_repo.add_doc(user_a.id, course.id, "SPQM02.pptx", document_role="lecture")
+
+    ch1 = chapter_repo.add_chapter(
+        course_id=course.id,
+        user_id=user_a.id,
+        chapter_index=1,
+        title="SPQM01 Intro",
+        detailed_summary="",
+        source_document_id=doc1.id,
+    )
+    ch2 = chapter_repo.add_chapter(
+        course_id=course.id,
+        user_id=user_a.id,
+        chapter_index=2,
+        title="SPQM02 IDEAL",
+        detailed_summary="",
+        source_document_id=doc2.id,
+    )
+    chunk_repo.add_chunk(doc1.id, 0, "SESSION_DOC1_ONLY_TEXT", chapter_id=ch1.id)
+    chunk_repo.add_chunk(doc2.id, 0, "SESSION_DOC2_ONLY_TEXT", chapter_id=ch2.id)
+
+    clo1 = await clo_repo.create_clo(course.id, user_a.id, "CLO.1", "Process fundamentals")
+    clo2 = await clo_repo.create_clo(course.id, user_a.id, "CLO.2", "IDEAL model")
+    await clo_repo.set_chapter_clos(ch1.id, [clo1.id])
+    await clo_repo.set_chapter_clos(ch2.id, [clo2.id])
+
+    headers_a = {"Authorization": f"Bearer {token_a}"}
+    headers_b = {"Authorization": f"Bearer {token_b}"}
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Create Session 1 scoped ONLY to Doc 1 (document_outline)
+        gemini.calls.clear()
+        r1 = await client.post(
+            f"/api/v1/courses/{course.id}/summary-sessions",
+            headers=headers_a,
+            json={
+                "document_ids": [str(doc1.id)],
+                "summary_scope_mode": "document_outline",
+                "title": "Phiên 1 - SPQM01",
+            },
+        )
+        assert r1.status_code == 201, r1.text
+        s1 = r1.json()["data"]
+        assert s1["title"] == "Phiên 1 - SPQM01"
+        assert s1["selected_document_ids"] == [str(doc1.id)]
+        assert s1["clo_codes"] == ["CLO.1"]
+        assert "SESSION_DOC1_ONLY_TEXT" in gemini.calls[-1]["prompt"]
+        assert "SESSION_DOC2_ONLY_TEXT" not in gemini.calls[-1]["prompt"]
+
+        # 2. Reject full_document with 400
+        r_bad = await client.post(
+            f"/api/v1/courses/{course.id}/summary-sessions",
+            headers=headers_a,
+            json={"document_ids": [str(doc1.id)], "summary_scope_mode": "full_document"},
+        )
+        assert r_bad.status_code == 400
+
+        # 3. Create Session 2 scoped ONLY to Doc 2 (chapter_current)
+        gemini.calls.clear()
+        r2 = await client.post(
+            f"/api/v1/courses/{course.id}/summary-sessions",
+            headers=headers_a,
+            json={
+                "document_ids": [str(doc2.id)],
+                "summary_scope_mode": "chapter_current",
+                "chapter_id": str(ch2.id),
+            },
+        )
+        assert r2.status_code == 201, r2.text
+        s2 = r2.json()["data"]
+        assert s2["selected_document_ids"] == [str(doc2.id)]
+        assert s2["clo_codes"] == ["CLO.2"]
+        assert "SESSION_DOC2_ONLY_TEXT" in gemini.calls[-1]["prompt"]
+        assert "SESSION_DOC1_ONLY_TEXT" not in gemini.calls[-1]["prompt"]
+
+        # 4. List sessions returns 2 independent sessions
+        r_list = await client.get(
+            f"/api/v1/courses/{course.id}/summary-sessions", headers=headers_a
+        )
+        assert r_list.status_code == 200
+        assert r_list.json()["data"]["total"] == 2
+
+        # 5. YC 1 inline edit on Session 2 sets is_edited=True AND syncs to Chapter 2
+        r_edit = await client.patch(
+            f"/api/v1/courses/{course.id}/summary-sessions/{s2['id']}",
+            headers=headers_a,
+            json={"content": "## Bản sửa tay Session 2\n\nSESSION_EDITED_FACT_999"},
+        )
+        assert r_edit.status_code == 200
+        assert r_edit.json()["data"]["is_edited"] is True
+        assert ch2.is_edited is True
+        assert "SESSION_EDITED_FACT_999" in ch2.detailed_summary
+
+        # 6. YC 4 rerun overwrite guard on edited Session 2 -> 409 without confirm_overwrite
+        r_409 = await client.post(
+            f"/api/v1/courses/{course.id}/summary-sessions/{s2['id']}/rerun",
+            headers=headers_a,
+            json={"summary_scope_mode": "document_outline", "confirm_overwrite": False},
+        )
+        assert r_409.status_code == 409
+
+        # With confirm_overwrite=True -> 200
+        r_rerun = await client.post(
+            f"/api/v1/courses/{course.id}/summary-sessions/{s2['id']}/rerun",
+            headers=headers_a,
+            json={"summary_scope_mode": "document_outline", "confirm_overwrite": True},
+        )
+        assert r_rerun.status_code == 200
+        assert r_rerun.json()["data"]["summary_scope_mode"] == "document_outline"
+        assert r_rerun.json()["data"]["is_edited"] is False
+
+        # 7. Tenant isolation: User B gets 404 on list, patch, delete
+        assert (
+            await client.get(f"/api/v1/courses/{course.id}/summary-sessions", headers=headers_b)
+        ).status_code == 404
+        assert (
+            await client.patch(
+                f"/api/v1/courses/{course.id}/summary-sessions/{s2['id']}",
+                headers=headers_b,
+                json={"content": "hacked"},
+            )
+        ).status_code == 404
+        assert (
+            await client.delete(
+                f"/api/v1/courses/{course.id}/summary-sessions/{s1['id']}",
+                headers=headers_b,
+            )
+        ).status_code == 404
+
+        # 8. Delete Session 1 succeeds while keeping chapters intact
+        r_del = await client.delete(
+            f"/api/v1/courses/{course.id}/summary-sessions/{s1['id']}",
+            headers=headers_a,
+        )
+        assert r_del.status_code == 200
+        assert len(await chapter_repo.list_by_course(course.id, user_a.id)) == 2
+
+
+@pytest.mark.asyncio
+async def test_lecture_document_with_multiple_chapters_splits_zero_token(
+    env: dict[str, Any],
+) -> None:
+    """Phương án 1: A single lecture document containing multiple chapter headings
+    (skipping a dense TOC chunk and deduplicating running slide headers) must split
+    automatically into multiple chapters with exact chunk ranges using 0 AI tokens.
+    """
+    from app.services.chapter_service import ChapterService
+
+    user_a = env["user_a"]
+    course = env["course_repo"].add_course(user_a.id, name="Multi-Chapter Lecture Course")
+    doc = env["doc_repo"].add_doc(
+        user_a.id, course.id, "BaiGiang_TongHop.pdf", document_role="lecture"
+    )
+    chunk_repo: InMemoryChunkRepo = env["chunk_repo"]
+    # Chunk 0: Table of Contents listing 3 chapters stacked together -> MUST be skipped
+    chunk_repo.add_chunk(
+        doc.id,
+        0,
+        "Mục lục\nChương 1: Tổng quan\nChương 2: Thiết kế\nChương 3: Kiểm thử",
+    )
+    # Chunks 1-2: Chapter 1 with repeated running header on slide 2 -> deduplicated
+    chunk_repo.add_chunk(doc.id, 1, "Slide 1\nChương 1: Tổng quan hệ thống\nNội dung 1A")
+    chunk_repo.add_chunk(doc.id, 2, "Chương 1: Tổng quan hệ thống\nNội dung 1B")
+    # Chunks 3-4: Chapter 2
+    chunk_repo.add_chunk(doc.id, 3, "Chương 2: Thiết kế kiến trúc\nNội dung 2A")
+    chunk_repo.add_chunk(doc.id, 4, "Nội dung 2B tiếp theo")
+    # Chunk 5: Chapter 3 (using 'Bài 3')
+    chunk_repo.add_chunk(doc.id, 5, "Bài 3: Kiểm thử và bảo trì\nNội dung 3A")
+
+    ch_svc = ChapterService(
+        course_repo=env["course_repo"],
+        chapter_repo=env["chapter_repo"],
+        chunk_repo=chunk_repo,
+        document_repo=env["doc_repo"],
+    )
+    created = await ch_svc.register_document_chapter_skeletons(doc)
+    assert len(created) == 3
+    assert "Chương 1" in created[0].title
+    assert "Chương 2" in created[1].title
+    assert "Bài 3" in created[2].title
+    assert all(ch.source_document_id == doc.id for ch in created)
+
+    # Single-chapter lecture document still creates 1 chapter (1-to-1)
+    single_doc = env["doc_repo"].add_doc(
+        user_a.id, course.id, "SPQM01.pptx", document_role="lecture"
+    )
+    chunk_repo.add_chunk(single_doc.id, 0, "Software Process Improvement Intro")
+    chunk_repo.add_chunk(single_doc.id, 1, "Change Drivers and Business Goals")
+    single_created = await ch_svc.register_document_chapter_skeletons(single_doc)
+    assert len(single_created) == 1
+    assert single_created[0].title == "SPQM01"
+
+
+@pytest.mark.asyncio
+async def test_resummarize_reuse_existing_chapters_and_isolated_cluster_summary(
+    client: AsyncClient,
+    env: dict[str, Any],
+) -> None:
+    """Verify the single-summary 3-tab workflow:
+    1. Initial document_outline creates outline overview & skeleton chapters (detailed_summary="").
+    2. User explicitly summarizes & edits Chapter 1 -> persisted in DB.
+    3. Uploading Doc 2 and clicking re-summarize with reuse_existing_chapters=True ('Có'):
+       - Regenerates document_outline overview covering Doc 1 + Doc 2.
+       - Preserves Chapter 1's existing detailed_summary & is_edited=True.
+       - Keeps newly uploaded Chapter 2 as skeleton (detailed_summary="").
+    4. Running chapter_cluster saves cluster_summary separately WITHOUT overwriting document_outline overview,
+       and PATCH /summary with scope_mode='chapter_cluster' edits ONLY cluster_summary.overview.
+    5. Clicking re-summarize with reuse_existing_chapters=False ('Không'):
+       - Regenerates document_outline overview.
+       - Resets Chapter 1 back to skeleton (detailed_summary="", is_edited=False) and clears cluster_summary.
+    """
+    user_a = env["user_a"]
+    headers_a = {"Authorization": f"Bearer {env['token_a']}"}
+    course_repo: InMemoryCourseRepo = env["course_repo"]
+    doc_repo: InMemoryDocumentRepo = env["doc_repo"]
+    chunk_repo: InMemoryChunkRepo = env["chunk_repo"]
+    chapter_repo: InMemoryChapterRepo = env["chapter_repo"]
+
+    course = course_repo.add_course(user_a.id, name="Single-Summary Reuse Test")
+    doc1 = doc_repo.add_doc(user_a.id, course.id, "BaiGiang_01.pdf", document_role="lecture")
+    chunk_repo.add_chunk(doc1.id, 0, "DOC1_TEXT: Tổng quan hệ thống thông tin")
+
+    # 1. Initial summarize (document_outline)
+    r_init = await client.post(
+        f"/api/v1/courses/{course.id}/summary",
+        json={"summary_scope_mode": "document_outline", "force_refresh": True},
+        headers=headers_a,
+    )
+    assert r_init.status_code == 200, r_init.text
+    chapters_after_init = await chapter_repo.list_by_course(course.id, user_a.id)
+    assert len(chapters_after_init) == 1
+    ch1 = chapters_after_init[0]
+    assert ch1.detailed_summary == ""
+
+    # 2. User summarizes & edits Chapter 1
+    r_ch1 = await client.post(
+        f"/api/v1/courses/{course.id}/chapters/{ch1.id}/summary",
+        json={"confirm_overwrite": False},
+        headers=headers_a,
+    )
+    assert r_ch1.status_code == 200, r_ch1.text
+    r_edit_ch1 = await client.patch(
+        f"/api/v1/courses/{course.id}/chapters/{ch1.id}/summary",
+        json={"content": "## Bản sửa tay Chương 1\nKEEP_OLD_CHAPTER_CONTENT"},
+        headers=headers_a,
+    )
+    assert r_edit_ch1.status_code == 200, r_edit_ch1.text
+    assert ch1.is_edited is True
+
+    # 3. Upload Doc 2 and re-summarize with reuse_existing_chapters=True ('Có')
+    doc2 = doc_repo.add_doc(user_a.id, course.id, "BaiGiang_02.pdf", document_role="lecture")
+    chunk_repo.add_chunk(doc2.id, 0, "DOC2_TEXT: Phân tích thiết kế hướng đối tượng")
+
+    r_reuse = await client.post(
+        f"/api/v1/courses/{course.id}/summary",
+        json={
+            "summary_scope_mode": "document_outline",
+            "force_refresh": True,
+            "reuse_existing_chapters": True,
+            "confirm_overwrite": True,
+        },
+        headers=headers_a,
+    )
+    assert r_reuse.status_code == 200, r_reuse.text
+    outline_overview = r_reuse.json()["data"]["overview"]
+
+    refreshed_chapters = await chapter_repo.list_by_course(course.id, user_a.id)
+    assert len(refreshed_chapters) == 2
+    assert "KEEP_OLD_CHAPTER_CONTENT" in refreshed_chapters[0].detailed_summary
+    assert refreshed_chapters[0].is_edited is True
+    assert refreshed_chapters[1].source_document_id == doc2.id
+    assert refreshed_chapters[1].detailed_summary == ""
+
+    # 4. Run chapter_cluster -> preserves document_outline overview & stores cluster_summary separately
+    r_cluster = await client.post(
+        f"/api/v1/courses/{course.id}/summary",
+        json={
+            "summary_scope_mode": "chapter_cluster",
+            "chapter_ids": [str(refreshed_chapters[0].id)],
+        },
+        headers=headers_a,
+    )
+    assert r_cluster.status_code == 200, r_cluster.text
+    cluster_res_data = r_cluster.json()["data"]
+    assert cluster_res_data["overview"] == outline_overview
+    assert cluster_res_data["summary_scope_mode"] == "document_outline"
+    assert cluster_res_data["cluster_summary"] is not None
+    assert cluster_res_data["cluster_summary"]["overview"]
+
+    # Inline edit cluster_summary ONLY without touching document_outline overview
+    r_edit_cluster = await client.patch(
+        f"/api/v1/courses/{course.id}/summary",
+        json={
+            "content": "## Cụm chương sửa tay\nCLUSTER_EDITED_ONLY",
+            "scope_mode": "chapter_cluster",
+        },
+        headers=headers_a,
+    )
+    assert r_edit_cluster.status_code == 200, r_edit_cluster.text
+    edited_cluster_data = r_edit_cluster.json()["data"]
+    assert edited_cluster_data["overview"] == outline_overview
+    assert edited_cluster_data["cluster_summary"]["is_edited"] is True
+    assert "CLUSTER_EDITED_ONLY" in edited_cluster_data["cluster_summary"]["overview"]
+
+    # 5. Re-summarize with reuse_existing_chapters=False ('Không') -> resets old chapters & clears cluster_summary
+    r_reset = await client.post(
+        f"/api/v1/courses/{course.id}/summary",
+        json={
+            "summary_scope_mode": "document_outline",
+            "force_refresh": True,
+            "reuse_existing_chapters": False,
+            "confirm_overwrite": True,
+        },
+        headers=headers_a,
+    )
+    assert r_reset.status_code == 200, r_reset.text
+    assert r_reset.json()["data"]["cluster_summary"] is None
+    chapters_after_reset = await chapter_repo.list_by_course(course.id, user_a.id)
+    assert len(chapters_after_reset) == 2
+    assert all(ch.detailed_summary == "" for ch in chapters_after_reset)
+    assert all(ch.is_edited is False for ch in chapters_after_reset)

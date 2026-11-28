@@ -1,35 +1,52 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { onBeforeRouteLeave, RouterLink, useRoute, useRouter } from 'vue-router';
 import {
   ArrowLeft,
   CheckCircle2,
   Clock,
+  Cloud,
+  CloudOff,
+  Loader2,
   Sparkles,
   AlertCircle,
   HelpCircle,
   FileCheck,
   RotateCcw,
+  Download,
 } from 'lucide-vue-next';
 import Card from '../../components/ui/Card.vue';
 import Button from '../../components/ui/Button.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import AIMarkdown from '../../components/ui/AIMarkdown.vue';
+import { useAuthStore } from '../../stores/auth';
 import { useUIStore } from '../../stores/ui';
+import { exportPracticeAttempt, saveAttemptDraftKeepalive } from '../../api/practice';
+import { exportQuestionBank } from '../../api/questionBanks';
 import {
   useAttemptDetail,
   useQuestionBankDetail,
   useRegradeAttempt,
+  useSaveAttemptDraft,
   useStartAttempt,
   useSubmitAttempt,
 } from './composables';
 import { buildAnswerText } from './answerUtils';
+import {
+  clearPracticeDraft,
+  loadPracticeDraft,
+  mergeServerAndLocalAnswers,
+  savePracticeDraft,
+} from './draftStorage';
 import type { PracticeQuestionDTO, RubricCriterionGrade } from '../../types';
 
 const route = useRoute();
 const router = useRouter();
+const authStore = useAuthStore();
 const uiStore = useUIStore();
+
+const currentUserId = computed(() => authStore.user?.id ?? null);
 
 const bankId = computed(() =>
   typeof route.params.bankId === 'string' ? route.params.bankId : undefined
@@ -43,12 +60,93 @@ const attemptId = ref<string | null>(attemptIdParam.value);
 const userAnswers = ref<Record<string, string>>({});
 // Trạng thái đang đợi chấm polling
 const isWaitingForGrading = ref(false);
+const exportingMode = ref<'questions_only' | 'review' | null>(null);
+const draftSaveState = ref<'idle' | 'saving' | 'saved' | 'local_only'>('idle');
+const lastSavedAt = ref<number | null>(null);
+const hydratedAttemptId = ref<string | null>(null);
+const hasUnsyncedChanges = ref(false);
+let draftDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+const clearDraftTimer = () => {
+  if (draftDebounceTimer !== null) {
+    clearTimeout(draftDebounceTimer);
+    draftDebounceTimer = null;
+  }
+};
+
+const formattedLastSavedTime = computed(() => {
+  if (!lastSavedAt.value) return '';
+  return new Date(lastSavedAt.value).toLocaleTimeString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+});
+
+const handleExportQuestionsOnly = async () => {
+  const targetBankId = attemptData.value?.bank_id || bankId.value;
+  if (!targetBankId || exportingMode.value) return;
+  exportingMode.value = 'questions_only';
+  try {
+    await exportQuestionBank(targetBankId, 'questions_only');
+    uiStore.addToast({
+      title: 'Đã xuất đề bài (DOCX)',
+      description: 'Tệp đề bài không kèm đáp án đã được tải xuống thiết bị của bạn.',
+      variant: 'success',
+    });
+  } catch (err: unknown) {
+    uiStore.addToast({
+      title: 'Xuất tệp thất bại',
+      description: err instanceof Error ? err.message : 'Không thể xuất đề bài.',
+      variant: 'error',
+    });
+  } finally {
+    exportingMode.value = null;
+  }
+};
+
+const handleExportGradedReview = async () => {
+  if (!attemptId.value || exportingMode.value) return;
+  exportingMode.value = 'review';
+  try {
+    await exportPracticeAttempt(attemptId.value);
+    uiStore.addToast({
+      title: 'Đã xuất bài làm kèm đáp án (DOCX)',
+      description:
+        'Tệp bản xem lại bài làm cá nhân (kèm điểm số, nhận xét AI và đáp án chuẩn) đã được tải xuống.',
+      variant: 'success',
+    });
+  } catch (err: unknown) {
+    uiStore.addToast({
+      title: 'Xuất tệp thất bại',
+      description: err instanceof Error ? err.message : 'Không thể xuất kết quả bài làm.',
+      variant: 'error',
+    });
+  } finally {
+    exportingMode.value = null;
+  }
+};
+
+const getConfidenceBadgeVariant = (level?: string | null): 'success' | 'warning' | 'danger' => {
+  if (level === 'high') return 'success';
+  if (level === 'medium') return 'warning';
+  return 'danger';
+};
+
+const getConfidenceLabel = (level?: string | null, score?: number | null): string => {
+  const base = level === 'high' ? 'Cao' : level === 'medium' ? 'Trung bình' : 'Thấp';
+  return typeof score === 'number' ? `${base} (${Math.round(score * 100)}%)` : base;
+};
 
 // Reset local state when switching bankId on the same route
 watch(bankId, (newId, oldId) => {
   if (oldId !== undefined && newId !== oldId) {
+    clearDraftTimer();
     userAnswers.value = {};
     isWaitingForGrading.value = false;
+    hydratedAttemptId.value = null;
+    hasUnsyncedChanges.value = false;
+    draftSaveState.value = 'idle';
+    lastSavedAt.value = null;
     attemptId.value = attemptIdParam.value;
   }
 });
@@ -56,6 +154,12 @@ watch(bankId, (newId, oldId) => {
 // Cập nhật attemptId khi URL query thay đổi
 watch(attemptIdParam, (val) => {
   if (val && val !== attemptId.value) {
+    clearDraftTimer();
+    hydratedAttemptId.value = null;
+    userAnswers.value = {};
+    hasUnsyncedChanges.value = false;
+    draftSaveState.value = 'idle';
+    lastSavedAt.value = null;
     attemptId.value = val;
   }
 });
@@ -63,6 +167,7 @@ watch(attemptIdParam, (val) => {
 // API Queries & Mutations
 const { data: bankData, isLoading: isLoadingBank } = useQuestionBankDetail(bankId);
 const startAttemptMutation = useStartAttempt();
+const saveDraftMutation = useSaveAttemptDraft();
 const submitAttemptMutation = useSubmitAttempt();
 const regradeAttemptMutation = useRegradeAttempt();
 
@@ -73,19 +178,22 @@ const {
   refetch: refetchAttempt,
 } = useAttemptDetail(attemptId, { shouldPoll: isWaitingForGrading });
 
-// Tự động tạo lượt làm bài nếu chưa có attempt_id
+// Tự động khôi phục hoặc tạo lượt làm bài nếu chưa có attempt_id
 watch(
   [attemptId, bankId],
   ([currentAttemptId, currentBankId]) => {
     if (!currentAttemptId && currentBankId && !startAttemptMutation.isPending.value) {
-      startAttemptMutation.mutate(currentBankId, {
-        onSuccess: (data) => {
-          attemptId.value = data.attempt_id;
-          router.replace({
-            query: { ...route.query, attempt_id: data.attempt_id },
-          });
-        },
-      });
+      startAttemptMutation.mutate(
+        { bankId: currentBankId, resume: true },
+        {
+          onSuccess: (data) => {
+            attemptId.value = data.attempt_id;
+            router.replace({
+              query: { ...route.query, attempt_id: data.attempt_id },
+            });
+          },
+        }
+      );
     }
   },
   { immediate: true }
@@ -96,6 +204,7 @@ const currentStatus = computed(() => attemptData.value?.status || 'in_progress')
 const isGraded = computed(
   () => currentStatus.value === 'graded' || Boolean(attemptData.value?.graded_at)
 );
+const isPendingRegrade = computed(() => currentStatus.value === 'pending_regrade');
 const isGradingFailed = computed(
   () => currentStatus.value === 'grading_failed' || currentStatus.value === 'failed'
 );
@@ -122,6 +231,14 @@ watch(
           title: 'Bài làm đã được chấm',
           description: `AI đã chấm xong bài thi "${data.bank_name}". Điểm số: ${data.total_score} điểm.`,
           variant: 'success',
+        });
+      } else if (data.status === 'pending_regrade') {
+        isWaitingForGrading.value = false;
+        uiStore.addToast({
+          title: 'Đang chờ chấm lại tự luận',
+          description:
+            'Các câu trắc nghiệm và câu ngắn đã được chấm ngay. Câu tự luận đang ở trạng thái Chờ chấm lại do AI tạm gián đoạn.',
+          variant: 'warning',
         });
       } else if (data.status === 'grading_failed' || data.status === 'failed') {
         isWaitingForGrading.value = false;
@@ -283,27 +400,186 @@ const getRubricRows = (
   return rubric as RubricCriterionGrade[];
 };
 
+const buildDraftAnswersPayload = () => {
+  if (questions.value.length > 0) {
+    return questions.value
+      .filter((q) => Object.prototype.hasOwnProperty.call(userAnswers.value, q.id))
+      .map((q) => ({
+        question_id: q.id,
+        answer_text: buildAnswerText(q.question_type, userAnswers.value[q.id] || ''),
+      }));
+  }
+  return Object.entries(userAnswers.value).map(([question_id, val]) => ({
+    question_id,
+    answer_text: val.trim(),
+  }));
+};
+
+const syncDraftToServer = async (options?: { keepalive?: boolean }) => {
+  const activeAttemptId = attemptId.value;
+  if (
+    !activeAttemptId ||
+    isGraded.value ||
+    isWaitingForGrading.value ||
+    currentStatus.value !== 'in_progress'
+  ) {
+    return;
+  }
+  clearDraftTimer();
+  const answers = buildDraftAnswersPayload();
+  if (answers.length === 0) return;
+
+  if (options?.keepalive) {
+    saveAttemptDraftKeepalive(activeAttemptId, { answers });
+    hasUnsyncedChanges.value = false;
+    return;
+  }
+
+  draftSaveState.value = 'saving';
+  try {
+    await saveDraftMutation.mutateAsync({
+      attemptId: activeAttemptId,
+      payload: { answers },
+    });
+    hasUnsyncedChanges.value = false;
+    draftSaveState.value = 'saved';
+    lastSavedAt.value = Date.now();
+  } catch {
+    draftSaveState.value = 'local_only';
+  }
+};
+
+const scheduleDraftSync = (questionType?: string | null) => {
+  clearDraftTimer();
+  const delayMs = questionType === 'multiple_choice' ? 500 : 1500;
+  draftDebounceTimer = setTimeout(() => {
+    draftDebounceTimer = null;
+    void syncDraftToServer();
+  }, delayMs);
+};
+
+// Khôi phục dữ liệu bài làm từ Backend kết hợp bản nháp localStorage
+watch(
+  [attemptId, attemptData],
+  ([activeId, data]) => {
+    if (!activeId || !data || data.id !== activeId) return;
+
+    if (data.status !== 'in_progress' || data.graded_at || data.submitted_at) {
+      clearPracticeDraft(currentUserId.value, activeId);
+      hydratedAttemptId.value = activeId;
+      hasUnsyncedChanges.value = false;
+      draftSaveState.value = 'idle';
+      return;
+    }
+
+    if (hydratedAttemptId.value === activeId) return;
+
+    const localDraft = loadPracticeDraft(currentUserId.value, activeId);
+    const merged = mergeServerAndLocalAnswers({
+      serverResults: data.results,
+      serverUpdatedAt: data.updated_at,
+      serverStartedAt: data.started_at,
+      localDraft,
+    });
+    userAnswers.value = merged.answers;
+    hydratedAttemptId.value = activeId;
+
+    if (merged.lastSavedAt) {
+      lastSavedAt.value = merged.lastSavedAt;
+      draftSaveState.value = 'saved';
+    }
+    if (merged.needsSync) {
+      hasUnsyncedChanges.value = true;
+      void syncDraftToServer();
+    }
+  },
+  { immediate: true }
+);
+
+const flushDraftBeforeLeave = () => {
+  if (hasUnsyncedChanges.value || draftDebounceTimer !== null) {
+    void syncDraftToServer({ keepalive: true });
+  }
+};
+
+onBeforeRouteLeave(() => {
+  flushDraftBeforeLeave();
+});
+
+const handleVisibilityChange = () => {
+  if (document.visibilityState === 'hidden') {
+    flushDraftBeforeLeave();
+  }
+};
+
+const handlePageHide = () => {
+  flushDraftBeforeLeave();
+};
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange);
+  window.addEventListener('pagehide', handlePageHide);
+});
+
+onBeforeUnmount(() => {
+  flushDraftBeforeLeave();
+  clearDraftTimer();
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
+  window.removeEventListener('pagehide', handlePageHide);
+});
+
 // Xử lý chọn đáp án
-const handleAnswerChange = (questionId: string, val: string) => {
-  if (isGraded.value || isWaitingForGrading.value) return;
-  userAnswers.value = { ...userAnswers.value, [questionId]: val };
+const handleAnswerChange = (
+  questionId: string,
+  val: string,
+  questionType?: string | null
+) => {
+  if (isGraded.value || isWaitingForGrading.value || currentStatus.value !== 'in_progress') {
+    return;
+  }
+  const nextAnswers = { ...userAnswers.value, [questionId]: val };
+  userAnswers.value = nextAnswers;
+  hasUnsyncedChanges.value = true;
+
+  if (attemptId.value) {
+    const rec = savePracticeDraft(
+      currentUserId.value,
+      attemptId.value,
+      nextAnswers,
+      bankId.value
+    );
+    lastSavedAt.value = rec.updatedAt;
+  }
+  scheduleDraftSync(questionType);
 };
 
 // Nộp bài thi (Hỗ trợ HTTP 200, 202, 409)
 const handleSubmit = async () => {
   if (!attemptId.value || isGraded.value || isWaitingForGrading.value) return;
 
-  // Gom dữ liệu câu trả lời qua hàm buildAnswerText
-  const answersPayload = questions.value.map((q) => ({
-    question_id: q.id,
-    answer_text: buildAnswerText(q.question_type, userAnswers.value[q.id] || ''),
-  }));
+  clearDraftTimer();
+
+  // Gom dữ liệu câu trả lời qua hàm buildAnswerText (giữ đủ cả câu đã khôi phục)
+  const answersPayload = questions.value.map((q) => {
+    const serverFallback = results.value.find((r) => r.question_id === q.id)?.answer_text || '';
+    const rawVal = Object.prototype.hasOwnProperty.call(userAnswers.value, q.id)
+      ? userAnswers.value[q.id]
+      : serverFallback;
+    return {
+      question_id: q.id,
+      answer_text: buildAnswerText(q.question_type, rawVal || ''),
+    };
+  });
 
   try {
     const res = await submitAttemptMutation.mutateAsync({
       attemptId: attemptId.value,
       payload: { answers: answersPayload },
     });
+
+    clearPracticeDraft(currentUserId.value, attemptId.value);
+    hasUnsyncedChanges.value = false;
+    draftSaveState.value = 'idle';
 
     if (
       res.status === 'grading' ||
@@ -370,8 +646,16 @@ const handleRegrade = async () => {
 const handleRetake = async () => {
   if (!bankId.value) return;
   try {
-    const res = await startAttemptMutation.mutateAsync(bankId.value);
+    clearDraftTimer();
+    const res = await startAttemptMutation.mutateAsync({
+      bankId: bankId.value,
+      resume: false,
+    });
     userAnswers.value = {};
+    hydratedAttemptId.value = null;
+    hasUnsyncedChanges.value = false;
+    draftSaveState.value = 'idle';
+    lastSavedAt.value = null;
     isWaitingForGrading.value = false;
     attemptId.value = res.attempt_id;
     router.push({
@@ -419,7 +703,9 @@ const formatBankDescription = (desc?: string | null): string => {
 const questionCards = computed(() =>
   questions.value.map((q, idx) => {
     const resultItem = results.value.find((r) => r.question_id === q.id);
-    const userAns = userAnswers.value[q.id] || resultItem?.answer_text || '';
+    const userAns = Object.prototype.hasOwnProperty.call(userAnswers.value, q.id)
+      ? userAnswers.value[q.id]
+      : resultItem?.answer_text || '';
     const options = Array.isArray(q.options) ? q.options : null;
     const isEssay = q.question_type === 'essay';
     const isShortAnswer = q.question_type === 'short_answer';
@@ -456,19 +742,47 @@ const questionCards = computed(() =>
         Quay lại Ngân hàng đề
       </RouterLink>
 
-      <div
-        class="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white border border-[#E5E7EB] text-xs font-mono font-bold text-[#6D28D9] tabular-nums shadow-xs"
-      >
-        <Clock class="w-3.5 h-3.5" />
-        <span>
-          {{
-            isGraded
-              ? 'Đã hoàn thành'
-              : isWaitingForGrading
-                ? 'Đang chấm điểm'
-                : 'Thời gian: Tự do'
-          }}
-        </span>
+      <div class="flex items-center gap-2 flex-wrap justify-end">
+        <div
+          v-if="currentStatus === 'in_progress' && draftSaveState !== 'idle'"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-surface border border-border text-[11px] font-medium text-text-secondary"
+        >
+          <Loader2
+            v-if="draftSaveState === 'saving'"
+            class="w-3.5 h-3.5 animate-spin text-primary"
+          />
+          <CloudOff
+            v-else-if="draftSaveState === 'local_only'"
+            class="w-3.5 h-3.5 text-warning"
+          />
+          <Cloud v-else class="w-3.5 h-3.5 text-success" />
+          <span>
+            {{
+              draftSaveState === 'saving'
+                ? 'Đang lưu nháp...'
+                : draftSaveState === 'local_only'
+                  ? 'Đã lưu tạm trên máy'
+                  : formattedLastSavedTime
+                    ? `Đã lưu nháp lúc ${formattedLastSavedTime}`
+                    : 'Đã tự động lưu nháp'
+            }}
+          </span>
+        </div>
+
+        <div
+          class="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-white border border-[#E5E7EB] text-xs font-mono font-bold text-[#6D28D9] tabular-nums shadow-xs"
+        >
+          <Clock class="w-3.5 h-3.5" />
+          <span>
+            {{
+              isGraded
+                ? 'Đã hoàn thành'
+                : isWaitingForGrading
+                  ? 'Đang chấm điểm'
+                  : 'Thời gian: Tự do'
+            }}
+          </span>
+        </div>
       </div>
     </div>
 
@@ -509,6 +823,9 @@ const questionCards = computed(() =>
           <Badge v-else-if="currentStatus === 'submitted'" variant="lavender">
             Đã nộp bài
           </Badge>
+          <Badge v-else-if="currentStatus === 'pending_regrade'" variant="warning">
+            Chờ chấm lại
+          </Badge>
           <Badge
             v-else-if="currentStatus === 'grading_failed' || currentStatus === 'failed'"
             variant="danger"
@@ -530,18 +847,91 @@ const questionCards = computed(() =>
         </p>
       </div>
 
-      <!-- Điểm tổng kết khi đã chấm -->
+      <!-- Xuất đề bài (DOCX) khi chưa chấm xong, và 2 nút Xuất DOCX (đề bài / bản xem lại có đáp án) khi AI đã chấm xong -->
       <div
         v-if="isGraded"
-        class="px-5 py-3 rounded-2xl bg-[#EDE9FE] border border-[#DDD6FE] text-right shrink-0"
+        class="flex flex-col items-end gap-2 shrink-0"
       >
-        <span class="text-[10px] font-mono font-bold uppercase text-[#6D28D9] block">
-          Điểm tổng kết
-        </span>
-        <span class="text-2xl font-mono font-extrabold text-[#7C3AED] tabular-nums">
-          {{ formattedFinalScore }}
-        </span>
+        <div class="px-5 py-3 rounded-2xl bg-primary-container border border-primary-border text-right">
+          <span class="text-[10px] font-mono font-bold uppercase text-primary-text block">
+            Điểm tổng kết
+          </span>
+          <span class="text-2xl font-mono font-extrabold text-primary-text tabular-nums">
+            {{ formattedFinalScore }}
+          </span>
+        </div>
+        <div class="flex flex-wrap items-center justify-end gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            :is-loading="exportingMode === 'questions_only'"
+            :disabled="Boolean(exportingMode)"
+            @click="handleExportQuestionsOnly"
+          >
+            <template #leftIcon>
+              <Download class="w-3.5 h-3.5" />
+            </template>
+            Đề bài
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            :is-loading="exportingMode === 'review'"
+            :disabled="Boolean(exportingMode)"
+            @click="handleExportGradedReview"
+          >
+            <template #leftIcon>
+              <Download class="w-3.5 h-3.5" />
+            </template>
+            Đáp án
+          </Button>
+        </div>
       </div>
+      <div
+        v-else
+        class="flex items-center justify-end shrink-0"
+      >
+        <Button
+          variant="outline"
+          size="sm"
+          :is-loading="exportingMode === 'questions_only'"
+          :disabled="Boolean(exportingMode) || !(attemptData?.bank_id || bankId)"
+          @click="handleExportQuestionsOnly"
+        >
+          <template #leftIcon>
+            <Download class="w-3.5 h-3.5" />
+          </template>
+          Đề bài
+        </Button>
+      </div>
+    </div>
+
+    <!-- Thông báo Chờ chấm lại (pending_regrade — YC 12 & 13 Tier 4 Graceful Degradation) -->
+    <div
+      v-if="isPendingRegrade"
+      class="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950"
+    >
+      <div class="flex items-start gap-3">
+        <AlertCircle class="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+        <div class="text-xs space-y-1">
+          <p class="font-bold">Một số câu tự luận đang ở trạng thái Chờ chấm lại (pending_regrade)</p>
+          <p class="text-amber-900">
+            Các câu Trắc nghiệm và Câu trả lời ngắn đã được chấm tức thì. Do hệ thống AI tạm gián đoạn, câu tự luận của bạn đã được lưu an toàn — hãy nhấn "Chấm lại" sau ít phút.
+          </p>
+        </div>
+      </div>
+      <Button
+        variant="primary"
+        size="sm"
+        :is-loading="regradeAttemptMutation.isPending.value"
+        class="shrink-0 text-xs font-bold"
+        @click="handleRegrade"
+      >
+        <template #leftIcon>
+          <RotateCcw class="w-3.5 h-3.5" />
+        </template>
+        Chấm lại
+      </Button>
     </div>
 
     <!-- Thông báo Chấm thất bại (grading_failed) kèm nút Chấm lại -->
@@ -625,9 +1015,21 @@ const questionCards = computed(() =>
                     : 'TRẮC NGHIỆM'
               }}
             </Badge>
+            <Badge
+              v-if="isGraded && item.resultItem?.confidence_level"
+              :variant="getConfidenceBadgeVariant(item.resultItem.confidence_level)"
+            >
+              Độ tin cậy: {{ getConfidenceLabel(item.resultItem.confidence_level, item.resultItem.confidence_score) }}
+            </Badge>
+            <Badge
+              v-if="isGraded && item.resultItem?.needs_review"
+              variant="warning"
+            >
+              Cần xem xét lại
+            </Badge>
             <span
               v-if="isGraded && item.resultItem"
-              class="text-xs font-mono font-bold text-[#7C3AED]"
+              class="text-xs font-mono font-bold text-primary-text"
             >
               {{ item.resultItem.score ?? 0 }} / {{ item.resultItem.max_score ?? (item.isEssay ? 3 : 1) }} điểm
             </span>
@@ -655,7 +1057,7 @@ const questionCards = computed(() =>
                 ? 'border-primary bg-primary-container/60 text-text-primary font-medium shadow-2xs ring-1 ring-primary/30'
                 : 'border-border bg-surface/60 hover:bg-surface-container hover:border-primary/50 text-text-primary',
             ]"
-            @click="handleAnswerChange(item.q.id, String(opt))"
+            @click="handleAnswerChange(item.q.id, String(opt), item.q.question_type)"
           >
             <div
               :class="[
@@ -688,7 +1090,7 @@ const questionCards = computed(() =>
                 : 'Nhập câu trả lời ngắn của bạn (từ khóa, định nghĩa, giải thích ngắn)...'
             "
             class="w-full p-3.5 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] focus:bg-white text-xs sm:text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED] disabled:bg-gray-50 disabled:text-gray-600"
-            @input="handleAnswerChange(item.q.id, ($event.target as HTMLTextAreaElement).value)"
+            @input="handleAnswerChange(item.q.id, ($event.target as HTMLTextAreaElement).value, item.q.question_type)"
           />
         </div>
 

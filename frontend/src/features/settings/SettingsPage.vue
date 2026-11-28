@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { useQuery } from '@tanstack/vue-query';
 import {
   Shield,
   Palette,
@@ -21,7 +22,9 @@ import {
   Calendar,
   ArrowRight,
   RotateCcw,
+  BarChart3,
 } from 'lucide-vue-next';
+import { getUsageSummary } from '../../api/usage';
 import Card from '../../components/ui/Card.vue';
 import Input from '../../components/ui/Input.vue';
 import Button from '../../components/ui/Button.vue';
@@ -36,7 +39,7 @@ import {
 } from '../../lib/appearance';
 import { useChangePassword } from './composables';
 
-type SettingsSection = 'security' | 'notifications' | 'appearance';
+type SettingsSection = 'security' | 'notifications' | 'appearance' | 'usage';
 
 interface NotificationPreferences {
   studyReminderEnabled: boolean;
@@ -62,7 +65,31 @@ const uiStore = useUIStore();
 const changePasswordMutation = useChangePassword();
 
 const isValidSection = (val: unknown): val is SettingsSection =>
-  val === 'security' || val === 'notifications' || val === 'appearance';
+  val === 'security' || val === 'notifications' || val === 'appearance' || val === 'usage';
+
+const {
+  data: usageSummary,
+  isLoading: isUsageLoading,
+  refetch: refetchUsageSummary,
+} = useQuery({
+  queryKey: ['usage', 'summary', 30],
+  queryFn: () => getUsageSummary(30),
+  staleTime: 0,
+  refetchOnMount: 'always',
+});
+
+const dailyBudgetPercent = computed(() => {
+  const used = usageSummary.value?.daily_tokens_used ?? 0;
+  const budget = usageSummary.value?.daily_token_budget ?? 100000;
+  if (budget <= 0 || used <= 0) return 0;
+  return Number(Math.min(100, (used / budget) * 100).toFixed(1));
+});
+
+const dailyBudgetBarWidth = computed(() => {
+  const used = usageSummary.value?.daily_tokens_used ?? 0;
+  if (used <= 0) return 0;
+  return Math.max(1, dailyBudgetPercent.value);
+});
 
 const activeSection = ref<SettingsSection>(
   isValidSection(route.query.tab) ? route.query.tab : 'security'
@@ -81,6 +108,9 @@ watch(
 const handleSectionChange = (section: SettingsSection) => {
   activeSection.value = section;
   router.replace({ query: { ...route.query, tab: section } });
+  if (section === 'usage') {
+    void refetchUsageSummary();
+  }
 };
 
 // State cho Bảo mật & mật khẩu
@@ -289,6 +319,12 @@ const menuItems = [
     label: 'Cài đặt giao diện',
     description: 'Chủ đề màu sắc, cỡ chữ & bố cục hiển thị',
     icon: Palette,
+  },
+  {
+    id: 'usage' as const,
+    label: 'Token & Chi phí AI',
+    description: 'Thống kê token sử dụng, ngân sách ngày & chi phí ước tính',
+    icon: BarChart3,
   },
 ];
 
@@ -917,6 +953,132 @@ const fontSizeOptions = [
               Lưu cài đặt giao diện
             </Button>
           </div>
+        </Card>
+
+        <!-- 4. THỐNG KÊ TOKEN & CHI PHÍ AI -->
+        <Card v-if="activeSection === 'usage'" class="space-y-6">
+          <div class="flex items-center justify-between gap-3 pb-4 border-b border-border">
+            <div class="flex items-center gap-3">
+              <BarChart3 class="w-6 h-6 text-primary-text" />
+              <div>
+                <h2 class="text-base sm:text-lg font-bold text-text-primary">
+                  Thống kê Token &amp; Chi phí AI
+                </h2>
+                <p class="text-xs text-text-secondary">
+                  Theo dõi mức tiêu thụ token 30 ngày gần nhất và ngân sách token theo ngày.
+                </p>
+              </div>
+            </div>
+            <Badge variant="lavender">30 ngày gần nhất</Badge>
+          </div>
+
+          <div v-if="isUsageLoading" class="text-xs text-text-secondary py-6 text-center">
+            Đang tải dữ liệu thống kê AI...
+          </div>
+          <template v-else-if="usageSummary">
+            <!-- Daily Token Budget Bar -->
+            <div class="p-4 rounded-xl bg-surface-container-low border border-border space-y-2">
+              <div class="flex items-center justify-between text-xs font-bold text-text-primary">
+                <span>Ngân sách Token hôm nay</span>
+                <span class="font-mono tabular-nums">
+                  {{ usageSummary.daily_tokens_used.toLocaleString('vi-VN') }} /
+                  {{ usageSummary.daily_token_budget.toLocaleString('vi-VN') }} tokens ({{ dailyBudgetPercent }}%)
+                </span>
+              </div>
+              <div class="w-full h-2.5 rounded-full bg-surface-container overflow-hidden">
+                <div
+                  class="h-full bg-primary rounded-full transition-all"
+                  :style="{ width: `${dailyBudgetBarWidth}%` }"
+                />
+              </div>
+            </div>
+
+            <!-- KPI Summary Row -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="p-3.5 rounded-xl bg-surface-container-low border border-border">
+                <p class="text-[11px] font-semibold text-text-secondary">Tổng lượt gọi AI</p>
+                <p class="text-lg font-extrabold text-text-primary font-mono tabular-nums mt-0.5">
+                  {{ usageSummary.total_requests.toLocaleString('vi-VN') }}
+                </p>
+              </div>
+              <div class="p-3.5 rounded-xl bg-surface-container-low border border-border">
+                <p class="text-[11px] font-semibold text-text-secondary">Tổng Token</p>
+                <p class="text-lg font-extrabold text-text-primary font-mono tabular-nums mt-0.5">
+                  {{ usageSummary.total_tokens.toLocaleString('vi-VN') }}
+                </p>
+              </div>
+              <div class="p-3.5 rounded-xl bg-surface-container-low border border-border">
+                <p class="text-[11px] font-semibold text-text-secondary">Chi phí ước tính</p>
+                <p class="text-lg font-extrabold text-primary-text font-mono tabular-nums mt-0.5">
+                  ${{ usageSummary.estimated_cost.toFixed(4) }}
+                </p>
+              </div>
+            </div>
+
+            <!-- Compact Breakdown Table by Feature -->
+            <div class="space-y-2">
+              <h3 class="text-xs font-bold uppercase tracking-wider text-text-secondary">
+                Phân bổ theo tính năng
+              </h3>
+              <div class="overflow-x-auto rounded-xl border border-border">
+                <table class="w-full text-xs text-left">
+                  <thead class="bg-surface-container-low text-text-secondary font-semibold">
+                    <tr>
+                      <th class="px-3 py-2">Tính năng</th>
+                      <th class="px-3 py-2 text-right">Lượt gọi</th>
+                      <th class="px-3 py-2 text-right">Token</th>
+                      <th class="px-3 py-2 text-right">Chi phí (USD)</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-border">
+                    <tr v-if="usageSummary.by_feature.length === 0">
+                      <td colspan="4" class="px-3 py-4 text-center text-text-muted italic">
+                        Chưa có dữ liệu sử dụng AI trong 30 ngày qua.
+                      </td>
+                    </tr>
+                    <tr v-for="row in usageSummary.by_feature" :key="row.feature">
+                      <td class="px-3 py-2 font-semibold text-text-primary capitalize">{{ row.feature }}</td>
+                      <td class="px-3 py-2 text-right font-mono tabular-nums">{{ row.total_requests }}</td>
+                      <td class="px-3 py-2 text-right font-mono tabular-nums">{{ row.total_tokens.toLocaleString('vi-VN') }}</td>
+                      <td class="px-3 py-2 text-right font-mono tabular-nums">${{ row.estimated_cost.toFixed(4) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Compact Breakdown Table by Provider -->
+            <div class="space-y-2">
+              <h3 class="text-xs font-bold uppercase tracking-wider text-text-secondary">
+                Phân bổ theo nhà cung cấp (Provider)
+              </h3>
+              <div class="overflow-x-auto rounded-xl border border-border">
+                <table class="w-full text-xs text-left">
+                  <thead class="bg-surface-container-low text-text-secondary font-semibold">
+                    <tr>
+                      <th class="px-3 py-2">Provider</th>
+                      <th class="px-3 py-2 text-right">Lượt gọi</th>
+                      <th class="px-3 py-2 text-right">Token</th>
+                      <th class="px-3 py-2 text-right">Chi phí (USD)</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-border">
+                    <tr v-if="usageSummary.by_provider.length === 0">
+                      <td colspan="4" class="px-3 py-4 text-center text-text-muted italic">
+                        Chưa có dữ liệu provider.
+                      </td>
+                    </tr>
+                    <tr v-for="prov in usageSummary.by_provider" :key="prov.provider">
+                      <td class="px-3 py-2 font-semibold text-text-primary capitalize">{{ prov.provider }}</td>
+                      <td class="px-3 py-2 text-right font-mono tabular-nums">{{ prov.total_requests }}</td>
+                      <td class="px-3 py-2 text-right font-mono tabular-nums">{{ prov.total_tokens.toLocaleString('vi-VN') }}</td>
+                      <td class="px-3 py-2 text-right font-mono tabular-nums">${{ prov.estimated_cost.toFixed(4) }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </template>
         </Card>
       </div>
     </div>

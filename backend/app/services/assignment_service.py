@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from app.clients.storage_client import StorageClient, get_storage_client
 from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.gemini_adapter import (
+    AllAIProvidersUnavailableError,
     GeminiAdapter,
     GeminiAdapterError,
     GeminiCircuitOpenError,
@@ -703,7 +704,12 @@ class AssignmentService:
                     response_schema=AssignmentAIReviewOutput,
                     system_instruction=system_prompt,
                 )
-        except (GeminiRateLimitError, GeminiTimeoutError, GeminiCircuitOpenError):
+        except (
+            AllAIProvidersUnavailableError,
+            GeminiRateLimitError,
+            GeminiTimeoutError,
+            GeminiCircuitOpenError,
+        ):
             raise
         except (QuotaExceededError, QuotaServiceUnavailableError, GeminiAdapterError) as exc:
             await self.assignment_repo.update_ai_review(

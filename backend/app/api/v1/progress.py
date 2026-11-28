@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.core.security import get_current_active_user
@@ -23,6 +23,11 @@ from app.services.progress_service import (
     DashboardProgressDTO,
     ProgressService,
     get_progress_service,
+)
+from app.services.weakness_service import (
+    WeaknessAnalysisDTO,
+    WeaknessService,
+    get_weakness_service,
 )
 
 router = APIRouter(prefix="/api/v1/progress", tags=["progress"])
@@ -200,4 +205,74 @@ async def recalculate_progress(
         success=True,
         data=[_to_course_progress_data(i) for i in items],
         message="Academic progress recalculated successfully.",
+    )
+
+
+class WeaknessAnalysisResponse(BaseModel):
+    """Standard envelope response for YC 9 weakness profile and 70/30 review plan."""
+
+    success: bool = True
+    data: WeaknessAnalysisDTO
+    message: str = "Weakness analysis retrieved successfully."
+
+
+class SyncWeaknessPlanResponse(BaseModel):
+    """Standard envelope response after pushing weak items to Study Plan."""
+
+    success: bool = True
+    data: dict[str, int]
+    message: str = "Study plan updated with prioritized weakness review sessions."
+
+
+@router.get(
+    "/weaknesses",
+    response_model=WeaknessAnalysisResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Analyze student learning history and identify weak chapters/CLOs (YC 9)",
+)
+async def get_weakness_analysis(
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    weakness_service: Annotated[WeaknessService, Depends(get_weakness_service)],
+    course_id: Annotated[
+        uuid.UUID | None,
+        Query(description="Optional course UUID filter"),
+    ] = None,
+) -> WeaknessAnalysisResponse:
+    """Compute weighted mastery across all attempts and return prioritized 70/30 review plan."""
+    analysis = await weakness_service.recalculate_and_get_analysis(
+        user_id=current_user.id,
+        course_id=course_id,
+        persist=True,
+    )
+    return WeaknessAnalysisResponse(
+        success=True,
+        data=analysis,
+        message="Weakness analysis retrieved successfully.",
+    )
+
+
+@router.post(
+    "/weaknesses/{course_id}/sync-study-plan",
+    response_model=SyncWeaknessPlanResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Push prioritized weak chapters/CLOs to top of active Study Plan (YC 9)",
+)
+async def sync_weaknesses_to_study_plan(
+    course_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    weakness_service: Annotated[WeaknessService, Depends(get_weakness_service)],
+) -> SyncWeaknessPlanResponse:
+    """Automatically schedule top weak chapters/CLOs at the front of the active Study Plan."""
+    added = await weakness_service.boost_study_plan_with_weaknesses(
+        user_id=current_user.id,
+        course_id=course_id,
+    )
+    return SyncWeaknessPlanResponse(
+        success=True,
+        data={"added_items": added},
+        message=(
+            f"Đã đẩy {added} chặng ôn bù ưu tiên lên đầu kế hoạch học tập."
+            if added > 0
+            else "Các mục ôn bù đã có trong kế hoạch học tập hoặc chưa có phần kiến thức yếu."
+        ),
     )

@@ -1,11 +1,14 @@
 export type ConversationType = 'general' | 'rag';
 
-export type ChatProvider = 'primary_rag' | 'notebooklm_fallback';
+export type ChatProvider = 'primary_rag' | 'notebooklm_fallback' | 'degraded';
 
 export type ChatDegradationReason =
   | 'quota_or_service_error'
   | 'session_expired'
-  | 'sync_in_progress';
+  | 'sync_in_progress'
+  | 'cloud_outage'
+  | 'budget_exceeded'
+  | 'all_ai_providers_unavailable';
 
 export const CONVERSATION_TYPES = {
   GENERAL: 'general' as ConversationType,
@@ -72,6 +75,10 @@ export interface MessageData {
   degraded?: boolean;
   reason?: ChatDegradationReason | string | null;
   degraded_message?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: 'high' | 'medium' | 'low' | string | null;
+  confidence_breakdown?: Record<string, unknown> | null;
+  gate_decision?: 'answer' | 'caution' | 'abstain' | string | null;
 }
 
 export interface ConversationWithMessagesData {
@@ -94,6 +101,10 @@ export interface ChatResponseData {
   degraded?: boolean;
   reason?: ChatDegradationReason | string | null;
   degraded_message?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: 'high' | 'medium' | 'low' | string | null;
+  confidence_breakdown?: Record<string, unknown> | null;
+  gate_decision?: 'answer' | 'caution' | 'abstain' | string | null;
 }
 
 export interface ChatActionResponse {

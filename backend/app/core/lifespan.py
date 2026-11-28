@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from app.clients.redis_client import close_redis_client, close_shared_http_client
 from app.core.config import settings
 from app.core.database import engine
+from app.providers.embedding_adapter import verify_db_vector_dimension
 from app.services.email_service import shutdown_email_executor
 
 logger = logging.getLogger("edusense.lifespan")
@@ -64,6 +65,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await run_demo_seed()
         except Exception as seed_err:
             logger.warning("Failed to run demo seed on startup: %s", seed_err, exc_info=True)
+
+    # YC 6 & 7: Startup fail-fast check ensuring DB pgvector dimension == EMBEDDING_DIMENSION
+    if normalized_env != "test":
+        await verify_db_vector_dimension(engine, settings.embedding_dimension)
 
     yield
 

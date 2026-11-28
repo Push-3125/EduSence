@@ -22,6 +22,13 @@ from app.providers.gemini_adapter import (
     GeminiTimeoutError,
 )
 from app.services.auth_service import UserDTO
+from app.services.export_service import (
+    ExportAnswersLockedError,
+    ExportFormat,
+    ExportNotFoundError,
+    ExportService,
+    get_export_service,
+)
 from app.services.grading_service import (
     AnswerSubmissionDTO,
     AttemptAlreadyGradedError,
@@ -90,6 +97,15 @@ class SubmitAttemptRequest(BaseModel):
     )
 
 
+class SaveDraftRequest(BaseModel):
+    """Request payload for auto-saving draft answers of an in-progress practice attempt."""
+
+    answers: list[AnswerSubmissionDTO] = Field(
+        default_factory=list,
+        description="List of student draft answers to persist without grading",
+    )
+
+
 class SubmitAttemptResponse(BaseModel):
     """Standard envelope for submitting and grading a practice attempt."""
 
@@ -136,12 +152,17 @@ async def start_attempt(
     bank_id: uuid.UUID,
     current_user: Annotated[UserDTO, Depends(get_current_active_user)],
     practice_service: Annotated[PracticeService, Depends(get_practice_service)],
+    resume: Annotated[
+        bool,
+        Query(description="When true, resume the latest in_progress attempt for this bank if one exists"),
+    ] = False,
 ) -> StartAttemptResponse:
-    """Initialize a new practice attempt on a question bank."""
+    """Initialize a new practice attempt (or resume an existing in_progress attempt) on a question bank."""
     try:
         attempt_dto = await practice_service.start_attempt(
             user_id=current_user.id,
             bank_id=bank_id,
+            resume_in_progress=resume,
         )
         return StartAttemptResponse(
             success=True,
@@ -206,6 +227,40 @@ async def get_attempt(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
+@router.patch(
+    "/attempts/{attempt_id}/draft",
+    response_model=AttemptDetailResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Save draft answers for an in-progress practice attempt",
+)
+async def save_attempt_draft(
+    attempt_id: uuid.UUID,
+    body: SaveDraftRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    practice_service: Annotated[PracticeService, Depends(get_practice_service)],
+) -> AttemptDetailResponse:
+    """Auto-save student's draft answers without submitting or grading."""
+    try:
+        attempt = await practice_service.save_draft_answers(
+            user_id=current_user.id,
+            attempt_id=attempt_id,
+            answers=body.answers,
+        )
+        return AttemptDetailResponse(
+            success=True,
+            data=attempt,
+            message="Đã lưu nháp bài làm thành công.",
+        )
+    except AttemptNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AttemptNotInProgressError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except InvalidSubmissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+
 @router.post(
     "/attempts/{attempt_id}/submit",
     response_model=SubmitAttemptResponse,
@@ -240,6 +295,12 @@ async def submit_attempt(
         if result.status == "grading":
             response.status_code = status.HTTP_202_ACCEPTED
             msg = "Practice attempt submitted; essay questions are queued for AI grading."
+        elif result.status == "pending_regrade":
+            response.status_code = status.HTTP_202_ACCEPTED
+            msg = (
+                "Bài làm đã được lưu. Các câu trắc nghiệm và câu trả lời ngắn đã được chấm tức thì; "
+                "câu tự luận được gắn trạng thái Chờ chấm lại (pending_regrade) do hệ thống AI tạm gián đoạn."
+            )
         else:
             response.status_code = status.HTTP_200_OK
             msg = "Practice attempt submitted and graded successfully."
@@ -465,3 +526,37 @@ async def download_attempt_file(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except AttemptFileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/attempts/{attempt_id}/export",
+    summary="Export graded practice attempt review as DOCX (YC 10)",
+    description="Exports student answers, per-question scores, confidence badges, rubric feedback, and reference answers in DOCX format.",
+)
+async def export_practice_attempt(
+    attempt_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    export_service: Annotated[ExportService, Depends(get_export_service)],
+    format: ExportFormat = Query(default="docx", description="Output format: 'docx'"),
+) -> Response:
+    """Export student's practice attempt review strictly scoped to authenticated user."""
+    if format != "docx":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Hiện tại chỉ hỗ trợ xuất bản xem lại bài làm định dạng DOCX.",
+        )
+    try:
+        exported = await export_service.export_practice_attempt(
+            user_id=current_user.id,
+            attempt_id=attempt_id,
+            fmt=format,
+        )
+        return Response(
+            content=exported.content,
+            media_type=exported.media_type,
+            headers={"Content-Disposition": f'attachment; filename="{exported.filename}"'},
+        )
+    except ExportNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ExportAnswersLockedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

@@ -10,12 +10,13 @@ Adheres strictly to:
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 
@@ -25,8 +26,70 @@ from app.repositories.ai_usage_repo import (
     AIUsageRepository,
     get_ai_usage_repo,
 )
+from app.services.token_budget_service import TokenBudgetService, get_token_budget_service
 
 logger = logging.getLogger("edusense.providers.usage_logger")
+
+
+@dataclass(frozen=True)
+class RecordedLLMUsage:
+    """Actual token usage and routing telemetry captured at the LLM provider boundary."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    model_name: str | None = None
+    provider_used: str | None = None
+    fallback_reason: str | None = None
+
+
+_LAST_LLM_USAGE: contextvars.ContextVar[RecordedLLMUsage | None] = contextvars.ContextVar(
+    "edusense_last_llm_usage", default=None
+)
+
+
+def record_last_llm_usage(
+    *,
+    prompt_tokens: int,
+    completion_tokens: int,
+    total_tokens: int | None = None,
+    model_name: str | None = None,
+    provider_used: str | None = None,
+    fallback_reason: str | None = None,
+) -> None:
+    """Store actual token counts and provider telemetry from the most recent provider call."""
+    safe_p = max(0, int(prompt_tokens or 0))
+    safe_c = max(0, int(completion_tokens or 0))
+    safe_t = (
+        max(safe_p + safe_c, int(total_tokens or 0))
+        if total_tokens is not None
+        else (safe_p + safe_c)
+    )
+    if safe_t <= 0 and not provider_used and not fallback_reason:
+        return
+    _LAST_LLM_USAGE.set(
+        RecordedLLMUsage(
+            prompt_tokens=safe_p,
+            completion_tokens=safe_c,
+            total_tokens=safe_t,
+            model_name=model_name,
+            provider_used=provider_used,
+            fallback_reason=fallback_reason,
+        )
+    )
+
+
+def peek_last_llm_usage() -> RecordedLLMUsage | None:
+    """Read the task-local provider telemetry without clearing it."""
+    return _LAST_LLM_USAGE.get()
+
+
+def consume_last_llm_usage() -> RecordedLLMUsage | None:
+    """Read and clear the task-local provider token usage so it is never double-counted."""
+    usage = _LAST_LLM_USAGE.get()
+    if usage is not None:
+        _LAST_LLM_USAGE.set(None)
+    return usage
 
 
 # ---------------------------------------------------------------------------
@@ -45,9 +108,14 @@ class ModelPricing:
 # Upstream Google Gemini pricing reference table (USD per 1M tokens)
 # Source: Google Cloud Vertex AI & Google AI Studio official pricing (Gemini 2.5/2.0/1.5)
 MODEL_PRICING_TABLE: dict[str, ModelPricing] = {
-    # Gemini 3.8 / 3.6 Flash models
+    # DeepSeek models (USD per 1M tokens)
+    "deepseek-chat": ModelPricing(input_cost_per_million=0.27, output_cost_per_million=1.10),
+    "deepseek-reasoner": ModelPricing(input_cost_per_million=0.55, output_cost_per_million=2.19),
+    # Gemini 3.8 / 3.6 / 3.5 / 3.1 Flash models
     "gemini-3.8-flash": ModelPricing(input_cost_per_million=0.75, output_cost_per_million=3.75),
     "gemini-3.6-flash": ModelPricing(input_cost_per_million=1.50, output_cost_per_million=7.50),
+    "gemini-3.5-flash-lite": ModelPricing(input_cost_per_million=0.05, output_cost_per_million=0.20),
+    "gemini-3.1-flash-lite": ModelPricing(input_cost_per_million=0.05, output_cost_per_million=0.20),
     # Gemini Flash models ($0.075 / 1M prompt, $0.30 / 1M completion)
     "gemini-2.5-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
     "gemini-2.0-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
@@ -58,11 +126,17 @@ MODEL_PRICING_TABLE: dict[str, ModelPricing] = {
     # Gemini Pro models ($1.25 / 1M prompt, $5.00 / 1M completion)
     "gemini-2.5-pro": ModelPricing(input_cost_per_million=1.25, output_cost_per_million=5.00),
     "gemini-1.5-pro": ModelPricing(input_cost_per_million=1.25, output_cost_per_million=5.00),
-    # Gemini Embedding models ($0.02 / 1M prompt, $0.00 output)
+    # Embedding models
+    "gemini-embedding-2": ModelPricing(input_cost_per_million=0.02, output_cost_per_million=0.0),
     "text-embedding-004": ModelPricing(input_cost_per_million=0.02, output_cost_per_million=0.0),
     "gemini-embedding-exp-03-07": ModelPricing(
         input_cost_per_million=0.02, output_cost_per_million=0.0
     ),
+    # Local Ollama & Local Dense Embedding ($0.00 API cost)
+    "intfloat/multilingual-e5-small": ModelPricing(input_cost_per_million=0.0, output_cost_per_million=0.0),
+    "baai/bge-m3": ModelPricing(input_cost_per_million=0.0, output_cost_per_million=0.0),
+    "qwen2.5:3b": ModelPricing(input_cost_per_million=0.0, output_cost_per_million=0.0),
+    "qwen2.5:7b": ModelPricing(input_cost_per_million=0.0, output_cost_per_million=0.0),
 }
 
 DEFAULT_MODEL_PRICING = ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30)
@@ -84,6 +158,14 @@ def get_model_pricing(model_name: str) -> ModelPricing:
     # 1. Exact match
     if normalized in MODEL_PRICING_TABLE:
         return MODEL_PRICING_TABLE[normalized]
+
+    # 1b. Local Ollama / local dense heuristics ($0)
+    if normalized.startswith(("ollama/", "qwen", "llama", "mistral", "intfloat/", "baai/")):
+        return ModelPricing(input_cost_per_million=0.0, output_cost_per_million=0.0)
+
+    # 1c. DeepSeek heuristics
+    if "deepseek" in normalized:
+        return ModelPricing(input_cost_per_million=0.27, output_cost_per_million=1.10)
 
     # 2. Embedding heuristics
     if "embed" in normalized:
@@ -204,13 +286,19 @@ class AIUsageLogger:
       without raising exceptions, ensuring AI calls to students never fail due to background telemetry.
     """
 
-    def __init__(self, repository: AIUsageRepository | None = None) -> None:
+    def __init__(
+        self,
+        repository: AIUsageRepository | None = None,
+        token_budget_service: Any | None = None,
+    ) -> None:
         """Initialize the AIUsageLogger.
 
         Args:
             repository: Optional active AIUsageRepository instance.
+            token_budget_service: Optional TokenBudgetService to sync Redis daily token usage.
         """
         self._repository = repository
+        self._token_budget_service = token_budget_service
 
     @property
     def repository(self) -> AIUsageRepository | None:
@@ -240,8 +328,13 @@ class AIUsageLogger:
         conversation_id: uuid.UUID | None = None,
         message_id: uuid.UUID | None = None,
         estimated_cost: float | Decimal | None = None,
-        provider: str = "google",
+        provider: str | None = None,
         repository: AIUsageRepository | None = None,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, object] | None = None,
+        provider_used: str | None = None,
+        fallback_reason: str | None = None,
     ) -> AIUsageLog | None:
         """Record an AI invocation to the database with token metrics and cost.
 
@@ -283,6 +376,9 @@ class AIUsageLogger:
         if normalized_status not in VALID_REQUEST_STATUSES:
             normalized_status = "failed"
 
+        # Consume task-local usage recorded at provider boundary (e.g. structured LLM calls)
+        captured_usage = consume_last_llm_usage()
+
         # Token metrics
         safe_prompt_tokens = max(0, prompt_tokens)
         safe_completion_tokens = max(0, completion_tokens)
@@ -290,6 +386,17 @@ class AIUsageLogger:
             safe_total_tokens = safe_prompt_tokens + safe_completion_tokens
         else:
             safe_total_tokens = max(0, total_tokens)
+
+        if (
+            safe_prompt_tokens == 0
+            and safe_completion_tokens == 0
+            and safe_total_tokens == 0
+            and normalized_status == "success"
+            and captured_usage is not None
+        ):
+            safe_prompt_tokens = captured_usage.prompt_tokens
+            safe_completion_tokens = captured_usage.completion_tokens
+            safe_total_tokens = safe_prompt_tokens + safe_completion_tokens
 
         # Cost calculation
         if estimated_cost is None:
@@ -307,43 +414,133 @@ class AIUsageLogger:
         # Sanitize error message
         sanitized_error = sanitize_error_message(error_message)
 
+        # Infer accurate provider from captured telemetry or model name when not explicitly passed
+        effective_model_name = (
+            captured_usage.model_name
+            if captured_usage is not None
+            and captured_usage.model_name
+            and (not model_name or model_name == "unknown")
+            else model_name
+        )
+        inferred_provider = provider
+        if not inferred_provider:
+            if captured_usage is not None and captured_usage.provider_used:
+                cap_prov = captured_usage.provider_used.strip().lower()
+                inferred_provider = "google" if cap_prov == "gemini" else cap_prov
+            else:
+                lower_m = (effective_model_name or "").lower()
+                if "deepseek" in lower_m:
+                    inferred_provider = "deepseek"
+                elif lower_m.startswith(("ollama/", "qwen", "llama", "mistral")):
+                    inferred_provider = "ollama"
+                elif "degraded" in lower_m or "retrieval" in lower_m or "pending_regrade" in lower_m:
+                    inferred_provider = "degraded"
+                else:
+                    inferred_provider = "google"
+
+        raw_provider_used = (
+            provider_used
+            or (captured_usage.provider_used if captured_usage is not None else None)
+            or inferred_provider
+        )
+        normalized_provider_used = (raw_provider_used or "gemini").strip().lower()
+        if normalized_provider_used == "google":
+            normalized_provider_used = "gemini"
+
+        resolved_fallback_reason = (
+            fallback_reason
+            or (captured_usage.fallback_reason if captured_usage is not None else None)
+            or "none"
+        ).strip().lower()
+
+        created_log: AIUsageLog | None = None
         try:
-            return await target_repo.create_log(
-                user_id=user_id,
-                feature=feature,
-                model_name=model_name,
-                prompt_tokens=safe_prompt_tokens,
-                completion_tokens=safe_completion_tokens,
-                total_tokens=safe_total_tokens,
-                latency_ms=safe_latency,
-                request_status=normalized_status,
-                error_message=sanitized_error,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                estimated_cost=Decimal(str(cost_value)),
-                provider=provider,
-            )
+            extra_kwargs: dict[str, object] = {
+                "confidence_score": confidence_score,
+                "confidence_level": confidence_level,
+                "confidence_breakdown": confidence_breakdown,
+                "provider_used": normalized_provider_used,
+                "fallback_reason": resolved_fallback_reason,
+            }
+            try:
+                created_log = await target_repo.create_log(
+                    user_id=user_id,
+                    feature=feature,
+                    model_name=effective_model_name,
+                    prompt_tokens=safe_prompt_tokens,
+                    completion_tokens=safe_completion_tokens,
+                    total_tokens=safe_total_tokens,
+                    latency_ms=safe_latency,
+                    request_status=normalized_status,
+                    error_message=sanitized_error,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    estimated_cost=Decimal(str(cost_value)),
+                    provider=inferred_provider,
+                    **extra_kwargs,  # type: ignore[arg-type]
+                )
+            except TypeError:
+                created_log = await target_repo.create_log(
+                    user_id=user_id,
+                    feature=feature,
+                    model_name=effective_model_name,
+                    prompt_tokens=safe_prompt_tokens,
+                    completion_tokens=safe_completion_tokens,
+                    total_tokens=safe_total_tokens,
+                    latency_ms=safe_latency,
+                    request_status=normalized_status,
+                    error_message=sanitized_error,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    estimated_cost=Decimal(str(cost_value)),
+                    provider=inferred_provider,
+                )
         except Exception:
             # Graceful degradation: never crash student AI flow because of telemetry logging failure
             logger.exception(
                 "Graceful degradation: Failed to persist AI usage log for user %s",
                 user_id,
             )
-            return None
+            created_log = None
+
+        if (
+            safe_total_tokens > 0
+            and self._token_budget_service is not None
+            and hasattr(self._token_budget_service, "record_daily_tokens")
+        ):
+            try:
+                await self._token_budget_service.record_daily_tokens(
+                    user_id=user_id,
+                    tokens=safe_total_tokens,
+                )
+            except Exception:
+                logger.warning(
+                    "Graceful degradation: Failed to sync Redis daily token usage for user %s",
+                    user_id,
+                )
+
+        return created_log
 
 
 def get_ai_usage_logger(
     repo: Annotated[AIUsageRepository, Depends(get_ai_usage_repo)],
+    token_budget_service: Annotated[
+        TokenBudgetService | None, Depends(get_token_budget_service)
+    ] = None,
 ) -> AIUsageLogger:
-    """FastAPI dependency provider for AIUsageLogger with injected repository."""
-    return AIUsageLogger(repository=repo)
+    """FastAPI dependency provider for AIUsageLogger with injected repository and daily token tracker."""
+    return AIUsageLogger(repository=repo, token_budget_service=token_budget_service)
 
 
 __all__ = [
     "AIUsageLogger",
     "ModelPricing",
+    "RecordedLLMUsage",
     "calculate_cost",
+    "consume_last_llm_usage",
     "get_ai_usage_logger",
     "get_model_pricing",
+    "peek_last_llm_usage",
+    "record_last_llm_usage",
     "sanitize_error_message",
 ]

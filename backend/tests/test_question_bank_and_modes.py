@@ -748,3 +748,88 @@ async def test_centralized_course_question_bank_filters_counts_and_isolation(
         headers=_auth(bob.id),
     )
     assert res_bob.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_custom_chapter_review_preset_categorizes_under_chapter_exercises(
+    env: dict[str, Any],
+) -> None:
+    """POST /api/v1/question-banks/generate-custom with preset_type='chapter_review'
+    creates a chapter-classified bank ('bank_type=chapter', 'preset_type=chapter_review', 'name=Chương X').
+    """
+    alice = env["user_repo"].add_user("alice_chquiz@example.com")
+    bob = env["user_repo"].add_user("bob_chquiz@example.com")
+    course = env["course_repo"].add_course(alice.id, name="Trí tuệ nhân tạo")
+    doc = env["doc_repo"].add_doc(alice.id, course.id, "AI_Chap1.pdf", status="embedded")
+    ch1 = env["chapter_repo"].add_chapter(
+        course.id, alice.id, 1, "Tổng quan AI", source_document_id=doc.id
+    )
+    env["chunk_repo"].add_chunk(
+        doc.id,
+        "Trí tuệ nhân tạo gồm tác tử thông minh, tìm kiếm không gian trạng thái và học máy.",
+        chapter_id=ch1.id,
+    )
+    env["gemini"].agenerate_structured = AsyncMock(
+        return_value=GeneratedQuestionSet(
+            bank_name="AI generated title that should be overridden",
+            questions=[
+                GeneratedQuestionItem(
+                    question_type="multiple_choice",
+                    content="Tác tử thông minh (Intelligent Agent) nhận thông tin từ đâu?",
+                    options=["Cảm biến (Sensors)", "Bộ truyền động", "Trình biên dịch", "Ổ cứng"],
+                    correct_answer="Cảm biến (Sensors)",
+                    difficulty="medium",
+                ),
+                GeneratedQuestionItem(
+                    question_type="multiple_choice",
+                    content="Thuật toán BFS thuộc nhóm tìm kiếm nào?",
+                    options=["Tìm kiếm không có thông tin", "Heuristic", "Học tăng cường", "Học sâu"],
+                    correct_answer="Tìm kiếm không có thông tin",
+                    difficulty="medium",
+                ),
+                GeneratedQuestionItem(
+                    question_type="short_answer",
+                    content="Nêu 2 thành phần cơ bản của bài toán tìm kiếm không gian trạng thái.",
+                    correct_answer="Trạng thái khởi đầu và trạng thái đích.",
+                    difficulty="medium",
+                ),
+            ],
+        )
+    )
+
+    res = await env["client"].post(
+        "/api/v1/question-banks/generate-custom",
+        headers=_auth(alice.id),
+        json={
+            "course_id": str(course.id),
+            "chapter_ids": [str(ch1.id)],
+            "num_multiple_choice": 2,
+            "num_short_answer": 1,
+            "num_essay": 0,
+            "difficulty": "medium",
+            "preset_type": "chapter_review",
+        },
+    )
+    assert res.status_code == 201, res.text
+    bank = res.json()["data"]
+    assert bank["bank_type"] == "chapter"
+    assert bank["preset_type"] == "chapter_review"
+    assert bank["chapter_index"] == 1
+    assert bank["name"] == "Chương 1"
+    assert len(bank["questions"]) == 3
+
+    # Tenant isolation: Bob cannot generate a chapter quiz on Alice's course
+    res_bob = await env["client"].post(
+        "/api/v1/question-banks/generate-custom",
+        headers=_auth(bob.id),
+        json={
+            "course_id": str(course.id),
+            "chapter_ids": [str(ch1.id)],
+            "num_multiple_choice": 2,
+            "num_short_answer": 0,
+            "num_essay": 0,
+            "difficulty": "easy",
+            "preset_type": "chapter_review",
+        },
+    )
+    assert res_bob.status_code == 404

@@ -4,6 +4,9 @@ export interface JobDTO {
   job_type?: string;
   status: string;
   progress_percent?: number;
+  completed_batches?: number;
+  total_batches?: number;
+  current_stage?: string;
   result_payload?: Record<string, unknown> | null;
   error_code?: string | null;
   error_message?: string | null;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import {
   ArrowLeft,
@@ -24,6 +24,10 @@ import {
   X,
   Plus,
   Tag,
+  BookOpen,
+  ClipboardList,
+  Layers,
+  ExternalLink,
 } from 'lucide-vue-next';
 import { useMutation, useQueryClient } from '@tanstack/vue-query';
 import * as documentsApi from '../../api/documents';
@@ -42,9 +46,12 @@ import { useUIStore } from '../../stores/ui';
 import { useUploadQueue } from '../documents/useUploadQueue';
 import UploadQueueTray from '../documents/UploadQueueTray.vue';
 import DropzoneArea from '../documents/DropzoneArea.vue';
+import ChapterQuizConfigModal, { type ChapterQuizConfigPayload } from './ChapterQuizConfigModal.vue';
+import { findChapterExerciseBank, getChapterExerciseButtonState } from './chapterQuizHelpers';
 import {
   useCourse,
   useCourseChapters,
+  useCourseChapterDetail,
   useCourseCLOs,
   useCreateCourseCLO,
   useUpdateCourseCLO,
@@ -56,14 +63,17 @@ import {
   useCourseSummary,
   useGenerateCourseSummary,
   useUpdateCourseSummaryInline,
+  useSummarizeChapterCurrent,
+  useUpdateChapterSummaryInline,
   useCourseQuestionBanks,
   useBankAttempts,
   useStartPracticeAttempt,
   useCourseAssignments,
   useCourseExams,
 } from './composables';
-import { usePracticeAttempts } from '../practice/composables';
+import { useGenerateCustomQuestions, usePracticeAttempts } from '../practice/composables';
 import { getCompletedBankIds, getExamUnlockStatus } from '../practice/examUnlockUtils';
+import { getBankPracticeState } from '../practice/draftStorage';
 import {
   DOCUMENT_ROLE_OPTIONS,
   SUMMARY_SCOPE_MODE_OPTIONS,
@@ -73,6 +83,7 @@ import {
   type AttemptDetailDTO,
   type AssignmentData,
   type CourseCLODTO,
+  type CourseClusterSummaryData,
   type DocumentData,
   type DocumentRole,
   type PracticeQuestionBankDTO,
@@ -119,15 +130,35 @@ const isSubmitting = ref(false);
 const showAllConcepts = ref(false);
 const expandedPracticeGroup = ref<'chapter' | 'midterm' | 'final' | 'other' | null>(null);
 
-// YC 4: 3-mode progress summary state
-const selectedScopeMode = ref<SummaryScopeMode>('chapter_current');
+// YC 4: 3 horizontal progress-summary tabs inside AI Summary tab
+const SUMMARY_SCOPE_TAB_ORDER: SummaryScopeMode[] = [
+  'document_outline',
+  'chapter_current',
+  'chapter_cluster',
+];
+const summaryScopeTabs = computed(() =>
+  SUMMARY_SCOPE_TAB_ORDER.map(
+    (mode) => SUMMARY_SCOPE_MODE_OPTIONS.find((opt) => opt.value === mode)!,
+  ),
+);
+
+const selectedScopeMode = ref<SummaryScopeMode>('document_outline');
+const generatingScopeMode = ref<SummaryScopeMode | null>(null);
 const selectedSummaryChapterId = ref<string>('');
 const selectedClusterChapterIds = ref<string[]>([]);
+const isClusterDropdownOpen = ref(false);
+const clusterDropdownRef = ref<HTMLElement | null>(null);
+const showResummarizeReuseModal = ref(false);
 const showOverwriteEditedModal = ref(false);
+const overwriteIntent = ref<'outline' | 'chapter'>('outline');
 
-// YC 1: Inline editor for course summary overview
+// YC 1: Inline editors for Tab 1 (outline), Tab 2 (chapter), and Tab 3 (cluster)
 const isEditingOverview = ref(false);
 const draftOverviewContent = ref('');
+const isEditingChapterSummary = ref(false);
+const draftChapterContent = ref('');
+const isEditingClusterSummary = ref(false);
+const draftClusterContent = ref('');
 
 // YC 5: CLO management modal & form state
 const isCLOModalOpen = ref(false);
@@ -149,12 +180,19 @@ watch(id, () => {
   isSubmitting.value = false;
   showAllConcepts.value = false;
   expandedPracticeGroup.value = null;
-  selectedScopeMode.value = 'chapter_current';
+  selectedScopeMode.value = 'document_outline';
+  generatingScopeMode.value = null;
   selectedSummaryChapterId.value = '';
   selectedClusterChapterIds.value = [];
+  showResummarizeReuseModal.value = false;
   showOverwriteEditedModal.value = false;
+  overwriteIntent.value = 'outline';
   isEditingOverview.value = false;
   draftOverviewContent.value = '';
+  isEditingChapterSummary.value = false;
+  draftChapterContent.value = '';
+  isEditingClusterSummary.value = false;
+  draftClusterContent.value = '';
   isCLOModalOpen.value = false;
   editingCLOId.value = null;
 });
@@ -206,6 +244,94 @@ const { data: summary, isLoading: isSummaryLoading } = useCourseSummary(id, {
   },
 });
 
+const cachedChapters = computed(() => chapterListData.value?.items ?? []);
+const chapters = computed(() => summary.value?.chapters || []);
+const keyConcepts = computed(() => summary.value?.key_concepts || []);
+const visibleKeyConcepts = computed(() =>
+  showAllConcepts.value ? keyConcepts.value : keyConcepts.value.slice(0, 3),
+);
+
+const activeChapterQueryId = computed(() =>
+  selectedScopeMode.value === 'chapter_current' && selectedSummaryChapterId.value
+    ? selectedSummaryChapterId.value
+    : undefined,
+);
+const { data: activeChapterDetail, isLoading: isActiveChapterLoading } = useCourseChapterDetail(
+  id,
+  activeChapterQueryId,
+);
+
+const activeChapterHasSummary = computed(() =>
+  Boolean(activeChapterDetail.value?.detailed_summary?.trim()),
+);
+const activeChapterKeyTopics = computed(() =>
+  Array.isArray(activeChapterDetail.value?.key_topics) ? activeChapterDetail.value!.key_topics : [],
+);
+const activeChapterKeyConcepts = computed(() =>
+  Array.isArray(activeChapterDetail.value?.key_concepts)
+    ? activeChapterDetail.value!.key_concepts
+    : [],
+);
+const activeChapterCLOCodes = computed(() =>
+  Array.isArray(activeChapterDetail.value?.clo_codes) ? activeChapterDetail.value!.clo_codes : [],
+);
+
+watch(selectedSummaryChapterId, () => {
+  isEditingChapterSummary.value = false;
+  draftChapterContent.value = '';
+});
+
+watch(selectedScopeMode, () => {
+  isEditingOverview.value = false;
+  isEditingChapterSummary.value = false;
+  isEditingClusterSummary.value = false;
+  isClusterDropdownOpen.value = false;
+});
+
+const handleClusterDropdownOutsideClick = (event: MouseEvent) => {
+  if (
+    isClusterDropdownOpen.value &&
+    clusterDropdownRef.value &&
+    !clusterDropdownRef.value.contains(event.target as Node)
+  ) {
+    isClusterDropdownOpen.value = false;
+  }
+};
+
+const handleClusterDropdownKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && isClusterDropdownOpen.value) {
+    isClusterDropdownOpen.value = false;
+  }
+};
+
+onMounted(() => {
+  document.addEventListener('mousedown', handleClusterDropdownOutsideClick);
+  document.addEventListener('keydown', handleClusterDropdownKeydown);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', handleClusterDropdownOutsideClick);
+  document.removeEventListener('keydown', handleClusterDropdownKeydown);
+});
+
+const clusterSummary = computed<CourseClusterSummaryData | null>(() => {
+  if (summary.value?.cluster_summary && summary.value.cluster_summary.overview) {
+    return summary.value.cluster_summary;
+  }
+  if (summary.value?.summary_scope_mode === 'chapter_cluster' && summary.value.overview) {
+    return {
+      overview: summary.value.overview,
+      chapter_ids: [],
+      key_concepts: summary.value.key_concepts || [],
+      clo_ids: summary.value.clo_ids || [],
+      clo_codes: summary.value.clo_codes || [],
+      is_edited: Boolean(summary.value.is_edited),
+      updated_at: summary.value.updated_at,
+    };
+  }
+  return null;
+});
+
 const uploadDocMutation = useUploadCourseDocument();
 const retryDocMutation = useRetryDocument();
 const deleteDocMutation = useMutation({
@@ -215,6 +341,7 @@ const deleteDocMutation = useMutation({
     if (id.value) {
       void queryClient.invalidateQueries({ queryKey: ['courses', id.value] });
       void queryClient.invalidateQueries({ queryKey: ['courses', id.value, 'summary'] });
+      void queryClient.invalidateQueries({ queryKey: ['courses', id.value, 'chapters'] });
     }
     uiStore.addToast({
       title: 'Xóa tài liệu thành công',
@@ -235,6 +362,8 @@ const deleteDocMutation = useMutation({
 
 const generateSummaryMutation = useGenerateCourseSummary();
 const updateOverviewMutation = useUpdateCourseSummaryInline();
+const summarizeChapterMutation = useSummarizeChapterCurrent();
+const updateChapterInlineMutation = useUpdateChapterSummaryInline();
 const createCLOMutation = useCreateCourseCLO();
 const updateCLOMutation = useUpdateCourseCLO();
 const deleteCLOMutation = useDeleteCourseCLO();
@@ -254,52 +383,75 @@ const hasSyllabusDoc = computed(() =>
   readyDocs.value.some((d) => d.document_role === 'syllabus'),
 );
 
-const executeGenerateSummary = (confirmOverwrite = false) => {
+const summarizedChapters = computed(() =>
+  cachedChapters.value.filter((ch) => ch.has_summary !== false),
+);
+const editedChaptersCount = computed(
+  () => cachedChapters.value.filter((ch) => Boolean(ch.is_edited)).length,
+);
+
+const executeGenerateSummary = (options?: {
+  mode?: SummaryScopeMode;
+  reuseExistingChapters?: boolean;
+  confirmOverwrite?: boolean;
+  chapterIds?: string[] | null;
+}) => {
   if (!id.value || isSubmitting.value || generateSummaryMutation.isPending.value) return;
 
-  const mode: SummaryScopeMode =
-    selectedScopeMode.value === 'chapter_current' && cachedChapters.value.length === 0
-      ? 'document_outline'
-      : selectedScopeMode.value;
-
-  const targetChapterId =
-    mode === 'chapter_current'
-      ? selectedSummaryChapterId.value || cachedChapters.value[0]?.id || null
-      : null;
+  const mode: SummaryScopeMode = options?.mode ?? 'document_outline';
+  const reuseExistingChapters = options?.reuseExistingChapters ?? true;
+  const confirmOverwrite = options?.confirmOverwrite ?? false;
 
   const targetClusterIds =
     mode === 'chapter_cluster'
-      ? selectedClusterChapterIds.value.length > 0
-        ? selectedClusterChapterIds.value
-        : cachedChapters.value.map((c) => c.id)
+      ? options?.chapterIds && options.chapterIds.length > 0
+        ? options.chapterIds
+        : selectedClusterChapterIds.value.length > 0
+          ? selectedClusterChapterIds.value
+          : summarizedChapters.value.map((c) => c.id)
       : null;
 
   if (mode === 'chapter_cluster' && (!targetClusterIds || targetClusterIds.length === 0)) {
     uiStore.addToast({
-      title: 'Chưa có chương để tổng hợp',
-      description: 'Vui lòng tạo tổng quan khung tài liệu hoặc tóm tắt ít nhất 1 chương trước.',
+      title: 'Chưa có chương đã tóm tắt để tổng hợp',
+      description: 'Vui lòng tóm tắt ít nhất 1 chương ở tab "Tóm tắt chương hiện tại" trước khi tổng hợp cụm chương.',
       variant: 'warning',
     });
     return;
   }
 
   isSubmitting.value = true;
+  generatingScopeMode.value = mode;
   generateSummaryMutation.mutate(
     {
       courseId: id.value,
       force_refresh: true,
       summary_scope_mode: mode,
-      chapter_id: targetChapterId,
+      chapter_id: null,
       chapter_ids: targetClusterIds,
       confirm_overwrite: confirmOverwrite,
+      reuse_existing_chapters: reuseExistingChapters,
     },
     {
       onSuccess: () => {
         showOverwriteEditedModal.value = false;
+        showResummarizeReuseModal.value = false;
         isEditingOverview.value = false;
+        isEditingClusterSummary.value = false;
+        if (mode === 'document_outline') {
+          selectedScopeMode.value = 'document_outline';
+        }
         uiStore.addToast({
-          title: 'Đã cập nhật tóm tắt theo tiến độ',
-          description: 'Bản tóm tắt chi tiết trọng tâm ôn thi đã được cập nhật thành công.',
+          title:
+            mode === 'chapter_cluster'
+              ? 'Đã tổng hợp cụm chương thành công'
+              : 'Đã tóm tắt tài liệu học tập bằng AI',
+          description:
+            mode === 'chapter_cluster'
+              ? 'Bản tổng hợp liên kết kiến thức đã tái sử dụng trực tiếp các bản tóm tắt chương sẵn có.'
+              : reuseExistingChapters
+                ? 'Tổng quan khung kiến thức đã được cập nhật và giữ nguyên nội dung các chương cũ đã tóm tắt.'
+                : 'Tổng quan khung kiến thức đã được tạo mới và các chương cũ đã được đặt lại về khung ban đầu.',
           variant: 'success',
         });
       },
@@ -315,21 +467,142 @@ const executeGenerateSummary = (confirmOverwrite = false) => {
       },
       onSettled: () => {
         isSubmitting.value = false;
+        generatingScopeMode.value = null;
       },
     },
   );
 };
 
-const handleGenerateSummary = () => {
-  if (selectedScopeMode.value === 'chapter_current' && cachedChapters.value.length > 0) {
-    const targetId = selectedSummaryChapterId.value || cachedChapters.value[0]?.id;
-    const targetCh = cachedChapters.value.find((ch) => ch.id === targetId);
-    if (targetCh?.is_edited) {
-      showOverwriteEditedModal.value = true;
-      return;
-    }
+const handleInitialSummarizeClick = () => {
+  executeGenerateSummary({
+    mode: 'document_outline',
+    reuseExistingChapters: true,
+    confirmOverwrite: false,
+  });
+};
+
+const handleResummarizeCourseClick = () => {
+  if (summarizedChapters.value.length > 0) {
+    showResummarizeReuseModal.value = true;
+    return;
   }
-  executeGenerateSummary(false);
+  if (summary.value?.is_edited) {
+    overwriteIntent.value = 'outline';
+    showOverwriteEditedModal.value = true;
+    return;
+  }
+  executeGenerateSummary({
+    mode: 'document_outline',
+    reuseExistingChapters: true,
+    confirmOverwrite: false,
+  });
+};
+
+const handleConfirmResummarize = (reuseExistingChapters: boolean) => {
+  executeGenerateSummary({
+    mode: 'document_outline',
+    reuseExistingChapters,
+    confirmOverwrite: true,
+  });
+};
+
+const executeSummarizeSelectedChapter = (confirmOverwrite = false) => {
+  if (
+    !id.value ||
+    !selectedSummaryChapterId.value ||
+    summarizeChapterMutation.isPending.value
+  ) {
+    return;
+  }
+  summarizeChapterMutation.mutate(
+    {
+      courseId: id.value,
+      chapterId: selectedSummaryChapterId.value,
+      confirm_overwrite: confirmOverwrite,
+    },
+    {
+      onSuccess: () => {
+        showOverwriteEditedModal.value = false;
+        isEditingChapterSummary.value = false;
+        uiStore.addToast({
+          title: 'Đã tóm tắt chương thành công',
+          description: 'Bản tóm tắt chi tiết trọng tâm ôn thi cho chương đã được cập nhật.',
+          variant: 'success',
+        });
+      },
+      onError: (err) => {
+        uiStore.addToast({
+          title: 'Không thể tóm tắt chương',
+          description:
+            err instanceof Error && err.message
+              ? err.message
+              : 'Hệ thống AI tạm thời quá tải. Vui lòng thử lại sau.',
+          variant: 'error',
+        });
+      },
+    },
+  );
+};
+
+const handleSummarizeSelectedChapterClick = () => {
+  const targetCh = cachedChapters.value.find((ch) => ch.id === selectedSummaryChapterId.value);
+  if (activeChapterDetail.value?.is_edited || targetCh?.is_edited) {
+    overwriteIntent.value = 'chapter';
+    showOverwriteEditedModal.value = true;
+    return;
+  }
+  executeSummarizeSelectedChapter(false);
+};
+
+const handleGenerateClusterSummary = () => {
+  const validSummarizedSet = new Set(summarizedChapters.value.map((c) => c.id));
+  const chosen = selectedClusterChapterIds.value.filter((cid) => validSummarizedSet.has(cid));
+  if (chosen.length === 0) {
+    uiStore.addToast({
+      title: 'Chưa chọn chương đã tóm tắt',
+      description: 'Hãy chọn ít nhất 1 chương đã có bản tóm tắt chi tiết để tổng hợp cụm chương.',
+      variant: 'warning',
+    });
+    return;
+  }
+  executeGenerateSummary({
+    mode: 'chapter_cluster',
+    chapterIds: chosen,
+    reuseExistingChapters: true,
+    confirmOverwrite: false,
+  });
+};
+
+const selectAllSummarizedForCluster = () => {
+  selectedClusterChapterIds.value = summarizedChapters.value.map((c) => c.id);
+};
+
+const clearClusterChapterSelection = () => {
+  selectedClusterChapterIds.value = [];
+};
+
+const clusterDropdownLabel = computed(() => {
+  if (cachedChapters.value.length === 0) return 'Chưa có chương nào';
+  const selectedList = cachedChapters.value.filter((ch) =>
+    selectedClusterChapterIds.value.includes(ch.id),
+  );
+  if (selectedList.length === 0) return 'Chọn các chương muốn tổng hợp...';
+  if (selectedList.length <= 2) {
+    return selectedList.map((ch) => `Chương ${ch.chapter_index}`).join(', ');
+  }
+  return `Đã chọn ${selectedList.length}/${summarizedChapters.value.length} chương`;
+});
+
+const handleConfirmOverwriteAction = () => {
+  if (overwriteIntent.value === 'chapter') {
+    executeSummarizeSelectedChapter(true);
+  } else {
+    executeGenerateSummary({
+      mode: 'document_outline',
+      reuseExistingChapters: true,
+      confirmOverwrite: true,
+    });
+  }
 };
 
 const startEditOverview = () => {
@@ -357,17 +630,102 @@ const saveEditOverview = async () => {
     await updateOverviewMutation.mutateAsync({
       courseId: id.value,
       content: draftOverviewContent.value,
+      scope_mode: 'document_outline',
     });
     isEditingOverview.value = false;
     uiStore.addToast({
       title: 'Đã lưu chỉnh sửa tóm tắt',
-      description: 'Nội dung tóm tắt môn học đã được cập nhật.',
+      description: 'Bản tóm tắt khung kiến thức đã được cập nhật.',
       variant: 'success',
     });
   } catch (err) {
     uiStore.addToast({
       title: 'Lưu chỉnh sửa thất bại',
       description: err instanceof Error ? err.message : 'Không thể lưu nội dung tóm tắt.',
+      variant: 'error',
+    });
+  }
+};
+
+const startEditChapterSummary = () => {
+  if (!activeChapterDetail.value) return;
+  draftChapterContent.value = activeChapterDetail.value.detailed_summary || '';
+  isEditingChapterSummary.value = true;
+};
+
+const cancelEditChapterSummary = () => {
+  isEditingChapterSummary.value = false;
+  draftChapterContent.value = '';
+};
+
+const saveEditChapterSummary = async () => {
+  if (!id.value || !activeChapterDetail.value) return;
+  if (!draftChapterContent.value.trim()) {
+    uiStore.addToast({
+      title: 'Nội dung trống',
+      description: 'Nội dung tóm tắt chương không được để trống.',
+      variant: 'warning',
+    });
+    return;
+  }
+  try {
+    await updateChapterInlineMutation.mutateAsync({
+      courseId: id.value,
+      chapterId: activeChapterDetail.value.id,
+      content: draftChapterContent.value,
+    });
+    isEditingChapterSummary.value = false;
+    uiStore.addToast({
+      title: 'Đã lưu chỉnh sửa tóm tắt chương',
+      description: 'Bản tóm tắt đã cập nhật và sẽ được dùng trực tiếp khi tổng hợp cụm chương & sinh bài tập.',
+      variant: 'success',
+    });
+  } catch (err) {
+    uiStore.addToast({
+      title: 'Lưu chỉnh sửa thất bại',
+      description: err instanceof Error ? err.message : 'Không thể lưu thay đổi.',
+      variant: 'error',
+    });
+  }
+};
+
+const startEditClusterSummary = () => {
+  if (!clusterSummary.value) return;
+  draftClusterContent.value = clusterSummary.value.overview || '';
+  isEditingClusterSummary.value = true;
+};
+
+const cancelEditClusterSummary = () => {
+  isEditingClusterSummary.value = false;
+  draftClusterContent.value = '';
+};
+
+const saveEditClusterSummary = async () => {
+  if (!id.value) return;
+  if (!draftClusterContent.value.trim()) {
+    uiStore.addToast({
+      title: 'Nội dung trống',
+      description: 'Nội dung tổng hợp cụm chương không được để trống.',
+      variant: 'warning',
+    });
+    return;
+  }
+  try {
+    await updateOverviewMutation.mutateAsync({
+      courseId: id.value,
+      content: draftClusterContent.value,
+      scope_mode: 'chapter_cluster',
+    });
+    isEditingClusterSummary.value = false;
+    uiStore.addToast({
+      title: 'Đã lưu chỉnh sửa tổng hợp cụm chương',
+      description: 'Bản tổng hợp cụm chương đã được cập nhật.',
+      variant: 'success',
+    });
+  } catch (err) {
+    uiStore.addToast({
+      title: 'Lưu chỉnh sửa thất bại',
+      description: err instanceof Error ? err.message : 'Không thể lưu nội dung tổng hợp.',
       variant: 'error',
     });
   }
@@ -499,42 +857,18 @@ const isGenerating = computed(
     isSubmitting.value ||
     generateSummaryMutation.isPending.value,
 );
+const isGeneratingOutline = computed(
+  () =>
+    summary.value?.status === 'generating' ||
+    (isGenerating.value && generatingScopeMode.value === 'document_outline'),
+);
+const isGeneratingCluster = computed(
+  () => isGenerating.value && generatingScopeMode.value === 'chapter_cluster',
+);
 const isCompleted = computed(
   () => summary.value?.status === 'completed' && Boolean(summary.value?.overview),
 );
 const hasSummary = computed(() => isCompleted.value);
-const chapters = computed(() => summary.value?.chapters || []);
-const keyConcepts = computed(() => summary.value?.key_concepts || []);
-const visibleConcepts = computed(() =>
-  showAllConcepts.value ? keyConcepts.value : keyConcepts.value.slice(0, 3),
-);
-
-const cachedChapters = computed(() => chapterListData.value?.items ?? []);
-const unsummarizedChapters = computed(() =>
-  cachedChapters.value.filter((ch) => ch.has_summary === false),
-);
-const unsummarizedStudyDocs = computed(() => {
-  if (!summary.value) return [];
-  const coveredIds = new Set((summary.value.source_document_ids || []).map((x) => String(x)));
-  return readyDocs.value.filter(
-    (d) =>
-      (d.document_role === 'lecture' || d.document_role === 'textbook' || !d.document_role) &&
-      !coveredIds.has(d.id),
-  );
-});
-
-const handleSummarizeNewDocsOutline = () => {
-  selectedScopeMode.value = 'document_outline';
-  executeGenerateSummary(false);
-};
-
-const handleSummarizeFirstPendingChapter = () => {
-  const firstPending = unsummarizedChapters.value[0];
-  if (!firstPending) return;
-  selectedScopeMode.value = 'chapter_current';
-  selectedSummaryChapterId.value = firstPending.id;
-  executeGenerateSummary(false);
-};
 
 const seenChapterIds = ref<Set<string>>(new Set());
 
@@ -543,10 +877,7 @@ watch(
   (list) => {
     if (list.length > 0) {
       const newlyAdded = list.filter((c) => !seenChapterIds.value.has(c.id));
-      const newUnsummarized = newlyAdded.find((c) => c.has_summary === false);
-      if (newUnsummarized) {
-        selectedSummaryChapterId.value = newUnsummarized.id;
-      } else if (
+      if (
         !selectedSummaryChapterId.value ||
         !list.some((c) => c.id === selectedSummaryChapterId.value)
       ) {
@@ -554,12 +885,13 @@ watch(
         selectedSummaryChapterId.value = firstPending ? firstPending.id : list[0].id;
       }
 
-      const validIds = new Set(list.map((c) => c.id));
-      const summarizedIds = list.filter((c) => c.has_summary !== false).map((c) => c.id);
+      const validSummarizedIds = new Set(
+        list.filter((c) => c.has_summary !== false).map((c) => c.id),
+      );
       if (selectedClusterChapterIds.value.length === 0) {
-        selectedClusterChapterIds.value = summarizedIds.length > 0 ? summarizedIds : list.map((c) => c.id);
+        selectedClusterChapterIds.value = Array.from(validSummarizedIds);
       } else {
-        const kept = selectedClusterChapterIds.value.filter((cid) => validIds.has(cid));
+        const kept = selectedClusterChapterIds.value.filter((cid) => validSummarizedIds.has(cid));
         for (const ch of newlyAdded) {
           if (ch.has_summary !== false && !kept.includes(ch.id)) {
             kept.push(ch.id);
@@ -567,9 +899,10 @@ watch(
         }
         selectedClusterChapterIds.value = kept;
       }
-      seenChapterIds.value = validIds;
-    } else if (selectedScopeMode.value === 'chapter_current') {
-      selectedScopeMode.value = 'document_outline';
+      seenChapterIds.value = new Set(list.map((c) => c.id));
+    } else {
+      selectedSummaryChapterId.value = '';
+      selectedClusterChapterIds.value = [];
     }
   },
   { immediate: true },
@@ -611,6 +944,86 @@ const questionBanks = computed(() =>
 
 const { data: practiceAttemptsData } = usePracticeAttempts();
 const completedBankIds = computed(() => getCompletedBankIds(practiceAttemptsData.value?.data));
+
+// Chapter Exercise generation state (Tab 2: Tóm tắt chương hiện tại)
+const generateChapterQuizMutation = useGenerateCustomQuestions();
+const isChapterQuizModalOpen = ref(false);
+const generatingQuizChapterId = ref<string | null>(null);
+const justCreatedChapterBanks = ref<Record<string, PracticeQuestionBankDTO>>({});
+
+const activeChapterMetaForQuiz = computed(() => {
+  if (activeChapterDetail.value) {
+    return {
+      id: activeChapterDetail.value.id,
+      chapter_index: activeChapterDetail.value.chapter_index,
+      title: activeChapterDetail.value.title,
+    };
+  }
+  const found = cachedChapters.value.find((ch) => ch.id === selectedSummaryChapterId.value);
+  return found
+    ? { id: found.id, chapter_index: found.chapter_index, title: found.title }
+    : null;
+});
+
+const activeChapterExerciseBank = computed(() => {
+  const target = activeChapterMetaForQuiz.value;
+  const fromList = findChapterExerciseBank(questionBanks.value, target);
+  if (fromList) return fromList;
+  if (target?.id && justCreatedChapterBanks.value[target.id]) {
+    return justCreatedChapterBanks.value[target.id];
+  }
+  return null;
+});
+
+const activeChapterExerciseButtonState = computed(() =>
+  getChapterExerciseButtonState({
+    hasDetailedSummary: activeChapterHasSummary.value,
+    isSummarizing: summarizeChapterMutation.isPending.value,
+    existingBank: activeChapterExerciseBank.value,
+  }),
+);
+
+const isGeneratingQuizForSelectedChapter = computed(
+  () =>
+    generateChapterQuizMutation.isPending.value &&
+    Boolean(selectedSummaryChapterId.value) &&
+    generatingQuizChapterId.value === selectedSummaryChapterId.value,
+);
+
+const handleGenerateActiveChapterQuiz = async (config: ChapterQuizConfigPayload) => {
+  const target = activeChapterMetaForQuiz.value;
+  if (!id.value || !target || generateChapterQuizMutation.isPending.value) return;
+  isChapterQuizModalOpen.value = false;
+  generatingQuizChapterId.value = target.id;
+  try {
+    const created = await generateChapterQuizMutation.mutateAsync({
+      course_id: id.value,
+      chapter_ids: [target.id],
+      num_multiple_choice: config.num_multiple_choice,
+      num_short_answer: config.num_short_answer,
+      num_essay: config.num_essay,
+      difficulty: config.difficulty,
+      preset_type: 'chapter_review',
+    });
+    justCreatedChapterBanks.value = {
+      ...justCreatedChapterBanks.value,
+      [target.id]: created,
+    };
+    uiStore.addToast({
+      title: 'Đã tạo bài tập cho chương',
+      description: `Bài tập Chương ${target.chapter_index} đã sẵn sàng và được lưu vào mục Bài tập theo chương.`,
+      variant: 'success',
+    });
+  } catch (err) {
+    uiStore.addToast({
+      title: 'Tạo bài tập thất bại',
+      description: err instanceof Error ? err.message : 'Không thể tạo bài tập cho chương này.',
+      variant: 'error',
+    });
+  } finally {
+    generatingQuizChapterId.value = null;
+  }
+};
 
 const formatCourseBankTitle = (bank: PracticeQuestionBankDTO): string => {
   if ((bank.preset_type === 'chapter_review' || bank.bank_type === 'chapter') && bank.chapter_index) {
@@ -675,6 +1088,9 @@ const selectedBankId = computed(() => selectedBank.value?.id);
 const { data: bankAttemptsData } = useBankAttempts(selectedBankId);
 const bankAttempts = computed(() => bankAttemptsData.value?.data ?? []);
 const latestAttempt = computed<AttemptDetailDTO | undefined>(() => bankAttempts.value[0]);
+const selectedBankState = computed(() =>
+  selectedBankId.value ? getBankPracticeState(bankAttempts.value, selectedBankId.value) : null
+);
 
 const handleOpenAssignmentDetail = (as: AssignmentData) => {
   const hasFiles = Boolean(as.files && as.files.length > 0);
@@ -704,16 +1120,34 @@ const openUploadModal = (role: DocumentRole = uploadRole.value) => {
 };
 
 const handleStartPractice = (bank: PracticeQuestionBankDTO) => {
-  startAttemptMutation.mutate(bank.id, {
-    onSuccess: (res) => {
-      selectedBank.value = null;
-      void router.push(`/practice/${bank.id}/attempt?attempt_id=${res.attempt_id}`);
-    },
-    onError: () => {
-      selectedBank.value = null;
-      void router.push(`/practice/${bank.id}/attempt`);
-    },
-  });
+  const attemptsSource =
+    practiceAttemptsData.value?.data && practiceAttemptsData.value.data.length > 0
+      ? practiceAttemptsData.value.data
+      : bankAttempts.value;
+  const state = getBankPracticeState(attemptsSource, bank.id);
+  if (state.status === 'continue' && state.inProgressAttempt) {
+    selectedBank.value = null;
+    void router.push(`/practice/${bank.id}/attempt?attempt_id=${state.inProgressAttempt.id}`);
+    return;
+  }
+  if (state.status === 'completed' && state.latestGradedAttempt) {
+    selectedBank.value = null;
+    void router.push(`/practice/${bank.id}/attempt?attempt_id=${state.latestGradedAttempt.id}`);
+    return;
+  }
+  startAttemptMutation.mutate(
+    { bankId: bank.id, resume: true },
+    {
+      onSuccess: (res) => {
+        selectedBank.value = null;
+        void router.push(`/practice/${bank.id}/attempt?attempt_id=${res.attempt_id}`);
+      },
+      onError: () => {
+        selectedBank.value = null;
+        void router.push(`/practice/${bank.id}/attempt`);
+      },
+    }
+  );
 };
 
 const getRoleLabel = (role?: string) => {
@@ -904,477 +1338,860 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         <Skeleton class-name="h-16 w-full rounded-xl" />
       </Card>
 
-      <Card v-else-if="isGenerating && !pollTimedOut" class="w-full p-10 text-center rounded-2xl">
+      <Card v-else-if="!hasReadyDocs" class="w-full p-10 text-center rounded-2xl">
         <div class="max-w-md mx-auto space-y-4">
-          <RotateCw
-            class="w-10 h-10 text-primary-text mx-auto animate-spin motion-reduce:animate-none"
-            :stroke-width="2"
-            aria-hidden="true"
+          <img
+            :src="EDUSENSE_3D_ASSETS.rag"
+            alt="Tải tài liệu để AI tóm tắt"
+            class="w-24 h-24 rounded-2xl object-cover mx-auto border border-primary-border shadow-xs"
           />
-          <h2 class="text-base font-extrabold text-text-primary">Đang chuẩn bị tóm tắt...</h2>
+          <h2 class="text-base font-extrabold text-text-primary">
+            Tải tài liệu lên để có thể tóm tắt môn học
+          </h2>
           <p class="text-xs text-text-secondary leading-relaxed">
-            Hệ thống đang tự động trích xuất nội dung từ tài liệu khóa học. Quá trình này sẽ mất một vài giây.
+            Sau khi bạn tải lên tài liệu học tập (PDF/DOCX/PPTX) và hệ thống xử lý xong, bạn có thể tóm tắt môn học bằng AI theo định dạng trọng tâm ôn thi.
           </p>
+          <p v-if="processingDocs.length > 0" class="text-xs font-semibold text-primary-text">
+            Đang phân tích {{ processingDocs.length }} tài liệu... Vui lòng đợi trong giây lát.
+          </p>
+          <div class="pt-2 flex justify-center">
+            <Button variant="primary" size="md" @click="openUploadModal('lecture')">
+              <template #leftIcon>
+                <Upload class="w-4 h-4" />
+              </template>
+              Tải tài liệu ngay
+            </Button>
+          </div>
         </div>
       </Card>
 
-      <template v-else-if="!isCompleted">
-        <Card v-if="!hasReadyDocs" class="w-full p-10 text-center rounded-2xl">
-          <div class="max-w-md mx-auto space-y-4">
-            <img
-              :src="EDUSENSE_3D_ASSETS.rag"
-              alt="Tải tài liệu để AI tóm tắt"
-              class="w-24 h-24 rounded-2xl object-cover mx-auto border border-primary-border shadow-xs"
-            />
+      <!-- READY DOCS, NO SUMMARY YET: Single button "Tóm tắt tài liệu học tập bằng AI" -->
+      <Card v-else-if="!hasSummary" class="w-full p-10 text-center rounded-2xl">
+        <div class="max-w-md mx-auto space-y-4">
+          <img
+            :src="EDUSENSE_3D_ASSETS.rag"
+            alt="Tóm tắt tài liệu học tập bằng AI"
+            class="w-24 h-24 rounded-2xl object-cover mx-auto border border-primary-border shadow-xs"
+          />
+          <div class="space-y-1.5">
+            <div class="flex justify-center">
+              <Badge variant="lavender">Chi tiết • Trọng tâm ôn thi</Badge>
+            </div>
             <h2 class="text-base font-extrabold text-text-primary">
-              Tải tài liệu lên để có thể tóm tắt môn học
+              {{ readyDocs.length }} tài liệu học tập đã sẵn sàng
             </h2>
             <p class="text-xs text-text-secondary leading-relaxed">
-              Sau khi bạn tải lên tài liệu học tập (PDF/DOCX/PPTX) và hệ thống trích xuất xong, bạn có thể bấm nút Tóm tắt để AI tổng hợp toàn bộ môn học.
+              AI sẽ tổng hợp khung kiến thức trọng tâm ôn tập (thi, kiểm tra) bám sát chuẩn đầu ra (CLO) và cấu trúc chương của môn học.
             </p>
-            <div class="pt-2 flex justify-center">
-              <Button variant="primary" size="md" @click="openUploadModal('lecture')">
-                <template #leftIcon>
-                  <Upload class="w-4 h-4" />
-                </template>
-                Tải tài liệu ngay
-              </Button>
-            </div>
           </div>
-        </Card>
-
-        <Card v-else class="w-full p-6 rounded-2xl space-y-5">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border pb-4">
-            <div>
-              <h2 class="text-base font-extrabold text-text-primary">
-                Tóm tắt theo tiến độ học (Chi tiết • Trọng tâm ôn thi)
-              </h2>
-              <p class="text-xs text-text-secondary mt-0.5">
-                Chọn 1 trong 3 chế độ phạm vi phù hợp với tiến độ học của bạn (không tóm tắt tràn lan toàn bộ tài liệu một lúc).
-              </p>
-            </div>
-            <Badge variant="lavender">Chi tiết • Trọng tâm ôn thi</Badge>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <button
-              v-for="opt in SUMMARY_SCOPE_MODE_OPTIONS"
-              :key="`empty-${opt.value}`"
-              type="button"
-              :class="`text-left p-3.5 rounded-xl border transition-colors cursor-pointer ${
-                selectedScopeMode === opt.value
-                  ? 'border-primary bg-primary-container/50 ring-1 ring-primary'
-                  : 'border-border bg-surface hover:border-primary/60'
-              }`"
-              @click="selectedScopeMode = opt.value"
-            >
-              <p class="text-xs font-bold text-text-primary">{{ opt.label }}</p>
-              <p class="text-[11px] text-text-secondary mt-1 leading-relaxed">{{ opt.description }}</p>
-            </button>
-          </div>
-
-          <div v-if="selectedScopeMode === 'chapter_current' && cachedChapters.length > 0" class="space-y-1.5">
-            <label for="empty-scope-chapter-select" class="block text-xs font-semibold text-text-primary">
-              Chọn chương cần tóm tắt:
-            </label>
-            <select
-              id="empty-scope-chapter-select"
-              v-model="selectedSummaryChapterId"
-              class="w-full max-w-md px-3 py-2 rounded-lg bg-surface border border-outline text-xs font-semibold text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
-            >
-              <option v-for="ch in cachedChapters" :key="ch.id" :value="ch.id">
-                Chương {{ ch.chapter_index }}: {{ cleanChapterTitle(ch.title) }}{{ ch.is_edited ? ' (Đã chỉnh sửa)' : ch.has_summary === false ? ' (Chưa tóm tắt)' : '' }}
-              </option>
-            </select>
-          </div>
-
-          <div v-if="selectedScopeMode === 'chapter_cluster' && cachedChapters.length > 0" class="space-y-2">
-            <p class="text-xs font-semibold text-text-primary">Chọn cụm chương đã học để tổng hợp:</p>
-            <div class="flex flex-wrap gap-2">
-              <label
-                v-for="ch in cachedChapters"
-                :key="`empty-cluster-${ch.id}`"
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-surface-container-low text-xs font-medium text-text-primary cursor-pointer"
-              >
-                <input
-                  type="checkbox"
-                  :checked="selectedClusterChapterIds.includes(ch.id)"
-                  class="rounded border-outline text-primary focus:ring-primary"
-                  @change="toggleClusterChapter(ch.id)"
-                />
-                <span>Chương {{ ch.chapter_index }}</span>
-                <Badge v-if="ch.is_edited" variant="success">Đã sửa</Badge>
-              </label>
-            </div>
-          </div>
-
-          <div class="flex justify-end">
+          <div class="pt-2 flex justify-center">
             <Button
               variant="primary"
               size="md"
-              :disabled="isSubmitting || generateSummaryMutation.isPending.value"
-              :is-loading="isSubmitting || generateSummaryMutation.isPending.value"
-              @click="handleGenerateSummary()"
+              :disabled="isGenerating"
+              :is-loading="isGeneratingOutline"
+              @click="handleInitialSummarizeClick"
             >
               <template #leftIcon>
                 <Sparkles class="w-4 h-4" />
               </template>
-              Tạo tóm tắt theo tiến độ
+              Tóm tắt tài liệu học tập bằng AI
             </Button>
           </div>
-        </Card>
+        </div>
+      </Card>
 
-        <Card v-if="displayChapters.length > 0" class="space-y-4 rounded-2xl">
-          <div class="border-b border-border pb-3">
-            <h2 class="text-base font-bold text-text-primary">
-              Cấu trúc các chương trọng tâm ({{ displayChapters.length }})
-            </h2>
-            <p class="text-xs text-text-secondary mt-0.5">
-              Chọn một chương bên dưới để xem tóm tắt chi tiết và khái niệm cốt lõi
+      <!-- SUMMARY EXISTS: Top Action Bar (only 1 "Tóm tắt lại" button) + 3 Horizontal Scope Tabs (YC 4) -->
+      <template v-else>
+        <!-- TOP BAR ABOVE THE 3 HORIZONTAL TABS -->
+        <div
+          class="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-surface border border-border shadow-[var(--elevation-card)]"
+        >
+          <div class="space-y-0.5 min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-sm sm:text-base font-extrabold text-text-primary">
+                Tóm tắt môn học bằng AI
+              </h2>
+              <Badge variant="lavender">Chi tiết • Trọng tâm ôn thi</Badge>
+              <Badge variant="neutral">{{ readyDocs.length }} tài liệu sẵn sàng</Badge>
+            </div>
+            <p class="text-xs text-text-secondary">
+              Định dạng cố định theo tiến độ học tập. Khi tải thêm tài liệu mới, hãy bấm <strong>Tóm tắt lại</strong> để cập nhật khung kiến thức.
             </p>
           </div>
-          <div class="flex flex-col gap-4">
-            <RouterLink
-              v-for="chap in displayChapters"
-              :key="chap.linkId"
-              :to="`/courses/${course.id}/chapters/${chap.linkId}`"
-              class="group w-full p-4 sm:p-5 rounded-xl border border-border bg-surface hover:border-primary hover:bg-surface-container-low transition-colors flex items-center justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            >
-              <div class="min-w-0 space-y-1.5">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <h3 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors">
-                    Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
+
+          <Button
+            variant="primary"
+            size="sm"
+            :disabled="isGenerating"
+            :is-loading="isGeneratingOutline"
+            class="shrink-0"
+            @click="handleResummarizeCourseClick"
+          >
+            <template #leftIcon>
+              <RotateCw class="w-3.5 h-3.5" />
+            </template>
+            Tóm tắt lại
+          </Button>
+        </div>
+
+        <!-- 3 HORIZONTAL SCOPE TABS (YC 4) INSIDE AI SUMMARY TAB -->
+        <div
+          role="tablist"
+          aria-label="Chế độ phạm vi tóm tắt theo tiến độ học"
+          class="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-surface border border-border shadow-[var(--elevation-card)]"
+        >
+          <button
+            v-for="opt in summaryScopeTabs"
+            :key="opt.value"
+            role="tab"
+            type="button"
+            :aria-selected="selectedScopeMode === opt.value"
+            :class="`flex-1 min-w-[180px] min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-bold tracking-tight transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer ${
+              selectedScopeMode === opt.value
+                ? 'bg-primary text-on-primary shadow-xs'
+                : 'text-text-secondary hover:text-text-primary hover:bg-surface-container-low'
+            }`"
+            @click="selectedScopeMode = opt.value"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+
+        <!-- HORIZONTAL TAB 1: TỔNG QUAN KHUNG TÀI LIỆU (document_outline) -->
+        <div
+          v-if="selectedScopeMode === 'document_outline'"
+          class="grid grid-cols-1 lg:grid-cols-12 gap-6"
+        >
+          <Card class="lg:col-span-8 space-y-6 rounded-2xl">
+            <!-- Part 1: Overview Header + YC 1 Inline Editor + YC 5 CLO Badges -->
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="text-base font-extrabold text-text-primary">
+                    Tổng quan khung kiến thức
                   </h3>
-                  <Badge v-if="chap.is_edited" variant="success">Đã chỉnh sửa</Badge>
-                  <Badge v-else-if="chap.has_summary === false" variant="warning">Chưa tóm tắt</Badge>
+                  <Badge v-if="summary?.is_edited" variant="success">Đã chỉnh sửa tay</Badge>
+                  <Badge v-else variant="lavender">Tóm tắt AI</Badge>
                   <Badge
-                    v-for="code in chap.clo_codes || []"
-                    :key="`e-ch-clo-${chap.linkId}-${code}`"
+                    v-for="cloCode in summary?.clo_codes || []"
+                    :key="`cs-clo-${cloCode}`"
                     variant="primary"
                   >
-                    [{{ code }}]
+                    [{{ cloCode }}]
                   </Badge>
                 </div>
-                <p v-if="chap.short_description" class="text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-3">
-                  {{ chap.short_description }}
+                <p class="text-xs text-text-secondary">
+                  Định dạng cố định: Chi tiết + Trọng tâm ôn tập (thi, kiểm tra)
                 </p>
               </div>
-              <ChevronRight
-                class="w-5 h-5 text-text-muted group-hover:text-primary-text shrink-0 transition-transform group-hover:translate-x-0.5 motion-reduce:transform-none"
-                aria-hidden="true"
-              />
-            </RouterLink>
-          </div>
-        </Card>
-      </template>
 
-      <div v-else-if="hasSummary && summary" class="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <Card class="lg:col-span-8 space-y-6 rounded-2xl">
-          <!-- New / processing document sync notice -->
-          <div
-            v-if="unsummarizedStudyDocs.length > 0 || processingDocs.length > 0"
-            class="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          >
-            <div class="space-y-1 min-w-0">
-              <p v-if="unsummarizedStudyDocs.length > 0" class="text-xs font-bold text-amber-900 dark:text-amber-200">
-                Có {{ unsummarizedStudyDocs.length }} tài liệu mới sẵn sàng chưa có trong bản tóm tắt:
-                <span class="font-semibold">{{ unsummarizedStudyDocs.map((d) => d.title).join(', ') }}</span>
-              </p>
-              <p v-if="processingDocs.length > 0" class="text-[11px] text-amber-800 dark:text-amber-300">
-                Đang trích xuất {{ processingDocs.length }} tài liệu khác... Chương mới sẽ tự xuất hiện ngay khi hoàn tất.
-              </p>
-            </div>
-            <div v-if="unsummarizedStudyDocs.length > 0" class="flex flex-wrap items-center gap-2 shrink-0">
-              <Button
-                v-if="unsummarizedChapters.length > 0"
-                variant="outline"
-                size="sm"
-                :disabled="isSubmitting || generateSummaryMutation.isPending.value"
-                @click="handleSummarizeFirstPendingChapter"
-              >
-                Tóm tắt chương mới
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                :disabled="isSubmitting || generateSummaryMutation.isPending.value"
-                @click="handleSummarizeNewDocsOutline"
-              >
-                Cập nhật tổng quan tất cả tài liệu
-              </Button>
-            </div>
-          </div>
-
-          <!-- YC 4: Progress Scope Selector Bar -->
-          <div class="p-4 rounded-xl bg-surface-container-low border border-border space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-bold text-text-primary">
-                Chế độ tóm tắt theo tiến độ học
-              </span>
-              <Badge variant="neutral">Chi tiết • Trọng tâm ôn thi</Badge>
-            </div>
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
-              <button
-                v-for="opt in SUMMARY_SCOPE_MODE_OPTIONS"
-                :key="opt.value"
-                type="button"
-                :class="`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
-                  selectedScopeMode === opt.value
-                    ? 'border-primary bg-primary-container/50 ring-1 ring-primary'
-                    : 'border-border bg-surface hover:border-primary/60'
-                }`"
-                @click="selectedScopeMode = opt.value"
-              >
-                <p class="text-xs font-bold text-text-primary">{{ opt.label }}</p>
-                <p class="text-[11px] text-text-secondary mt-0.5 line-clamp-2">{{ opt.description }}</p>
-              </button>
-            </div>
-
-            <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <div v-if="selectedScopeMode === 'chapter_current' && cachedChapters.length > 0" class="flex-1 min-w-[200px]">
-                <select
-                  v-model="selectedSummaryChapterId"
-                  aria-label="Chọn chương hiện tại để tóm tắt"
-                  class="w-full px-3 py-1.5 rounded-lg bg-surface border border-outline text-xs font-semibold text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
+              <div class="flex items-center gap-2 shrink-0">
+                <Button
+                  v-if="!isEditingOverview"
+                  variant="outline"
+                  size="sm"
+                  @click="startEditOverview"
                 >
+                  <template #leftIcon>
+                    <Pencil class="w-3.5 h-3.5" />
+                  </template>
+                  Chỉnh sửa
+                </Button>
+                <template v-else>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    :disabled="updateOverviewMutation.isPending.value"
+                    @click="cancelEditOverview"
+                  >
+                    <template #leftIcon>
+                      <X class="w-3.5 h-3.5" />
+                    </template>
+                    Hủy
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    :is-loading="updateOverviewMutation.isPending.value"
+                    @click="saveEditOverview"
+                  >
+                    <template #leftIcon>
+                      <Check class="w-3.5 h-3.5" />
+                    </template>
+                    Lưu
+                  </Button>
+                </template>
+              </div>
+            </div>
+
+            <div v-if="isEditingOverview" class="space-y-2">
+              <label for="course-overview-editor" class="sr-only">
+                Chỉnh sửa nội dung tổng quan khung kiến thức
+              </label>
+              <textarea
+                id="course-overview-editor"
+                v-model="draftOverviewContent"
+                rows="12"
+                placeholder="Chỉnh sửa nội dung Markdown..."
+                class="w-full rounded-xl border border-outline bg-surface-container-low p-4 text-sm font-mono text-text-primary leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary"
+              />
+            </div>
+            <div
+              v-else
+              class="text-sm text-text-primary leading-relaxed bg-surface-container-low p-4.5 rounded-xl border border-border"
+            >
+              <AIMarkdown :content="summary?.overview || ''" />
+            </div>
+
+            <!-- Part 2: Chapters List -->
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-3">
+                <h3 class="text-sm font-bold text-text-primary uppercase tracking-wider font-mono">
+                  Các chương của môn học
+                </h3>
+                <span class="text-xs text-text-muted font-medium">
+                  {{ summarizedChapters.length }}/{{ displayChapters.length }} chương đã tóm tắt chi tiết
+                </span>
+              </div>
+
+              <div
+                v-if="isChaptersLoading && displayChapters.length === 0"
+                class="flex flex-col gap-4"
+              >
+                <Skeleton class-name="h-24 w-full" />
+                <Skeleton class-name="h-24 w-full" />
+              </div>
+              <p
+                v-else-if="displayChapters.length === 0"
+                class="text-xs text-text-secondary italic p-3"
+              >
+                Chưa có chương tách riêng từ tài liệu bài giảng/giáo trình của môn học này.
+              </p>
+              <div v-else class="flex flex-col gap-4">
+                <RouterLink
+                  v-for="chap in displayChapters"
+                  :key="chap.linkId"
+                  :to="`/courses/${course.id}/chapters/${chap.linkId}`"
+                  class="group w-full p-4 sm:p-5 rounded-xl border border-border bg-surface hover:border-primary hover:bg-surface-container-low transition-colors flex items-center justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <div class="min-w-0 space-y-1.5">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <h4 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors">
+                        Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
+                      </h4>
+                      <Badge v-if="chap.is_edited" variant="success">Đã chỉnh sửa</Badge>
+                      <Badge v-else-if="chap.has_summary === false" variant="warning">Chưa tóm tắt</Badge>
+                      <Badge v-else variant="lavender">Đã tóm tắt</Badge>
+                      <Badge
+                        v-for="code in chap.clo_codes || []"
+                        :key="`ch-clo-${chap.linkId}-${code}`"
+                        variant="primary"
+                      >
+                        [{{ code }}]
+                      </Badge>
+                    </div>
+                    <p
+                      v-if="chap.short_description"
+                      class="text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-3"
+                    >
+                      {{ chap.short_description }}
+                    </p>
+                  </div>
+                  <ChevronRight
+                    class="w-5 h-5 text-text-muted group-hover:text-primary-text shrink-0 transition-transform group-hover:translate-x-0.5 motion-reduce:transform-none"
+                    aria-hidden="true"
+                  />
+                </RouterLink>
+              </div>
+            </div>
+          </Card>
+
+          <Card class="lg:col-span-4 space-y-4 h-fit rounded-2xl">
+            <div class="border-b border-border pb-3">
+              <h3 class="text-base font-extrabold text-text-primary">
+                Khái niệm cốt lõi
+              </h3>
+              <p class="text-xs text-text-secondary mt-0.5">
+                Các khái niệm trọng tâm trong khung kiến thức môn học
+              </p>
+            </div>
+
+            <div class="space-y-2.5">
+              <p
+                v-if="keyConcepts.length === 0"
+                class="text-xs text-text-secondary italic p-3"
+              >
+                Chưa có khái niệm cốt lõi nào được bóc tách.
+              </p>
+              <template v-else>
+                <div
+                  v-for="(concept, idx) in visibleKeyConcepts"
+                  :key="idx"
+                  class="p-3 rounded-xl bg-primary-container/50 border border-primary-border"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-on-primary-container block">
+                      {{ concept.concept || concept.term || 'Khái niệm' }}
+                    </span>
+                    <span
+                      v-if="concept.chapter_index"
+                      class="text-[10px] font-mono font-bold text-primary-text bg-surface px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
+                    >
+                      Chương {{ concept.chapter_index }}
+                    </span>
+                  </div>
+                  <div class="text-xs text-text-primary mt-1 block leading-relaxed">
+                    <AIMarkdown :content="concept.definition || 'Chưa có định nghĩa chi tiết.'" />
+                  </div>
+                </div>
+
+                <button
+                  v-if="keyConcepts.length > 3"
+                  type="button"
+                  :aria-expanded="showAllConcepts"
+                  class="w-full py-2 px-3 rounded-xl border border-border bg-surface hover:border-primary text-xs font-semibold text-primary-text flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+                  @click="showAllConcepts = !showAllConcepts"
+                >
+                  <span>
+                    {{
+                      showAllConcepts
+                        ? 'Thu gọn'
+                        : `Xem tất cả (${keyConcepts.length} khái niệm)`
+                    }}
+                  </span>
+                  <ChevronUp v-if="showAllConcepts" class="w-4 h-4" aria-hidden="true" />
+                  <ChevronDown v-else class="w-4 h-4" aria-hidden="true" />
+                </button>
+              </template>
+            </div>
+
+            <div class="pt-4 border-t border-border space-y-2.5 text-xs text-text-secondary">
+              <p>
+                Bạn muốn làm rõ các khái niệm trên? Trợ lý AI đã được nhúng sẵn tài liệu của môn
+                <strong class="text-text-primary">{{ course.name }}</strong>.
+              </p>
+              <RouterLink :to="`/chat?course_id=${course.id}`" class="block pt-1">
+                <Button variant="secondary" size="md" class="w-full">
+                  <template #leftIcon>
+                    <Sparkles class="w-4 h-4" />
+                  </template>
+                  Thảo luận sâu với AI
+                </Button>
+              </RouterLink>
+            </div>
+          </Card>
+        </div>
+
+        <!-- HORIZONTAL TAB 2: TÓM TẮT CHƯƠNG HIỆN TẠI (chapter_current) -->
+        <div v-else-if="selectedScopeMode === 'chapter_current'" class="space-y-5">
+          <Card class="p-4 sm:p-5 rounded-2xl space-y-4">
+            <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div class="flex-1 min-w-[220px] space-y-1">
+                <label
+                  for="tab-chapter-current-select"
+                  class="block text-xs font-bold text-text-primary"
+                >
+                  Chọn chương cần xem / tóm tắt chi tiết
+                </label>
+                <select
+                  id="tab-chapter-current-select"
+                  v-model="selectedSummaryChapterId"
+                  :disabled="cachedChapters.length === 0"
+                  class="w-full px-3 py-2 rounded-xl bg-surface-container-low border border-outline text-xs sm:text-sm font-semibold text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
+                >
+                  <option v-if="cachedChapters.length === 0" value="">
+                    Chưa có chương nào trong môn học
+                  </option>
                   <option v-for="ch in cachedChapters" :key="ch.id" :value="ch.id">
-                    Chương {{ ch.chapter_index }}: {{ cleanChapterTitle(ch.title) }}{{ ch.is_edited ? ' (Đã chỉnh sửa)' : ch.has_summary === false ? ' (Chưa tóm tắt)' : '' }}
+                    Chương {{ ch.chapter_index }}: {{ cleanChapterTitle(ch.title) }}{{ ch.is_edited ? ' (Đã chỉnh sửa)' : ch.has_summary === false ? ' (Chưa tóm tắt)' : ' (Đã tóm tắt)' }}
                   </option>
                 </select>
               </div>
-              <div v-else-if="selectedScopeMode === 'chapter_cluster' && cachedChapters.length > 0" class="flex flex-wrap gap-1.5 flex-1">
-                <label
-                  v-for="ch in cachedChapters"
-                  :key="`cluster-${ch.id}`"
-                  class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-border bg-surface text-xs font-medium text-text-primary cursor-pointer"
-                >
-                  <input
-                    type="checkbox"
-                    :checked="selectedClusterChapterIds.includes(ch.id)"
-                    class="rounded border-outline text-primary focus:ring-primary"
-                    @change="toggleClusterChapter(ch.id)"
-                  />
-                  <span>Chương {{ ch.chapter_index }}</span>
-                </label>
-              </div>
-              <p v-else class="text-xs text-text-secondary flex-1">
-                Chỉ đọc mục lục, tiêu đề &amp; đoạn mở đầu để dựng khung kiến thức.
-              </p>
 
-              <button
-                type="button"
-                :disabled="isSubmitting || generateSummaryMutation.isPending.value"
-                class="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold text-primary-text border border-primary-border bg-primary-container/40 hover:bg-primary-container rounded-lg transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-                @click="handleGenerateSummary()"
-              >
-                <RotateCw
-                  :class="`w-3.5 h-3.5 ${
-                    isSubmitting || generateSummaryMutation.isPending.value
-                      ? 'animate-spin motion-reduce:animate-none'
-                      : ''
-                  }`"
-                  aria-hidden="true"
-                />
-                <span>Chạy tóm tắt</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Overview Header + YC 1 Inline Editor Controls + YC 5 CLO Badges -->
-          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-            <div class="space-y-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <h2 class="text-base font-extrabold text-text-primary">
-                  Tổng quan nội dung học phần
-                </h2>
-                <Badge v-if="summary.is_edited" variant="success">Đã chỉnh sửa tay</Badge>
-                <Badge v-else variant="lavender">Tóm tắt AI</Badge>
-                <Badge
-                  v-for="cloCode in summary.clo_codes || []"
-                  :key="`cs-clo-${cloCode}`"
-                  variant="primary"
-                >
-                  [{{ cloCode }}]
-                </Badge>
-              </div>
-              <p class="text-xs text-text-secondary">
-                Bản đồ tri thức và cấu trúc học thuật của môn học
-              </p>
-            </div>
-
-            <div class="flex items-center gap-2 shrink-0">
-              <Button
-                v-if="!isEditingOverview"
-                variant="outline"
-                size="sm"
-                @click="startEditOverview"
-              >
-                <template #leftIcon>
-                  <Pencil class="w-3.5 h-3.5" />
-                </template>
-                Chỉnh sửa
-              </Button>
-              <template v-else>
+              <div v-if="selectedSummaryChapterId" class="flex flex-wrap items-center gap-2 shrink-0 md:pt-5">
                 <Button
-                  variant="outline"
+                  :variant="activeChapterHasSummary ? 'outline' : 'primary'"
                   size="sm"
-                  :disabled="updateOverviewMutation.isPending.value"
-                  @click="cancelEditOverview"
+                  :is-loading="summarizeChapterMutation.isPending.value"
+                  :disabled="summarizeChapterMutation.isPending.value"
+                  @click="handleSummarizeSelectedChapterClick"
                 >
                   <template #leftIcon>
-                    <X class="w-3.5 h-3.5" />
+                    <Sparkles v-if="!activeChapterHasSummary" class="w-3.5 h-3.5" />
+                    <RotateCw v-else class="w-3.5 h-3.5" />
                   </template>
-                  Hủy
+                  {{ activeChapterHasSummary ? 'Tóm tắt lại chương' : 'Tóm tắt chương' }}
                 </Button>
+
                 <Button
+                  v-if="activeChapterExerciseButtonState === 'create'"
                   variant="primary"
                   size="sm"
-                  :is-loading="updateOverviewMutation.isPending.value"
-                  @click="saveEditOverview"
+                  :is-loading="isGeneratingQuizForSelectedChapter"
+                  :disabled="generateChapterQuizMutation.isPending.value"
+                  @click="isChapterQuizModalOpen = true"
                 >
                   <template #leftIcon>
-                    <Check class="w-3.5 h-3.5" />
+                    <ClipboardList class="w-3.5 h-3.5" />
                   </template>
-                  Lưu
+                  Tạo bài tập
                 </Button>
-              </template>
-            </div>
-          </div>
+                <Button
+                  v-else-if="activeChapterExerciseButtonState === 'practice' && activeChapterExerciseBank"
+                  variant="primary"
+                  size="sm"
+                  :is-loading="startAttemptMutation.isPending.value"
+                  :disabled="startAttemptMutation.isPending.value"
+                  @click="handleStartPractice(activeChapterExerciseBank)"
+                >
+                  <template #leftIcon>
+                    <Play class="w-3.5 h-3.5" />
+                  </template>
+                  Làm bài ngay
+                </Button>
 
-          <div v-if="isEditingOverview" class="space-y-2">
-            <label for="course-overview-editor" class="sr-only">
-              Chỉnh sửa tóm tắt tổng quan môn học
-            </label>
-            <textarea
-              id="course-overview-editor"
-              v-model="draftOverviewContent"
-              rows="10"
-              placeholder="Chỉnh sửa nội dung Markdown..."
-              class="w-full rounded-xl border border-outline bg-surface-container-low p-4 text-sm font-mono text-text-primary leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary"
-            />
-          </div>
-          <div v-else class="text-sm text-text-primary leading-relaxed bg-surface-container-low p-4.5 rounded-xl border border-border">
-            <AIMarkdown :content="summary.overview" />
-          </div>
-
-          <div>
-            <div class="flex items-center justify-between gap-2 mb-3">
-              <h3 class="text-sm font-bold text-text-primary uppercase tracking-wider font-mono">
-                Cấu trúc các chương trọng tâm
-              </h3>
-              <span class="text-xs text-text-muted font-medium">
-                {{ displayChapters.length }} chương
-              </span>
+                <RouterLink :to="`/courses/${course.id}/chapters/${selectedSummaryChapterId}`">
+                  <Button variant="outline" size="sm">
+                    <template #leftIcon>
+                      <ExternalLink class="w-3.5 h-3.5" />
+                    </template>
+                    Mở trang chi tiết
+                  </Button>
+                </RouterLink>
+              </div>
             </div>
+          </Card>
 
-            <div v-if="isChaptersLoading && displayChapters.length === 0" class="flex flex-col gap-4">
-              <Skeleton class-name="h-24 w-full" />
-              <Skeleton class-name="h-24 w-full" />
-            </div>
-            <p v-else-if="displayChapters.length === 0" class="text-xs text-text-secondary italic p-3">
-              Chưa có thông tin chương học chi tiết.
+          <Card v-if="cachedChapters.length === 0" class="p-8 text-center rounded-2xl space-y-2">
+            <BookOpen class="w-8 h-8 text-text-muted mx-auto" aria-hidden="true" />
+            <p class="text-sm font-bold text-text-primary">Môn học chưa có chương nào</p>
+            <p class="text-xs text-text-secondary">
+              Hãy tải lên tài liệu bài giảng hoặc giáo trình và bấm Tóm tắt lại để hệ thống tạo khung chương.
             </p>
-            <div v-else class="flex flex-col gap-4">
-              <RouterLink
-                v-for="chap in displayChapters"
-                :key="chap.linkId"
-                :to="`/courses/${course.id}/chapters/${chap.linkId}`"
-                class="group w-full p-4 sm:p-5 rounded-xl border border-border bg-surface hover:border-primary hover:bg-surface-container-low transition-colors flex items-center justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                <div class="min-w-0 space-y-1.5">
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <h4 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors">
-                      Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
-                    </h4>
-                    <Badge v-if="chap.is_edited" variant="success">Đã chỉnh sửa</Badge>
-                    <Badge v-else-if="chap.has_summary === false" variant="warning">Chưa tóm tắt</Badge>
+          </Card>
+
+          <Card v-else-if="isActiveChapterLoading" class="p-6 rounded-2xl space-y-4">
+            <Skeleton class-name="h-6 w-1/2 rounded-lg" />
+            <Skeleton class-name="h-32 w-full rounded-xl" />
+          </Card>
+
+          <Card
+            v-else-if="activeChapterDetail && !activeChapterHasSummary && !isEditingChapterSummary"
+            class="p-8 text-center rounded-2xl space-y-4"
+          >
+            <div class="max-w-md mx-auto space-y-3">
+              <BookOpen class="w-9 h-9 text-primary-text mx-auto" aria-hidden="true" />
+              <div class="flex flex-wrap justify-center gap-1.5">
+                <Badge variant="lavender">Chương {{ activeChapterDetail.chapter_index }}</Badge>
+                <Badge variant="warning">Chưa tóm tắt chi tiết</Badge>
+              </div>
+              <h3 class="text-base font-extrabold text-text-primary">
+                {{ activeChapterDetail.title }}
+              </h3>
+              <p v-if="activeChapterDetail.short_description" class="text-xs text-text-secondary leading-relaxed">
+                {{ activeChapterDetail.short_description }}
+              </p>
+              <p class="text-xs text-text-secondary leading-relaxed">
+                Chương này hiện chỉ có khung cơ bản để tiết kiệm token. Nhấn nút bên dưới để AI đọc riêng nội dung chương này và tạo bản tóm tắt chi tiết trọng tâm ôn thi.
+              </p>
+              <div class="pt-1 flex justify-center">
+                <Button
+                  variant="primary"
+                  size="md"
+                  :is-loading="summarizeChapterMutation.isPending.value"
+                  @click="handleSummarizeSelectedChapterClick"
+                >
+                  <template #leftIcon>
+                    <Sparkles class="w-4 h-4" />
+                  </template>
+                  Tóm tắt chương này
+                </Button>
+              </div>
+            </div>
+          </Card>
+
+          <div
+            v-else-if="activeChapterDetail"
+            class="grid grid-cols-1 lg:grid-cols-12 gap-6"
+          >
+            <Card class="lg:col-span-8 space-y-5 rounded-2xl">
+              <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+                <div class="space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Badge variant="lavender">Chương {{ activeChapterDetail.chapter_index }}</Badge>
+                    <Badge variant="neutral">Chi tiết • Trọng tâm ôn thi</Badge>
+                    <Badge v-if="activeChapterDetail.is_edited" variant="success">Đã chỉnh sửa tay</Badge>
+                    <Badge v-else variant="lavender">Tóm tắt AI</Badge>
                     <Badge
-                      v-for="code in chap.clo_codes || []"
-                      :key="`ch-clo-${chap.linkId}-${code}`"
+                      v-for="cloCode in activeChapterCLOCodes"
+                      :key="`tab-ch-clo-${cloCode}`"
                       variant="primary"
                     >
-                      [{{ code }}]
+                      [{{ cloCode }}]
                     </Badge>
                   </div>
-                  <p v-if="chap.short_description" class="text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-3">
-                    {{ chap.short_description }}
-                  </p>
+                  <h3 class="text-base font-extrabold text-text-primary">
+                    {{ activeChapterDetail.title }}
+                  </h3>
                 </div>
-                <ChevronRight
-                  class="w-5 h-5 text-text-muted group-hover:text-primary-text shrink-0 transition-transform group-hover:translate-x-0.5 motion-reduce:transform-none"
-                  aria-hidden="true"
-                />
-              </RouterLink>
-            </div>
-          </div>
-        </Card>
 
-        <Card class="lg:col-span-4 space-y-4 h-fit rounded-2xl">
-          <div class="border-b border-border pb-3">
-            <h3 class="text-base font-extrabold text-text-primary">
-              Khái niệm cốt lõi
-            </h3>
-            <p class="text-xs text-text-secondary mt-0.5">Các khái niệm chính của môn học</p>
-          </div>
-
-          <div class="space-y-2.5">
-            <p v-if="keyConcepts.length === 0" class="text-xs text-text-secondary italic p-3">
-              Chưa có khái niệm cốt lõi nào được bóc tách.
-            </p>
-            <template v-else>
-              <div
-                v-for="(concept, idx) in visibleConcepts"
-                :key="idx"
-                class="p-3 rounded-xl bg-primary-container/50 border border-primary-border"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="text-xs font-bold text-on-primary-container block">
-                    {{ concept.concept || concept.term || 'Khái niệm' }}
-                  </span>
-                  <span
-                    v-if="concept.chapter_index"
-                    class="text-[10px] font-mono font-bold text-primary-text bg-surface px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
+                <div class="flex items-center gap-2 shrink-0">
+                  <Button
+                    v-if="!isEditingChapterSummary"
+                    variant="outline"
+                    size="sm"
+                    @click="startEditChapterSummary"
                   >
-                    Chương {{ concept.chapter_index }}
-                  </span>
-                </div>
-                <div class="text-xs text-text-primary mt-1 block leading-relaxed">
-                  <AIMarkdown :content="concept.definition || 'Chưa có định nghĩa chi tiết.'" />
+                    <template #leftIcon>
+                      <Pencil class="w-3.5 h-3.5" />
+                    </template>
+                    Chỉnh sửa
+                  </Button>
+                  <template v-else>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :disabled="updateChapterInlineMutation.isPending.value"
+                      @click="cancelEditChapterSummary"
+                    >
+                      <template #leftIcon>
+                        <X class="w-3.5 h-3.5" />
+                      </template>
+                      Hủy
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      :is-loading="updateChapterInlineMutation.isPending.value"
+                      @click="saveEditChapterSummary"
+                    >
+                      <template #leftIcon>
+                        <Check class="w-3.5 h-3.5" />
+                      </template>
+                      Lưu
+                    </Button>
+                  </template>
                 </div>
               </div>
 
-              <button
-                v-if="keyConcepts.length > 3"
-                type="button"
-                :aria-expanded="showAllConcepts"
-                class="w-full py-2 px-3 rounded-xl border border-border bg-surface hover:border-primary text-xs font-semibold text-primary-text flex items-center justify-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                @click="showAllConcepts = !showAllConcepts"
+              <div v-if="isEditingChapterSummary" class="space-y-2">
+                <label for="tab-chapter-summary-editor" class="sr-only">
+                  Chỉnh sửa nội dung tóm tắt chương
+                </label>
+                <textarea
+                  id="tab-chapter-summary-editor"
+                  v-model="draftChapterContent"
+                  rows="14"
+                  placeholder="Chỉnh sửa nội dung Markdown của chương..."
+                  class="w-full rounded-xl border border-outline bg-surface-container-low p-4 text-sm font-mono text-text-primary leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary"
+                />
+              </div>
+              <div
+                v-else
+                class="text-sm text-text-primary leading-relaxed bg-surface-container-low p-4.5 rounded-xl border border-border"
               >
-                <span>
-                  {{ showAllConcepts ? 'Thu gọn' : `Xem tất cả (${keyConcepts.length} khái niệm)` }}
-                </span>
-                <ChevronUp v-if="showAllConcepts" class="w-4 h-4" aria-hidden="true" />
-                <ChevronDown v-else class="w-4 h-4" aria-hidden="true" />
-              </button>
-            </template>
-          </div>
+                <AIMarkdown :content="activeChapterDetail.detailed_summary" />
+              </div>
 
-          <div class="pt-4 border-t border-border space-y-2.5 text-xs text-text-secondary">
-            <p>
-              Bạn muốn làm rõ các khái niệm trên? Trợ lý AI đã được nhúng sẵn tài liệu của môn
-              <strong class="text-text-primary">{{ course.name }}</strong>.
+              <div v-if="activeChapterKeyTopics.length > 0" class="space-y-2 pt-2 border-t border-border">
+                <div class="flex items-center gap-2">
+                  <Layers class="w-4 h-4 text-primary-text" aria-hidden="true" />
+                  <h4 class="text-xs font-bold text-text-primary uppercase tracking-wider font-mono">
+                    Chủ đề trọng tâm ({{ activeChapterKeyTopics.length }})
+                  </h4>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                  <span
+                    v-for="(topic, idx) in activeChapterKeyTopics"
+                    :key="`tab-topic-${idx}`"
+                    class="inline-flex items-center px-3 py-1 rounded-full text-xs font-medium bg-surface-container text-text-secondary border border-border"
+                  >
+                    #{{ topic }}
+                  </span>
+                </div>
+              </div>
+            </Card>
+
+            <Card class="lg:col-span-4 space-y-4 h-fit rounded-2xl">
+              <div class="border-b border-border pb-3">
+                <h3 class="text-base font-extrabold text-text-primary">
+                  Khái niệm chương {{ activeChapterDetail.chapter_index }}
+                </h3>
+                <p class="text-xs text-text-secondary mt-0.5">
+                  Thuật ngữ và định nghĩa trọng tâm cần ghi nhớ
+                </p>
+              </div>
+              <p
+                v-if="activeChapterKeyConcepts.length === 0"
+                class="text-xs text-text-secondary italic p-2"
+              >
+                Chưa có khái niệm riêng cho chương này.
+              </p>
+              <div v-else class="space-y-2.5">
+                <div
+                  v-for="(concept, idx) in activeChapterKeyConcepts"
+                  :key="`tab-ch-concept-${idx}`"
+                  class="p-3 rounded-xl bg-primary-container/50 border border-primary-border"
+                >
+                  <span class="text-xs font-bold text-on-primary-container block">
+                    {{ concept.concept || concept.term || `Khái niệm ${idx + 1}` }}
+                  </span>
+                  <div class="text-xs text-text-primary mt-1 block leading-relaxed">
+                    <AIMarkdown :content="concept.definition || 'Chưa có định nghĩa chi tiết.'" />
+                  </div>
+                </div>
+              </div>
+            </Card>
+          </div>
+        </div>
+
+        <!-- HORIZONTAL TAB 3: TỔNG HỢP CỤM CHƯƠNG ĐÃ HỌC (chapter_cluster) -->
+        <div v-else class="space-y-5">
+          <Card class="p-5 rounded-2xl space-y-4 overflow-visible">
+            <h3 class="text-sm sm:text-base font-extrabold text-text-primary">
+              Chọn các chương đã học để tổng hợp liên kết kiến thức
+            </h3>
+
+            <p v-if="cachedChapters.length === 0" class="text-xs text-text-secondary italic">
+              Môn học chưa có chương nào để tổng hợp.
             </p>
-            <RouterLink :to="`/chat?course_id=${course.id}`" class="block pt-1">
-              <Button variant="secondary" size="md" class="w-full">
+            <div
+              v-else
+              class="flex flex-col sm:flex-row sm:items-center gap-3"
+            >
+              <!-- Multi-select Dropdown for choosing chapters -->
+              <div ref="clusterDropdownRef" class="relative flex-1 min-w-[240px]">
+                <button
+                  type="button"
+                  :aria-expanded="isClusterDropdownOpen"
+                  aria-haspopup="listbox"
+                  aria-label="Chọn các chương đã học để tổng hợp"
+                  class="w-full min-h-[40px] px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline hover:border-primary text-xs sm:text-sm font-semibold text-text-primary flex items-center justify-between gap-2 transition-colors focus:outline-none focus:ring-2 focus:ring-primary cursor-pointer"
+                  @click="isClusterDropdownOpen = !isClusterDropdownOpen"
+                >
+                  <span class="truncate">{{ clusterDropdownLabel }}</span>
+                  <ChevronDown
+                    :class="`w-4 h-4 text-text-secondary shrink-0 transition-transform duration-150 ${
+                      isClusterDropdownOpen ? 'rotate-180' : ''
+                    }`"
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <div
+                  v-if="isClusterDropdownOpen"
+                  role="listbox"
+                  aria-multiselectable="true"
+                  class="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-xl border border-border bg-surface shadow-lg overflow-hidden"
+                >
+                  <div class="flex items-center justify-between gap-2 px-3.5 py-2 bg-surface-container-low border-b border-border text-xs">
+                    <span class="font-semibold text-text-secondary">
+                      Đã chọn {{ selectedClusterChapterIds.length }}/{{ summarizedChapters.length }} chương
+                    </span>
+                    <div class="flex items-center gap-2">
+                      <button
+                        v-if="summarizedChapters.length > 0"
+                        type="button"
+                        class="font-semibold text-primary-text hover:underline cursor-pointer"
+                        @click="selectAllSummarizedForCluster"
+                      >
+                        Chọn tất cả
+                      </button>
+                      <span
+                        v-if="summarizedChapters.length > 0 && selectedClusterChapterIds.length > 0"
+                        class="text-text-muted"
+                        aria-hidden="true"
+                      >•</span>
+                      <button
+                        v-if="selectedClusterChapterIds.length > 0"
+                        type="button"
+                        class="font-semibold text-text-secondary hover:text-text-primary hover:underline cursor-pointer"
+                        @click="clearClusterChapterSelection"
+                      >
+                        Bỏ chọn
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="max-h-64 overflow-y-auto divide-y divide-border/60">
+                    <label
+                      v-for="ch in cachedChapters"
+                      :key="`cluster-ch-${ch.id}`"
+                      :class="`flex items-center justify-between gap-2.5 px-3.5 py-2.5 text-xs transition-colors ${
+                        ch.has_summary === false
+                          ? 'opacity-55 cursor-not-allowed bg-surface-container-low/40'
+                          : 'cursor-pointer hover:bg-surface-container-low'
+                      }`"
+                    >
+                      <div class="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          :disabled="ch.has_summary === false"
+                          :checked="selectedClusterChapterIds.includes(ch.id)"
+                          class="rounded border-outline text-primary focus:ring-primary"
+                          @change="toggleClusterChapter(ch.id)"
+                        />
+                        <span class="font-semibold text-text-primary truncate">
+                          Chương {{ ch.chapter_index }}: {{ cleanChapterTitle(ch.title) }}
+                        </span>
+                      </div>
+                      <Badge v-if="ch.is_edited" variant="success" class="shrink-0">Đã sửa</Badge>
+                      <Badge v-else-if="ch.has_summary === false" variant="warning" class="shrink-0">Chưa tóm tắt</Badge>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <Button
+                variant="primary"
+                size="md"
+                class="shrink-0"
+                :disabled="selectedClusterChapterIds.length === 0 || isGenerating"
+                :is-loading="isGeneratingCluster"
+                @click="isClusterDropdownOpen = false; handleGenerateClusterSummary()"
+              >
                 <template #leftIcon>
                   <Sparkles class="w-4 h-4" />
                 </template>
-                Thảo luận sâu với AI
+                Tổng hợp cụm chương
               </Button>
-            </RouterLink>
+            </div>
+          </Card>
+
+          <Card v-if="!clusterSummary" class="p-8 text-center rounded-2xl space-y-3">
+            <Layers class="w-8 h-8 text-text-muted mx-auto" aria-hidden="true" />
+            <h3 class="text-sm font-extrabold text-text-primary">
+              Chưa có bản tổng hợp cụm chương nào
+            </h3>
+            <p class="text-xs text-text-secondary max-w-md mx-auto leading-relaxed">
+              Hãy tóm tắt ít nhất 1 chương ở tab <strong>Tóm tắt chương hiện tại</strong>, sau đó chọn các chương bên trên và bấm <strong>Tổng hợp cụm chương</strong>.
+            </p>
+          </Card>
+
+          <div v-else class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <Card class="lg:col-span-8 space-y-5 rounded-2xl">
+              <div class="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
+                <div class="space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <h3 class="text-base font-extrabold text-text-primary">
+                      Tổng hợp liên kết cụm chương đã học
+                    </h3>
+                    <Badge v-if="clusterSummary.is_edited" variant="success">Đã chỉnh sửa tay</Badge>
+                    <Badge v-else variant="lavender">Tổng hợp AI</Badge>
+                    <Badge
+                      v-for="cloCode in clusterSummary.clo_codes || []"
+                      :key="`cluster-clo-${cloCode}`"
+                      variant="primary"
+                    >
+                      [{{ cloCode }}]
+                    </Badge>
+                  </div>
+                  <p class="text-xs text-text-secondary">
+                    Định dạng cố định: Chi tiết + Trọng tâm ôn tập (thi, kiểm tra)
+                  </p>
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0">
+                  <Button
+                    v-if="!isEditingClusterSummary"
+                    variant="outline"
+                    size="sm"
+                    @click="startEditClusterSummary"
+                  >
+                    <template #leftIcon>
+                      <Pencil class="w-3.5 h-3.5" />
+                    </template>
+                    Chỉnh sửa
+                  </Button>
+                  <template v-else>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :disabled="updateOverviewMutation.isPending.value"
+                      @click="cancelEditClusterSummary"
+                    >
+                      <template #leftIcon>
+                        <X class="w-3.5 h-3.5" />
+                      </template>
+                      Hủy
+                    </Button>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      :is-loading="updateOverviewMutation.isPending.value"
+                      @click="saveEditClusterSummary"
+                    >
+                      <template #leftIcon>
+                        <Check class="w-3.5 h-3.5" />
+                      </template>
+                      Lưu
+                    </Button>
+                  </template>
+                </div>
+              </div>
+
+              <div v-if="isEditingClusterSummary" class="space-y-2">
+                <label for="cluster-summary-editor" class="sr-only">
+                  Chỉnh sửa nội dung tổng hợp cụm chương
+                </label>
+                <textarea
+                  id="cluster-summary-editor"
+                  v-model="draftClusterContent"
+                  rows="12"
+                  placeholder="Chỉnh sửa nội dung Markdown..."
+                  class="w-full rounded-xl border border-outline bg-surface-container-low p-4 text-sm font-mono text-text-primary leading-relaxed focus:outline-none focus:ring-2 focus:ring-primary"
+                />
+              </div>
+              <div
+                v-else
+                class="text-sm text-text-primary leading-relaxed bg-surface-container-low p-4.5 rounded-xl border border-border"
+              >
+                <AIMarkdown :content="clusterSummary.overview" />
+              </div>
+            </Card>
+
+            <Card class="lg:col-span-4 space-y-4 h-fit rounded-2xl">
+              <div class="border-b border-border pb-3">
+                <h3 class="text-base font-extrabold text-text-primary">
+                  Khái niệm giao thoa cụm chương
+                </h3>
+                <p class="text-xs text-text-secondary mt-0.5">
+                  Các khái niệm liên kết xuyên suốt các chương đã chọn
+                </p>
+              </div>
+              <p
+                v-if="!clusterSummary.key_concepts || clusterSummary.key_concepts.length === 0"
+                class="text-xs text-text-secondary italic p-2"
+              >
+                Chưa có khái niệm cốt lõi nào được bóc tách trong cụm chương này.
+              </p>
+              <div v-else class="space-y-2.5">
+                <div
+                  v-for="(concept, idx) in clusterSummary.key_concepts"
+                  :key="`cluster-concept-${idx}`"
+                  class="p-3 rounded-xl bg-primary-container/50 border border-primary-border"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-on-primary-container block">
+                      {{ concept.concept || concept.term || 'Khái niệm' }}
+                    </span>
+                    <span
+                      v-if="concept.chapter_index"
+                      class="text-[10px] font-mono font-bold text-primary-text bg-surface px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
+                    >
+                      Chương {{ concept.chapter_index }}
+                    </span>
+                  </div>
+                  <div class="text-xs text-text-primary mt-1 block leading-relaxed">
+                    <AIMarkdown :content="concept.definition || 'Chưa có định nghĩa chi tiết.'" />
+                  </div>
+                </div>
+              </div>
+            </Card>
           </div>
-        </Card>
-      </div>
+        </div>
+      </template>
     </div>
 
     <!-- TAB 2: TÀI LIỆU HỌC TẬP -->
@@ -1896,15 +2713,28 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         <div class="pt-2 flex justify-end gap-2">
           <Button variant="outline" size="md" @click="selectedBank = null">Đóng</Button>
           <Button
-            variant="primary"
+            :variant="
+              selectedBankState?.status === 'continue'
+                ? 'warning'
+                : selectedBankState?.status === 'completed'
+                  ? 'success'
+                  : 'primary'
+            "
             size="md"
+            class="!border !border-black"
             :is-loading="startAttemptMutation.isPending.value"
             @click="handleStartPractice(selectedBank)"
           >
             <template #leftIcon>
               <Play class="w-3.5 h-3.5" />
             </template>
-            Làm bài ngay
+            {{
+              selectedBankState?.status === 'continue'
+                ? 'Tiếp tục'
+                : selectedBankState?.status === 'completed'
+                  ? 'Xem kết quả'
+                  : 'Làm bài ngay'
+            }}
           </Button>
         </div>
       </div>
@@ -1996,18 +2826,90 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
       @confirm="() => { if (docToDelete) deleteDocMutation.mutate(docToDelete.id); }"
     />
 
-    <!-- YC 4: Overwrite Confirmation Dialog for edited chapter summary -->
+    <!-- YC 4: Overwrite Confirmation Dialog for edited outline / chapter summary -->
     <ConfirmDialog
       :is-open="showOverwriteEditedModal"
       title="Cảnh báo ghi đè bản tóm tắt đã chỉnh sửa"
-      description="Chương bạn chọn đang có bản tóm tắt đã được chỉnh sửa tay. Nếu tiếp tục tóm tắt lại, nội dung đã chỉnh sửa sẽ bị ghi đè. Bạn có muốn tiếp tục?"
+      description="Bản tóm tắt bạn chọn đang có nội dung đã chỉnh sửa tay. Nếu tiếp tục chạy tóm tắt lại bằng AI, nội dung bạn đã chỉnh sửa sẽ bị ghi đè. Bạn có chắc chắn muốn tiếp tục?"
       confirm-label="Xác nhận ghi đè"
       cancel-label="Hủy"
       :is-danger="true"
-      :is-loading="isSubmitting || generateSummaryMutation.isPending.value"
+      :is-loading="
+        isSubmitting ||
+        generateSummaryMutation.isPending.value ||
+        summarizeChapterMutation.isPending.value
+      "
       @close="showOverwriteEditedModal = false"
-      @confirm="executeGenerateSummary(true)"
+      @confirm="handleConfirmOverwriteAction"
     />
+
+    <!-- Re-summarize Modal: Reuse existing summarized chapters? -->
+    <Modal
+      :is-open="showResummarizeReuseModal"
+      title="Bạn có muốn sử dụng lại nội dung chương cũ đã tóm tắt không?"
+      max-width-class="max-w-lg"
+      @close="showResummarizeReuseModal = false"
+    >
+      <div class="space-y-4">
+        <p class="text-xs sm:text-sm text-text-secondary leading-relaxed">
+          Môn học hiện đang có <strong class="text-text-primary">{{ summarizedChapters.length }} chương</strong> đã được tóm tắt trước đó. Hãy chọn cách bạn muốn tiếp tục:
+        </p>
+
+        <div class="space-y-2.5 text-xs">
+          <div class="p-3.5 rounded-xl border border-primary-border bg-primary-container/40 space-y-1">
+            <p class="font-bold text-text-primary">Có</p>
+            <p class="text-text-secondary leading-relaxed">
+              Sử dụng lại nội dung những chương đã tóm tắt trước đó.
+            </p>
+          </div>
+          <div class="p-3.5 rounded-xl border border-border bg-surface-container-low space-y-1">
+            <p class="font-bold text-text-primary">Không</p>
+            <p class="text-text-secondary leading-relaxed">
+              Tóm tắt lại từ đầu.
+            </p>
+          </div>
+        </div>
+
+        <div
+          v-if="editedChaptersCount > 0"
+          role="status"
+          class="p-3 rounded-xl bg-warning-container border border-warning-border text-xs text-on-warning-container flex items-start gap-2"
+        >
+          <AlertCircle class="w-4 h-4 shrink-0 mt-0.5 text-warning" aria-hidden="true" />
+          <p class="leading-relaxed">
+            Lưu ý: Hiện có <strong>{{ editedChaptersCount }} chương</strong> bạn đã tự chỉnh sửa trước đó. Nếu chọn <strong>Không</strong>, phần nội dung bạn đã sửa sẽ bị xóa để tóm tắt lại từ đầu.
+          </p>
+        </div>
+      </div>
+
+      <template #footer>
+        <Button
+          variant="ghost"
+          size="sm"
+          :disabled="isGenerating"
+          @click="showResummarizeReuseModal = false"
+        >
+          Hủy
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          class="text-error border-error-border hover:bg-error-container"
+          :is-loading="isGenerating"
+          @click="handleConfirmResummarize(false)"
+        >
+          Không
+        </Button>
+        <Button
+          variant="primary"
+          size="sm"
+          :is-loading="isGenerating"
+          @click="handleConfirmResummarize(true)"
+        >
+          Có
+        </Button>
+      </template>
+    </Modal>
 
     <!-- YC 5: Modal Quản lý Chuẩn đầu ra (CLO) & Ánh xạ Chương -->
     <Modal
@@ -2199,6 +3101,18 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         @files-selected="handleFilesSelected"
       />
     </Modal>
+
+    <!-- Modal cấu hình đề tự định nghĩa cho chương hiện tại -->
+    <ChapterQuizConfigModal
+      v-if="id && activeChapterMetaForQuiz"
+      :is-open="isChapterQuizModalOpen"
+      :course-id="id"
+      :chapter-id="activeChapterMetaForQuiz.id"
+      :chapter-index="activeChapterMetaForQuiz.chapter_index"
+      :chapter-title="activeChapterMetaForQuiz.title"
+      @close="isChapterQuizModalOpen = false"
+      @submit="handleGenerateActiveChapterQuiz"
+    />
 
     <!-- Floating Multi-file Upload Queue Tray -->
     <UploadQueueTray

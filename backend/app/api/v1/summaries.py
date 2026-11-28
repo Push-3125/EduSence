@@ -13,10 +13,12 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.core.security import get_current_active_user
 from app.providers.gemini_adapter import (
+    AllAIProvidersUnavailableError,
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiTimeoutError,
@@ -35,6 +37,7 @@ from app.services.summary_service import (
     SummaryValidationError,
     get_summary_service,
 )
+from app.services.token_budget_service import TokenBudgetExceededError
 
 router = APIRouter(prefix="/api/v1", tags=["summaries"])
 
@@ -125,7 +128,7 @@ async def create_document_summary(
         description="Scope mode: 'chapter_current', 'chapter_cluster', or 'document_outline'",
     ),
     body: SummaryCreateRequest | None = None,
-) -> SummaryResponse | JobResponse:
+) -> SummaryResponse | JobResponse | JSONResponse:
     """Generate or queue a progress-scoped exam-focused summary (YC 4)."""
     resolved_scope = (
         body.summary_scope_mode if body and body.summary_scope_mode else summary_scope_mode
@@ -180,6 +183,27 @@ async def create_document_summary(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Quota service temporarily unavailable (fail-closed).",
         ) from exc
+    except (AllAIProvidersUnavailableError, TokenBudgetExceededError) as exc:
+        fb_reason = (
+            exc.fallback_reason
+            if isinstance(exc, AllAIProvidersUnavailableError)
+            else "budget_exceeded"
+        )
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={
+                "success": True,
+                "degraded": True,
+                "retryable": True,
+                "provider_used": "degraded",
+                "fallback_reason": fb_reason,
+                "data": None,
+                "message": (
+                    "Hệ thống AI hiện đang tạm gián đoạn. Yêu cầu tóm tắt tạm thời chưa thể "
+                    "hoàn tất — vui lòng nhấn Thử lại sau ít phút."
+                ),
+            },
+        )
     except GeminiRateLimitError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

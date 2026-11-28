@@ -164,7 +164,10 @@ class Question(Base):
     )
     chapter_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chapter_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    question_embedding: Mapped[list[float] | None] = mapped_column(Vector(768), nullable=True)
+    question_embedding: Mapped[list[float] | None] = mapped_column(Vector(384), nullable=True)
+    accepted_synonyms: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -668,6 +671,9 @@ class QuestionRepository:
                 chapter_index=item.get("chapter_index"),
                 chapter_name=item.get("chapter_name"),
                 question_embedding=item.get("question_embedding"),
+                accepted_synonyms=[
+                    str(s).strip() for s in (item.get("accepted_synonyms") or []) if str(s).strip()
+                ],
                 created_by=item.get("created_by") or resolved_created_by,
                 is_visible_to_creator=item.get("is_visible_to_creator", True),
                 usage_count=item.get("usage_count", 1),

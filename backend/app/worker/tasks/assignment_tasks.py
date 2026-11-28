@@ -10,6 +10,7 @@ from typing import Any
 from app.clients.storage_client import get_storage_client
 from app.core.database import async_session_factory
 from app.providers.gemini_adapter import (
+    AllAIProvidersUnavailableError,
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiTimeoutError,
@@ -96,7 +97,12 @@ def review_assignment_files_task(
                     "ai_review_status": dto.ai_review_status,
                     "ai_score": dto.ai_score,
                 }
-            except (GeminiRateLimitError, GeminiTimeoutError, GeminiCircuitOpenError) as exc:
+            except (
+                AllAIProvidersUnavailableError,
+                GeminiRateLimitError,
+                GeminiTimeoutError,
+                GeminiCircuitOpenError,
+            ) as exc:
                 logger.warning(
                     "Retryable AI error reviewing assignment %s: %s (retry %d/%d)",
                     assignment_uuid,

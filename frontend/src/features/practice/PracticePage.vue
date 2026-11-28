@@ -10,7 +10,9 @@ import {
   AlertCircle,
   Check,
   Lock,
+  Download,
 } from 'lucide-vue-next';
+import { exportQuestionBank } from '../../api/questionBanks';
 import Card from '../../components/ui/Card.vue';
 import Button from '../../components/ui/Button.vue';
 import Badge from '../../components/ui/Badge.vue';
@@ -27,6 +29,7 @@ import {
   useStartAttempt,
 } from './composables';
 import { getCompletedBankIds, getExamUnlockStatus } from './examUnlockUtils';
+import { formatBankDisplayTitle, getBankPracticeState } from './draftStorage';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/edusenseAssets';
 import {
   DEFAULT_QUESTION_BANK_FALLBACK_MESSAGE,
@@ -47,6 +50,11 @@ const uiStore = useUIStore();
 
 const initialCourseParam =
   typeof route.query.course_id === 'string' ? route.query.course_id : '';
+const isWeaknessReviewMode = computed(() => route.query.mode === 'weakness_70_30');
+const initialChapterIdsParam =
+  typeof route.query.chapter_ids === 'string'
+    ? route.query.chapter_ids.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
 const initialModeParam: GeneratorMode =
   route.query.mode === 'preset' ? 'preset' : 'custom';
 
@@ -55,11 +63,43 @@ const generatorMode = ref<GeneratorMode>(initialModeParam);
 const selectedCourseId = ref<string>(initialCourseParam);
 
 // Mode 1 (Custom) state
-const selectedChapterIds = ref<string[]>([]);
+const selectedChapterIds = ref<string[]>(initialChapterIdsParam);
 const numMultipleChoice = ref<number>(10);
 const numShortAnswer = ref<number>(2);
 const numEssay = ref<number>(0);
-const difficulty = ref<DifficultyLevel>('medium');
+const difficulty = ref<DifficultyLevel>(isWeaknessReviewMode.value ? 'easy' : 'medium');
+const exportingBankKey = ref<string | null>(null);
+
+const handleExportBank = async (
+  bankId: string,
+  mode: 'questions_only' | 'with_answers' = 'questions_only'
+) => {
+  const key = `${bankId}:${mode}`;
+  if (exportingBankKey.value) return;
+  exportingBankKey.value = key;
+  try {
+    await exportQuestionBank(bankId, mode);
+    uiStore.addToast({
+      title:
+        mode === 'with_answers'
+          ? 'Đã xuất bộ đề có đáp án (DOCX)'
+          : 'Đã xuất đề bài (DOCX)',
+      description:
+        mode === 'with_answers'
+          ? 'Đã tải xuống bộ đề kèm đáp án và lời giải thích dạng Word (DOCX).'
+          : 'Đã tải xuống đề bài (không kèm đáp án) dạng Word (DOCX) để bạn tự luyện.',
+      variant: 'success',
+    });
+  } catch (err: unknown) {
+    uiStore.addToast({
+      title: 'Xuất bộ đề thất bại',
+      description: err instanceof Error ? err.message : 'Không thể xuất tệp bộ đề.',
+      variant: 'error',
+    });
+  } finally {
+    exportingBankKey.value = null;
+  }
+};
 
 // Mode 2 (Preset 4-step) state
 const preset = ref<BackendQuizPreset>('chapter_review');
@@ -181,8 +221,22 @@ const setNumericField = (
 };
 
 const handleStartPractice = async (bankId: string) => {
+  const state = getBankPracticeState(attempts.value, bankId);
+  if (state.status === 'continue' && state.inProgressAttempt) {
+    router.push(`/practice/${bankId}/attempt?attempt_id=${state.inProgressAttempt.id}`);
+    return;
+  }
+  if (state.status === 'completed' && state.latestGradedAttempt) {
+    router.push(`/practice/${bankId}/attempt?attempt_id=${state.latestGradedAttempt.id}`);
+    return;
+  }
+  if (state.latestGradingAttempt) {
+    router.push(`/practice/${bankId}/attempt?attempt_id=${state.latestGradingAttempt.id}`);
+    return;
+  }
+
   try {
-    const res = await startAttemptMutation.mutateAsync(bankId);
+    const res = await startAttemptMutation.mutateAsync({ bankId, resume: true });
     uiStore.addToast({
       title: 'Bắt đầu làm bài thi',
       description: 'Lượt làm bài đã được khởi tạo. Chúc bạn làm bài tốt!',
@@ -361,7 +415,7 @@ const filteredBankRows = computed(() => {
       ? banks.value
       : banks.value.filter((b) => getBankCategory(b) === bankFilter.value);
 
-  return list.map((bank) => {
+  const rows = list.map((bank) => {
     const category = getBankCategory(bank);
     const questions = bank.questions || [];
     const qCount = bank.question_count ?? questions.length;
@@ -404,12 +458,9 @@ const filteredBankRows = computed(() => {
               };
 
     const unlock = getExamUnlockStatus(bank, banks.value, completedBankIds.value);
+    const practiceState = getBankPracticeState(attempts.value, bank.id);
 
-    const displayTitle =
-      (category === 'chapter_review' || bank.bank_type === 'chapter') &&
-      bank.chapter_index
-        ? `Chương ${bank.chapter_index}`
-        : bank.name;
+    const displayTitle = formatBankDisplayTitle(bank, category);
 
     return {
       bank,
@@ -419,9 +470,24 @@ const filteredBankRows = computed(() => {
       courseTitle,
       badgeMeta,
       unlock,
+      practiceState,
       displayTitle,
     };
   });
+
+  // Thứ tự ưu tiên: Tiếp tục (0) -> Làm bài (1, ưu tiên đã mở khóa trước bị khóa) -> Hoàn thành (2)
+  return rows
+    .map((row, originalIdx) => ({ row, originalIdx }))
+    .sort((a, b) => {
+      if (a.row.practiceState.priority !== b.row.practiceState.priority) {
+        return a.row.practiceState.priority - b.row.practiceState.priority;
+      }
+      if (a.row.unlock.isLocked !== b.row.unlock.isLocked) {
+        return a.row.unlock.isLocked ? 1 : -1;
+      }
+      return a.originalIdx - b.originalIdx;
+    })
+    .map((item) => item.row);
 });
 
 const handleRegenerateBank = (
@@ -1224,17 +1290,19 @@ const handleStartCreatedBank = () => {
 
           <!-- Title & Course Name -->
           <div class="flex-1 min-w-0">
-            <div class="flex items-center gap-1.5 min-w-0">
+            <div class="flex items-start gap-1.5 min-w-0">
               <Lock
                 v-if="row.unlock.isLocked"
-                class="w-3.5 h-3.5 text-warning shrink-0"
+                class="w-3.5 h-3.5 text-warning shrink-0 mt-0.5"
                 aria-hidden="true"
               />
-              <p class="text-sm font-bold text-text-primary truncate">
+              <p class="text-sm font-bold text-text-primary leading-snug break-words whitespace-normal">
                 {{ row.displayTitle }}
               </p>
             </div>
-            <p class="text-xs text-text-secondary truncate mt-0.5">{{ row.courseTitle }}</p>
+            <p class="text-xs text-text-secondary leading-snug break-words whitespace-normal mt-0.5">
+              {{ row.courseTitle }}
+            </p>
             <p
               v-if="row.unlock.isLocked && row.unlock.lockReason"
               class="text-[11px] text-warning truncate mt-0.5"
@@ -1256,7 +1324,7 @@ const handleStartCreatedBank = () => {
           </div>
 
           <!-- Breakdown or Warning -->
-          <div class="md:w-56 shrink-0 min-w-0">
+          <div class="md:w-48 shrink-0 min-w-0">
             <p
               :class="[
                 'text-xs truncate',
@@ -1267,14 +1335,42 @@ const handleStartCreatedBank = () => {
             </p>
           </div>
 
-          <!-- Action Button -->
-          <div class="shrink-0 flex md:justify-end">
+          <!-- Export Columns (2 fixed-width slots so every row aligns vertically) -->
+          <div class="shrink-0 flex items-center gap-1.5 md:grid md:grid-cols-2 md:w-[172px]">
+            <template v-if="row.qCount > 0">
+              <button
+                type="button"
+                title="Xuất file Đề bài (không đáp án)"
+                :disabled="Boolean(exportingBankKey)"
+                class="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-border bg-surface hover:border-primary text-[11px] font-semibold text-text-secondary hover:text-text-primary transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                @click="handleExportBank(row.bank.id, 'questions_only')"
+              >
+                <Download class="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Đề bài</span>
+              </button>
+              <button
+                v-if="row.practiceState.status === 'completed'"
+                type="button"
+                title="Xuất file Đáp án & giải thích"
+                :disabled="Boolean(exportingBankKey)"
+                class="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border border-primary-border bg-primary-container/50 hover:bg-primary-container text-[11px] font-semibold text-primary-text transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                @click="handleExportBank(row.bank.id, 'with_answers')"
+              >
+                <Download class="w-3 h-3 shrink-0" aria-hidden="true" />
+                <span>Đáp án</span>
+              </button>
+              <span v-else class="hidden md:block" aria-hidden="true" />
+            </template>
+          </div>
+
+          <!-- Primary Action Column (fixed width so all rows align) -->
+          <div class="shrink-0 md:w-[116px]">
             <Button
               v-if="row.qCount === 0"
               type="button"
               variant="outline"
               size="sm"
-              class="min-w-[96px]"
+              class="w-full"
               @click="handleRegenerateBank(row.bank, row.category)"
             >
               Sinh lại
@@ -1282,18 +1378,37 @@ const handleStartCreatedBank = () => {
             <Button
               v-else
               type="button"
-              :variant="row.unlock.isLocked ? 'ghost' : 'primary'"
+              :variant="
+                row.unlock.isLocked
+                  ? 'ghost'
+                  : row.practiceState.status === 'continue'
+                    ? 'warning'
+                    : row.practiceState.status === 'completed'
+                      ? 'success'
+                      : 'primary'
+              "
               size="sm"
               :disabled="row.unlock.isLocked"
               :title="row.unlock.lockReason || undefined"
               :is-loading="startAttemptMutation.isPending.value"
-              class="min-w-[96px]"
+              :class="[
+                'w-full',
+                !row.unlock.isLocked ? '!border !border-black' : '',
+              ]"
               @click="handleStartPractice(row.bank.id)"
             >
               <template v-if="row.unlock.isLocked" #leftIcon>
                 <Lock class="w-3.5 h-3.5" />
               </template>
-              {{ row.unlock.isLocked ? 'Khóa' : 'Làm bài' }}
+              {{
+                row.unlock.isLocked
+                  ? 'Khóa'
+                  : row.practiceState.status === 'continue'
+                    ? 'Tiếp tục'
+                    : row.practiceState.status === 'completed'
+                      ? 'Xem kết quả'
+                      : 'Làm bài'
+              }}
             </Button>
           </div>
         </div>
@@ -1347,23 +1462,41 @@ const handleStartCreatedBank = () => {
           <Badge :variant="createdBank.is_fallback ? 'warning' : 'lavender'">
             {{ createdBank.is_fallback ? 'Tổng hợp từ Ngân hàng đề' : 'Bộ đề AI mới' }}
           </Badge>
-          <h3 class="text-base font-extrabold text-text-primary">{{ createdBank.name }}</h3>
+          <h3 class="text-base font-extrabold text-text-primary">
+            {{ formatBankDisplayTitle(createdBank, getBankCategory(createdBank)) }}
+          </h3>
           <p class="text-xs text-text-secondary">{{ createdBank.description }}</p>
           <div class="pt-2 text-xs font-bold text-on-primary-container tabular-nums">
             Tổng số câu hỏi: {{ createdBank.questions?.length || 0 }} câu
           </div>
         </div>
 
-        <div class="flex justify-end gap-2 pt-2">
-          <Button variant="outline" size="md" @click="createdBank = null">
-            Để sau
-          </Button>
-          <Button variant="primary" size="md" @click="handleStartCreatedBank">
-            <template #leftIcon>
-              <Play class="w-4 h-4" />
-            </template>
-            Làm bài ngay
-          </Button>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-2">
+          <div class="flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              :is-loading="exportingBankKey === `${createdBank.id}:questions_only`"
+              :disabled="Boolean(exportingBankKey)"
+              @click="handleExportBank(createdBank.id, 'questions_only')"
+            >
+              <template #leftIcon>
+                <Download class="w-3.5 h-3.5" />
+              </template>
+              Đề bài
+            </Button>
+          </div>
+          <div class="flex items-center gap-2">
+            <Button variant="outline" size="md" @click="createdBank = null">
+              Để sau
+            </Button>
+            <Button variant="primary" size="md" @click="handleStartCreatedBank">
+              <template #leftIcon>
+                <Play class="w-4 h-4" />
+              </template>
+              Làm bài ngay
+            </Button>
+          </div>
         </div>
       </div>
     </Modal>

@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.providers.gemini_adapter import AllAIProvidersUnavailableError
 from app.providers.notebooklm_provider import (
     NotebookLMNotSyncedError,
     NotebookLMQuotaError,
@@ -182,6 +183,29 @@ def register_exception_handlers(app: FastAPI) -> None:
                     "degraded_message": spec.degraded_message,
                 },
                 "message": spec.degraded_message,
+            },
+        )
+
+    @app.exception_handler(AllAIProvidersUnavailableError)
+    async def all_ai_providers_unavailable_handler(
+        _: Request, exc: AllAIProvidersUnavailableError
+    ) -> JSONResponse:
+        """Tier 4 Graceful Degradation safety net: NEVER return HTTP 500 when all AI tiers fail."""
+        degraded_msg = (
+            "Hệ thống AI hiện đang tạm gián đoạn hoặc đã vượt hạn mức token hôm nay "
+            "(cả Cloud AI và Local Ollama đều tạm không khả dụng). "
+            "Vui lòng nhấn Thử lại sau ít phút."
+        )
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={
+                "success": True,
+                "degraded": True,
+                "retryable": True,
+                "provider_used": "degraded",
+                "fallback_reason": exc.fallback_reason,
+                "data": None,
+                "message": degraded_msg,
             },
         )
 

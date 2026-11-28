@@ -44,7 +44,11 @@ from app.services.course_summary_service import (
     EditedSummaryOverwriteRequiredError,
     InvalidSummaryScopeError,
     NoEmbeddedDocumentsError,
+    SummarySessionNotFoundError,
     get_course_summary_service,
+)
+from app.services.course_summary_service import (
+    CourseNotFoundError as SummaryCourseNotFoundError,
 )
 from app.services.quota_service import (
     QuotaExceededError,
@@ -231,12 +235,121 @@ class CourseSummaryRequest(BaseModel):
         default=False,
         description="Set True to confirm overwriting a hand-edited (is_edited=True) chapter summary",
     )
+    reuse_existing_chapters: bool = Field(
+        default=True,
+        description=(
+            "When re-summarizing document_outline: True keeps previously summarized chapters in DB intact "
+            "while new chapters stay as skeletons; False resets old chapter summaries back to skeletons."
+        ),
+    )
 
 
 class SummaryInlineEditRequest(BaseModel):
     """Payload schema for inline summary editing (YC 1)."""
 
     content: str = Field(..., min_length=1, description="Updated Markdown/plain-text summary content")
+    title: str | None = Field(default=None, max_length=255, description="Optional updated session title")
+    scope_mode: str = Field(
+        default="document_outline",
+        description="Target scope for course summary inline edit: 'document_outline' or 'chapter_cluster'",
+    )
+
+
+class SummarySessionCreateRequest(BaseModel):
+    """Payload schema for creating a document-scoped summary session."""
+
+    document_ids: list[uuid.UUID] = Field(
+        ...,
+        min_length=1,
+        description="Selected embedded document UUIDs defining this session's scope",
+    )
+    summary_scope_mode: str = Field(
+        default="document_outline",
+        description="YC 4 progress scope mode: 'chapter_current', 'chapter_cluster', or 'document_outline'",
+    )
+    title: str | None = Field(
+        default=None,
+        max_length=255,
+        description="Optional custom title for the summary session",
+    )
+    chapter_id: uuid.UUID | None = Field(
+        default=None,
+        description="Target chapter UUID when summary_scope_mode='chapter_current'",
+    )
+    chapter_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="Target chapter UUIDs when summary_scope_mode='chapter_cluster'",
+    )
+    confirm_overwrite: bool = Field(
+        default=False,
+        description="Set True to confirm overwriting an edited chapter summary",
+    )
+
+
+class SummarySessionRerunRequest(BaseModel):
+    """Payload schema for re-running or switching YC 4 scope mode inside an existing session."""
+
+    summary_scope_mode: str | None = Field(
+        default=None,
+        description="YC 4 progress scope mode: 'chapter_current', 'chapter_cluster', or 'document_outline'",
+    )
+    document_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="Optional updated selected embedded document UUIDs for this session",
+    )
+    title: str | None = Field(default=None, max_length=255)
+    chapter_id: uuid.UUID | None = Field(default=None)
+    chapter_ids: list[uuid.UUID] | None = Field(default=None)
+    confirm_overwrite: bool = Field(
+        default=False,
+        description="Set True to confirm overwriting a hand-edited session or chapter summary",
+    )
+
+
+class SummarySessionData(BaseModel):
+    """Data payload representing a single document-scoped summary session."""
+
+    id: uuid.UUID
+    course_id: uuid.UUID
+    title: str
+    selected_document_ids: list[str] = Field(default_factory=list)
+    selected_document_titles: list[str] = Field(default_factory=list)
+    summary_scope_mode: str = "document_outline"
+    chapter_id: uuid.UUID | None = None
+    chapter_ids: list[str] = Field(default_factory=list)
+    overview: str
+    chapters: list[dict[str, Any]] = Field(default_factory=list)
+    key_concepts: list[dict[str, Any]] = Field(default_factory=list)
+    status: str = "completed"
+    model_name: str | None = None
+    is_edited: bool = False
+    clo_ids: list[str] = Field(default_factory=list)
+    clo_codes: list[str] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+
+
+class SummarySessionResponse(BaseModel):
+    """Standardized API response envelope for a single summary session."""
+
+    success: bool = True
+    data: SummarySessionData
+    message: str = "Summary session operation successful."
+
+
+class SummarySessionListData(BaseModel):
+    """Data payload for listing all summary sessions of a course."""
+
+    items: list[SummarySessionData]
+    total: int
+
+
+class SummarySessionListResponse(BaseModel):
+    """Standardized API response envelope for summary sessions list."""
+
+    success: bool = True
+    data: SummarySessionListData
+    message: str = "Summary sessions retrieved successfully."
 
 
 class ChapterSummarizeRequest(BaseModel):
@@ -262,6 +375,7 @@ class CourseSummaryData(BaseModel):
     clo_ids: list[str] = Field(default_factory=list)
     clo_codes: list[str] = Field(default_factory=list)
     summary_scope_mode: str = "document_outline"
+    cluster_summary: dict[str, Any] | None = None
     has_syllabus: bool = False
     reference_mode: str = "content_driven"
     syllabus_status_message: str | None = None
@@ -402,6 +516,7 @@ def _to_summary_data(
         clo_ids=list(getattr(dto, "clo_ids", None) or []),
         clo_codes=list(getattr(dto, "clo_codes", None) or []),
         summary_scope_mode=str(getattr(dto, "summary_scope_mode", None) or "document_outline"),
+        cluster_summary=getattr(dto, "cluster_summary", None),
         has_syllabus=has_syllabus,
         reference_mode=reference_mode,
         syllabus_status_message=syllabus_status_message,
@@ -771,8 +886,9 @@ async def generate_course_summary(
             chapter_id=payload.chapter_id,
             chapter_ids=payload.chapter_ids,
             confirm_overwrite=payload.confirm_overwrite,
+            reuse_existing_chapters=payload.reuse_existing_chapters,
         )
-    except (CourseNotFoundError, CourseChapterNotFoundError) as exc:
+    except (CourseNotFoundError, SummaryCourseNotFoundError, CourseChapterNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except InvalidSummaryScopeError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -841,8 +957,9 @@ async def update_course_summary_inline(
             user_id=current_user.id,
             course_id=course_id,
             content=payload.content,
+            scope_mode=payload.scope_mode,
         )
-    except (CourseNotFoundError, CourseSummaryNotFoundError) as exc:
+    except (CourseNotFoundError, SummaryCourseNotFoundError, CourseSummaryNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except CourseSummaryValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -851,6 +968,260 @@ async def update_course_summary_inline(
         success=True,
         data=_to_summary_data(dto),
         message="Course summary updated successfully.",
+    )
+
+
+def _to_summary_session_data(dto: Any) -> SummarySessionData:
+    return SummarySessionData(
+        id=dto.id,
+        course_id=dto.course_id,
+        title=dto.title,
+        selected_document_ids=list(dto.selected_document_ids or []),
+        selected_document_titles=list(dto.selected_document_titles or []),
+        summary_scope_mode=dto.summary_scope_mode,
+        chapter_id=dto.chapter_id,
+        chapter_ids=list(dto.chapter_ids or []),
+        overview=dto.overview,
+        chapters=list(dto.chapters or []),
+        key_concepts=list(dto.key_concepts or []),
+        status=dto.status,
+        model_name=dto.model_name,
+        is_edited=bool(dto.is_edited),
+        clo_ids=list(dto.clo_ids or []),
+        clo_codes=list(dto.clo_codes or []),
+        created_at=dto.created_at,
+        updated_at=dto.updated_at,
+    )
+
+
+@router.get(
+    "/{course_id}/summary-sessions",
+    response_model=SummarySessionListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List document-scoped summary sessions for a course",
+)
+async def list_summary_sessions(
+    course_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> SummarySessionListResponse:
+    """List all summary sessions of a course ordered newest first."""
+    try:
+        items = await summary_service.list_summary_sessions(
+            user_id=current_user.id,
+            course_id=course_id,
+        )
+    except (CourseNotFoundError, SummaryCourseNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return SummarySessionListResponse(
+        success=True,
+        data=SummarySessionListData(
+            items=[_to_summary_session_data(item) for item in items],
+            total=len(items),
+        ),
+        message="Summary sessions retrieved successfully.",
+    )
+
+
+@router.post(
+    "/{course_id}/summary-sessions",
+    response_model=SummarySessionResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a new document-scoped summary session (YC 4 + YC 5)",
+)
+async def create_summary_session(
+    course_id: uuid.UUID,
+    payload: SummarySessionCreateRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> SummarySessionResponse:
+    """Create a new summary session scoped strictly to selected documents and YC 4 mode."""
+    try:
+        dto = await summary_service.create_summary_session(
+            user_id=current_user.id,
+            course_id=course_id,
+            document_ids=payload.document_ids,
+            summary_scope_mode=payload.summary_scope_mode,
+            title=payload.title,
+            chapter_id=payload.chapter_id,
+            chapter_ids=payload.chapter_ids,
+            plan_code=current_user.current_plan_code or "free",
+            confirm_overwrite=payload.confirm_overwrite,
+        )
+    except (CourseNotFoundError, SummaryCourseNotFoundError, CourseChapterNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (CourseSummaryValidationError, InvalidSummaryScopeError, NoEmbeddedDocumentsError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except EditedSummaryOverwriteRequiredError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily AI summarization quota limit reached.",
+        ) from exc
+    except QuotaServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Quota service temporarily unavailable (fail-closed).",
+        ) from exc
+    except GeminiRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Google Gemini rate limit reached. Please try again shortly.",
+        ) from exc
+    except GeminiCircuitOpenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI service circuit breaker open due to high upstream failure rate.",
+        ) from exc
+    except GeminiTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="AI generation timed out. Please try again.",
+        ) from exc
+    except CourseSummaryError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
+    return SummarySessionResponse(
+        success=True,
+        data=_to_summary_session_data(dto),
+        message="Summary session created successfully.",
+    )
+
+
+@router.post(
+    "/{course_id}/summary-sessions/{session_id}/rerun",
+    response_model=SummarySessionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Re-run or switch YC 4 progress mode inside an existing summary session",
+)
+async def rerun_summary_session(
+    course_id: uuid.UUID,
+    session_id: uuid.UUID,
+    payload: SummarySessionRerunRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> SummarySessionResponse:
+    """Re-run summarization inside an existing session (preserving document scope & YC 4 overwrite guard)."""
+    try:
+        dto = await summary_service.rerun_summary_session(
+            user_id=current_user.id,
+            course_id=course_id,
+            session_id=session_id,
+            summary_scope_mode=payload.summary_scope_mode,
+            document_ids=payload.document_ids,
+            title=payload.title,
+            chapter_id=payload.chapter_id,
+            chapter_ids=payload.chapter_ids,
+            plan_code=current_user.current_plan_code or "free",
+            confirm_overwrite=payload.confirm_overwrite,
+        )
+    except (
+        CourseNotFoundError,
+        SummaryCourseNotFoundError,
+        CourseChapterNotFoundError,
+        SummarySessionNotFoundError,
+    ) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (CourseSummaryValidationError, InvalidSummaryScopeError, NoEmbeddedDocumentsError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except EditedSummaryOverwriteRequiredError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except QuotaExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Daily AI summarization quota limit reached.",
+        ) from exc
+    except QuotaServiceUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Quota service temporarily unavailable (fail-closed).",
+        ) from exc
+    except GeminiRateLimitError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Google Gemini rate limit reached. Please try again shortly.",
+        ) from exc
+    except GeminiCircuitOpenError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI service circuit breaker open due to high upstream failure rate.",
+        ) from exc
+    except GeminiTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail="AI generation timed out. Please try again.",
+        ) from exc
+    except CourseSummaryError as exc:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
+    return SummarySessionResponse(
+        success=True,
+        data=_to_summary_session_data(dto),
+        message="Summary session updated successfully.",
+    )
+
+
+@router.patch(
+    "/{course_id}/summary-sessions/{session_id}",
+    response_model=SummarySessionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Inline edit a summary session (YC 1)",
+)
+async def update_summary_session_inline(
+    course_id: uuid.UUID,
+    session_id: uuid.UUID,
+    payload: SummaryInlineEditRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> SummarySessionResponse:
+    """Overwrite summary session content directly, set is_edited=True, and sync downstream."""
+    try:
+        dto = await summary_service.update_summary_session_inline(
+            user_id=current_user.id,
+            course_id=course_id,
+            session_id=session_id,
+            content=payload.content,
+            title=payload.title,
+        )
+    except (CourseNotFoundError, SummaryCourseNotFoundError, SummarySessionNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except CourseSummaryValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return SummarySessionResponse(
+        success=True,
+        data=_to_summary_session_data(dto),
+        message="Summary session edited successfully.",
+    )
+
+
+@router.delete(
+    "/{course_id}/summary-sessions/{session_id}",
+    response_model=CourseActionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Delete a summary session",
+)
+async def delete_summary_session(
+    course_id: uuid.UUID,
+    session_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[CourseSummaryService, Depends(get_course_summary_service)],
+) -> CourseActionResponse:
+    """Delete a summary session strictly scoped to owner & course."""
+    try:
+        await summary_service.delete_summary_session(
+            user_id=current_user.id,
+            course_id=course_id,
+            session_id=session_id,
+        )
+    except (CourseNotFoundError, SummaryCourseNotFoundError, SummarySessionNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return CourseActionResponse(
+        success=True,
+        message="Summary session deleted successfully.",
     )
 
 
@@ -1048,7 +1419,7 @@ async def generate_chapter_summary_current(
             plan_code=current_user.current_plan_code or "free",
             confirm_overwrite=payload.confirm_overwrite if payload else False,
         )
-    except (CourseNotFoundError, CourseChapterNotFoundError) as exc:
+    except (CourseNotFoundError, SummaryCourseNotFoundError, CourseChapterNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except EditedSummaryOverwriteRequiredError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc

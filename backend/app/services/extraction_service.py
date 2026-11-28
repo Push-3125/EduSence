@@ -19,8 +19,8 @@ from pypdf import PdfReader
 
 logger = logging.getLogger("edusense.extraction")
 
-# Maximum permitted pages for PDF documents (configurable via settings.max_pdf_pages)
-MAX_PDF_PAGES: int = 200
+# Maximum permitted pages for PDF documents (configurable via settings.max_document_pages / max_pdf_pages — YC 2: 500)
+MAX_PDF_PAGES: int = 500
 
 
 # ---------------------------------------------------------------------------
@@ -43,19 +43,14 @@ class ExtractedPage:
 
 @dataclass(frozen=True)
 class ExtractedDocument:
-    """Full extracted document representation with page-level segments.
-
-    Attributes:
-        pages: List of ExtractedPage items preserving per-page text and numbers.
-        total_pages: Total count of pages detected in the source document.
-        full_text: Aggregated normalized text across all pages.
-        file_type: MIME type of the processed source document.
-    """
+    """Full extracted document representation with page-level segments."""
 
     pages: list[ExtractedPage]
     total_pages: int
     full_text: str
     file_type: str
+    is_scanned_pdf: bool = False
+    scan_warning: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -205,6 +200,7 @@ class PDFExtractor:
 
         pages: list[ExtractedPage] = []
         has_any_text = False
+        low_text_pages = 0
 
         for idx, page in enumerate(reader.pages):
             try:
@@ -216,10 +212,36 @@ class PDFExtractor:
             cleaned = self._normalize_whitespace(raw_text)
             if cleaned:
                 has_any_text = True
+            if len(cleaned) < 20:
+                low_text_pages += 1
             pages.append(ExtractedPage(page_number=idx + 1, text=cleaned))
 
+        # YC 2: Detect scanned PDFs (missing text layer / very low text ratio) and cap OCR pages
+        is_scanned_pdf = page_count >= 2 and (low_text_pages / page_count) >= 0.60
+        scan_warning: str | None = None
+        if is_scanned_pdf:
+            try:
+                from app.core.config import settings as _cfg
+
+                max_scan_pages = int(getattr(_cfg, "max_scan_ocr_pages", 30))
+            except Exception:
+                max_scan_pages = 30
+            if page_count > max_scan_pages:
+                pages = pages[:max_scan_pages]
+                scan_warning = (
+                    f"Phát hiện PDF dạng scan (ít lớp văn bản). Hệ thống giới hạn xử lý tối đa "
+                    f"{max_scan_pages}/{page_count} trang đầu tiên để tối ưu chi phí và hiệu năng."
+                )
+            else:
+                scan_warning = (
+                    "Phát hiện PDF dạng scan (ít lớp văn bản). Chất lượng trích xuất có thể thấp hơn PDF văn bản chuẩn."
+                )
+
         if not has_any_text:
-            raise EmptyDocumentError("PDF document contains no extractable text.")
+            raise EmptyDocumentError(
+                "PDF không có lớp văn bản có thể trích xuất (có thể là PDF scan dạng ảnh). "
+                "Vui lòng tải lên PDF/DOCX văn bản chuẩn."
+            )
 
         full_text = "\n\n".join(p.text for p in pages if p.text).strip()
 
@@ -228,6 +250,8 @@ class PDFExtractor:
             total_pages=page_count,
             full_text=full_text,
             file_type="application/pdf",
+            is_scanned_pdf=is_scanned_pdf,
+            scan_warning=scan_warning,
         )
 
     @staticmethod

@@ -20,6 +20,7 @@ from typing import Any
 from app.core.database import async_session_factory
 from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import (
+    AllAIProvidersUnavailableError,
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiTimeoutError,
@@ -125,7 +126,12 @@ def grade_essay_attempt_task(
                     "status": result.status,
                     "total_score": result.total_score,
                 }
-            except (GeminiRateLimitError, GeminiTimeoutError, GeminiCircuitOpenError) as retryable_exc:
+            except (
+                AllAIProvidersUnavailableError,
+                GeminiRateLimitError,
+                GeminiTimeoutError,
+                GeminiCircuitOpenError,
+            ) as retryable_exc:
                 logger.warning(
                     "Retryable AI error grading attempt %s: %s (retry %d/%d)",
                     attempt_uuid,
@@ -137,28 +143,40 @@ def grade_essay_attempt_task(
                 if self.request.retries < self.max_retries:
                     countdown = 5 * (2 ** self.request.retries)
                     raise self.retry(exc=retryable_exc, countdown=countdown)
-                # Max retries exhausted
-                logger.error("Max retries exhausted grading attempt %s, marking grading_failed", attempt_uuid)
+                # Max retries exhausted -> Tier 4 graceful degradation: pending_regrade for AI outages
+                final_err_status = (
+                    "pending_regrade"
+                    if isinstance(retryable_exc, AllAIProvidersUnavailableError)
+                    else "grading_failed"
+                )
+                logger.error(
+                    "Max retries exhausted grading attempt %s, marking %s",
+                    attempt_uuid,
+                    final_err_status,
+                )
                 async with async_session_factory() as err_session:
                     err_repo = PracticeRepository(err_session)
                     err_notif_repo = NotificationRepository(err_session)
-                    await err_repo.mark_grading_failed(attempt_uuid, str(retryable_exc))
-                    err_service = GradingService(
-                        practice_repo=err_repo,
-                        question_repo=QuestionRepository(err_session),
-                        gemini_adapter=gemini_adapter,
-                        quota_service=quota_service,
-                        usage_logger=usage_logger,
-                        sanitizer=sanitizer,
-                        notification_repo=err_notif_repo,
-                    )
-                    await err_service._send_failed_notification(user_uuid, attempt_uuid, "Bài luyện tập")
+                    if final_err_status == "pending_regrade":
+                        await err_repo.mark_pending_regrade(attempt_uuid, str(retryable_exc))
+                    else:
+                        await err_repo.mark_grading_failed(attempt_uuid, str(retryable_exc))
+                        err_service = GradingService(
+                            practice_repo=err_repo,
+                            question_repo=QuestionRepository(err_session),
+                            gemini_adapter=gemini_adapter,
+                            quota_service=quota_service,
+                            usage_logger=usage_logger,
+                            sanitizer=sanitizer,
+                            notification_repo=err_notif_repo,
+                        )
+                        await err_service._send_failed_notification(user_uuid, attempt_uuid, "Bài luyện tập")
                     await err_session.commit()
                 from app.worker.idempotency import get_idempotency_guard
                 get_idempotency_guard().release(key=attempt_id_str, task_name="practice_essay_grading")
                 return {
                     "attempt_id": str(attempt_uuid),
-                    "status": "grading_failed",
+                    "status": final_err_status,
                     "error": str(retryable_exc),
                 }
             except Exception as fatal_exc:

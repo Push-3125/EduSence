@@ -93,6 +93,7 @@ export interface GenerateQuestionsRequest {
   num_short_answer?: number;
   num_essay?: number;
   quiz_set_id?: string | null;
+  preset_type?: 'chapter_review' | null;
 }
 
 export interface GenerateCustomQuestionsRequest {
@@ -104,6 +105,7 @@ export interface GenerateCustomQuestionsRequest {
   num_essay: number;
   difficulty: DifficultyLevel;
   quiz_set_id?: string | null;
+  preset_type?: 'chapter_review' | null;
 }
 
 export interface GenerateCourseQuestionsRequest {

@@ -30,7 +30,7 @@ from app.providers.circuit_breaker import (
     CircuitBreakerOpenError,
 )
 from app.providers.key_pool import GeminiKeyPoolManager, KeyEntry
-from app.providers.usage_logger import sanitize_error_message
+from app.providers.usage_logger import record_last_llm_usage, sanitize_error_message
 
 logger = logging.getLogger("edusense.providers.gemini")
 
@@ -54,7 +54,7 @@ class ChatMessage(BaseModel):
 
 
 class GeminiResponse(BaseModel):
-    """Standardized response container for Gemini text generation."""
+    """Standardized response container for LLM text generation across all gateway tiers."""
 
     text: str = Field(..., description="Generated text response from the model")
     model: str = Field(..., description="Model identifier used for generation")
@@ -63,6 +63,14 @@ class GeminiResponse(BaseModel):
     total_tokens: int = Field(default=0, description="Total tokens consumed")
     finish_reason: str | None = Field(
         default=None, description="Reason model stopped generating (e.g. STOP, MAX_TOKENS)"
+    )
+    provider_used: str | None = Field(
+        default=None,
+        description="AI provider that served the response ('deepseek', 'gemini', 'ollama', 'degraded')",
+    )
+    fallback_reason: str = Field(
+        default="none",
+        description="Failover trigger reason ('none', 'cloud_outage', 'budget_exceeded')",
     )
 
 
@@ -99,6 +107,26 @@ class GeminiCircuitOpenError(GeminiAdapterError):
         self.retry_after = retry_after
 
 
+class AllAIProvidersUnavailableError(GeminiServiceUnavailableError):
+    """Raised when all 3 AI Gateway tiers (Cloud 1 -> Cloud 2 -> Local Ollama) are exhausted.
+
+    Signals Tier 4 Graceful Degradation (HTTP 200/202, NEVER HTTP 500).
+    """
+
+    def __init__(
+        self,
+        message: str = "All AI providers (Cloud & Local Ollama) are temporarily unavailable.",
+        *,
+        fallback_reason: Literal["cloud_outage", "budget_exceeded"] = "cloud_outage",
+        provider_errors: dict[str, str] | None = None,
+        attempted_providers: list[str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.fallback_reason: Literal["cloud_outage", "budget_exceeded"] = fallback_reason
+        self.provider_errors: dict[str, str] = dict(provider_errors or {})
+        self.attempted_providers: list[str] = list(attempted_providers or [])
+
+
 # ---------------------------------------------------------------------------
 # Gemini Adapter Implementation
 # ---------------------------------------------------------------------------
@@ -120,22 +148,13 @@ class GeminiAdapter:
         key_pool: GeminiKeyPoolManager | None = None,
         fallback_models: Sequence[str] | None = None,
         client_factory: Callable[[str], Any] | None = None,
+        deepseek_adapter: Any = None,
+        ollama_adapter: Any = None,
+        deepseek_circuit_breaker: CircuitBreaker | None = None,
+        ollama_circuit_breaker: CircuitBreaker | None = None,
+        cloud_timeout_seconds: float | None = None,
     ) -> None:
-        """Initialize the GeminiAdapter.
-
-        Args:
-            api_key: Optional Gemini API key override (defaults to settings key pool).
-            model: Optional model identifier override (defaults to settings.gemini_model).
-            client: Optional pre-configured genai.Client or mock double for testing.
-            circuit_breaker: Optional CircuitBreaker instance.
-            test_mode: If True, operates in mock mode without calling Google API.
-            max_retries: Maximum number of retry attempts for transient errors.
-            initial_retry_delay: Initial retry backoff delay in seconds.
-            max_retry_delay: Maximum retry backoff delay in seconds.
-            key_pool: Optional GeminiKeyPoolManager instance for key rotation and cooldowns.
-            fallback_models: Optional ordered sequence of fallback models for 429/503 overload.
-            client_factory: Optional callable ``(api_key) -> client`` for creating per-key clients.
-        """
+        """Initialize the GeminiAdapter (Unified 3-Tier AI Gateway orchestrator)."""
         resolved_model = model or settings.gemini_model or "gemini-3.8-flash"
         if not resolved_model or not resolved_model.strip():
             raise GeminiConfigurationError("Gemini model name cannot be empty.")
@@ -160,11 +179,27 @@ class GeminiAdapter:
         self.initial_retry_delay = max(0.0, initial_retry_delay)
         self.max_retry_delay = max(self.initial_retry_delay, max_retry_delay)
 
+        cb_threshold = max(1, int(getattr(settings, "circuit_breaker_failure_threshold", 3)))
+        cb_recovery = float(getattr(settings, "circuit_breaker_recovery_seconds", 180))
+
         self._circuit_breaker = circuit_breaker or CircuitBreaker(
-            failure_threshold=5,
-            recovery_timeout=30.0,
-            half_open_success_threshold=2,
+            failure_threshold=cb_threshold,
+            recovery_timeout=cb_recovery,
+            half_open_success_threshold=1,
         )
+        self._deepseek_circuit_breaker = deepseek_circuit_breaker or CircuitBreaker(
+            failure_threshold=cb_threshold,
+            recovery_timeout=cb_recovery,
+            half_open_success_threshold=1,
+        )
+        self._ollama_circuit_breaker = ollama_circuit_breaker or CircuitBreaker(
+            failure_threshold=cb_threshold,
+            recovery_timeout=cb_recovery,
+            half_open_success_threshold=1,
+        )
+        self._deepseek_adapter = deepseek_adapter
+        self._ollama_adapter = ollama_adapter
+        self._cloud_timeout_seconds = cloud_timeout_seconds
 
         self._client_factory = client_factory
         self._clients_by_key_id: dict[str, Any] = {}
@@ -199,19 +234,37 @@ class GeminiAdapter:
             if self._key_pool.is_empty:
                 self._key_pool = None
                 self._client = None
-                if not self._is_deepseek_configured_primary():
+                has_deepseek = self._get_deepseek_fallback() is not None
+                has_ollama = self._get_ollama_fallback() is not None
+                if not has_deepseek and not has_ollama:
                     self.test_mode = True
                     logger.info("GeminiAdapter initialized in mock/test mode.")
             else:
                 self._client = self._get_or_create_client(self._key_pool.entries[0])
 
-        if model is None and self._get_deepseek_primary() is not None:
-            self.model = (getattr(settings, "deepseek_model", None) or "deepseek-chat").strip()
+        if model is None:
+            if self._get_deepseek_primary() is not None:
+                self.model = (getattr(settings, "deepseek_model", None) or "deepseek-chat").strip()
+            elif not self._has_gemini_configured():
+                if self._get_deepseek_fallback() is not None:
+                    self.model = (getattr(settings, "deepseek_model", None) or "deepseek-chat").strip()
+                elif self._get_ollama_fallback() is not None:
+                    self.model = (getattr(settings, "ollama_model", None) or "qwen2.5:3b").strip()
 
     @property
     def circuit_breaker(self) -> CircuitBreaker:
-        """Access the underlying CircuitBreaker instance."""
+        """Access the Gemini provider CircuitBreaker instance."""
         return self._circuit_breaker
+
+    @property
+    def deepseek_circuit_breaker(self) -> CircuitBreaker:
+        """Access the DeepSeek provider CircuitBreaker instance."""
+        return self._deepseek_circuit_breaker
+
+    @property
+    def ollama_circuit_breaker(self) -> CircuitBreaker:
+        """Access the Local Ollama provider CircuitBreaker instance."""
+        return self._ollama_circuit_breaker
 
     @property
     def key_pool(self) -> GeminiKeyPoolManager | None:
@@ -667,6 +720,22 @@ class GeminiAdapter:
     # Response Parsing & Mock Generators
     # -----------------------------------------------------------------------
 
+    def _resolve_cloud_timeout(self) -> float:
+        """Return configured Cloud LLM timeout (default 20s per YC 12)."""
+        raw = (
+            self._cloud_timeout_seconds
+            if self._cloud_timeout_seconds is not None
+            else getattr(settings, "cloud_llm_timeout_seconds", 20.0)
+        )
+        return max(1.0, float(raw))
+
+    def _has_gemini_configured(self) -> bool:
+        """Return True if a Gemini SDK client or non-empty API key pool is available."""
+        return bool(
+            self._client is not None
+            or (self._key_pool is not None and not self._key_pool.is_empty)
+        )
+
     def _is_deepseek_configured_primary(self) -> bool:
         """Return True when DeepSeek is configured as the primary LLM generation provider."""
         if self.test_mode or self._explicit_gemini_override:
@@ -674,6 +743,8 @@ class GeminiAdapter:
         primary = str(getattr(settings, "llm_primary_provider", "deepseek") or "deepseek").strip().lower()
         if primary != "deepseek":
             return False
+        if self._deepseek_adapter is not None:
+            return bool(getattr(self._deepseek_adapter, "is_configured", True))
         from app.providers.deepseek_adapter import DeepSeekAdapter
 
         return DeepSeekAdapter().is_configured
@@ -682,15 +753,21 @@ class GeminiAdapter:
         """Return DeepSeekAdapter when configured as primary generation provider."""
         if not self._is_deepseek_configured_primary():
             return None
+        if self._deepseek_adapter is not None:
+            return self._deepseek_adapter
         from app.providers.deepseek_adapter import DeepSeekAdapter
 
-        return DeepSeekAdapter()
+        return DeepSeekAdapter(timeout_seconds=self._resolve_cloud_timeout())
 
     @staticmethod
     def _map_deepseek_error(exc: Exception) -> GeminiAdapterError:
         """Translate DeepSeekAdapterError / ValidationError into GeminiAdapterError hierarchy."""
         from app.providers.deepseek_adapter import DeepSeekAdapterError
 
+        if isinstance(exc, GeminiAdapterError):
+            return exc
+        if isinstance(exc, CircuitBreakerOpenError):
+            return GeminiCircuitOpenError(str(exc), retry_after=exc.retry_after)
         if isinstance(exc, DeepSeekAdapterError):
             if exc.is_timeout:
                 return GeminiTimeoutError(sanitize_error_message(str(exc)) or "DeepSeek timed out.")
@@ -711,10 +788,345 @@ class GeminiAdapter:
         """Return configured DeepSeekAdapter when secondary AI fallback is available."""
         if self.test_mode:
             return None
+        if self._deepseek_adapter is not None:
+            return (
+                self._deepseek_adapter
+                if getattr(self._deepseek_adapter, "is_configured", True)
+                else None
+            )
         from app.providers.deepseek_adapter import DeepSeekAdapter
 
-        adapter = DeepSeekAdapter()
+        adapter = DeepSeekAdapter(timeout_seconds=self._resolve_cloud_timeout())
         return adapter if adapter.is_configured else None
+
+    def _get_ollama_fallback(self) -> Any | None:
+        """Return configured Local OllamaAdapter for Tier-3 failover / budget fallback."""
+        if self._ollama_adapter is not None:
+            return (
+                self._ollama_adapter
+                if getattr(self._ollama_adapter, "is_configured", True)
+                else None
+            )
+        if self.test_mode or self._explicit_gemini_override:
+            return None
+        from app.providers.ollama_adapter import OllamaAdapter
+
+        adapter = OllamaAdapter()
+        return adapter if adapter.is_configured else None
+
+    @staticmethod
+    def _tag_provider_result(
+        result: T,
+        *,
+        provider_used: str,
+        fallback_reason: str,
+    ) -> T:
+        """Annotate GeminiResponse and task-local telemetry with winning tier & fallback reason."""
+        from app.providers.usage_logger import peek_last_llm_usage
+
+        if isinstance(result, GeminiResponse):
+            result.provider_used = provider_used
+            result.fallback_reason = fallback_reason
+            record_last_llm_usage(
+                prompt_tokens=result.prompt_tokens,
+                completion_tokens=result.completion_tokens,
+                total_tokens=result.total_tokens,
+                model_name=result.model,
+                provider_used=provider_used,
+                fallback_reason=fallback_reason,
+            )
+        else:
+            prev = peek_last_llm_usage()
+            record_last_llm_usage(
+                prompt_tokens=prev.prompt_tokens if prev else 0,
+                completion_tokens=prev.completion_tokens if prev else 0,
+                total_tokens=prev.total_tokens if prev else 0,
+                model_name=prev.model_name if prev else None,
+                provider_used=provider_used,
+                fallback_reason=fallback_reason,
+            )
+        return result
+
+    def _get_routing_override(self) -> tuple[bool, Literal["none", "cloud_outage", "budget_exceeded"]]:
+        """Read task-local routing override (e.g. YC 3 daily token budget exceeded -> Ollama)."""
+        try:
+            from app.providers.ai_gateway import get_current_routing_context
+
+            ctx = get_current_routing_context()
+            return ctx.route_to_ollama, ctx.fallback_reason
+        except Exception:
+            return False, "none"
+
+    async def _execute_3tier_async(
+        self,
+        *,
+        gemini_op: Callable[[Any, str], Awaitable[T]],
+        deepseek_op: Callable[[Any], Awaitable[T]],
+        ollama_op: Callable[[Any, str], Awaitable[T]],
+    ) -> T:
+        """Run unified 3-tier async failover: Cloud 1 -> Cloud 2 -> Local Ollama -> Tier 4 error."""
+        route_to_ollama, override_reason = self._get_routing_override()
+        provider_errors: dict[str, str] = {}
+        attempted: list[str] = []
+
+        # YC 3 + YC 12/13: Daily token budget exceeded -> skip Cloud 1 & 2, go directly to Ollama
+        if route_to_ollama:
+            reason: Literal["cloud_outage", "budget_exceeded"] = (
+                "budget_exceeded" if override_reason == "budget_exceeded" else "cloud_outage"
+            )
+            ollama = self._get_ollama_fallback()
+            if ollama is None:
+                from app.providers.ollama_adapter import OllamaAdapter
+
+                candidate_ollama = OllamaAdapter()
+                ollama = candidate_ollama if candidate_ollama.is_configured else None
+            if ollama is not None:
+                attempted.append("ollama")
+                try:
+                    res = await self._ollama_circuit_breaker.acall(
+                        lambda: ollama_op(ollama, reason)
+                    )
+                    return self._tag_provider_result(
+                        res, provider_used="ollama", fallback_reason=reason
+                    )
+                except Exception as ol_exc:
+                    safe = sanitize_error_message(str(ol_exc)) or type(ol_exc).__name__
+                    provider_errors["ollama"] = safe
+                    logger.warning("Local Ollama failed under %s routing: %s", reason, safe)
+            else:
+                provider_errors["ollama"] = "Local Ollama is disabled or not configured."
+
+            record_last_llm_usage(
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                model_name="degraded",
+                provider_used="degraded",
+                fallback_reason=reason,
+            )
+            raise AllAIProvidersUnavailableError(
+                "Daily token budget exceeded and Local Ollama is unavailable.",
+                fallback_reason=reason,
+                provider_errors=provider_errors,
+                attempted_providers=attempted,
+            )
+
+        deepseek_primary = self._get_deepseek_primary()
+        tier_plan: list[tuple[Literal["deepseek", "gemini"], Any]] = []
+        if deepseek_primary is not None:
+            tier_plan.append(("deepseek", deepseek_primary))
+            if self._has_gemini_configured():
+                tier_plan.append(("gemini", None))
+        else:
+            if self._has_gemini_configured():
+                tier_plan.append(("gemini", None))
+            deepseek_fb = self._get_deepseek_fallback()
+            if deepseek_fb is not None:
+                tier_plan.append(("deepseek", deepseek_fb))
+
+        last_cloud_exc: Exception | None = None
+        for idx, (tier_name, tier_adapter) in enumerate(tier_plan):
+            attempted.append(tier_name)
+            tier_fallback_reason = "none" if idx == 0 else "cloud_outage"
+            try:
+                if tier_name == "deepseek":
+                    res = await self._deepseek_circuit_breaker.acall(
+                        lambda a=tier_adapter: deepseek_op(a)
+                    )
+                else:
+                    res = await self._execute_with_retry_async(gemini_op)
+                return self._tag_provider_result(
+                    res,
+                    provider_used=tier_name,
+                    fallback_reason=tier_fallback_reason,
+                )
+            except Exception as exc:
+                mapped = (
+                    self._map_deepseek_error(exc)
+                    if tier_name == "deepseek"
+                    else self._map_exception(exc)
+                )
+                if last_cloud_exc is None:
+                    last_cloud_exc = mapped
+                safe = sanitize_error_message(str(mapped)) or type(mapped).__name__
+                provider_errors[tier_name] = safe
+                logger.warning(
+                    "AI Gateway Tier %d (%s) failed: %s; attempting next failover tier.",
+                    idx + 1,
+                    tier_name,
+                    safe,
+                )
+
+        # Tier 3: Local Ollama fallback
+        ollama = self._get_ollama_fallback()
+        if ollama is not None:
+            attempted.append("ollama")
+            try:
+                res = await self._ollama_circuit_breaker.acall(
+                    lambda: ollama_op(ollama, "cloud_outage")
+                )
+                return self._tag_provider_result(
+                    res,
+                    provider_used="ollama",
+                    fallback_reason="cloud_outage",
+                )
+            except Exception as ol_exc:
+                safe = sanitize_error_message(str(ol_exc)) or type(ol_exc).__name__
+                provider_errors["ollama"] = safe
+                logger.error("AI Gateway Tier 3 (Local Ollama) failed: %s", safe)
+
+        # Preserve exact exception types for isolated single-client Gemini unit tests
+        if self._explicit_gemini_override and self._ollama_adapter is None and last_cloud_exc is not None:
+            raise last_cloud_exc
+
+        record_last_llm_usage(
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            model_name="degraded",
+            provider_used="degraded",
+            fallback_reason="cloud_outage",
+        )
+        raise AllAIProvidersUnavailableError(
+            "All AI providers (Cloud 1, Cloud 2, Local Ollama) failed or are unavailable.",
+            fallback_reason="cloud_outage",
+            provider_errors=provider_errors,
+            attempted_providers=attempted,
+        )
+
+    def _execute_3tier_sync(
+        self,
+        *,
+        gemini_op: Callable[[Any, str], T],
+        deepseek_op: Callable[[Any], T],
+        ollama_op: Callable[[Any, str], T],
+    ) -> T:
+        """Run unified 3-tier sync failover: Cloud 1 -> Cloud 2 -> Local Ollama -> Tier 4 error."""
+        route_to_ollama, override_reason = self._get_routing_override()
+        provider_errors: dict[str, str] = {}
+        attempted: list[str] = []
+
+        if route_to_ollama:
+            reason: Literal["cloud_outage", "budget_exceeded"] = (
+                "budget_exceeded" if override_reason == "budget_exceeded" else "cloud_outage"
+            )
+            ollama = self._get_ollama_fallback()
+            if ollama is None:
+                from app.providers.ollama_adapter import OllamaAdapter
+
+                candidate_ollama = OllamaAdapter()
+                ollama = candidate_ollama if candidate_ollama.is_configured else None
+            if ollama is not None:
+                attempted.append("ollama")
+                try:
+                    res = self._ollama_circuit_breaker.call(
+                        lambda: ollama_op(ollama, reason)
+                    )
+                    return self._tag_provider_result(
+                        res, provider_used="ollama", fallback_reason=reason
+                    )
+                except Exception as ol_exc:
+                    safe = sanitize_error_message(str(ol_exc)) or type(ol_exc).__name__
+                    provider_errors["ollama"] = safe
+                    logger.warning("Local Ollama sync call failed under %s routing: %s", reason, safe)
+            else:
+                provider_errors["ollama"] = "Local Ollama is disabled or not configured."
+
+            record_last_llm_usage(
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                model_name="degraded",
+                provider_used="degraded",
+                fallback_reason=reason,
+            )
+            raise AllAIProvidersUnavailableError(
+                "Daily token budget exceeded and Local Ollama is unavailable.",
+                fallback_reason=reason,
+                provider_errors=provider_errors,
+                attempted_providers=attempted,
+            )
+
+        deepseek_primary = self._get_deepseek_primary()
+        tier_plan: list[tuple[Literal["deepseek", "gemini"], Any]] = []
+        if deepseek_primary is not None:
+            tier_plan.append(("deepseek", deepseek_primary))
+            if self._has_gemini_configured():
+                tier_plan.append(("gemini", None))
+        else:
+            if self._has_gemini_configured():
+                tier_plan.append(("gemini", None))
+            deepseek_fb = self._get_deepseek_fallback()
+            if deepseek_fb is not None:
+                tier_plan.append(("deepseek", deepseek_fb))
+
+        last_cloud_exc: Exception | None = None
+        for idx, (tier_name, tier_adapter) in enumerate(tier_plan):
+            attempted.append(tier_name)
+            tier_fallback_reason = "none" if idx == 0 else "cloud_outage"
+            try:
+                if tier_name == "deepseek":
+                    res = self._deepseek_circuit_breaker.call(
+                        lambda a=tier_adapter: deepseek_op(a)
+                    )
+                else:
+                    res = self._execute_with_retry_sync(gemini_op)
+                return self._tag_provider_result(
+                    res,
+                    provider_used=tier_name,
+                    fallback_reason=tier_fallback_reason,
+                )
+            except Exception as exc:
+                mapped = (
+                    self._map_deepseek_error(exc)
+                    if tier_name == "deepseek"
+                    else self._map_exception(exc)
+                )
+                if last_cloud_exc is None:
+                    last_cloud_exc = mapped
+                safe = sanitize_error_message(str(mapped)) or type(mapped).__name__
+                provider_errors[tier_name] = safe
+                logger.warning(
+                    "AI Gateway sync Tier %d (%s) failed: %s; attempting next failover tier.",
+                    idx + 1,
+                    tier_name,
+                    safe,
+                )
+
+        ollama = self._get_ollama_fallback()
+        if ollama is not None:
+            attempted.append("ollama")
+            try:
+                res = self._ollama_circuit_breaker.call(
+                    lambda: ollama_op(ollama, "cloud_outage")
+                )
+                return self._tag_provider_result(
+                    res,
+                    provider_used="ollama",
+                    fallback_reason="cloud_outage",
+                )
+            except Exception as ol_exc:
+                safe = sanitize_error_message(str(ol_exc)) or type(ol_exc).__name__
+                provider_errors["ollama"] = safe
+                logger.error("AI Gateway sync Tier 3 (Local Ollama) failed: %s", safe)
+
+        if self._explicit_gemini_override and self._ollama_adapter is None and last_cloud_exc is not None:
+            raise last_cloud_exc
+
+        record_last_llm_usage(
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            model_name="degraded",
+            provider_used="degraded",
+            fallback_reason="cloud_outage",
+        )
+        raise AllAIProvidersUnavailableError(
+            "All AI providers (Cloud 1, Cloud 2, Local Ollama) failed or are unavailable.",
+            fallback_reason="cloud_outage",
+            provider_errors=provider_errors,
+            attempted_providers=attempted,
+        )
 
     def _extract_response(self, response: Any, model_name: str | None = None) -> GeminiResponse:
         """Extract text, tokens, and finish reason from Gemini API response object."""
@@ -1008,14 +1420,19 @@ class GeminiAdapter:
         contents: Any,
         config: types.GenerateContentConfig | None = None,
     ) -> Any:
-        """Invoke generate_content asynchronously via aio.models or sync client fallback."""
+        """Invoke generate_content asynchronously with Cloud LLM timeout (15–20s per YC 12)."""
+        cloud_timeout = self._resolve_cloud_timeout()
         if hasattr(client, "aio") and hasattr(client.aio, "models"):
             res = client.aio.models.generate_content(
                 model=model_name,
                 contents=contents,
                 config=config,
             )
-            return await asyncio.wait_for(res, timeout=30.0) if inspect.isawaitable(res) else res
+            return (
+                await asyncio.wait_for(res, timeout=cloud_timeout)
+                if inspect.isawaitable(res)
+                else res
+            )
 
         if inspect.iscoroutinefunction(getattr(client.models, "generate_content", None)):
             return await asyncio.wait_for(
@@ -1024,20 +1441,35 @@ class GeminiAdapter:
                     contents=contents,
                     config=config,
                 ),
-                timeout=30.0,
+                timeout=cloud_timeout,
             )
 
-        res = await asyncio.to_thread(
-            client.models.generate_content,
-            model=model_name,
-            contents=contents,
-            config=config,
+        res = await asyncio.wait_for(
+            asyncio.to_thread(
+                client.models.generate_content,
+                model=model_name,
+                contents=contents,
+                config=config,
+            ),
+            timeout=cloud_timeout,
         )
         return await res if inspect.isawaitable(res) else res
 
     # -----------------------------------------------------------------------
-    # Public Generation API
+    # Public Generation API (Unified 3-Tier Failover: Cloud 1 -> Cloud 2 -> Ollama)
     # -----------------------------------------------------------------------
+
+    def _is_mock_only_mode(self) -> bool:
+        route_to_ollama, _ = self._get_routing_override()
+        if route_to_ollama:
+            return False
+        return bool(
+            self.test_mode
+            and self._client is None
+            and self._key_pool is None
+            and self._deepseek_adapter is None
+            and self._ollama_adapter is None
+        )
 
     def generate_text(
         self,
@@ -1046,26 +1478,14 @@ class GeminiAdapter:
         temperature: float = 0.7,
         max_output_tokens: int | None = None,
     ) -> GeminiResponse:
-        """Synchronously generate text response using Google Gemini."""
+        """Synchronously generate text response via 3-tier AI Gateway failover."""
         if not prompt or not prompt.strip():
             raise GeminiAdapterError("Prompt cannot be empty.")
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None and self._key_pool is None:
+        if self._is_mock_only_mode():
             return self._mock_text_response(prompt)
-
-        deepseek_primary = self._get_deepseek_primary()
-        if deepseek_primary is not None:
-            try:
-                return deepseek_primary.generate_text(
-                    prompt=prompt,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                    max_output_tokens=max_output_tokens,
-                )
-            except Exception as exc:
-                raise self._map_deepseek_error(exc) from exc
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -1073,7 +1493,7 @@ class GeminiAdapter:
             max_output_tokens=max_output_tokens,
         )
 
-        def _call(client: Any, active_model: str) -> GeminiResponse:
+        def _gemini_call(client: Any, active_model: str) -> GeminiResponse:
             res = client.models.generate_content(
                 model=active_model,
                 contents=prompt,
@@ -1081,30 +1501,22 @@ class GeminiAdapter:
             )
             return self._extract_response(res, model_name=active_model)
 
-        try:
-            return self._execute_with_retry_sync(_call)
-        except GeminiAdapterError as exc:
-            deepseek = self._get_deepseek_fallback()
-            if deepseek is not None:
-                logger.warning(
-                    "Gemini failed (%s); falling back to DeepSeek model=%s.",
-                    sanitize_error_message(str(exc)),
-                    deepseek.model,
-                )
-                try:
-                    return deepseek.generate_text(
-                        prompt=prompt,
-                        system_instruction=system_instruction,
-                        temperature=temperature,
-                        max_output_tokens=max_output_tokens,
-                    )
-                except Exception as ds_exc:
-                    logger.error(
-                        "DeepSeek fallback failed: %s",
-                        sanitize_error_message(str(ds_exc)),
-                    )
-                    raise exc from ds_exc
-            raise
+        return self._execute_3tier_sync(
+            gemini_op=_gemini_call,
+            deepseek_op=lambda ds: ds.generate_text(
+                prompt=prompt,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+            ),
+            ollama_op=lambda ol, reason: ol.generate_text(
+                prompt=prompt,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+                fallback_reason=reason,
+            ),
+        )
 
     async def agenerate_text(
         self,
@@ -1113,26 +1525,14 @@ class GeminiAdapter:
         temperature: float = 0.7,
         max_output_tokens: int | None = None,
     ) -> GeminiResponse:
-        """Asynchronously generate text response using Google Gemini."""
+        """Asynchronously generate text response via 3-tier AI Gateway failover."""
         if not prompt or not prompt.strip():
             raise GeminiAdapterError("Prompt cannot be empty.")
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None and self._key_pool is None:
+        if self._is_mock_only_mode():
             return self._mock_text_response(prompt)
-
-        deepseek_primary = self._get_deepseek_primary()
-        if deepseek_primary is not None:
-            try:
-                return await deepseek_primary.agenerate_text(
-                    prompt=prompt,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                    max_output_tokens=max_output_tokens,
-                )
-            except Exception as exc:
-                raise self._map_deepseek_error(exc) from exc
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -1140,34 +1540,26 @@ class GeminiAdapter:
             max_output_tokens=max_output_tokens,
         )
 
-        async def _call(client: Any, active_model: str) -> GeminiResponse:
+        async def _gemini_call(client: Any, active_model: str) -> GeminiResponse:
             response = await self._acall_generate_content(client, active_model, prompt, config)
             return self._extract_response(response, model_name=active_model)
 
-        try:
-            return await self._execute_with_retry_async(_call)
-        except GeminiAdapterError as exc:
-            deepseek = self._get_deepseek_fallback()
-            if deepseek is not None:
-                logger.warning(
-                    "Gemini failed (%s); falling back to DeepSeek model=%s.",
-                    sanitize_error_message(str(exc)),
-                    deepseek.model,
-                )
-                try:
-                    return await deepseek.agenerate_text(
-                        prompt=prompt,
-                        system_instruction=system_instruction,
-                        temperature=temperature,
-                        max_output_tokens=max_output_tokens,
-                    )
-                except Exception as ds_exc:
-                    logger.error(
-                        "DeepSeek fallback failed: %s",
-                        sanitize_error_message(str(ds_exc)),
-                    )
-                    raise exc from ds_exc
-            raise
+        return await self._execute_3tier_async(
+            gemini_op=_gemini_call,
+            deepseek_op=lambda ds: ds.agenerate_text(
+                prompt=prompt,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+            ),
+            ollama_op=lambda ol, reason: ol.agenerate_text(
+                prompt=prompt,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                max_output_tokens=max_output_tokens,
+                fallback_reason=reason,
+            ),
+        )
 
     def generate_structured(
         self,
@@ -1176,7 +1568,7 @@ class GeminiAdapter:
         system_instruction: str | None = None,
         temperature: float = 0.2,
     ) -> ModelT:
-        """Synchronously generate structured output adhering to a Pydantic schema."""
+        """Synchronously generate structured output via 3-tier AI Gateway failover."""
         if not prompt or not prompt.strip():
             raise GeminiAdapterError("Prompt cannot be empty.")
         if not (isinstance(response_schema, type) and issubclass(response_schema, BaseModel)):
@@ -1184,20 +1576,8 @@ class GeminiAdapter:
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None and self._key_pool is None:
+        if self._is_mock_only_mode():
             return self._mock_structured_response(response_schema, prompt, system_instruction)
-
-        deepseek_primary = self._get_deepseek_primary()
-        if deepseek_primary is not None:
-            try:
-                return deepseek_primary.generate_structured(
-                    prompt=prompt,
-                    response_schema=response_schema,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                )
-            except Exception as exc:
-                raise self._map_deepseek_error(exc) from exc
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -1206,38 +1586,37 @@ class GeminiAdapter:
             response_schema=response_schema,
         )
 
-        def _call(client: Any, active_model: str) -> ModelT:
+        def _gemini_call(client: Any, active_model: str) -> ModelT:
             res = client.models.generate_content(
                 model=active_model,
                 contents=prompt,
                 config=config,
             )
+            extracted = self._extract_response(res, model_name=active_model)
+            record_last_llm_usage(
+                prompt_tokens=extracted.prompt_tokens,
+                completion_tokens=extracted.completion_tokens,
+                total_tokens=extracted.total_tokens,
+                model_name=extracted.model,
+            )
             return self._parse_structured_response(res, response_schema)
 
-        try:
-            return self._execute_with_retry_sync(_call)
-        except GeminiAdapterError as exc:
-            deepseek = self._get_deepseek_fallback()
-            if deepseek is not None:
-                logger.warning(
-                    "Gemini structured failed (%s); falling back to DeepSeek model=%s.",
-                    sanitize_error_message(str(exc)),
-                    deepseek.model,
-                )
-                try:
-                    return deepseek.generate_structured(
-                        prompt=prompt,
-                        response_schema=response_schema,
-                        system_instruction=system_instruction,
-                        temperature=temperature,
-                    )
-                except Exception as ds_exc:
-                    logger.error(
-                        "DeepSeek structured fallback failed: %s",
-                        sanitize_error_message(str(ds_exc)),
-                    )
-                    raise exc from ds_exc
-            raise
+        return self._execute_3tier_sync(
+            gemini_op=_gemini_call,
+            deepseek_op=lambda ds: ds.generate_structured(
+                prompt=prompt,
+                response_schema=response_schema,
+                system_instruction=system_instruction,
+                temperature=temperature,
+            ),
+            ollama_op=lambda ol, reason: ol.generate_structured(
+                prompt=prompt,
+                response_schema=response_schema,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                fallback_reason=reason,
+            ),
+        )
 
     async def agenerate_structured(
         self,
@@ -1246,7 +1625,7 @@ class GeminiAdapter:
         system_instruction: str | None = None,
         temperature: float = 0.2,
     ) -> ModelT:
-        """Asynchronously generate structured output adhering to a Pydantic schema."""
+        """Asynchronously generate structured output via 3-tier AI Gateway failover."""
         if not prompt or not prompt.strip():
             raise GeminiAdapterError("Prompt cannot be empty.")
         if not (isinstance(response_schema, type) and issubclass(response_schema, BaseModel)):
@@ -1254,20 +1633,8 @@ class GeminiAdapter:
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None and self._key_pool is None:
+        if self._is_mock_only_mode():
             return self._mock_structured_response(response_schema, prompt, system_instruction)
-
-        deepseek_primary = self._get_deepseek_primary()
-        if deepseek_primary is not None:
-            try:
-                return await deepseek_primary.agenerate_structured(
-                    prompt=prompt,
-                    response_schema=response_schema,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                )
-            except Exception as exc:
-                raise self._map_deepseek_error(exc) from exc
 
         config = types.GenerateContentConfig(
             temperature=temperature,
@@ -1276,34 +1643,33 @@ class GeminiAdapter:
             response_schema=response_schema,
         )
 
-        async def _call(client: Any, active_model: str) -> ModelT:
+        async def _gemini_call(client: Any, active_model: str) -> ModelT:
             response = await self._acall_generate_content(client, active_model, prompt, config)
+            extracted = self._extract_response(response, model_name=active_model)
+            record_last_llm_usage(
+                prompt_tokens=extracted.prompt_tokens,
+                completion_tokens=extracted.completion_tokens,
+                total_tokens=extracted.total_tokens,
+                model_name=extracted.model,
+            )
             return self._parse_structured_response(response, response_schema)
 
-        try:
-            return await self._execute_with_retry_async(_call)
-        except GeminiAdapterError as exc:
-            deepseek = self._get_deepseek_fallback()
-            if deepseek is not None:
-                logger.warning(
-                    "Gemini structured failed (%s); falling back to DeepSeek model=%s.",
-                    sanitize_error_message(str(exc)),
-                    deepseek.model,
-                )
-                try:
-                    return await deepseek.agenerate_structured(
-                        prompt=prompt,
-                        response_schema=response_schema,
-                        system_instruction=system_instruction,
-                        temperature=temperature,
-                    )
-                except Exception as ds_exc:
-                    logger.error(
-                        "DeepSeek structured fallback failed: %s",
-                        sanitize_error_message(str(ds_exc)),
-                    )
-                    raise exc from ds_exc
-            raise
+        return await self._execute_3tier_async(
+            gemini_op=_gemini_call,
+            deepseek_op=lambda ds: ds.agenerate_structured(
+                prompt=prompt,
+                response_schema=response_schema,
+                system_instruction=system_instruction,
+                temperature=temperature,
+            ),
+            ollama_op=lambda ol, reason: ol.agenerate_structured(
+                prompt=prompt,
+                response_schema=response_schema,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                fallback_reason=reason,
+            ),
+        )
 
     def generate_chat(
         self,
@@ -1311,25 +1677,14 @@ class GeminiAdapter:
         system_instruction: str | None = None,
         temperature: float = 0.7,
     ) -> GeminiResponse:
-        """Synchronously generate multi-turn chat response."""
+        """Synchronously generate multi-turn chat response via 3-tier AI Gateway failover."""
         if not messages:
             raise GeminiAdapterError("Chat messages list cannot be empty.")
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None and self._key_pool is None:
+        if self._is_mock_only_mode():
             return self._mock_chat_response(messages)
-
-        deepseek_primary = self._get_deepseek_primary()
-        if deepseek_primary is not None:
-            try:
-                return deepseek_primary.generate_chat(
-                    messages=messages,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                )
-            except Exception as exc:
-                raise self._map_deepseek_error(exc) from exc
 
         contents, combined_sys = self._format_chat_contents(messages, system_instruction)
         config = types.GenerateContentConfig(
@@ -1337,7 +1692,7 @@ class GeminiAdapter:
             system_instruction=combined_sys,
         )
 
-        def _call(client: Any, active_model: str) -> GeminiResponse:
+        def _gemini_call(client: Any, active_model: str) -> GeminiResponse:
             res = client.models.generate_content(
                 model=active_model,
                 contents=contents,
@@ -1345,29 +1700,20 @@ class GeminiAdapter:
             )
             return self._extract_response(res, model_name=active_model)
 
-        try:
-            return self._execute_with_retry_sync(_call)
-        except GeminiAdapterError as exc:
-            deepseek = self._get_deepseek_fallback()
-            if deepseek is not None:
-                logger.warning(
-                    "Gemini chat failed (%s); falling back to DeepSeek model=%s.",
-                    sanitize_error_message(str(exc)),
-                    deepseek.model,
-                )
-                try:
-                    return deepseek.generate_chat(
-                        messages=messages,
-                        system_instruction=system_instruction,
-                        temperature=temperature,
-                    )
-                except Exception as ds_exc:
-                    logger.error(
-                        "DeepSeek chat fallback failed: %s",
-                        sanitize_error_message(str(ds_exc)),
-                    )
-                    raise exc from ds_exc
-            raise
+        return self._execute_3tier_sync(
+            gemini_op=_gemini_call,
+            deepseek_op=lambda ds: ds.generate_chat(
+                messages=messages,
+                system_instruction=system_instruction,
+                temperature=temperature,
+            ),
+            ollama_op=lambda ol, reason: ol.generate_chat(
+                messages=messages,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                fallback_reason=reason,
+            ),
+        )
 
     async def agenerate_chat(
         self,
@@ -1375,25 +1721,14 @@ class GeminiAdapter:
         system_instruction: str | None = None,
         temperature: float = 0.7,
     ) -> GeminiResponse:
-        """Asynchronously generate multi-turn chat response."""
+        """Asynchronously generate multi-turn chat response via 3-tier AI Gateway failover."""
         if not messages:
             raise GeminiAdapterError("Chat messages list cannot be empty.")
         if temperature < 0.0 or temperature > 2.0:
             raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
 
-        if self.test_mode and self._client is None and self._key_pool is None:
+        if self._is_mock_only_mode():
             return self._mock_chat_response(messages)
-
-        deepseek_primary = self._get_deepseek_primary()
-        if deepseek_primary is not None:
-            try:
-                return await deepseek_primary.agenerate_chat(
-                    messages=messages,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                )
-            except Exception as exc:
-                raise self._map_deepseek_error(exc) from exc
 
         contents, combined_sys = self._format_chat_contents(messages, system_instruction)
         config = types.GenerateContentConfig(
@@ -1401,33 +1736,24 @@ class GeminiAdapter:
             system_instruction=combined_sys,
         )
 
-        async def _call(client: Any, active_model: str) -> GeminiResponse:
+        async def _gemini_call(client: Any, active_model: str) -> GeminiResponse:
             response = await self._acall_generate_content(client, active_model, contents, config)
             return self._extract_response(response, model_name=active_model)
 
-        try:
-            return await self._execute_with_retry_async(_call)
-        except GeminiAdapterError as exc:
-            deepseek = self._get_deepseek_fallback()
-            if deepseek is not None:
-                logger.warning(
-                    "Gemini chat failed (%s); falling back to DeepSeek model=%s.",
-                    sanitize_error_message(str(exc)),
-                    deepseek.model,
-                )
-                try:
-                    return await deepseek.agenerate_chat(
-                        messages=messages,
-                        system_instruction=system_instruction,
-                        temperature=temperature,
-                    )
-                except Exception as ds_exc:
-                    logger.error(
-                        "DeepSeek chat fallback failed: %s",
-                        sanitize_error_message(str(ds_exc)),
-                    )
-                    raise exc from ds_exc
-            raise
+        return await self._execute_3tier_async(
+            gemini_op=_gemini_call,
+            deepseek_op=lambda ds: ds.agenerate_chat(
+                messages=messages,
+                system_instruction=system_instruction,
+                temperature=temperature,
+            ),
+            ollama_op=lambda ol, reason: ol.agenerate_chat(
+                messages=messages,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                fallback_reason=reason,
+            ),
+        )
 
     def extract_text_from_image(
         self,
@@ -1491,16 +1817,21 @@ class GeminiAdapter:
 @lru_cache
 def get_gemini_adapter() -> GeminiAdapter:
     """FastAPI and dependency injection provider returning cached GeminiAdapter singleton."""
-    has_configured_keys = bool(
+    has_configured_provider = bool(
         getattr(settings, "gemini_api_keys", None)
         or settings.gemini_api_key
         or (
             getattr(settings, "deepseek_enabled", True)
             and getattr(settings, "deepseek_api_key", None)
         )
+        or (
+            settings.app_env != "test"
+            and bool(getattr(settings, "ollama_enabled", False))
+            and bool(getattr(settings, "ollama_base_url", ""))
+        )
     )
     return GeminiAdapter(
-        test_mode=settings.app_env in ("test", "development") and not has_configured_keys,
+        test_mode=settings.app_env in ("test", "development") and not has_configured_provider,
         max_retries=1 if settings.app_env == "development" else 3,
         initial_retry_delay=0.1 if settings.app_env == "development" else 0.5,
     )

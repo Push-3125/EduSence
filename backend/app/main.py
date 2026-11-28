@@ -25,6 +25,7 @@ from app.api.v1 import (
     subscriptions,
     summaries,
     tags,
+    usage,
     users,
 )
 from app.api.v1.admin import (
@@ -257,6 +258,7 @@ app.include_router(jobs.router)
 app.include_router(notifications.router)
 app.include_router(payments.router)
 app.include_router(subscriptions.router)
+app.include_router(usage.router)
 app.include_router(admin_users.router)
 app.include_router(admin_quotas.router)
 app.include_router(admin_quotas.alias_router)

@@ -57,7 +57,7 @@ export const SUMMARY_SCOPE_MODE_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: 'chapter_current',
-    label: 'Tóm tắt chương hiện tại (Mặc định)',
+    label: 'Tóm tắt chương hiện tại',
     description: 'Chỉ đọc nội dung của chương đang chọn, bám sát CLO chương và định dạng trọng tâm ôn thi.',
   },
   {
@@ -113,6 +113,52 @@ export interface ChapterCLOMappingRequest {
 
 export interface SummaryInlineEditRequest {
   content: string;
+  title?: string | null;
+  scope_mode?: 'document_outline' | 'chapter_cluster';
+}
+
+export interface SummarySessionCreateRequest {
+  document_ids: string[];
+  summary_scope_mode?: SummaryScopeMode;
+  title?: string | null;
+  chapter_id?: string | null;
+  chapter_ids?: string[] | null;
+  confirm_overwrite?: boolean;
+}
+
+export interface SummarySessionRerunRequest {
+  summary_scope_mode?: SummaryScopeMode;
+  document_ids?: string[] | null;
+  title?: string | null;
+  chapter_id?: string | null;
+  chapter_ids?: string[] | null;
+  confirm_overwrite?: boolean;
+}
+
+export interface SummarySessionData {
+  id: string;
+  course_id: string;
+  title: string;
+  selected_document_ids: string[];
+  selected_document_titles: string[];
+  summary_scope_mode: SummaryScopeMode | string;
+  chapter_id?: string | null;
+  chapter_ids: string[];
+  overview: string;
+  chapters: CourseChapterItem[];
+  key_concepts: CourseKeyConceptItem[];
+  status: string;
+  model_name?: string | null;
+  is_edited: boolean;
+  clo_ids: string[];
+  clo_codes: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SummarySessionListData {
+  items: SummarySessionData[];
+  total: number;
 }
 
 export interface ChapterSummarizeRequest {
@@ -125,6 +171,17 @@ export interface CourseSummaryRequest {
   chapter_id?: string | null;
   chapter_ids?: string[] | null;
   confirm_overwrite?: boolean;
+  reuse_existing_chapters?: boolean;
+}
+
+export interface CourseClusterSummaryData {
+  overview: string;
+  chapter_ids: string[];
+  key_concepts: CourseKeyConceptItem[];
+  clo_ids?: string[];
+  clo_codes?: string[];
+  is_edited?: boolean;
+  updated_at?: string;
 }
 
 export interface CourseChapterItem {
@@ -156,6 +213,7 @@ export interface CourseSummaryData {
   clo_ids?: string[];
   clo_codes?: string[];
   summary_scope_mode?: SummaryScopeMode | string;
+  cluster_summary?: CourseClusterSummaryData | null;
   has_syllabus?: boolean;
   reference_mode?: 'syllabus' | 'content_driven' | string;
   syllabus_status_message?: string | null;

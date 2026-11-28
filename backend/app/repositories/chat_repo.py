@@ -16,6 +16,7 @@ from fastapi import Depends
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -27,7 +28,7 @@ from sqlalchemy import (
     text,
     update,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -105,6 +106,10 @@ class AIMessage(Base):
     completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     role: Mapped[str] = mapped_column(String(20), nullable=False)
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    confidence_breakdown: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
+    gate_decision: Mapped[str | None] = mapped_column(String(30), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -305,21 +310,12 @@ class ChatRepository:
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
         latency_ms: int | None = None,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, object] | None = None,
+        gate_decision: str | None = None,
     ) -> AIMessage:
-        """Add and persist a message to a conversation, updating conversation updated_at.
-
-        Args:
-            conversation_id: Parent conversation UUID.
-            role: 'user' or 'assistant'.
-            content: Message text content.
-            model_name: Optional LLM model identifier.
-            prompt_tokens: Token count of prompt.
-            completion_tokens: Token count of generated completion.
-            latency_ms: Execution latency in ms.
-
-        Returns:
-            Created AIMessage instance.
-        """
+        """Add and persist a message to a conversation, updating conversation updated_at."""
         clean_content = content.strip()
         message = AIMessage(
             conversation_id=conversation_id,
@@ -329,6 +325,10 @@ class ChatRepository:
             prompt_tokens=max(0, prompt_tokens),
             completion_tokens=max(0, completion_tokens),
             latency_ms=max(0, latency_ms) if latency_ms is not None else None,
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            confidence_breakdown=confidence_breakdown,
+            gate_decision=gate_decision,
         )
         self.session.add(message)
 

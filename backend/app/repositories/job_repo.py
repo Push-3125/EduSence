@@ -284,6 +284,7 @@ class JobRepository:
             job.error_message = error_message
 
         now = datetime.now(UTC)
+        job.heartbeat_at = now
         if db_status in ("processing",) and not job.started_at:
             job.started_at = now
         if db_status in ("succeeded", "failed", "cancelled"):

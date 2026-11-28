@@ -7,9 +7,11 @@ import {
   ArrowRight,
   BookOpen,
   Check,
+  ClipboardList,
   FileText,
   Layers,
   Pencil,
+  Play,
   RotateCw,
   Sparkles,
   Tag,
@@ -24,11 +26,18 @@ import EmptyState from '../../components/ui/EmptyState.vue';
 import Modal from '../../components/ui/Modal.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import { useUIStore } from '../../stores/ui';
+import ChapterQuizConfigModal, { type ChapterQuizConfigPayload } from './ChapterQuizConfigModal.vue';
+import { findChapterExerciseBank, getChapterExerciseButtonState } from './chapterQuizHelpers';
+import { useGenerateCustomQuestions, usePracticeAttempts } from '../practice/composables';
+import { getBankPracticeState } from '../practice/draftStorage';
+import type { PracticeQuestionBankDTO } from '../../types';
 import {
   useCourseChapterDetail,
   useCourseChapters,
   useCourseCLOs,
+  useCourseQuestionBanks,
   useSetChapterCLOs,
+  useStartPracticeAttempt,
   useSummarizeChapterCurrent,
   useUpdateChapterSummaryInline,
 } from './composables';
@@ -49,10 +58,14 @@ const {
 
 const { data: chapterListData } = useCourseChapters(courseId);
 const { data: cloListData } = useCourseCLOs(courseId);
+const { data: courseBanksData } = useCourseQuestionBanks(courseId);
+const { data: practiceAttemptsData } = usePracticeAttempts();
 
 const updateSummaryMutation = useUpdateChapterSummaryInline();
 const summarizeChapterMutation = useSummarizeChapterCurrent();
 const setChapterCLOsMutation = useSetChapterCLOs();
+const generateChapterQuizMutation = useGenerateCustomQuestions();
+const startPracticeAttemptMutation = useStartPracticeAttempt();
 
 const chapters = computed(() => chapterListData.value?.items ?? []);
 const courseCLOs = computed(() => cloListData.value?.items ?? []);
@@ -74,16 +87,41 @@ const showOverwriteConfirm = ref(false);
 const showCLOMapModal = ref(false);
 const selectedChapterCLOIds = ref<string[]>([]);
 
+// Chapter Exercise generation state
+const showQuizConfigModal = ref(false);
+const justCreatedBank = ref<PracticeQuestionBankDTO | null>(null);
+
 watch(
   () => chapter.value?.id,
   () => {
     isEditingSummary.value = false;
     draftSummaryContent.value = '';
     showOverwriteConfirm.value = false;
+    showQuizConfigModal.value = false;
+    justCreatedBank.value = null;
   },
 );
 
 const hasDetailedSummary = computed(() => Boolean(chapter.value?.detailed_summary?.trim()));
+const chapterExerciseBank = computed(() => {
+  const fromList = findChapterExerciseBank(courseBanksData.value?.data, chapter.value);
+  if (fromList) return fromList;
+  if (
+    justCreatedBank.value &&
+    chapter.value &&
+    justCreatedBank.value.chapter_index === chapter.value.chapter_index
+  ) {
+    return justCreatedBank.value;
+  }
+  return null;
+});
+const exerciseButtonState = computed(() =>
+  getChapterExerciseButtonState({
+    hasDetailedSummary: hasDetailedSummary.value,
+    isSummarizing: summarizeChapterMutation.isPending.value,
+    existingBank: chapterExerciseBank.value,
+  }),
+);
 const keyTopics = computed(() => (Array.isArray(chapter.value?.key_topics) ? chapter.value!.key_topics : []));
 const keyConcepts = computed(() => (Array.isArray(chapter.value?.key_concepts) ? chapter.value!.key_concepts : []));
 const chapterCLOCodes = computed(() =>
@@ -226,6 +264,54 @@ const saveChapterCLOMapping = async () => {
     });
   }
 };
+
+const handleGenerateChapterQuiz = async (config: ChapterQuizConfigPayload) => {
+  if (!chapter.value || !courseId.value || generateChapterQuizMutation.isPending.value) return;
+  showQuizConfigModal.value = false;
+  try {
+    const created = await generateChapterQuizMutation.mutateAsync({
+      course_id: courseId.value,
+      chapter_ids: [chapter.value.id],
+      num_multiple_choice: config.num_multiple_choice,
+      num_short_answer: config.num_short_answer,
+      num_essay: config.num_essay,
+      difficulty: config.difficulty,
+      preset_type: 'chapter_review',
+    });
+    justCreatedBank.value = created;
+    uiStore.addToast({
+      title: 'Đã tạo bài tập cho chương',
+      description: `Bài tập Chương ${chapter.value.chapter_index} đã sẵn sàng và được lưu vào mục Bài tập theo chương.`,
+      variant: 'success',
+    });
+  } catch (err) {
+    uiStore.addToast({
+      title: 'Tạo bài tập thất bại',
+      description: err instanceof Error ? err.message : 'Không thể tạo bài tập cho chương này.',
+      variant: 'error',
+    });
+  }
+};
+
+const handleStartChapterPractice = async () => {
+  const bank = chapterExerciseBank.value;
+  if (!bank || startPracticeAttemptMutation.isPending.value) return;
+  const state = getBankPracticeState(practiceAttemptsData.value?.data, bank.id);
+  if (state.status === 'continue' && state.inProgressAttempt) {
+    void router.push(`/practice/${bank.id}/attempt?attempt_id=${state.inProgressAttempt.id}`);
+    return;
+  }
+  if (state.status === 'completed' && state.latestGradedAttempt) {
+    void router.push(`/practice/${bank.id}/attempt?attempt_id=${state.latestGradedAttempt.id}`);
+    return;
+  }
+  try {
+    const res = await startPracticeAttemptMutation.mutateAsync({ bankId: bank.id, resume: true });
+    void router.push(`/practice/${bank.id}/attempt?attempt_id=${res.attempt_id}`);
+  } catch {
+    void router.push(`/practice/${bank.id}/attempt`);
+  }
+};
 </script>
 
 <template>
@@ -290,6 +376,33 @@ const saveChapterCLOMapping = async () => {
             <RotateCw class="w-4 h-4" />
           </template>
           {{ hasDetailedSummary ? 'Tóm tắt lại chương' : 'Tóm tắt chương' }}
+        </Button>
+
+        <Button
+          v-if="exerciseButtonState === 'create'"
+          variant="primary"
+          size="sm"
+          :is-loading="generateChapterQuizMutation.isPending.value"
+          :disabled="generateChapterQuizMutation.isPending.value"
+          @click="showQuizConfigModal = true"
+        >
+          <template #leftIcon>
+            <ClipboardList class="w-4 h-4" />
+          </template>
+          Tạo bài tập
+        </Button>
+        <Button
+          v-else-if="exerciseButtonState === 'practice'"
+          variant="primary"
+          size="sm"
+          :is-loading="startPracticeAttemptMutation.isPending.value"
+          :disabled="startPracticeAttemptMutation.isPending.value"
+          @click="handleStartChapterPractice"
+        >
+          <template #leftIcon>
+            <Play class="w-4 h-4" />
+          </template>
+          Làm bài ngay
         </Button>
 
         <RouterLink
@@ -596,5 +709,17 @@ const saveChapterCLOMapping = async () => {
         </div>
       </div>
     </Modal>
+
+    <!-- Chapter Exercise Custom Configuration Modal -->
+    <ChapterQuizConfigModal
+      v-if="courseId && chapter"
+      :is-open="showQuizConfigModal"
+      :course-id="courseId"
+      :chapter-id="chapter.id"
+      :chapter-index="chapter.chapter_index"
+      :chapter-title="chapter.title"
+      @close="showQuizConfigModal = false"
+      @submit="handleGenerateChapterQuiz"
+    />
   </article>
 </template>

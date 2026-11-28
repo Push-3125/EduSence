@@ -17,6 +17,7 @@ import type {
   QuestionBankListQueryParams,
   QuestionBankResponse,
 } from '../types';
+import { downloadAuthenticatedBlob } from './downloadBlob';
 import { requestData, requestDataWithMeta, requestEnvelope } from './httpClient';
 
 export function unwrapBankWithFallback(raw: QuestionBankResponse | PracticeQuestionBankDTO): PracticeQuestionBankDTO {
@@ -180,4 +181,15 @@ export async function createQuizFromPersonalBank(
     method: 'POST',
     body: payload,
   });
+}
+
+export async function exportQuestionBank(
+  bank_id: string,
+  mode: 'questions_only' | 'with_answers' = 'questions_only'
+): Promise<void> {
+  const suffix = mode === 'with_answers' ? 'co_dap_an' : 'de_bai';
+  await downloadAuthenticatedBlob(
+    `/api/v1/question-banks/${bank_id}/export?format=docx&mode=${mode}`,
+    `edusense_bo_de_${suffix}.docx`
+  );
 }

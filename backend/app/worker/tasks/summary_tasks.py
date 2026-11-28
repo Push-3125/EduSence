@@ -16,7 +16,14 @@ import uuid
 from typing import Any
 
 from app.core.database import async_session_factory
-from app.providers.gemini_adapter import get_gemini_adapter
+from app.providers.gemini_adapter import (
+    AllAIProvidersUnavailableError,
+    GeminiCircuitOpenError,
+    GeminiRateLimitError,
+    GeminiServiceUnavailableError,
+    GeminiTimeoutError,
+    get_gemini_adapter,
+)
 from app.providers.usage_logger import AIUsageLogger
 from app.repositories.ai_usage_repo import AIUsageRepository
 from app.repositories.chapter_repo import ChapterRepository
@@ -115,6 +122,52 @@ def generate_summary_task(
                     "status": "completed",
                     "summary_id": str(summary_dto.id),
                 }
+            except (
+                AllAIProvidersUnavailableError,
+                GeminiRateLimitError,
+                GeminiTimeoutError,
+                GeminiCircuitOpenError,
+                GeminiServiceUnavailableError,
+            ) as retryable_exc:
+                retries = int(getattr(getattr(self, "request", None), "retries", 0) or 0)
+                max_retries = int(getattr(self, "max_retries", 0) or 0)
+                if retries < max_retries and hasattr(self, "retry"):
+                    countdown = 30 * (2**retries)
+                    logger.warning(
+                        "Retryable AI outage in summary job %s (%s); queuing auto-retry %d/%d in %ds",
+                        job_id,
+                        type(retryable_exc).__name__,
+                        retries + 1,
+                        max_retries,
+                        countdown,
+                    )
+                    await job_repo.update_job_status(
+                        job_id=job_uuid,
+                        status="pending",
+                        progress_percent=10,
+                        error_code=type(retryable_exc).__name__,
+                        error_message=(
+                            "Hệ thống AI đang tạm gián đoạn. Tác vụ đã được giữ trong hàng đợi "
+                            "và sẽ tự động thử lại."
+                        ),
+                    )
+                    await session.commit()
+                    raise self.retry(exc=retryable_exc, countdown=countdown)
+                error_code = type(retryable_exc).__name__
+                error_message = (
+                    "Hệ thống AI đang tạm gián đoạn sau nhiều lần thử lại. "
+                    "Vui lòng nhấn Thử lại sau ít phút."
+                )
+                logger.exception("Summary generation task exhausted retries for job %s", job_id)
+                await job_repo.update_job_status(
+                    job_id=job_uuid,
+                    status="failed",
+                    progress_percent=0,
+                    error_code=error_code,
+                    error_message=error_message,
+                )
+                await session.commit()
+                raise
             except Exception as exc:
                 error_code = type(exc).__name__
                 error_message = str(exc)

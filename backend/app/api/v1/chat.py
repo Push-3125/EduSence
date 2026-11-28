@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
@@ -19,6 +19,7 @@ from pydantic_core import PydanticCustomError
 
 from app.core.security import get_current_active_user
 from app.providers.gemini_adapter import (
+    AllAIProvidersUnavailableError,
     GeminiAdapterError,
     GeminiCircuitOpenError,
     GeminiRateLimitError,
@@ -157,6 +158,10 @@ class MessageData(BaseModel):
     created_at: datetime
     citations: list[CitationData] = Field(default_factory=list)
     provider: str | None = None
+    confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    gate_decision: str | None = None
 
 
 class ConversationData(BaseModel):
@@ -193,6 +198,10 @@ class ChatResponseData(BaseModel):
     degraded: bool = False
     reason: str | None = None
     degraded_message: str | None = None
+    confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    gate_decision: str | None = None
 
 
 class ConversationResponse(BaseModel):
@@ -290,6 +299,10 @@ def _to_message_data(dto: MessageDTO) -> MessageData:
         created_at=dto.created_at,
         citations=[_to_citation_data(c) for c in dto.citations],
         provider=dto.provider,
+        confidence_score=dto.confidence_score,
+        confidence_level=dto.confidence_level,
+        confidence_breakdown=dto.confidence_breakdown,
+        gate_decision=dto.gate_decision,
     )
 
 
@@ -304,6 +317,10 @@ def _to_chat_response_data(dto: ChatResponseDTO) -> ChatResponseData:
         degraded=dto.degraded,
         reason=dto.reason,
         degraded_message=dto.degraded_message,
+        confidence_score=dto.confidence_score,
+        confidence_level=dto.confidence_level,
+        confidence_breakdown=dto.confidence_breakdown,
+        gate_decision=dto.gate_decision,
     )
 
 
@@ -531,6 +548,8 @@ async def send_message(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+    except AllAIProvidersUnavailableError:
+        raise
     except GeminiCircuitOpenError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

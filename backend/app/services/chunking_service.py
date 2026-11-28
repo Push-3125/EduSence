@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 
 from app.services.extraction_service import ExtractedDocument
+from app.services.token_budget_service import count_tokens, prefilter_document_pages
 
 logger = logging.getLogger("edusense.chunking")
 
@@ -49,31 +50,11 @@ class ChunkData:
 
 
 def estimate_tokens(text: str) -> int:
-    """Estimate token count for a text string using calibrated heuristic (~4 chars/token).
-
-    Combines character-length and whitespace-delimited word counts to provide a balanced
-    estimate across English and multilingual study documents.
-
-    Args:
-        text: String content to estimate.
-
-    Returns:
-        Estimated integer token count (0 for empty/whitespace string, >= 1 otherwise).
-    """
-    cleaned = text.strip()
+    """Count tokens accurately using tiktoken (YC 3 — replaces legacy char/word heuristic)."""
+    cleaned = (text or "").strip()
     if not cleaned:
         return 0
-
-    char_count = len(cleaned)
-    words = cleaned.split()
-    word_count = len(words)
-
-    # Heuristic: 4 characters per token average blended with 1.3 tokens per word
-    char_est = char_count / 4.0
-    word_est = word_count * 1.3
-    tokens = round((char_est + word_est) / 2.0)
-
-    return max(1, tokens)
+    return count_tokens(cleaned)
 
 
 # ---------------------------------------------------------------------------
@@ -191,8 +172,12 @@ class ChunkingService:
         all_chunks: list[ChunkData] = []
         current_index = 0
 
-        for page in extracted.pages:
-            page_text = page.text.strip()
+        # YC 3: Auto pre-filter repeated headers/footers, page numbers, TOC dot-leaders & References
+        raw_page_texts = [page.text for page in extracted.pages]
+        cleaned_page_texts = prefilter_document_pages(raw_page_texts)
+
+        for page, filtered_text in zip(extracted.pages, cleaned_page_texts, strict=False):
+            page_text = (filtered_text or "").strip() or page.text.strip()
             if not page_text:
                 continue
 

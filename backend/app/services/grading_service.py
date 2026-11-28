@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
@@ -25,7 +26,17 @@ from sqlalchemy import select
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
 from app.core.config import settings
 from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
-from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
+from app.providers.ai_gateway import ai_routing_scope
+from app.providers.embedding_adapter import (
+    EmbeddingAdapter,
+    cosine_similarity,
+    get_embedding_adapter,
+)
+from app.providers.gemini_adapter import (
+    AllAIProvidersUnavailableError,
+    GeminiAdapter,
+    get_gemini_adapter,
+)
 from app.providers.jev_adapter import (
     JevAdapter,
     JevAdapterError,
@@ -53,6 +64,7 @@ from app.repositories.question_repo import (
     QuestionRepository,
     get_question_repo,
 )
+from app.services.confidence_service import compute_grading_confidence
 from app.services.extraction_service import ExtractionService, get_extraction_service
 from app.services.quota_service import (
     AIQuotaService,
@@ -66,6 +78,13 @@ from app.services.retrieval_service import (
     get_retrieval_service,
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from app.services.token_budget_service import (
+    TokenBudgetExceededError,
+    TokenBudgetService,
+    TokenBudgetUnavailableError,
+    count_tokens,
+    get_token_budget_service,
+)
 
 logger = logging.getLogger("edusense.services.grading")
 
@@ -230,6 +249,10 @@ class AnswerResultDTO(BaseModel):
     reference_answer: str | None = None
     grader_model: str | None = None
     confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    grading_tier: str | None = None
+    semantic_similarity: float | None = None
     needs_review: bool = False
     cited_chunk_ids: list[str] | None = None
     graded_at: datetime | None = None
@@ -245,6 +268,7 @@ class AnswerResultDTO(BaseModel):
         q_type = obj.question.question_type if obj.question else None
         q_content = obj.question.content if obj.question else None
         raw_conf = getattr(obj, "confidence_score", None)
+        raw_sem = getattr(obj, "semantic_similarity", None)
         return cls(
             id=obj.id,
             attempt_id=obj.attempt_id,
@@ -260,6 +284,10 @@ class AnswerResultDTO(BaseModel):
             reference_answer=obj.reference_answer,
             grader_model=obj.grader_model,
             confidence_score=float(raw_conf) if raw_conf is not None else None,
+            confidence_level=getattr(obj, "confidence_level", None),
+            confidence_breakdown=getattr(obj, "confidence_breakdown", None),
+            grading_tier=getattr(obj, "grading_tier", None),
+            semantic_similarity=float(raw_sem) if raw_sem is not None else None,
             needs_review=bool(getattr(obj, "needs_review", False)),
             cited_chunk_ids=getattr(obj, "cited_chunk_ids", None),
             graded_at=obj.graded_at,
@@ -274,6 +302,7 @@ PracticeAttemptStatus = Literal[
     "graded",
     "failed",
     "grading_failed",
+    "pending_regrade",
 ]
 
 
@@ -359,6 +388,8 @@ class GradingService:
         extraction_service: ExtractionService | None = None,
         jev_adapter: JevAdapter | None = None,
         retrieval_service: RetrievalService | None = None,
+        embedding_adapter: EmbeddingAdapter | None = None,
+        token_budget_service: TokenBudgetService | None = None,
     ) -> None:
         self.practice_repo = practice_repo
         self.question_repo = question_repo
@@ -371,6 +402,66 @@ class GradingService:
         self.extraction_service = extraction_service or get_extraction_service()
         self.jev_adapter = jev_adapter if jev_adapter is not None else get_jev_adapter()
         self.retrieval_service = retrieval_service
+        self.embedding_adapter = embedding_adapter or get_embedding_adapter()
+        self.token_budget_service = token_budget_service
+
+    async def _resolve_token_budget_routing(
+        self,
+        *,
+        user_id: uuid.UUID,
+        estimated_tokens: int,
+        plan_code: str,
+    ) -> tuple[bool, Literal["none", "cloud_outage", "budget_exceeded"]]:
+        """Check YC 3 daily token budget; return (route_to_ollama, fallback_reason)."""
+        if self.token_budget_service is None or getattr(self.token_budget_service, "_redis", None) is None:
+            return False, "none"
+        try:
+            decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                user_id=user_id,
+                estimated_tokens=max(1, estimated_tokens),
+                plan_code=plan_code,
+            )
+            if decision.route_to_ollama:
+                return True, "budget_exceeded"
+            return False, "none"
+        except TokenBudgetUnavailableError:
+            return False, "none"
+
+    @staticmethod
+    def _build_pending_regrade_result(
+        *,
+        q: Question,
+        student_ans: str,
+        max_score_per_q: float,
+        fallback_reason: str,
+    ) -> dict[str, Any]:
+        """Build Tier 4 Graceful Degradation result for ungraded essay/Tier-3 short answer."""
+        reason_detail = (
+            "Đã vượt ngân sách token hôm nay và Local Ollama tạm không khả dụng."
+            if fallback_reason == "budget_exceeded"
+            else "Tất cả nhà cung cấp AI (Cloud & Local Ollama) đang tạm gián đoạn."
+        )
+        return {
+            "question_id": q.id,
+            "answer_text": student_ans,
+            "score": None,
+            "max_score": max_score_per_q,
+            "feedback": (
+                "Hệ thống AI đang tạm gián đoạn. Câu trả lời của bạn đã được lưu an toàn "
+                "ở trạng thái Chờ chấm lại (pending_regrade)."
+            ),
+            "rationale": f"{reason_detail} Bạn có thể bấm 'Chấm lại' khi hệ thống AI khôi phục.",
+            "rubric_breakdown": None,
+            "reference_answer": (q.correct_answer or "").strip(),
+            "grader_model": "pending_regrade",
+            "confidence_score": None,
+            "confidence_level": None,
+            "confidence_breakdown": None,
+            "grading_tier": "pending_regrade",
+            "semantic_similarity": None,
+            "needs_review": True,
+            "cited_chunk_ids": None,
+        }
 
     async def _send_graded_notification(
         self,
@@ -876,13 +967,27 @@ class GradingService:
                 user_query=user_query,
                 retrieved_contexts=all_isolated_contexts,
             )
+            est_tokens = max(
+                100,
+                count_tokens(isolated_prompt.system_instruction)
+                + count_tokens(isolated_prompt.user_content),
+            )
+            route_to_ollama, budget_reason = await self._resolve_token_budget_routing(
+                user_id=user_id,
+                estimated_tokens=est_tokens,
+                plan_code=plan_code,
+            )
             async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                fb_output: JevFeedbackOnlyResult = await self.gemini_adapter.agenerate_structured(
-                    prompt=isolated_prompt.user_content,
-                    response_schema=JevFeedbackOnlyResult,
-                    system_instruction=isolated_prompt.system_instruction,
-                    temperature=0.2,
-                )
+                with ai_routing_scope(
+                    route_to_ollama=route_to_ollama,
+                    fallback_reason=budget_reason,
+                ):
+                    fb_output: JevFeedbackOnlyResult = await self.gemini_adapter.agenerate_structured(
+                        prompt=isolated_prompt.user_content,
+                        response_schema=JevFeedbackOnlyResult,
+                        system_instruction=isolated_prompt.system_instruction,
+                        temperature=0.2,
+                    )
             feedback_msg = fb_output.feedback
             rationale_msg = fb_output.rationale
             for idx, item_dict in enumerate(rubric_list):
@@ -933,15 +1038,29 @@ class GradingService:
                 user_query=user_query,
                 retrieved_contexts=all_isolated_contexts,
             )
+            est_tokens = max(
+                100,
+                count_tokens(isolated_prompt.system_instruction)
+                + count_tokens(isolated_prompt.user_content),
+            )
+            route_to_ollama, budget_reason = await self._resolve_token_budget_routing(
+                user_id=user_id,
+                estimated_tokens=est_tokens,
+                plan_code=plan_code,
+            )
             async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                grading_output: EssayGradingResult = (
-                    await self.gemini_adapter.agenerate_structured(
-                        prompt=isolated_prompt.user_content,
-                        response_schema=EssayGradingResult,
-                        system_instruction=isolated_prompt.system_instruction,
-                        temperature=0.2,
+                with ai_routing_scope(
+                    route_to_ollama=route_to_ollama,
+                    fallback_reason=budget_reason,
+                ):
+                    grading_output: EssayGradingResult = (
+                        await self.gemini_adapter.agenerate_structured(
+                            prompt=isolated_prompt.user_content,
+                            response_schema=EssayGradingResult,
+                            system_instruction=isolated_prompt.system_instruction,
+                            temperature=0.2,
+                        )
                     )
-                )
             for item in grading_output.rubric_breakdown:
                 item_dict = item.model_dump() if hasattr(item, "model_dump") else dict(item)
                 c_max = float(item_dict.get("max_points") or 0.0)
@@ -953,20 +1072,56 @@ class GradingService:
             telemetry_dump = grading_output.model_dump()
 
         latency_ms = int((time.monotonic() - start_time) * 1000)
-        prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
-        completion_tokens = max(1, len(str(telemetry_dump).split()))
+        prompt_tokens = max(
+            1,
+            count_tokens(isolated_prompt.system_instruction)
+            + count_tokens(isolated_prompt.user_content),
+        )
+        completion_tokens = max(1, count_tokens(str(telemetry_dump)))
         total_tokens = prompt_tokens + completion_tokens
 
-        await self.usage_logger.log_ai_call(
-            user_id=user_id,
-            feature="grading",
-            model_name=grader_model_name,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
-            latency_ms=latency_ms,
-            request_status="success",
+        # Compute transparent YC 8 grading confidence from semantic similarity + RAG retrieval + Jev
+        sem_sim_val: float | None = None
+        if has_student_text and reference_ans:
+            try:
+                sem_sim_val = await self.embedding_adapter.acompute_similarity(
+                    student_ans.strip(), reference_ans
+                )
+            except Exception:
+                sem_sim_val = None
+
+        grading_conf = compute_grading_confidence(
+            grading_tier="tier3_llm_rubric",
+            semantic_similarity=sem_sim_val,
+            retrieval_scores=[ch.similarity_score for ch in clean_chunks],
+            jev_confidence=confidence_score,
         )
+
+        try:
+            await self.usage_logger.log_ai_call(
+                user_id=user_id,
+                feature="grading",
+                model_name=grader_model_name,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                latency_ms=latency_ms,
+                request_status="success",
+                confidence_score=grading_conf.confidence_score,
+                confidence_level=grading_conf.confidence_level,
+                confidence_breakdown=grading_conf.confidence_breakdown,
+            )
+        except TypeError:
+            await self.usage_logger.log_ai_call(
+                user_id=user_id,
+                feature="grading",
+                model_name=grader_model_name,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                latency_ms=latency_ms,
+                request_status="success",
+            )
 
         # Backend Guardrail: Python calculates total score from rubric breakdown and clamps to [0.0, max_score_per_q]
         if rubric_list:
@@ -988,8 +1143,12 @@ class GradingService:
             "rubric_breakdown": rubric_list,
             "reference_answer": reference_ans,
             "grader_model": grader_model_name,
-            "confidence_score": confidence_score,
-            "needs_review": needs_review,
+            "confidence_score": grading_conf.confidence_score,
+            "confidence_level": grading_conf.confidence_level,
+            "confidence_breakdown": grading_conf.confidence_breakdown,
+            "grading_tier": "tier3_llm_rubric",
+            "semantic_similarity": sem_sim_val,
+            "needs_review": needs_review or grading_conf.confidence_level == "low",
             "cited_chunk_ids": cited_chunk_ids,
         }
 
@@ -1067,6 +1226,7 @@ class GradingService:
 
         results_data: list[dict[str, Any]] = []
         has_pending_essay: bool = False
+        has_pending_regrade: bool = False
 
         # 3. Evaluate each question
         for q in questions:
@@ -1114,9 +1274,10 @@ class GradingService:
 
             elif q_type == "short_answer":
                 correct_ans = (q.correct_answer or "").strip()
-                explanation = (q.explanation or "").strip()
+                accepted_synonyms = list(getattr(q, "accepted_synonyms", None) or [])
 
                 if not student_ans.strip():
+                    empty_conf = compute_grading_confidence(grading_tier="deterministic_empty")
                     results_data.append(
                         {
                             "question_id": q.id,
@@ -1128,34 +1289,89 @@ class GradingService:
                             "rubric_breakdown": None,
                             "reference_answer": correct_ans,
                             "grader_model": "deterministic_empty_short_answer_guard",
+                            "confidence_score": empty_conf.confidence_score,
+                            "confidence_level": empty_conf.confidence_level,
+                            "confidence_breakdown": empty_conf.confidence_breakdown,
+                            "grading_tier": "deterministic_empty",
+                            "semantic_similarity": 0.0,
                         }
                     )
-                elif self._is_short_answer_exact_match(student_ans, correct_ans):
+                elif self._is_short_answer_exact_match(
+                    student_ans, correct_ans, accepted_synonyms=accepted_synonyms
+                ):
+                    t1_conf = compute_grading_confidence(
+                        grading_tier="tier1_synonym", semantic_similarity=1.0
+                    )
                     results_data.append(
                         {
                             "question_id": q.id,
                             "answer_text": student_ans,
                             "score": max_score_per_q,
                             "max_score": max_score_per_q,
-                            "feedback": "Chính xác !",
+                            "feedback": "Chính xác ! (Khớp chuẩn đáp án / từ đồng nghĩa)",
                             "rationale": await self._build_question_rationale(q=q, bank=attempt.bank),
                             "rubric_breakdown": None,
                             "reference_answer": correct_ans,
-                            "grader_model": "deterministic_short_answer_evaluator",
+                            "grader_model": "tier1_synonym_evaluator",
+                            "confidence_score": t1_conf.confidence_score,
+                            "confidence_level": t1_conf.confidence_level,
+                            "confidence_breakdown": t1_conf.confidence_breakdown,
+                            "grading_tier": "tier1_synonym",
+                            "semantic_similarity": 1.0,
                         }
                     )
                 else:
-                    if force_sync:
-                        sa_res = await self._evaluate_single_essay_question(
-                            q=q,
-                            student_ans=student_ans,
-                            max_score_per_q=max_score_per_q,
-                            user_id=user_id,
-                            plan_code=plan_code,
-                            files=q_files,
-                            is_short_answer=True,
-                        )
-                        results_data.append(sa_res)
+                    # Tier 2: Dense Embedding Cosine Similarity (with negation polarity guard)
+                    tier2_res = await self._grade_short_answer_tier2(
+                        q=q,
+                        student_ans=student_ans,
+                        correct_ans=correct_ans,
+                        accepted_synonyms=accepted_synonyms,
+                        max_score_per_q=max_score_per_q,
+                        bank=attempt.bank,
+                    )
+                    if tier2_res is not None:
+                        results_data.append(tier2_res)
+                    elif force_sync:
+                        try:
+                            sa_res = await self._evaluate_single_essay_question(
+                                q=q,
+                                student_ans=student_ans,
+                                max_score_per_q=max_score_per_q,
+                                user_id=user_id,
+                                plan_code=plan_code,
+                                files=q_files,
+                                is_short_answer=True,
+                            )
+                            results_data.append(sa_res)
+                        except (AllAIProvidersUnavailableError, TokenBudgetExceededError) as deg_exc:
+                            fb_reason = (
+                                deg_exc.fallback_reason
+                                if isinstance(deg_exc, AllAIProvidersUnavailableError)
+                                else "budget_exceeded"
+                            )
+                            has_pending_regrade = True
+                            results_data.append(
+                                self._build_pending_regrade_result(
+                                    q=q,
+                                    student_ans=student_ans,
+                                    max_score_per_q=max_score_per_q,
+                                    fallback_reason=fb_reason,
+                                )
+                            )
+                            await self.usage_logger.log_ai_call(
+                                user_id=user_id,
+                                feature="grading",
+                                model_name="degraded-pending-regrade",
+                                prompt_tokens=0,
+                                completion_tokens=0,
+                                total_tokens=0,
+                                request_status="failed",
+                                error_message=str(deg_exc),
+                                provider="degraded",
+                                provider_used="degraded",
+                                fallback_reason=fb_reason,
+                            )
                     else:
                         has_pending_essay = True
                         results_data.append(
@@ -1188,16 +1404,45 @@ class GradingService:
                     continue
 
                 if force_sync:
-                    essay_res = await self._evaluate_single_essay_question(
-                        q=q,
-                        student_ans=student_ans,
-                        max_score_per_q=max_score_per_q,
-                        user_id=user_id,
-                        plan_code=plan_code,
-                        files=q_files,
-                        is_short_answer=False,
-                    )
-                    results_data.append(essay_res)
+                    try:
+                        essay_res = await self._evaluate_single_essay_question(
+                            q=q,
+                            student_ans=student_ans,
+                            max_score_per_q=max_score_per_q,
+                            user_id=user_id,
+                            plan_code=plan_code,
+                            files=q_files,
+                            is_short_answer=False,
+                        )
+                        results_data.append(essay_res)
+                    except (AllAIProvidersUnavailableError, TokenBudgetExceededError) as deg_exc:
+                        fb_reason = (
+                            deg_exc.fallback_reason
+                            if isinstance(deg_exc, AllAIProvidersUnavailableError)
+                            else "budget_exceeded"
+                        )
+                        has_pending_regrade = True
+                        results_data.append(
+                            self._build_pending_regrade_result(
+                                q=q,
+                                student_ans=student_ans,
+                                max_score_per_q=max_score_per_q,
+                                fallback_reason=fb_reason,
+                            )
+                        )
+                        await self.usage_logger.log_ai_call(
+                            user_id=user_id,
+                            feature="grading",
+                            model_name="degraded-pending-regrade",
+                            prompt_tokens=0,
+                            completion_tokens=0,
+                            total_tokens=0,
+                            request_status="failed",
+                            error_message=str(deg_exc),
+                            provider="degraded",
+                            provider_used="degraded",
+                            fallback_reason=fb_reason,
+                        )
                 else:
                     has_pending_essay = True
                     results_data.append(
@@ -1281,16 +1526,22 @@ class GradingService:
 
             return AttemptResultDTO.from_orm_model(updated_attempt)
 
-        # 4. Pure objective or force_sync: calculate total score
-        raw_total = sum(r["score"] for r in results_data if r.get("score") is not None)
-        total_score = max(0.0, min(round(raw_total, 2), total_max_score))
+        # 4. Pure objective, force_sync, or Tier 4 pending_regrade: calculate scored sum
+        scored_values = [r["score"] for r in results_data if r.get("score") is not None]
+        raw_total = sum(scored_values)
+        total_score: float | None = (
+            max(0.0, min(round(raw_total, 2), total_max_score))
+            if (scored_values or not has_pending_regrade)
+            else None
+        )
+        final_status = "pending_regrade" if has_pending_regrade else "graded"
 
-        # 5. Persist to database
+        # 5. Persist to database (preserves instant MCQ & Tier 1-2 short-answer scores!)
         updated_attempt = await self.practice_repo.save_answer_results(
             attempt_id=attempt.id,
             results_data=results_data,
             total_score=total_score,
-            status="graded",
+            status=final_status,
         )
 
         # 6. Return AttemptResultDTO (No duplicate notification for immediate objective grading)
@@ -1368,6 +1619,7 @@ class GradingService:
         }
 
         final_results_data: list[dict[str, Any]] = []
+        has_pending_regrade: bool = False
 
         # Retrieve attached attempt files if any (NR-04)
         attempt_files: list[AttemptFile] = []
@@ -1451,45 +1703,126 @@ class GradingService:
                             "grader_model": "deterministic_empty_short_answer_guard",
                         }
                     )
-                elif self._is_short_answer_exact_match(student_ans, correct_ans):
+                elif self._is_short_answer_exact_match(
+                    student_ans,
+                    correct_ans,
+                    accepted_synonyms=list(getattr(q, "accepted_synonyms", None) or []),
+                ):
+                    t1_conf = compute_grading_confidence(
+                        grading_tier="tier1_synonym", semantic_similarity=1.0
+                    )
                     final_results_data.append(
                         {
                             "question_id": q.id,
                             "answer_text": student_ans,
                             "score": max_score_per_q,
                             "max_score": max_score_per_q,
-                            "feedback": "Chính xác !",
+                            "feedback": "Chính xác ! (Khớp chuẩn đáp án / từ đồng nghĩa)",
                             "rationale": await self._build_question_rationale(q=q, bank=attempt.bank),
                             "rubric_breakdown": None,
                             "reference_answer": correct_ans,
-                            "grader_model": "deterministic_short_answer_evaluator",
+                            "grader_model": "tier1_synonym_evaluator",
+                            "confidence_score": t1_conf.confidence_score,
+                            "confidence_level": t1_conf.confidence_level,
+                            "confidence_breakdown": t1_conf.confidence_breakdown,
+                            "grading_tier": "tier1_synonym",
+                            "semantic_similarity": 1.0,
                         }
                     )
                 else:
-                    q_files = files_by_q.get(q.id, [])
-                    sa_res = await self._evaluate_single_essay_question(
+                    tier2_res = await self._grade_short_answer_tier2(
+                        q=q,
+                        student_ans=student_ans,
+                        correct_ans=correct_ans,
+                        accepted_synonyms=list(getattr(q, "accepted_synonyms", None) or []),
+                        max_score_per_q=max_score_per_q,
+                        bank=attempt.bank,
+                    )
+                    if tier2_res is not None:
+                        final_results_data.append(tier2_res)
+                    else:
+                        q_files = files_by_q.get(q.id, [])
+                        try:
+                            sa_res = await self._evaluate_single_essay_question(
+                                q=q,
+                                student_ans=student_ans,
+                                max_score_per_q=max_score_per_q,
+                                user_id=user_id,
+                                plan_code=plan_code,
+                                files=q_files,
+                                is_short_answer=True,
+                            )
+                            final_results_data.append(sa_res)
+                        except (AllAIProvidersUnavailableError, TokenBudgetExceededError) as deg_exc:
+                            fb_reason = (
+                                deg_exc.fallback_reason
+                                if isinstance(deg_exc, AllAIProvidersUnavailableError)
+                                else "budget_exceeded"
+                            )
+                            has_pending_regrade = True
+                            final_results_data.append(
+                                self._build_pending_regrade_result(
+                                    q=q,
+                                    student_ans=student_ans,
+                                    max_score_per_q=max_score_per_q,
+                                    fallback_reason=fb_reason,
+                                )
+                            )
+                            await self.usage_logger.log_ai_call(
+                                user_id=user_id,
+                                feature="grading",
+                                model_name="degraded-pending-regrade",
+                                prompt_tokens=0,
+                                completion_tokens=0,
+                                total_tokens=0,
+                                request_status="failed",
+                                error_message=str(deg_exc),
+                                provider="degraded",
+                                provider_used="degraded",
+                                fallback_reason=fb_reason,
+                            )
+
+            elif q_type == "essay":
+                q_files = files_by_q.get(q.id, [])
+                try:
+                    essay_result = await self._evaluate_single_essay_question(
                         q=q,
                         student_ans=student_ans,
                         max_score_per_q=max_score_per_q,
                         user_id=user_id,
                         plan_code=plan_code,
                         files=q_files,
-                        is_short_answer=True,
+                        is_short_answer=False,
                     )
-                    final_results_data.append(sa_res)
-
-            elif q_type == "essay":
-                q_files = files_by_q.get(q.id, [])
-                essay_result = await self._evaluate_single_essay_question(
-                    q=q,
-                    student_ans=student_ans,
-                    max_score_per_q=max_score_per_q,
-                    user_id=user_id,
-                    plan_code=plan_code,
-                    files=q_files,
-                    is_short_answer=False,
-                )
-                final_results_data.append(essay_result)
+                    final_results_data.append(essay_result)
+                except (AllAIProvidersUnavailableError, TokenBudgetExceededError) as deg_exc:
+                    fb_reason = (
+                        deg_exc.fallback_reason
+                        if isinstance(deg_exc, AllAIProvidersUnavailableError)
+                        else "budget_exceeded"
+                    )
+                    has_pending_regrade = True
+                    final_results_data.append(
+                        self._build_pending_regrade_result(
+                            q=q,
+                            student_ans=student_ans,
+                            max_score_per_q=max_score_per_q,
+                            fallback_reason=fb_reason,
+                        )
+                    )
+                    await self.usage_logger.log_ai_call(
+                        user_id=user_id,
+                        feature="grading",
+                        model_name="degraded-pending-regrade",
+                        prompt_tokens=0,
+                        completion_tokens=0,
+                        total_tokens=0,
+                        request_status="failed",
+                        error_message=str(deg_exc),
+                        provider="degraded",
+                        provider_used="degraded",
+                        fallback_reason=fb_reason,
+                    )
 
             else:
                 final_results_data.append(
@@ -1506,8 +1839,14 @@ class GradingService:
                     }
                 )
 
-        raw_total = sum(r["score"] for r in final_results_data if r.get("score") is not None)
-        total_score = max(0.0, min(round(raw_total, 2), total_max_score))
+        scored_values = [r["score"] for r in final_results_data if r.get("score") is not None]
+        raw_total = sum(scored_values)
+        total_score: float | None = (
+            max(0.0, min(round(raw_total, 2), total_max_score))
+            if (scored_values or not has_pending_regrade)
+            else None
+        )
+        final_status = "pending_regrade" if has_pending_regrade else "graded"
 
         # Guard 3: Re-verify state atomically before persisting to avoid race with newer regrade
         latest_attempt = await self.practice_repo.get_attempt(user_id=user_id, attempt_id=attempt.id)
@@ -1537,7 +1876,7 @@ class GradingService:
             attempt_id=attempt.id,
             results_data=final_results_data,
             total_score=total_score,
-            status="graded",
+            status=final_status,
         )
 
         bank_name = (
@@ -1545,13 +1884,14 @@ class GradingService:
             if getattr(attempt, "bank", None) and getattr(attempt.bank, "name", None)
             else "Bài luyện tập"
         )
-        await self._send_graded_notification(
-            user_id=user_id,
-            attempt_id=attempt.id,
-            bank_name=bank_name,
-            total_score=total_score,
-            max_score=total_max_score,
-        )
+        if not has_pending_regrade:
+            await self._send_graded_notification(
+                user_id=user_id,
+                attempt_id=attempt.id,
+                bank_name=bank_name,
+                total_score=total_score,
+                max_score=total_max_score,
+            )
 
         return AttemptResultDTO.from_orm_model(updated_attempt)
 
@@ -1581,9 +1921,9 @@ class GradingService:
         if attempt is None:
             raise AttemptNotFoundError(f"Practice attempt {attempt_id} not found.")
 
-        if attempt.status not in ("grading_failed", "failed"):
+        if attempt.status not in ("grading_failed", "failed", "pending_regrade"):
             raise AttemptCannotBeRegradedError(
-                f"Practice attempt {attempt_id} is in status '{attempt.status}' and cannot be regraded. Only failed attempts can be regraded."
+                f"Practice attempt {attempt_id} is in status '{attempt.status}' and cannot be regraded. Only failed or pending_regrade attempts can be regraded."
             )
 
         # Pre-flight quota check before accepting regrade
@@ -1800,39 +2140,165 @@ class GradingService:
         return bool(s_stripped and c_stripped and s_stripped == c_stripped)
 
     @staticmethod
-    def _is_short_answer_exact_match(student_ans: str, correct_ans: str) -> bool:
-        """Evaluate whether a student's short answer matches the reference answer deterministically.
+    def _strip_vietnamese_diacritics(text: str) -> str:
+        """Normalize Unicode and strip Vietnamese diacritics for tolerant short-term matching."""
+        normalized = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+        return "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
 
-        Normalizes both strings:
-        - strips leading/trailing whitespace
-        - case-folding (lowercase)
-        - removes trailing punctuation (. , : ; !)
-        - collapses multiple internal whitespaces to a single space
-        - supports multiple candidate answers separated by ;, /, or | in correct_ans
+    @staticmethod
+    def _has_negation_mismatch(student_ans: str, reference_ans: str) -> bool:
+        """Detect polarity/negation mismatch between student and reference answer (YC 6 & 7).
+
+        Prevents Cosine Similarity from falsely awarding points when a student writes
+        'không phải X' or 'trái ngược với X' against reference 'X'.
         """
-        import re
+        neg_pattern = re.compile(
+            r"\b(?:không\s+phải|không\s+có|không|chưa|chẳng|trái\s+ngược|ngược\s+lại|"
+            r"ngoại\s+trừ|sai|not|never|no|false|opposite|except|without|unlike)\b",
+            re.IGNORECASE,
+        )
+        s_has = bool(neg_pattern.search(student_ans or ""))
+        r_has = bool(neg_pattern.search(reference_ans or ""))
+        return s_has != r_has
 
+    @classmethod
+    def _is_short_answer_exact_match(
+        cls,
+        student_ans: str,
+        correct_ans: str,
+        *,
+        accepted_synonyms: list[str] | None = None,
+    ) -> bool:
+        """Tier 1 (0 token): Normalize Unicode/case/punctuation and match correct_answer + accepted_synonyms."""
         def _normalize(text: str) -> str:
-            t = (text or "").strip().lower()
+            t = unicodedata.normalize("NFC", text or "").strip().lower()
             t = re.sub(r"[\s\t\n]+", " ", t)
-            t = re.sub(r"[.,;:!]+$", "", t)
+            t = re.sub(r"[.,;:!?\"'()]+$", "", t)
+            t = re.sub(r"^[.,;:!?\"'()]+", "", t)
             return t.strip()
 
         student_norm = _normalize(student_ans)
         if not student_norm:
             return False
+        student_ascii = cls._strip_vietnamese_diacritics(student_norm)
 
-        # Support candidate delimiters in correct answer (e.g. "MVC; Model View Controller")
         raw_candidates = re.split(r"[;/|]", correct_ans or "")
         candidates = [c.strip() for c in raw_candidates if c.strip()]
+        if accepted_synonyms:
+            candidates.extend(str(s).strip() for s in accepted_synonyms if str(s).strip())
         if not candidates:
             candidates = [correct_ans or ""]
 
         for cand in candidates:
-            if student_norm == _normalize(cand):
+            cand_norm = _normalize(cand)
+            if not cand_norm:
+                continue
+            if student_norm == cand_norm:
+                return True
+            # Diacritic-insensitive match only when polarity matches and length >= 3
+            if (
+                len(cand_norm) >= 3
+                and student_ascii == cls._strip_vietnamese_diacritics(cand_norm)
+                and not cls._has_negation_mismatch(student_ans, cand)
+            ):
                 return True
 
         return False
+
+    async def _grade_short_answer_tier2(
+        self,
+        *,
+        q: Question,
+        student_ans: str,
+        correct_ans: str,
+        accepted_synonyms: list[str],
+        max_score_per_q: float,
+        bank: QuestionBank | None,
+    ) -> dict[str, Any] | None:
+        """Tier 2 (0 LLM tokens): Dense Embedding cosine similarity with negation guard.
+
+        Returns a complete grading dict when similarity clearly exceeds high_threshold
+        or clearly falls below low_threshold (and no negation mismatch exists).
+        Returns None to escalate ambiguous / negated answers to Tier 3 LLM Rubric.
+        """
+        candidates = [c.strip() for c in re.split(r"[;/|]", correct_ans or "") if c.strip()]
+        candidates.extend(str(s).strip() for s in accepted_synonyms if str(s).strip())
+        if not candidates:
+            return None
+
+        # Negation polarity guard -> always escalate to Tier 3 LLM Rubric
+        if any(self._has_negation_mismatch(student_ans, cand) for cand in candidates):
+            return None
+
+        try:
+            vectors = await self.embedding_adapter.aembed_passages(
+                [student_ans.strip(), *candidates]
+            )
+            if len(vectors) < 2:
+                return None
+            s_vec = vectors[0]
+            best_sim = max(
+                max(0.0, cosine_similarity(s_vec, c_vec)) for c_vec in vectors[1:]
+            )
+        except Exception as exc:
+            logger.warning("Tier 2 dense semantic grading failed for question %s: %s", q.id, exc)
+            return None
+
+        high_th = settings.grading_semantic_high_threshold
+        low_th = settings.grading_semantic_low_threshold
+
+        if best_sim >= high_th:
+            ratio = 1.0 if best_sim >= 0.90 else round(best_sim, 4)
+            awarded = round(max(0.0, min(max_score_per_q, max_score_per_q * ratio)), 2)
+            conf = compute_grading_confidence(
+                grading_tier="tier2_semantic", semantic_similarity=best_sim
+            )
+            pct = int(round((awarded / max_score_per_q) * 100)) if max_score_per_q > 0 else 100
+            return {
+                "question_id": q.id,
+                "answer_text": student_ans,
+                "score": awarded,
+                "max_score": max_score_per_q,
+                "feedback": f"Đúng ý chính ({pct}% — tương đồng ngữ nghĩa {best_sim:.2f}).",
+                "rationale": await self._build_question_rationale(q=q, bank=bank),
+                "rubric_breakdown": None,
+                "reference_answer": correct_ans,
+                "grader_model": f"tier2_dense_embedding:{self.embedding_adapter.model}",
+                "confidence_score": conf.confidence_score,
+                "confidence_level": conf.confidence_level,
+                "confidence_breakdown": conf.confidence_breakdown,
+                "grading_tier": "tier2_semantic",
+                "semantic_similarity": round(best_sim, 4),
+                "needs_review": False,
+            }
+
+        if best_sim <= low_th:
+            conf = compute_grading_confidence(
+                grading_tier="tier2_semantic", semantic_similarity=best_sim
+            )
+            return {
+                "question_id": q.id,
+                "answer_text": student_ans,
+                "score": 0.0,
+                "max_score": max_score_per_q,
+                "feedback": (
+                    f"Chưa khớp ý chính của đáp án chuẩn (tương đồng ngữ nghĩa {best_sim:.2f}). "
+                    f"Đáp án tham khảo: {correct_ans}"
+                ),
+                "rationale": await self._build_question_rationale(q=q, bank=bank),
+                "rubric_breakdown": None,
+                "reference_answer": correct_ans,
+                "grader_model": f"tier2_dense_embedding:{self.embedding_adapter.model}",
+                "confidence_score": conf.confidence_score,
+                "confidence_level": conf.confidence_level,
+                "confidence_breakdown": conf.confidence_breakdown,
+                "grading_tier": "tier2_semantic",
+                "semantic_similarity": round(best_sim, 4),
+                "needs_review": False,
+            }
+
+        # Middle zone (low_th < best_sim < high_th) -> escalate to Tier 3 LLM Rubric
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1852,6 +2318,8 @@ async def get_grading_service(
     extraction_service: Annotated[ExtractionService, Depends(get_extraction_service)],
     jev_adapter: Annotated[JevAdapter, Depends(get_jev_adapter)],
     retrieval_service: Annotated[RetrievalService, Depends(get_retrieval_service)],
+    embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
+    token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
 ) -> GradingService:
     """FastAPI dependency yielding a GradingService instance."""
     return GradingService(
@@ -1866,4 +2334,6 @@ async def get_grading_service(
         extraction_service=extraction_service,
         jev_adapter=jev_adapter,
         retrieval_service=retrieval_service,
+        embedding_adapter=embedding_adapter,
+        token_budget_service=token_budget_service,
     )

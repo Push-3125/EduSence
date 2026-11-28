@@ -17,13 +17,14 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -34,7 +35,7 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -81,6 +82,11 @@ class AIUsageLog(Base):
         String(20), nullable=False, default="success"
     )
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    confidence_breakdown: Mapped[dict[str, object] | None] = mapped_column(JSONB, nullable=True)
+    provider_used: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    fallback_reason: Mapped[str | None] = mapped_column(String(50), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -209,6 +215,11 @@ class AIUsageRepository:
         message_id: uuid.UUID | None = None,
         estimated_cost: Decimal | float = 0.0,
         provider: str = "google",
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, object] | None = None,
+        provider_used: str | None = None,
+        fallback_reason: str | None = None,
     ) -> AIUsageLog:
         """Create and persist an AI usage telemetry log entry.
 
@@ -292,6 +303,11 @@ class AIUsageRepository:
             latency_ms=latency_ms,
             request_status=request_status,
             error_message=error_message,
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            confidence_breakdown=confidence_breakdown,
+            provider_used=(provider_used or provider or "google").strip().lower(),
+            fallback_reason=(fallback_reason or "none").strip().lower(),
         )
 
         self.session.add(log_entry)
@@ -350,6 +366,91 @@ class AIUsageRepository:
             total_tokens=int(row.total_tokens or 0),
             total_cost=float(row.total_cost or 0.0),
         )
+
+    async def get_user_usage_breakdown(
+        self,
+        user_id: uuid.UUID,
+        days: int = 30,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Return user-scoped token and estimated cost breakdown by feature and provider (YC 3)."""
+        current_time = now or datetime.now(UTC)
+        start_time = current_time - timedelta(days=max(1, days))
+        today_start = current_time.replace(hour=0, minute=0, second=0, microsecond=0)
+
+        totals = await self.get_user_summary(user_id=user_id, days=max(1, days), now=current_time)
+
+        today_stmt = select(func.coalesce(func.sum(AIUsageLog.total_tokens), 0)).where(
+            AIUsageLog.user_id == user_id,
+            AIUsageLog.created_at >= today_start,
+        )
+        today_tokens = int((await self.session.execute(today_stmt)).scalar() or 0)
+
+        feat_stmt = (
+            select(
+                AIUsageLog.feature.label("feature"),
+                func.count(AIUsageLog.id).label("total_requests"),
+                func.coalesce(func.sum(AIUsageLog.prompt_tokens), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(AIUsageLog.completion_tokens), 0).label("completion_tokens"),
+                func.coalesce(func.sum(AIUsageLog.total_tokens), 0).label("total_tokens"),
+                func.coalesce(func.sum(AIUsageLog.estimated_cost), Decimal("0.0")).label("estimated_cost"),
+            )
+            .where(
+                AIUsageLog.user_id == user_id,
+                AIUsageLog.created_at >= start_time,
+            )
+            .group_by(AIUsageLog.feature)
+            .order_by(func.sum(AIUsageLog.total_tokens).desc())
+        )
+        feat_rows = (await self.session.execute(feat_stmt)).all()
+        by_feature = [
+            {
+                "feature": str(r.feature or "unknown"),
+                "total_requests": int(r.total_requests or 0),
+                "prompt_tokens": int(r.prompt_tokens or 0),
+                "completion_tokens": int(r.completion_tokens or 0),
+                "total_tokens": int(r.total_tokens or 0),
+                "estimated_cost": round(float(r.estimated_cost or 0.0), 6),
+            }
+            for r in feat_rows
+        ]
+
+        prov_col = func.coalesce(AIUsageLog.provider_used, AIUsageLog.provider).label("provider")
+        prov_stmt = (
+            select(
+                prov_col,
+                func.count(AIUsageLog.id).label("total_requests"),
+                func.coalesce(func.sum(AIUsageLog.total_tokens), 0).label("total_tokens"),
+                func.coalesce(func.sum(AIUsageLog.estimated_cost), Decimal("0.0")).label("estimated_cost"),
+            )
+            .where(
+                AIUsageLog.user_id == user_id,
+                AIUsageLog.created_at >= start_time,
+            )
+            .group_by(prov_col)
+            .order_by(func.sum(AIUsageLog.total_tokens).desc())
+        )
+        prov_rows = (await self.session.execute(prov_stmt)).all()
+        by_provider = [
+            {
+                "provider": str(r.provider or "google"),
+                "total_requests": int(r.total_requests or 0),
+                "total_tokens": int(r.total_tokens or 0),
+                "estimated_cost": round(float(r.estimated_cost or 0.0), 6),
+            }
+            for r in prov_rows
+        ]
+
+        return {
+            "total_requests": totals.total_requests,
+            "total_prompt_tokens": totals.total_prompt_tokens,
+            "total_completion_tokens": totals.total_completion_tokens,
+            "total_tokens": totals.total_tokens,
+            "estimated_cost": totals.total_cost,
+            "today_tokens": today_tokens,
+            "by_feature": by_feature,
+            "by_provider": by_provider,
+        }
 
     async def list_user_logs(
         self,
