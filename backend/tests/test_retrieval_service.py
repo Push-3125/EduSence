@@ -142,6 +142,7 @@ def fake_embedding_adapter() -> EmbeddingAdapter:
         return [0.5] * 768
 
     adapter.aembed_text = AsyncMock(side_effect=mock_aembed_text)
+    adapter.aembed_query = AsyncMock(side_effect=mock_aembed_text)
     return adapter
 
 
@@ -537,6 +538,9 @@ async def test_embedding_adapter_failure_raises_retrieval_error(
     """Downstream embedding failures are wrapped in RetrievalError."""
     failing_adapter = MagicMock(spec=EmbeddingAdapter)
     failing_adapter.aembed_text = AsyncMock(
+        side_effect=EmbeddingProviderError("Gemini quota exceeded or network timeout")
+    )
+    failing_adapter.aembed_query = AsyncMock(
         side_effect=EmbeddingProviderError("Gemini quota exceeded or network timeout")
     )
 

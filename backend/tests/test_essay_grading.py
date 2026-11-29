@@ -346,6 +346,27 @@ class MockQuotaService(AIQuotaService):
         self.should_fail_unavailable = should_fail_unavailable
         self.reserved_calls: list[tuple[uuid.UUID | str, str]] = []
 
+    async def check_quota(
+        self,
+        user_id: uuid.UUID | str,
+        plan_code: str = "free",
+        target_date: Any = None,
+        feature: str | None = None,
+    ) -> QuotaStatus:
+        if self.should_fail_unavailable:
+            raise QuotaServiceUnavailableError("Redis is offline (fail-closed).")
+        uid = uuid.UUID(str(user_id)) if not isinstance(user_id, uuid.UUID) else user_id
+        return QuotaStatus(
+            user_id=uid,
+            plan_code=plan_code,
+            limit=10,
+            used=10 if self.should_fail_exhausted else 1,
+            remaining=0 if self.should_fail_exhausted else 9,
+            reset_at=datetime.now(UTC),
+            is_warning=False,
+            can_proceed=not self.should_fail_exhausted,
+        )
+
     @asynccontextmanager
     async def reserve(
         self,

@@ -95,6 +95,26 @@ class FakeQuotaService(AIQuotaService):
         self.is_exhausted: bool = False
         self.is_redis_down: bool = False
 
+    async def check_quota(
+        self,
+        user_id: uuid.UUID | str,
+        plan_code: str = "free",
+        target_date: Any = None,
+        feature: str | None = None,
+    ) -> QuotaStatus:
+        uid = uuid.UUID(str(user_id)) if not isinstance(user_id, uuid.UUID) else user_id
+        now = datetime.now(UTC)
+        return QuotaStatus(
+            user_id=uid,
+            plan_code=plan_code,
+            limit=10,
+            used=10 if self.is_exhausted else 1,
+            remaining=0 if self.is_exhausted else 9,
+            reset_at=now + timedelta(days=1),
+            is_warning=False,
+            can_proceed=not self.is_exhausted,
+        )
+
     @asynccontextmanager
     async def reserve(
         self,
@@ -590,7 +610,7 @@ async def test_nr02_background_grading_completion_and_notification() -> None:
     notif = notif_repo.notifications[0]
     assert notif["type"] == "practice_graded"
     assert notif["category"] == "practice"
-    assert notif["target_url"] == f"/practice/{attempt.id}"
+    assert notif["target_url"] == f"/practice/{bank.id}/attempt?attempt_id={attempt.id}"
     assert "92.0/100.0" in notif["content"]
 
 

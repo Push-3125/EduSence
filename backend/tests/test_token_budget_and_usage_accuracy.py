@@ -70,29 +70,30 @@ def test_real_provider_usage_overrides_zero_and_split_estimates() -> None:
     assert float(row["estimated_cost"]) > 0.0
 
     # 2. Ollama fallback bills $0.00 even if caller passed DeepSeek/Gemini model name
-    record_last_llm_usage(
-        prompt_tokens=900,
-        completion_tokens=300,
-        total_tokens=1200,
-        model_name="qwen2.5:3b",
-        provider_used="ollama",
-        fallback_reason="budget_exceeded",
-    )
-    asyncio.run(
-        logger_svc.log_ai_call(
+    async def _run_ollama_log() -> None:
+        record_last_llm_usage(
+            prompt_tokens=900,
+            completion_tokens=300,
+            total_tokens=1200,
+            model_name="qwen2.5:3b",
+            provider_used="ollama",
+            fallback_reason="budget_exceeded",
+        )
+        await logger_svc.log_ai_call(
             user_id=uid,
             feature="chat",
             model_name="deepseek-chat",
             prompt_tokens=0,
             completion_tokens=0,
         )
-    )
+        assert consume_last_llm_usage() is None
+
+    asyncio.run(_run_ollama_log())
     ollama_row = repo.rows[1]
     assert ollama_row["model_name"] == "qwen2.5:3b"
     assert ollama_row["provider_used"] == "ollama"
     assert ollama_row["fallback_reason"] == "budget_exceeded"
     assert float(ollama_row["estimated_cost"]) == 0.0
-    assert consume_last_llm_usage() is None
 
 
 def test_token_budget_fail_closed_when_redis_down() -> None:

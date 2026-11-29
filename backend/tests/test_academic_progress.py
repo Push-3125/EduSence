@@ -53,11 +53,6 @@ from httpx import ASGITransport, AsyncClient
 from app.api.v1.progress import router as progress_router
 from app.core.security import create_access_token, hash_password
 from app.main import app
-from app.repositories.assignment_repo import (
-    Assignment,
-    AssignmentRepository,
-    get_assignment_repo,
-)
 from app.repositories.course_repo import (
     Course,
     CourseRepository,
@@ -224,77 +219,6 @@ class FakeCourseRepository(CourseRepository):
         if status:
             all_c = [c for c in all_c if c.status == status]
         return all_c[skip : skip + limit], len(all_c)
-
-
-class FakeAssignmentRepository(AssignmentRepository):
-    """In-memory AssignmentRepository double."""
-
-    def __init__(self, course_repo: FakeCourseRepository) -> None:
-        self.assignments: dict[uuid.UUID, Assignment] = {}
-        self.course_repo = course_repo
-
-    async def create(
-        self,
-        course_id: uuid.UUID,
-        title: str,
-        description: str | None = None,
-        due_at: datetime | None = None,
-        priority: str = "medium",
-        status: str = "pending",
-        completed_at: datetime | None = None,
-    ) -> Assignment:
-        a_id = uuid.uuid4()
-        now = datetime.now(UTC)
-        a = Assignment(
-            id=a_id,
-            course_id=course_id,
-            title=title.strip(),
-            description=description.strip() if description else None,
-            due_at=due_at,
-            priority=priority,
-            status=status,
-            completed_at=completed_at,
-            created_at=now,
-            updated_at=now,
-        )
-        self.assignments[a_id] = a
-        return a
-
-    async def list_by_course(
-        self, user_id: uuid.UUID, course_id: uuid.UUID
-    ) -> list[Assignment]:
-        course = self.course_repo.courses.get(course_id)
-        if not course or course.user_id != user_id:
-            return []
-        items = [a for a in self.assignments.values() if a.course_id == course_id]
-        items.sort(key=lambda x: (x.due_at is None, x.due_at or datetime.min))
-        return items
-
-    async def list_by_user(
-        self,
-        user_id: uuid.UUID,
-        course_id: uuid.UUID | None = None,
-        status: str | None = None,
-        priority: str | None = None,
-        skip: int = 0,
-        limit: int = 50,
-    ) -> tuple[list[Assignment], int]:
-        user_courses = {
-            cid: c for cid, c in self.course_repo.courses.items() if c.user_id == user_id
-        }
-        res: list[Assignment] = []
-        for a in self.assignments.values():
-            if a.course_id not in user_courses:
-                continue
-            if course_id is not None and a.course_id != course_id:
-                continue
-            if status is not None and a.status != status:
-                continue
-            if priority is not None and a.priority != priority:
-                continue
-            res.append(a)
-        res.sort(key=lambda x: (x.due_at is None, x.due_at or datetime.min))
-        return res[skip : skip + limit], len(res)
 
 
 class FakeStudyPlanRepository(StudyPlanRepository):
@@ -521,11 +445,6 @@ def fake_course_repo() -> FakeCourseRepository:
 
 
 @pytest.fixture
-def fake_assignment_repo(fake_course_repo: FakeCourseRepository) -> FakeAssignmentRepository:
-    return FakeAssignmentRepository(course_repo=fake_course_repo)
-
-
-@pytest.fixture
 def fake_plan_repo() -> FakeStudyPlanRepository:
     return FakeStudyPlanRepository()
 
@@ -544,14 +463,12 @@ def fake_progress_repo() -> FakeProgressRepository:
 def progress_service(
     fake_progress_repo: FakeProgressRepository,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_plan_repo: FakeStudyPlanRepository,
     fake_exam_repo: FakeExamRepository,
 ) -> ProgressService:
     return ProgressService(
         progress_repo=fake_progress_repo,
         course_repo=fake_course_repo,
-        assignment_repo=fake_assignment_repo,
         study_plan_repo=fake_plan_repo,
         exam_repo=fake_exam_repo,
     )
@@ -590,7 +507,6 @@ async def inactive_student(fake_user_repo: FakeUserRepository) -> User:
 async def client(
     fake_user_repo: FakeUserRepository,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_plan_repo: FakeStudyPlanRepository,
     fake_exam_repo: FakeExamRepository,
     fake_progress_repo: FakeProgressRepository,
@@ -598,7 +514,6 @@ async def client(
 ) -> AsyncGenerator[AsyncClient, None]:
     app.dependency_overrides[get_user_repo] = lambda: fake_user_repo
     app.dependency_overrides[get_course_repo] = lambda: fake_course_repo
-    app.dependency_overrides[get_assignment_repo] = lambda: fake_assignment_repo
     app.dependency_overrides[get_study_plan_repo] = lambda: fake_plan_repo
     app.dependency_overrides[get_exam_repo] = lambda: fake_exam_repo
     app.dependency_overrides[get_progress_repo] = lambda: fake_progress_repo
@@ -760,37 +675,20 @@ async def test_progress_zero_assignments_zero_study_items(
 
 
 @pytest.mark.asyncio
-async def test_progress_completed_assignments_and_study_items(
+async def test_progress_completed_study_items(
     progress_service: ProgressService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_plan_repo: FakeStudyPlanRepository,
     student_a: User,
 ) -> None:
-    """Course with completed assignments and study plan items calculates accurate blended percentage."""
+    """Course with completed study plan items calculates accurate percentage (dismissed excluded)."""
     course = await fake_course_repo.create(
         user_id=student_a.id,
         name="Data Structures",
         course_code="CS201",
     )
 
-    # 4 assignments: 3 completed, 1 pending (due in future)
     now = datetime.now(UTC)
-    for i in range(3):
-        await fake_assignment_repo.create(
-            course_id=course.id,
-            title=f"Assignment {i+1}",
-            status="completed",
-            due_at=now + timedelta(days=10),
-        )
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="Assignment 4",
-        status="pending",
-        due_at=now + timedelta(days=14),
-    )
-
-    # 2 study items: 1 completed, 1 pending
     plan = await fake_plan_repo.create_plan(
         user_id=student_a.id,
         name="CS201 Revision Plan",
@@ -804,6 +702,12 @@ async def test_progress_completed_assignments_and_study_items(
                 "course_id": course.id,
                 "title": "Study Trees",
                 "scheduled_start": now + timedelta(days=1),
+                "status": "completed",
+            },
+            {
+                "course_id": course.id,
+                "title": "Study Heaps",
+                "scheduled_start": now + timedelta(days=2),
                 "status": "completed",
             },
             {
@@ -822,83 +726,15 @@ async def test_progress_completed_assignments_and_study_items(
         ],
     )
 
-    # Total tasks = 4 assignments + 2 non-dismissed study items = 6
-    # Completed tasks = 3 assignments + 1 study item = 4
-    # Expected progress = 4 / 6 * 100 = 66.67%
     dto = await progress_service.calculate_course_progress(
         user_id=student_a.id, course_id=course.id
     )
 
-    assert dto.assignments_total == 4
-    assert dto.assignments_completed == 3
-    assert dto.study_items_total == 2
-    assert dto.study_items_completed == 1
-    assert dto.progress_percent == 66.67
-    assert dto.risk_status == "on_track"
-
-
-@pytest.mark.asyncio
-async def test_progress_overdue_assignment(
-    progress_service: ProgressService,
-    fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
-    student_a: User,
-) -> None:
-    """Course with pending assignment past its due date evaluates risk_status = 'overdue'."""
-    course = await fake_course_repo.create(
-        user_id=student_a.id,
-        name="Operating Systems",
-        course_code="CS301",
-    )
-
-    now = datetime.now(UTC)
-    # Overdue pending assignment
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="Lab 1: Kernel Compilation",
-        status="pending",
-        due_at=now - timedelta(days=2),
-    )
-
-    dto = await progress_service.calculate_course_progress(
-        user_id=student_a.id, course_id=course.id
-    )
-
-    assert dto.assignments_total == 1
+    assert dto.assignments_total == 0
     assert dto.assignments_completed == 0
-    assert dto.progress_percent == 0.0
-    assert dto.risk_status == "overdue"
-
-
-@pytest.mark.asyncio
-async def test_progress_completed_past_due_assignment_not_overdue(
-    progress_service: ProgressService,
-    fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
-    student_a: User,
-) -> None:
-    """Assignment past due date that is marked 'completed' does NOT trigger 'overdue' risk."""
-    course = await fake_course_repo.create(
-        user_id=student_a.id,
-        name="Calculus II",
-        course_code="MATH102",
-    )
-
-    now = datetime.now(UTC)
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="Problem Set 1",
-        status="completed",
-        due_at=now - timedelta(days=3),
-    )
-
-    dto = await progress_service.calculate_course_progress(
-        user_id=student_a.id, course_id=course.id
-    )
-
-    assert dto.assignments_total == 1
-    assert dto.assignments_completed == 1
-    assert dto.progress_percent == 100.0
+    assert dto.study_items_total == 3
+    assert dto.study_items_completed == 2
+    assert dto.progress_percent == 66.67
     assert dto.risk_status == "on_track"
 
 
@@ -906,7 +742,7 @@ async def test_progress_completed_past_due_assignment_not_overdue(
 async def test_progress_at_risk_low_progress_and_upcoming_exam(
     progress_service: ProgressService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
+    fake_plan_repo: FakeStudyPlanRepository,
     fake_exam_repo: FakeExamRepository,
     student_a: User,
 ) -> None:
@@ -918,20 +754,22 @@ async def test_progress_at_risk_low_progress_and_upcoming_exam(
     )
 
     now = datetime.now(UTC)
-    # 4 assignments: 1 completed, 3 pending future -> 25% progress (< 50%)
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="HW 1",
-        status="completed",
-        due_at=now + timedelta(days=10),
+    plan = await fake_plan_repo.create_plan(
+        user_id=student_a.id,
+        name="MATH201 Plan",
+        start_date=date.today(),
+        end_date=date.today() + timedelta(days=30),
     )
-    for i in range(2, 5):
-        await fake_assignment_repo.create(
-            course_id=course.id,
-            title=f"HW {i}",
-            status="pending",
-            due_at=now + timedelta(days=10 + i),
-        )
+    # 4 study items: 1 completed, 3 pending -> 25% progress (< 50%)
+    await fake_plan_repo.add_items(
+        plan_id=plan.id,
+        items_data=[
+            {"course_id": course.id, "title": "Topic 1", "scheduled_start": now + timedelta(days=1), "status": "completed"},
+            {"course_id": course.id, "title": "Topic 2", "scheduled_start": now + timedelta(days=2), "status": "pending"},
+            {"course_id": course.id, "title": "Topic 3", "scheduled_start": now + timedelta(days=3), "status": "pending"},
+            {"course_id": course.id, "title": "Topic 4", "scheduled_start": now + timedelta(days=4), "status": "pending"},
+        ],
+    )
 
     # Exam scheduled in 4 days (within 7 days)
     await fake_exam_repo.create(
@@ -952,7 +790,7 @@ async def test_progress_at_risk_low_progress_and_upcoming_exam(
 async def test_progress_on_track_high_progress_with_upcoming_exam(
     progress_service: ProgressService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
+    fake_plan_repo: FakeStudyPlanRepository,
     fake_exam_repo: FakeExamRepository,
     student_a: User,
 ) -> None:
@@ -964,18 +802,19 @@ async def test_progress_on_track_high_progress_with_upcoming_exam(
     )
 
     now = datetime.now(UTC)
-    # 2 assignments: 1 completed, 1 pending future -> 50% progress
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="HW 1",
-        status="completed",
-        due_at=now + timedelta(days=10),
+    plan = await fake_plan_repo.create_plan(
+        user_id=student_a.id,
+        name="CS102 Plan",
+        start_date=date.today(),
+        end_date=date.today() + timedelta(days=30),
     )
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="HW 2",
-        status="pending",
-        due_at=now + timedelta(days=12),
+    # 2 study items: 1 completed, 1 pending -> 50% progress
+    await fake_plan_repo.add_items(
+        plan_id=plan.id,
+        items_data=[
+            {"course_id": course.id, "title": "Logic", "scheduled_start": now + timedelta(days=1), "status": "completed"},
+            {"course_id": course.id, "title": "Graphs", "scheduled_start": now + timedelta(days=2), "status": "pending"},
+        ],
     )
 
     # Exam scheduled in 5 days
@@ -993,44 +832,6 @@ async def test_progress_on_track_high_progress_with_upcoming_exam(
     assert dto.risk_status == "on_track"
 
 
-@pytest.mark.asyncio
-async def test_progress_overdue_precedence_over_at_risk(
-    progress_service: ProgressService,
-    fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
-    fake_exam_repo: FakeExamRepository,
-    student_a: User,
-) -> None:
-    """Overdue pending assignment takes precedence over at_risk condition."""
-    course = await fake_course_repo.create(
-        user_id=student_a.id,
-        name="Computer Networks",
-        course_code="CS401",
-    )
-
-    now = datetime.now(UTC)
-    # Overdue pending assignment
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="Project 1: Socket Programming",
-        status="pending",
-        due_at=now - timedelta(days=1),
-    )
-
-    # Upcoming exam in 3 days with 0% progress
-    await fake_exam_repo.create(
-        course_id=course.id,
-        title="Midterm Exam",
-        exam_at=now + timedelta(days=3),
-    )
-
-    dto = await progress_service.calculate_course_progress(
-        user_id=student_a.id, course_id=course.id
-    )
-
-    assert dto.risk_status == "overdue"
-
-
 # ---------------------------------------------------------------------------
 # 3. Dashboard Aggregation Tests
 # ---------------------------------------------------------------------------
@@ -1040,55 +841,58 @@ async def test_progress_overdue_precedence_over_at_risk(
 async def test_dashboard_aggregation_multi_course(
     progress_service: ProgressService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
+    fake_plan_repo: FakeStudyPlanRepository,
     fake_exam_repo: FakeExamRepository,
     student_a: User,
 ) -> None:
-    """Dashboard aggregates total courses, overall percentage, risk categories, and urgent deadlines."""
+    """Dashboard aggregates total courses, overall percentage, risk categories, and urgent exams."""
     now = datetime.now(UTC)
+    plan = await fake_plan_repo.create_plan(
+        user_id=student_a.id,
+        name="Semester Plan",
+        start_date=date.today(),
+        end_date=date.today() + timedelta(days=30),
+    )
 
     # Course 1: on_track (100% complete)
     c1 = await fake_course_repo.create(user_id=student_a.id, name="Course 1", course_code="C1")
-    await fake_assignment_repo.create(
-        course_id=c1.id, title="C1-A1", status="completed", due_at=now + timedelta(days=2)
+    await fake_plan_repo.add_items(
+        plan_id=plan.id,
+        items_data=[
+            {"course_id": c1.id, "title": "C1-Item1", "scheduled_start": now + timedelta(days=1), "status": "completed"},
+        ],
     )
 
     # Course 2: at_risk (25% complete, exam in 4 days)
     c2 = await fake_course_repo.create(user_id=student_a.id, name="Course 2", course_code="C2")
-    await fake_assignment_repo.create(
-        course_id=c2.id, title="C2-A1", status="completed", due_at=now + timedelta(days=10)
+    await fake_plan_repo.add_items(
+        plan_id=plan.id,
+        items_data=[
+            {"course_id": c2.id, "title": "C2-Item1", "scheduled_start": now + timedelta(days=1), "status": "completed"},
+            {"course_id": c2.id, "title": "C2-Item2", "scheduled_start": now + timedelta(days=2), "status": "pending"},
+            {"course_id": c2.id, "title": "C2-Item3", "scheduled_start": now + timedelta(days=3), "status": "pending"},
+            {"course_id": c2.id, "title": "C2-Item4", "scheduled_start": now + timedelta(days=4), "status": "pending"},
+        ],
     )
-    for i in range(2, 5):
-        # Pending assignment due in 3 days -> counts towards upcoming_urgent_deadlines!
-        due = now + timedelta(days=3) if i == 2 else now + timedelta(days=15)
-        await fake_assignment_repo.create(
-            course_id=c2.id, title=f"C2-A{i}", status="pending", due_at=due
-        )
     await fake_exam_repo.create(
         course_id=c2.id, title="C2 Midterm", exam_at=now + timedelta(days=4)
     )
 
-    # Course 3: overdue (overdue pending assignment)
-    c3 = await fake_course_repo.create(user_id=student_a.id, name="Course 3", course_code="C3")
-    await fake_assignment_repo.create(
-        course_id=c3.id, title="C3-A1", status="pending", due_at=now - timedelta(days=2)
-    )
+    # Course 3: on_track (0% complete, no upcoming exam)
+    await fake_course_repo.create(user_id=student_a.id, name="Course 3", course_code="C3")
 
     dashboard: DashboardProgressDTO = await progress_service.get_dashboard(user_id=student_a.id)
 
     assert dashboard.total_courses == 3
-    assert dashboard.on_track_count == 1
+    assert dashboard.on_track_count == 2
     assert dashboard.at_risk_count == 1
-    assert dashboard.overdue_count == 1
+    assert dashboard.overdue_count == 0
 
     # Overall percentage = round((100.0 + 25.0 + 0.0) / 3, 2) = 41.67
     assert dashboard.overall_progress_percent == 41.67
 
-    # Urgent deadlines:
-    # - C2 pending assignment due in 3 days (+1)
-    # - C2 exam in 4 days (+1)
-    # - (C1 assignment is completed, C3 is overdue past date, others > 7 days)
-    assert dashboard.upcoming_urgent_deadlines == 2
+    # Urgent deadlines: C2 exam in 4 days (+1)
+    assert dashboard.upcoming_urgent_deadlines == 1
 
 
 @pytest.mark.asyncio
@@ -1186,18 +990,29 @@ async def test_api_inactive_user_dashboard_403(
 async def test_api_get_dashboard_success(
     client: AsyncClient,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
+    fake_plan_repo: FakeStudyPlanRepository,
     student_a: User,
 ) -> None:
     """Authenticated student can successfully retrieve progress dashboard."""
     course = await fake_course_repo.create(
         user_id=student_a.id, name="Algorithms", course_code="CS302"
     )
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="Problem Set 1",
-        status="completed",
-        due_at=datetime.now(UTC) + timedelta(days=5),
+    plan = await fake_plan_repo.create_plan(
+        user_id=student_a.id,
+        name="Algo Plan",
+        start_date=date.today(),
+        end_date=date.today() + timedelta(days=14),
+    )
+    await fake_plan_repo.add_items(
+        plan_id=plan.id,
+        items_data=[
+            {
+                "course_id": course.id,
+                "title": "Dynamic Programming",
+                "scheduled_start": datetime.now(UTC) + timedelta(days=1),
+                "status": "completed",
+            },
+        ],
     )
 
     headers = make_auth_header(student_a.id)
@@ -1303,7 +1118,6 @@ async def test_api_recalculate_progress(
 async def test_dashboard_uses_single_batched_pass_without_per_course_reload(
     progress_service: ProgressService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_exam_repo: FakeExamRepository,
     student_a: User,
 ) -> None:
@@ -1314,12 +1128,6 @@ async def test_dashboard_uses_single_batched_pass_without_per_course_reload(
             user_id=student_a.id,
             name=f"Batch Course {idx}",
             course_code=f"BC{idx}",
-        )
-        await fake_assignment_repo.create(
-            course_id=course.id,
-            title=f"HW {idx}",
-            status="pending",
-            due_at=now + timedelta(days=2),
         )
         await fake_exam_repo.create(
             course_id=course.id,
@@ -1339,5 +1147,5 @@ async def test_dashboard_uses_single_batched_pass_without_per_course_reload(
 
     dashboard = await progress_service.get_dashboard(user_id=student_a.id)
     assert dashboard.total_courses == 5
-    assert dashboard.upcoming_urgent_deadlines == 10
+    assert dashboard.upcoming_urgent_deadlines == 5
     assert get_by_id_calls == 0

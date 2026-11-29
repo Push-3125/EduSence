@@ -314,9 +314,8 @@ class AIUsageRepository:
         )
 
         # Isolate telemetry flush in a SAVEPOINT so a logging error can never poison caller's session
-        begin_nested = getattr(self.session, "begin_nested", None)
-        if callable(begin_nested) and getattr(self.session, "in_transaction", lambda: False)():
-            async with begin_nested():
+        if isinstance(self.session, AsyncSession) and self.session.in_transaction():
+            async with self.session.begin_nested():
                 self.session.add(log_entry)
                 await self.session.flush()
         else:

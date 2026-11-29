@@ -236,16 +236,18 @@ class AIQuotaService:
 
         if norm_feature == "question_gen":
             if normalized == "pro":
-                if self._pro_question_gen_limit is not None:
-                    return self._pro_question_gen_limit
+                pro_q_limit = getattr(self, "_pro_question_gen_limit", None)
+                if pro_q_limit is not None:
+                    return pro_q_limit
                 return int(getattr(settings, "pro_daily_question_gen_limit", DEFAULT_PRO_QUESTION_GEN_QUOTA))
-            if self._free_question_gen_limit is not None:
-                return self._free_question_gen_limit
+            free_q_limit = getattr(self, "_free_question_gen_limit", None)
+            if free_q_limit is not None:
+                return free_q_limit
             return int(getattr(settings, "free_daily_question_gen_limit", DEFAULT_FREE_QUESTION_GEN_QUOTA))
 
         if normalized == "pro":
-            return self._pro_limit
-        return self._free_limit
+            return getattr(self, "_pro_limit", DEFAULT_PRO_DAILY_QUOTA)
+        return getattr(self, "_free_limit", DEFAULT_FREE_DAILY_QUOTA)
 
     def update_limits(
         self,

@@ -77,9 +77,9 @@ class CircuitBreaker:
         """Evaluate state transitions based on elapsed time while holding self._lock."""
         if self._state == CircuitState.OPEN and self._last_failure_time is not None:
             elapsed = time.monotonic() - self._last_failure_time
-            if elapsed > self.recovery_timeout:
+            if elapsed >= self.recovery_timeout:
                 logger.info(
-                    "Circuit breaker[%s] transitioning OPEN -> HALF_OPEN (%.1fs > %.1fs)",
+                    "Circuit breaker[%s] transitioning OPEN -> HALF_OPEN (%.1fs >= %.1fs)",
                     self.name or "default",
                     elapsed,
                     self.recovery_timeout,

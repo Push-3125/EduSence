@@ -30,7 +30,6 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.config import settings
-from app.repositories.assignment_repo import Assignment, AssignmentRepository
 from app.repositories.course_repo import Course
 from app.repositories.exam_repo import Exam, ExamRepository
 from app.repositories.notification_repo import Notification, NotificationRepository
@@ -48,7 +47,6 @@ from app.worker.idempotency import (
     set_idempotency_guard,
 )
 from app.worker.tasks.reminder_tasks import (
-    scan_assignment_deadline_reminders,
     scan_upcoming_exam_reminders,
 )
 
@@ -141,40 +139,6 @@ class FakeNotificationRepository(NotificationRepository):
         return (user_id, channel, deduplication_key) in self.dedup_keys
 
 
-class FakeAssignmentRepository(AssignmentRepository):
-    """In-memory assignment repository for scheduler tests."""
-
-    def __init__(self) -> None:
-        self.records: list[tuple[Assignment, Course, str]] = []
-
-    def add_assignment(
-        self,
-        assignment: Assignment,
-        course: Course,
-        user_email: str,
-    ) -> None:
-        self.records.append((assignment, course, user_email))
-
-    async def list_pending_due_between(
-        self,
-        start_dt: datetime,
-        end_dt: datetime,
-    ) -> list[tuple[Assignment, Course, str]]:
-        start = start_dt if start_dt.tzinfo else start_dt.replace(tzinfo=UTC)
-        end = end_dt if end_dt.tzinfo else end_dt.replace(tzinfo=UTC)
-
-        matched: list[tuple[Assignment, Course, str]] = []
-        for assignment, course, email in self.records:
-            if assignment.status == "completed":
-                continue
-            if not assignment.due_at:
-                continue
-            due = assignment.due_at if assignment.due_at.tzinfo else assignment.due_at.replace(tzinfo=UTC)
-            if start <= due <= end:
-                matched.append((assignment, course, email))
-        return matched
-
-
 class FakeExamRepository(ExamRepository):
     """In-memory exam repository for scheduler tests."""
 
@@ -231,11 +195,6 @@ def reset_globals() -> Any:
 @pytest.fixture
 def fake_notif_repo() -> FakeNotificationRepository:
     return FakeNotificationRepository()
-
-
-@pytest.fixture
-def fake_assignment_repo() -> FakeAssignmentRepository:
-    return FakeAssignmentRepository()
 
 
 @pytest.fixture
@@ -296,6 +255,7 @@ def test_email_service_invalid_recipient_returns_false() -> None:
 
 def test_email_service_smtp_error_handled_gracefully() -> None:
     """Verify live SMTP errors are caught and logged, returning False."""
+    settings.app_env = "development"
     service = EmailService(test_mode=False)
 
     with patch("smtplib.SMTP") as mock_smtp:
@@ -318,174 +278,7 @@ def test_email_service_clear_buffer() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. Assignment Deadline Scanner Tests
-# ---------------------------------------------------------------------------
-
-
-def test_scan_assignment_deadlines_due_in_12_hours(
-    fake_notif_repo: FakeNotificationRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
-) -> None:
-    """Assignment due in 12 hours -> email sent, notification recorded."""
-    _user, course = _build_test_user_and_course()
-    now = datetime.now(UTC)
-
-    assignment = Assignment(
-        id=uuid.uuid4(),
-        course_id=course.id,
-        title="Operating Systems Lab 3",
-        status="pending",
-        due_at=now + timedelta(hours=12),
-    )
-    fake_assignment_repo.add_assignment(assignment, course, "student@university.edu.vn")
-
-    @asynccontextmanager
-    async def mock_async_session() -> AsyncGenerator[AsyncMock, None]:
-        session = AsyncMock()
-        yield session
-
-    with patch("app.worker.tasks.reminder_tasks.async_session_factory", side_effect=mock_async_session), \
-         patch("app.worker.tasks.reminder_tasks.AssignmentRepository", return_value=fake_assignment_repo), \
-         patch("app.worker.tasks.reminder_tasks.NotificationRepository", return_value=fake_notif_repo):
-
-        result = scan_assignment_deadline_reminders(hours_ahead=24)
-
-    assert result["status"] == "completed"
-    assert result["scanned"] == 1
-    assert result["sent"] == 1
-    assert result["skipped"] == 0
-
-    # Verify notification record created
-    assert len(fake_notif_repo.notifications) == 1
-    notif = fake_notif_repo.notifications[0]
-    assert notif.user_id == course.user_id
-    assert notif.category == "assignments"
-    assert notif.channel == "email"
-    assert notif.status == "sent"
-    assert "Operating Systems Lab 3" in notif.title
-    due_date_str = (now + timedelta(hours=12)).date()
-    assert notif.deduplication_key == f"assignment:{assignment.id}:{due_date_str}"
-
-    # Verify email sent
-    email_svc = get_email_service()
-    assert len(email_svc.sent_emails) == 1
-    email = email_svc.sent_emails[0]
-    assert email["to_email"] == "student@university.edu.vn"
-    assert "Operating Systems Lab 3" in email["subject"]
-
-
-def test_scan_assignment_deadlines_already_completed(
-    fake_notif_repo: FakeNotificationRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
-) -> None:
-    """Assignment already completed -> no email sent."""
-    _user, course = _build_test_user_and_course()
-    now = datetime.now(UTC)
-
-    assignment = Assignment(
-        id=uuid.uuid4(),
-        course_id=course.id,
-        title="Calculus Homework 4",
-        status="completed",  # Completed!
-        due_at=now + timedelta(hours=6),
-    )
-    fake_assignment_repo.add_assignment(assignment, course, "student@university.edu.vn")
-
-    @asynccontextmanager
-    async def mock_async_session() -> AsyncGenerator[AsyncMock, None]:
-        session = AsyncMock()
-        yield session
-
-    with patch("app.worker.tasks.reminder_tasks.async_session_factory", side_effect=mock_async_session), \
-         patch("app.worker.tasks.reminder_tasks.AssignmentRepository", return_value=fake_assignment_repo), \
-         patch("app.worker.tasks.reminder_tasks.NotificationRepository", return_value=fake_notif_repo):
-
-        result = scan_assignment_deadline_reminders(hours_ahead=24)
-
-    assert result["status"] == "completed"
-    assert result["scanned"] == 0
-    assert result["sent"] == 0
-    assert len(fake_notif_repo.notifications) == 0
-    assert len(get_email_service().sent_emails) == 0
-
-
-def test_scan_assignment_deadlines_due_in_5_days(
-    fake_notif_repo: FakeNotificationRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
-) -> None:
-    """Assignment due in 5 days (beyond 24-hour lookahead) -> no email sent."""
-    _user, course = _build_test_user_and_course()
-    now = datetime.now(UTC)
-
-    assignment = Assignment(
-        id=uuid.uuid4(),
-        course_id=course.id,
-        title="Final Project Milestone",
-        status="pending",
-        due_at=now + timedelta(days=5),  # 5 days in future
-    )
-    fake_assignment_repo.add_assignment(assignment, course, "student@university.edu.vn")
-
-    @asynccontextmanager
-    async def mock_async_session() -> AsyncGenerator[AsyncMock, None]:
-        session = AsyncMock()
-        yield session
-
-    with patch("app.worker.tasks.reminder_tasks.async_session_factory", side_effect=mock_async_session), \
-         patch("app.worker.tasks.reminder_tasks.AssignmentRepository", return_value=fake_assignment_repo), \
-         patch("app.worker.tasks.reminder_tasks.NotificationRepository", return_value=fake_notif_repo):
-
-        result = scan_assignment_deadline_reminders(hours_ahead=24)
-
-    assert result["status"] == "completed"
-    assert result["scanned"] == 0
-    assert result["sent"] == 0
-    assert len(get_email_service().sent_emails) == 0
-
-
-def test_scan_assignment_deadlines_deduplication_prevents_second_send(
-    fake_notif_repo: FakeNotificationRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
-) -> None:
-    """Second run for the same assignment does NOT send duplicate email."""
-    _user, course = _build_test_user_and_course()
-    now = datetime.now(UTC)
-
-    assignment = Assignment(
-        id=uuid.uuid4(),
-        course_id=course.id,
-        title="Database Schema Design",
-        status="pending",
-        due_at=now + timedelta(hours=8),
-    )
-    fake_assignment_repo.add_assignment(assignment, course, "student@university.edu.vn")
-
-    @asynccontextmanager
-    async def mock_async_session() -> AsyncGenerator[AsyncMock, None]:
-        session = AsyncMock()
-        yield session
-
-    with patch("app.worker.tasks.reminder_tasks.async_session_factory", side_effect=mock_async_session), \
-         patch("app.worker.tasks.reminder_tasks.AssignmentRepository", return_value=fake_assignment_repo), \
-         patch("app.worker.tasks.reminder_tasks.NotificationRepository", return_value=fake_notif_repo):
-
-        # First run: should send email
-        run1 = scan_assignment_deadline_reminders(hours_ahead=24)
-        assert run1["sent"] == 1
-        assert run1["skipped"] == 0
-
-        # Second run: should detect deduplication key and skip sending email
-        run2 = scan_assignment_deadline_reminders(hours_ahead=24)
-        assert run2["sent"] == 0
-        assert run2["skipped"] == 1
-
-    email_svc = get_email_service()
-    assert len(email_svc.sent_emails) == 1  # Exactly 1 email sent across both runs
-    assert len(fake_notif_repo.notifications) == 1
-
-
-# ---------------------------------------------------------------------------
-# 3. Upcoming Exam Scanner Tests
+# 2. Upcoming Exam Scanner Tests (Assignments feature removed per BS-07)
 # ---------------------------------------------------------------------------
 
 
@@ -533,6 +326,7 @@ def test_scan_upcoming_exams_in_2_days(
     assert "Midterm Examination" in notif.title
     exam_date_str = (now + timedelta(days=2)).date()
     assert notif.deduplication_key == f"exam:{exam.id}:{exam_date_str}"
+    assert notif.target_url == "/exams"
 
     # Verify email sent
     email_svc = get_email_service()
@@ -626,58 +420,54 @@ def test_scan_upcoming_exams_deduplication_prevents_second_send(
 
 def test_idempotency_guard_prevents_duplicate_task_invocation(
     fake_notif_repo: FakeNotificationRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
+    fake_exam_repo: FakeExamRepository,
 ) -> None:
     """Verify that Idempotency Guard blocks identical task execution with same run_key."""
     _user, course = _build_test_user_and_course()
     now = datetime.now(UTC)
 
-    assignment = Assignment(
+    exam = Exam(
         id=uuid.uuid4(),
         course_id=course.id,
-        title="Physics Homework 2",
-        status="pending",
-        due_at=now + timedelta(hours=5),
+        title="Physics Midterm",
+        exam_at=now + timedelta(days=1),
+        duration_minutes=60,
     )
-    fake_assignment_repo.add_assignment(assignment, course, "student@university.edu.vn")
+    fake_exam_repo.add_exam(exam, course, "student@university.edu.vn")
 
     @asynccontextmanager
     async def mock_async_session() -> AsyncGenerator[AsyncMock, None]:
         session = AsyncMock()
         yield session
 
-    task_key = "run_assignment_scan_1001"
+    task_key = "run_exam_scan_1001"
 
     with patch("app.worker.tasks.reminder_tasks.async_session_factory", side_effect=mock_async_session), \
-         patch("app.worker.tasks.reminder_tasks.AssignmentRepository", return_value=fake_assignment_repo), \
+         patch("app.worker.tasks.reminder_tasks.ExamRepository", return_value=fake_exam_repo), \
          patch("app.worker.tasks.reminder_tasks.NotificationRepository", return_value=fake_notif_repo):
 
         # First execution with task_key succeeds
-        result1 = scan_assignment_deadline_reminders(hours_ahead=24, run_key=task_key)
+        result1 = scan_upcoming_exam_reminders(days_ahead=3, run_key=task_key)
         assert result1 is not None
         assert result1["status"] == "completed"
 
         # Check guard status is COMPLETED
         guard = get_idempotency_guard()
-        status = guard.get_status(key=task_key, task_name="scan_assignment_deadline_reminders")
+        status = guard.get_status(key=task_key, task_name="scan_upcoming_exam_reminders")
         assert status == IdempotencyStatus.COMPLETED.value
 
         # Second execution with identical task_key is intercepted by @idempotent_task
-        result2 = scan_assignment_deadline_reminders(hours_ahead=24, run_key=task_key)
+        result2 = scan_upcoming_exam_reminders(days_ahead=3, run_key=task_key)
         assert result2 is None  # Skipped by @idempotent_task (on_duplicate default)
 
 
 def test_celery_beat_schedule_configuration() -> None:
-    """Verify Celery Beat schedule contains hourly assignment and daily exam schedules."""
+    """Verify Celery Beat schedule contains daily exam schedule (assignments schedule removed per BS-07)."""
     beat_schedule = celery_app.conf.beat_schedule
     assert beat_schedule is not None
 
-    # 1. Assignment deadlines hourly task
-    assert "scan-assignment-deadlines-hourly" in beat_schedule
-    hourly_config = beat_schedule["scan-assignment-deadlines-hourly"]
-    assert hourly_config["task"] == "app.worker.tasks.reminder_tasks.scan_assignment_deadline_reminders"
-    assert hourly_config["kwargs"] == {"hours_ahead": 24}
-    assert isinstance(hourly_config["schedule"], crontab)
+    # 1. Assignment deadlines hourly task removed per BS-07
+    assert "scan-assignment-deadlines-hourly" not in beat_schedule
 
     # 2. Exam reminders daily task
     assert "scan-exam-reminders-daily" in beat_schedule

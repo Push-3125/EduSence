@@ -180,10 +180,15 @@ const handleSubmitExam = () => {
   if (!formTitle.value.trim() || !formExamAt.value) return;
 
   const examIso = new Date(formExamAt.value).toISOString();
-  const targetCourseId =
-    formCourseId.value ||
-    courses.value[0]?.id ||
-    '22222222-2222-4222-8222-222222222221';
+  const targetCourseId = formCourseId.value || courses.value[0]?.id;
+  if (!targetCourseId) {
+    uiStore.addToast({
+      title: 'Chưa có môn học',
+      description: 'Vui lòng tạo ít nhất một môn học trước khi thêm lịch thi.',
+      variant: 'warning',
+    });
+    return;
+  }
 
   createMutation.mutate(
     {

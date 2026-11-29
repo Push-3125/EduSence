@@ -448,7 +448,7 @@ class AIUsageLogger:
 
 def get_ai_usage_logger(
     repo: Annotated[AIUsageRepository, Depends(get_ai_usage_repo)],
-    redis_client: Annotated[Redis, Depends(get_redis_client)],
+    redis_client: Annotated[Redis | None, Depends(get_redis_client)] = None,
 ) -> AIUsageLogger:
     """FastAPI dependency provider for AIUsageLogger with injected repository and budget service."""
     from app.services.token_budget_service import TokenBudgetService

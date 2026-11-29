@@ -63,6 +63,16 @@ def test_circuit_breaker_half_open_allows_single_probe_only() -> None:
     assert cb.state == CircuitState.CLOSED
 
 
+def test_circuit_breaker_recovery_timeout_zero_boundary() -> None:
+    """Audit #48 (T-L03): elapsed >= recovery_timeout transitions OPEN -> HALF_OPEN at exact boundary."""
+    cb = CircuitBreaker(failure_threshold=1, recovery_timeout=0.0, half_open_success_threshold=1)
+    try:
+        cb.call(lambda: (_ for _ in ()).throw(RuntimeError("trip")))
+    except RuntimeError:
+        pass
+    assert cb.state == CircuitState.HALF_OPEN
+
+
 def test_three_tier_failover_and_budget_exceeded_routing() -> None:
     """YC 12 & 13: DeepSeek fail -> Gemini fail -> Ollama succeeds; budget_exceeded skips cloud."""
 
@@ -95,10 +105,12 @@ def test_three_tier_failover_and_budget_exceeded_routing() -> None:
     ds = FakeDeepSeek()
     ol = FakeOllama()
     adapter = GeminiAdapter(
+        api_key=None,
         test_mode=False,
         deepseek_adapter=ds,
         ollama_adapter=ol,
     )
+    adapter._has_gemini_configured = lambda: False  # type: ignore[method-assign]
     # 1. Cloud fails -> falls back to Tier 3 Ollama
     resp = asyncio.run(adapter.agenerate_text("Giải thích bài 1"))
     assert resp.provider_used == "ollama"

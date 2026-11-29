@@ -36,7 +36,8 @@ from app.services.batch_summary_service import BatchSummaryService
 from app.services.quota_service import get_quota_service
 from app.services.sanitizer import get_prompt_sanitizer
 from app.services.summary_service import SummaryService
-from app.services.token_budget_service import get_token_budget_service
+from app.clients.redis_client import get_redis_client
+from app.services.token_budget_service import TokenBudgetService
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
 
@@ -89,9 +90,13 @@ def generate_summary_task(
 
             gemini_adapter = get_gemini_adapter()
             embedding_adapter = get_embedding_adapter()
-            usage_logger = AIUsageLogger(repository=usage_repo)
+            redis_client = get_redis_client()
+            token_budget_service = TokenBudgetService(redis_client=redis_client)
+            usage_logger = AIUsageLogger(
+                repository=usage_repo,
+                token_budget_service=token_budget_service,
+            )
             quota_service = get_quota_service()
-            token_budget_service = get_token_budget_service()
             sanitizer = get_prompt_sanitizer()
 
             batch_service = BatchSummaryService(

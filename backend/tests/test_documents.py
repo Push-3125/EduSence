@@ -676,7 +676,7 @@ async def test_service_upload_too_large_fails(
             user_id=student_a.id,
             file=file_payload,
         )
-    assert "exceeds maximum allowed limit of 20 MB" in str(exc_info.value)
+    assert "exceeds maximum allowed limit of 50 MB" in str(exc_info.value)
 
 
 @pytest.mark.asyncio

@@ -329,6 +329,8 @@ class FakeChapterRepository:
         end_chunk_index: int | None = None,
         source_mode: str = "lecture_1to1",
         status: str = "ready",
+        is_edited: bool | None = None,
+        **_extra: Any,
     ) -> CourseChapter:
         now = datetime.now(UTC)
         existing = next(
@@ -470,6 +472,8 @@ class FakeCourseSummaryRepository(CourseSummaryRepository):
         source_document_ids: list[uuid.UUID],
         model_name: str | None = None,
         status: str = "completed",
+        is_edited: bool | None = None,
+        **_extra: Any,
     ) -> CourseSummary:
         now = datetime.now(UTC)
         summary = CourseSummary(
@@ -917,11 +921,12 @@ async def test_lecture_1to1_chapter_splitting_and_idempotent_retry(
         source_document_ids=[doc1.id],
     )
 
-    # Idempotent re-run on doc1 keeps 2 chapters total and updates existing summary
+    # Idempotent re-run on doc1 keeps 2 chapters total (QĐ #8 Phương án A: pending, 0 AI calls on upload)
     await service.process_document_post_ingestion(doc1)
     all_chapters = await fake_chapter_repo.list_by_course(course.id, student.id)
     assert len(all_chapters) == 2
-    assert all_chapters[0].title == "Chương 1: Mô hình OSI (Updated)"
+    assert all_chapters[0].title == "Bài 1: Mô hình OSI"
+    assert all_chapters[0].status == "pending"
     synced_summary = await fake_summary_repo.get_by_course_id(course.id, student.id)
     assert synced_summary is not None
     assert len(synced_summary.chapters) == 2

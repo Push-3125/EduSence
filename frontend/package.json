@@ -10,7 +10,7 @@
     "clean": "rm -rf dist server.js",
     "type-check": "vue-tsc --noEmit",
     "lint": "vue-tsc --noEmit",
-    "test": "tsx --test src/**/*.test.ts"
+    "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

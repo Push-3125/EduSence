@@ -494,7 +494,7 @@ class PracticeService:
             bank_name=bank.name,
             status=attempt.status,
             started_at=attempt.started_at,
-            max_score=float(attempt.max_score or 10.0),
+            max_score=float(getattr(attempt, "max_score", None) or 10.0),
             question_count=q_count,
         )
 

@@ -1041,9 +1041,9 @@ class QuestionGenerationService:
                 records.append(
                     {
                         "chunk_id": None,
-                        "document_id": ch.source_document_id,
+                        "document_id": getattr(ch, "source_document_id", None),
                         "document_name": f"Bản tóm tắt đã sửa — Chương {ch.chapter_index}: {ch.title}",
-                        "page_number": ch.start_page,
+                        "page_number": getattr(ch, "start_page", None),
                         "content": edited_text,
                         "formatted": f"[Bản tóm tắt đã chỉnh sửa | Chương {ch.chapter_index}: {ch.title}] {edited_text}",
                     }
