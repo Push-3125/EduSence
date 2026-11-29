@@ -21,6 +21,7 @@ import {
   Calendar,
   ArrowRight,
   RotateCcw,
+  Activity,
 } from 'lucide-vue-next';
 import Card from '../../components/ui/Card.vue';
 import Input from '../../components/ui/Input.vue';
@@ -35,8 +36,9 @@ import {
   saveAppearance,
 } from '../../lib/appearance';
 import { useChangePassword } from './composables';
+import TokenUsagePanel from './components/TokenUsagePanel.vue';
 
-type SettingsSection = 'security' | 'notifications' | 'appearance';
+type SettingsSection = 'security' | 'notifications' | 'appearance' | 'usage';
 
 interface NotificationPreferences {
   studyReminderEnabled: boolean;
@@ -62,7 +64,7 @@ const uiStore = useUIStore();
 const changePasswordMutation = useChangePassword();
 
 const isValidSection = (val: unknown): val is SettingsSection =>
-  val === 'security' || val === 'notifications' || val === 'appearance';
+  val === 'security' || val === 'notifications' || val === 'appearance' || val === 'usage';
 
 const activeSection = ref<SettingsSection>(
   isValidSection(route.query.tab) ? route.query.tab : 'security'
@@ -290,6 +292,12 @@ const menuItems = [
     description: 'Chủ đề màu sắc, cỡ chữ & bố cục hiển thị',
     icon: Palette,
   },
+  {
+    id: 'usage' as const,
+    label: 'Sử dụng AI',
+    description: 'Token, hạn mức ngày & chi phí ước tính',
+    icon: Activity,
+  },
 ];
 
 const reminderLeadOptions: ReadonlyArray<{
@@ -387,6 +395,11 @@ const fontSizeOptions = [
 
       <!-- Right Detail Panel -->
       <div class="lg:col-span-8">
+        <!-- 4. SỬ DỤNG AI (lazy-mounted: API chỉ được gọi khi mở tab này) -->
+        <Card v-if="activeSection === 'usage'" class="space-y-6">
+          <TokenUsagePanel />
+        </Card>
+
         <!-- 1. BẢO MẬT & MẬT KHẨU -->
         <Card v-if="activeSection === 'security'" class="space-y-6">
           <div class="flex items-center gap-3 pb-4 border-b border-[#E5E7EB]">
