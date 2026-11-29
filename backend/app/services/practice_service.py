@@ -818,9 +818,12 @@ class PracticeService:
             raw_content_type=raw_content_type,
         )
 
-        # Store object in MinIO under partitioned key hierarchy
+        # Store object in MinIO under partitioned key hierarchy with sanitized filename (Audit #27)
+        from app.services.export_service import sanitize_storage_filename
+
         file_uuid = uuid.uuid4()
-        minio_key = f"practice_attempts/{attempt_id}/{question_id}/{file_uuid}_{file_name}"
+        safe_storage_name = sanitize_storage_filename(file_name)
+        minio_key = f"practice_attempts/{attempt_id}/{question_id}/{file_uuid}_{safe_storage_name}"
         self.storage_client.upload_file(
             object_name=minio_key,
             file_data=file_bytes,

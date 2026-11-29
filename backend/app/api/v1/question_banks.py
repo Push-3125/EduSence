@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any, Literal, NoReturn, Self
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, model_validator
 from pydantic_core import PydanticCustomError
 
@@ -25,6 +25,13 @@ from app.providers.gemini_adapter import (
     GeminiTimeoutError,
 )
 from app.services.auth_service import UserDTO
+from app.services.export_service import (
+    ExportForbiddenError,
+    ExportNotFoundError,
+    ExportService,
+    ExportValidationError,
+    get_export_service,
+)
 from app.services.practice_service import PracticeService, get_practice_service
 from app.services.question_generation_service import (
     CourseNotFoundError,
@@ -1010,3 +1017,46 @@ async def create_quiz_from_personal_bank(
         ) from exc
     except QuestionBankNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/question-banks/{bank_id}/export",
+    summary="Export a question bank as PDF or DOCX (YC 10)",
+    description=(
+        "Export a student's question bank in PDF or DOCX format with full Vietnamese Unicode, "
+        "math formulas, Markdown tables, and CLO badges. Mode 'with_answers' requires at least "
+        "one completed graded attempt on the bank."
+    ),
+)
+async def export_question_bank(
+    bank_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    export_service: Annotated[ExportService, Depends(get_export_service)],
+    format: Annotated[
+        Literal["pdf", "docx"],
+        Query(description="Output file format ('pdf' or 'docx')"),
+    ] = "pdf",
+    mode: Annotated[
+        Literal["questions_only", "with_answers"],
+        Query(description="Export mode ('questions_only' or 'with_answers')"),
+    ] = "questions_only",
+) -> Response:
+    """Render and download a question bank in PDF or DOCX format."""
+    try:
+        payload = await export_service.export_question_bank(
+            user_id=current_user.id,
+            bank_id=bank_id,
+            fmt=format,
+            mode=mode,
+        )
+        return Response(
+            content=payload.content,
+            media_type=payload.media_type,
+            headers={"Content-Disposition": payload.content_disposition},
+        )
+    except ExportNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ExportForbiddenError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ExportValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

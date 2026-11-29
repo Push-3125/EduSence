@@ -10,7 +10,7 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field
@@ -22,6 +22,14 @@ from app.providers.gemini_adapter import (
     GeminiTimeoutError,
 )
 from app.services.auth_service import UserDTO
+from app.services.export_service import (
+    ExportForbiddenError,
+    ExportNotFoundError,
+    ExportService,
+    ExportValidationError,
+    build_content_disposition,
+    get_export_service,
+)
 from app.services.grading_service import (
     AnswerSubmissionDTO,
     AttemptAlreadyGradedError,
@@ -459,9 +467,46 @@ async def download_attempt_file(
         return Response(
             content=file_bytes,
             media_type=file_type,
-            headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+            headers={"Content-Disposition": build_content_disposition(file_name)},
         )
     except AttemptNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except AttemptFileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/attempts/{attempt_id}/export",
+    summary="Export graded practice attempt review as PDF or DOCX (YC 10)",
+    description=(
+        "Export a graded practice attempt including student answers, per-question scores, "
+        "AI/deterministic feedback, reference answers, and CLO badges in PDF or DOCX format."
+    ),
+)
+async def export_practice_attempt(
+    attempt_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    export_service: Annotated[ExportService, Depends(get_export_service)],
+    format: Annotated[
+        Literal["pdf", "docx"],
+        Query(description="Output file format ('pdf' or 'docx')"),
+    ] = "pdf",
+) -> Response:
+    """Render and download a graded practice attempt review in PDF or DOCX format."""
+    try:
+        payload = await export_service.export_practice_attempt(
+            user_id=current_user.id,
+            attempt_id=attempt_id,
+            fmt=format,
+        )
+        return Response(
+            content=payload.content,
+            media_type=payload.media_type,
+            headers={"Content-Disposition": payload.content_disposition},
+        )
+    except ExportNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ExportForbiddenError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ExportValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
