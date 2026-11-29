@@ -18,6 +18,7 @@ import type {
   QuestionBankResponse,
 } from '../types';
 import { requestData, requestDataWithMeta, requestEnvelope } from './httpClient';
+import { downloadAuthenticatedBlob } from './downloadBlob';
 
 export function unwrapBankWithFallback(raw: QuestionBankResponse | PracticeQuestionBankDTO): PracticeQuestionBankDTO {
   if (raw && typeof raw === 'object' && 'data' in raw && raw.data) {
@@ -179,5 +180,16 @@ export async function createQuizFromPersonalBank(
   return requestData<CreateQuizFromBankData>('/api/v1/question-bank/create-quiz', {
     method: 'POST',
     body: payload,
+  });
+}
+
+export async function exportQuestionBank(
+  bank_id: string,
+  format: 'pdf' | 'docx' = 'pdf',
+  mode: 'questions_only' | 'with_answers' = 'questions_only',
+): Promise<{ filename: string; size: number }> {
+  return downloadAuthenticatedBlob(`/api/v1/question-banks/${bank_id}/export`, {
+    query: { format, mode },
+    fallbackFilename: `bo_de_${mode}.${format}`,
   });
 }

@@ -6,7 +6,8 @@ export type PracticeAttemptStatus =
   | 'grading'
   | 'graded'
   | 'failed'
-  | 'grading_failed';
+  | 'grading_failed'
+  | 'pending_regrade';
 
 export interface StartAttemptDTO {
   attempt_id: string;
@@ -39,6 +40,10 @@ export interface AnswerResultDTO {
   rubric_breakdown?: Array<Record<string, unknown> | RubricCriterionGrade> | null;
   reference_answer?: string | null;
   grader_model?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: 'high' | 'medium' | 'low' | string | null;
+  grading_tier?: string | null;
+  needs_review?: boolean;
   graded_at?: string | null;
 }
 

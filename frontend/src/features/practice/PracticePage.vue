@@ -27,6 +27,7 @@ import {
   useStartAttempt,
 } from './composables';
 import { getCompletedBankIds, getExamUnlockStatus } from './examUnlockUtils';
+import ExportButtons from './components/ExportButtons.vue';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/edusenseAssets';
 import {
   DEFAULT_QUESTION_BANK_FALLBACK_MESSAGE,
@@ -54,26 +55,37 @@ const initialPresetParam: BackendQuizPreset | null =
     : null;
 const initialModeParam: GeneratorMode =
   route.query.mode === 'preset' || initialPresetParam !== null ? 'preset' : 'custom';
+const initialWeaknessMode = route.query.mode === 'weakness_70_30';
+const initialWeakChapterIds: string[] =
+  typeof route.query.chapter_ids === 'string'
+    ? route.query.chapter_ids
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
 
-// 2 independent generator modes
+// 2 independent generator modes (+ YC 9 weakness_70_30 mode)
 const generatorMode = ref<GeneratorMode>(initialModeParam);
 const selectedCourseId = ref<string>(initialCourseParam);
+const isWeakness7030Mode = ref<boolean>(initialWeaknessMode);
+const weakChapterIds = ref<string[]>(initialWeakChapterIds);
 
 // Mode 1 (Custom) state
-const selectedChapterIds = ref<string[]>([]);
+const selectedChapterIds = ref<string[]>([...initialWeakChapterIds]);
 const numMultipleChoice = ref<number>(10);
 const numShortAnswer = ref<number>(2);
 const numEssay = ref<number>(0);
-const difficulty = ref<DifficultyLevel>('medium');
+const difficulty = ref<DifficultyLevel>(initialWeaknessMode ? 'easy' : 'medium');
 
 // Mode 2 (Preset 4-step) state
 const preset = ref<BackendQuizPreset>(initialPresetParam ?? 'chapter_review');
 const presetChapterId = ref<string>('');
 
-// Fallback status, created bank modal & bank list filter
+// Fallback status, created bank modal, per-row spinner & bank list filter
 const fallbackNotice = ref<string | null>(null);
 const createdBank = ref<PracticeQuestionBankDTO | null>(null);
 const regeneratingBankId = ref<string | null>(null);
+const startingBankId = ref<string | null>(null);
 const bankFilter = ref<BankFilterKey>('all');
 
 // Queries & Mutations
@@ -113,10 +125,25 @@ const { data: courseChaptersData, isLoading: isLoadingCourseChapters } =
   useCourseChapters(() => selectedCourseId.value || undefined);
 const courseChapters = computed(() => courseChaptersData.value?.items || []);
 
-// Reset selected chapters and preset chapter when switching courses
-watch(selectedCourseId, () => {
-  selectedChapterIds.value = [];
-  presetChapterId.value = '';
+// Reset selected chapters and preset chapter when switching courses (preserve initial weak chapters on first load)
+watch(selectedCourseId, (newId, oldId) => {
+  if (oldId && newId !== oldId) {
+    selectedChapterIds.value = [];
+    presetChapterId.value = '';
+    isWeakness7030Mode.value = false;
+    weakChapterIds.value = [];
+  }
+});
+
+// Keep only valid chapter IDs once courseChapters hydrate
+watch(courseChapters, (list) => {
+  if (isWeakness7030Mode.value && weakChapterIds.value.length > 0 && list.length > 0) {
+    const validIds = new Set(list.map((c) => c.id));
+    const matched = weakChapterIds.value.filter((cid) => validIds.has(cid));
+    if (matched.length > 0) {
+      selectedChapterIds.value = matched;
+    }
+  }
 });
 
 const handleToggleChapter = (chapterId: string) => {
@@ -178,14 +205,27 @@ const setNumericField = (
   event: Event
 ) => {
   const input = event.target as HTMLInputElement;
-  const val = input.value === '' ? 0 : Number(input.value);
-  const safeVal = Number.isNaN(val) ? 0 : val;
+  // Audit #45: block decimal/negative numbers cleanly
+  const raw = input.value === '' ? 0 : Math.floor(Number(input.value));
+  const safeVal = Number.isNaN(raw) || raw < 0 ? 0 : raw;
+  input.value = String(safeVal);
   if (field === 'mc') numMultipleChoice.value = safeVal;
   else if (field === 'sa') numShortAnswer.value = safeVal;
   else numEssay.value = safeVal;
 };
 
 const handleStartPractice = async (bankId: string) => {
+  if (startingBankId.value) return;
+  // Audit #32: resume active in_progress/grading attempt if present
+  const existingActive = attempts.value.find(
+    (a) => a.bank_id === bankId && (a.status === 'in_progress' || a.status === 'grading'),
+  );
+  if (existingActive) {
+    router.push(`/practice/${bankId}/attempt?attempt_id=${existingActive.id}`);
+    return;
+  }
+
+  startingBankId.value = bankId;
   try {
     const res = await startAttemptMutation.mutateAsync(bankId);
     uiStore.addToast({
@@ -201,6 +241,8 @@ const handleStartPractice = async (bankId: string) => {
         err instanceof Error ? err.message : 'Không thể bắt đầu lượt làm bài.',
       variant: 'error',
     });
+  } finally {
+    startingBankId.value = null;
   }
 };
 
@@ -237,11 +279,11 @@ const handleGenerateCustom = async () => {
     });
     return;
   }
-  if (!isCustomValid.value) {
+  if (!isCustomValid.value || totalCustomQuestions.value > 30) {
     uiStore.addToast({
       title: 'Cấu hình câu hỏi không hợp lệ',
       description:
-        'Tổng số câu hỏi phải từ 1 trở lên và không vượt quá giới hạn từng dạng.',
+        'Tổng số câu hỏi mỗi lượt tạo phải từ 1 đến tối đa 30 câu.',
       variant: 'warning',
     });
     return;
@@ -255,6 +297,13 @@ const handleGenerateCustom = async () => {
       num_short_answer: numShortAnswer.value,
       num_essay: numEssay.value,
       difficulty: difficulty.value,
+      ...(isWeakness7030Mode.value
+        ? {
+            mode: 'weakness_70_30',
+            weak_chapter_ids:
+              weakChapterIds.value.length > 0 ? weakChapterIds.value : selectedChapterIds.value,
+          }
+        : {}),
       ...(regeneratingBankId.value ? { quiz_set_id: regeneratingBankId.value } : {}),
     });
     regeneratingBankId.value = null;
@@ -351,9 +400,9 @@ const filterPills = computed(() => {
     hideIfZero?: boolean;
   }> = [
     { key: 'all', label: 'Tất cả', count: counts.all },
-    { key: 'chapter_review', label: 'Ôn tập chương', count: counts.chapter_review },
-    { key: 'midterm', label: 'Giữa kỳ', count: counts.midterm },
-    { key: 'final', label: 'Cuối kỳ', count: counts.final },
+    { key: 'chapter_review', label: 'Bài tập chương', count: counts.chapter_review },
+    { key: 'midterm', label: 'Bài ôn tập', count: counts.midterm },
+    { key: 'final', label: 'Bài tập tổng kết', count: counts.final },
     { key: 'custom', label: 'Tự định nghĩa', count: counts.custom, hideIfZero: true },
   ];
 
@@ -390,21 +439,21 @@ const filteredBankRows = computed(() => {
     const badgeMeta =
       category === 'midterm'
         ? {
-            label: 'Giữa kỳ',
+            label: 'Bài ôn tập',
             cls: 'bg-warning-container text-on-warning-container border border-warning-border',
           }
         : category === 'final'
           ? {
-              label: 'Cuối kỳ',
+              label: 'Tổng kết',
               cls: 'bg-success-container text-success border border-success-border',
             }
           : category === 'chapter_review'
             ? {
-                label: 'Ôn tập chương',
+                label: 'Bài tập chương',
                 cls: 'bg-primary-container text-primary-text border border-primary-border',
               }
             : {
-                label: 'Tự định nghĩa',
+                label: 'Bài ôn tập',
                 cls: 'bg-surface-container text-text-secondary border border-border',
               };
 
@@ -601,6 +650,29 @@ const handleStartCreatedBank = () => {
             Theo Barem
           </button>
         </div>
+      </div>
+
+      <!-- YC 9: Active Weakness 70/30 Remediation Banner -->
+      <div
+        v-if="isWeakness7030Mode && generatorMode === 'custom'"
+        role="status"
+        class="rounded-xl bg-warning-container/60 border border-warning-border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-on-warning-container"
+      >
+        <div>
+          <p class="font-bold">Chế độ Ôn bù Phần yếu (70% chương yếu + 30% củng cố)</p>
+          <p class="mt-0.5 leading-relaxed">
+            AI sẽ ưu tiên phân bổ ~70% câu hỏi vào các chương bạn đang yếu và ~30% câu củng cố nền tảng với độ khó tăng dần.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          class="shrink-0"
+          @click="() => { isWeakness7030Mode = false; weakChapterIds = []; }"
+        >
+          Tắt chế độ 70/30
+        </Button>
       </div>
 
       <!-- MODE 1: CUSTOM 2-COLUMN ASYMMETRIC LAYOUT (65% Left - 35% Right) -->
@@ -1272,8 +1344,15 @@ const handleStartCreatedBank = () => {
             </p>
           </div>
 
-          <!-- Action Button -->
-          <div class="shrink-0 flex md:justify-end">
+          <!-- Action Buttons (Export PDF/DOCX + Start Practice with per-row spinner) -->
+          <div class="shrink-0 flex items-center gap-2 md:justify-end">
+            <ExportButtons
+              v-if="row.qCount > 0"
+              target="bank"
+              :target-id="row.bank.id"
+              :can-export-with-answers="completedBankIds.has(row.bank.id)"
+              compact
+            />
             <Button
               v-if="row.qCount === 0"
               type="button"
@@ -1289,9 +1368,9 @@ const handleStartCreatedBank = () => {
               type="button"
               :variant="row.unlock.isLocked ? 'ghost' : 'primary'"
               size="sm"
-              :disabled="row.unlock.isLocked"
+              :disabled="row.unlock.isLocked || Boolean(startingBankId)"
               :title="row.unlock.lockReason || undefined"
-              :is-loading="startAttemptMutation.isPending.value"
+              :is-loading="startingBankId === row.bank.id"
               class="min-w-[96px]"
               @click="handleStartPractice(row.bank.id)"
             >

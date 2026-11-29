@@ -4,11 +4,13 @@ import * as questionBanksApi from '../../api/questionBanks';
 import * as practiceApi from '../../api/practice';
 import * as documentsApi from '../../api/documents';
 import * as coursesApi from '../../api/courses';
+import * as progressApi from '../../api/progress';
 import type {
   AttemptListQueryParams,
   CourseChapterListData,
   CourseQuestionBankData,
   CourseQuestionBankQueryParams,
+  CourseWeaknessAnalysisData,
   CreateQuizFromBankRequest,
   DocumentListData,
   GenerateCourseQuestionsRequest,
@@ -258,6 +260,33 @@ export function useCreateQuizFromPersonalBank() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['question-banks'] });
       void queryClient.invalidateQueries({ queryKey: ['practice', 'attempts'] });
+    },
+  });
+}
+
+export function useWeaknesses(
+  courseId?: MaybeRefOrGetter<string | null | undefined>,
+  options?: { enabled?: MaybeRefOrGetter<boolean> },
+) {
+  const resolvedCourseId = computed(() => (courseId !== undefined ? toValue(courseId) : undefined));
+  const resolvedEnabled = computed(() =>
+    options?.enabled !== undefined ? toValue(options.enabled) : true,
+  );
+  return useQuery<CourseWeaknessAnalysisData[]>({
+    queryKey: computed(() => ['progress', 'weaknesses', resolvedCourseId.value ?? 'all']),
+    queryFn: () => progressApi.getWeaknesses(resolvedCourseId.value ?? undefined),
+    enabled: resolvedEnabled,
+    staleTime: 30 * 1000,
+  });
+}
+
+export function useSyncWeaknessesToStudyPlan() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (courseId: string) => progressApi.syncWeaknessesToStudyPlan(courseId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['study-plans'] });
+      void queryClient.invalidateQueries({ queryKey: ['progress', 'weaknesses'] });
     },
   });
 }

@@ -24,6 +24,7 @@ import {
   useDashboardSubscription,
 } from './composables';
 import { getDeadlineUrgency } from './urgencyUtils';
+import WeaknessRemediationCard from '../practice/components/WeaknessRemediationCard.vue';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/edusenseAssets';
 
 const authStore = useAuthStore();
@@ -539,5 +540,8 @@ const formatShortDate = (iso: string) =>
         </div>
       </div>
     </div>
+
+    <!-- YC 9: Gợi ý ôn tập phần yếu toàn hệ thống (hiển thị mọi môn có phần yếu, Audit #45) -->
+    <WeaknessRemediationCard />
   </div>
 </template>

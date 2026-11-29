@@ -17,6 +17,7 @@ import Badge from '../../components/ui/Badge.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
 import AIMarkdown from '../../components/ui/AIMarkdown.vue';
 import { useUIStore } from '../../stores/ui';
+import { useCourseCLOs } from '../courses/composables';
 import {
   useAttemptDetail,
   useQuestionBankDetail,
@@ -25,6 +26,13 @@ import {
   useSubmitAttempt,
 } from './composables';
 import { buildAnswerText } from './answerUtils';
+import {
+  clearPracticeDraft,
+  loadPracticeDraft,
+  savePracticeDraft,
+} from './draftStorage';
+import ExportButtons from './components/ExportButtons.vue';
+import WeaknessRemediationCard from './components/WeaknessRemediationCard.vue';
 import type { PracticeQuestionDTO, RubricCriterionGrade } from '../../types';
 
 const route = useRoute();
@@ -91,21 +99,66 @@ watch(
   { immediate: true }
 );
 
-// Trạng thái hiện tại từ backend
+// Trạng thái hiện tại từ backend (Audit #29: đầy đủ pending_regrade)
 const currentStatus = computed(() => attemptData.value?.status || 'in_progress');
+const isInProgress = computed(() => currentStatus.value === 'in_progress');
+const isPendingRegrade = computed(() => currentStatus.value === 'pending_regrade');
 const isGraded = computed(
   () => currentStatus.value === 'graded' || Boolean(attemptData.value?.graded_at)
 );
 const isGradingFailed = computed(
   () => currentStatus.value === 'grading_failed' || currentStatus.value === 'failed'
 );
+const isInputsLocked = computed(
+  () => currentStatus.value !== 'in_progress' || isWaitingForGrading.value
+);
+const canShowQuestionResults = computed(() => isGraded.value || isPendingRegrade.value);
 
-// Đồng bộ isWaitingForGrading khi attemptData đang ở status grading
+const courseIdForClos = computed(() => bankData.value?.course_id || undefined);
+const { data: courseClosData } = useCourseCLOs(courseIdForClos);
+const cloCodeById = computed(() => {
+  const map = new Map<string, string>();
+  for (const clo of courseClosData.value ?? []) {
+    map.set(clo.id, clo.code);
+  }
+  return map;
+});
+const resolveCloCodes = (cloIds?: string[]): string[] => {
+  if (!Array.isArray(cloIds) || cloIds.length === 0) return [];
+  const out: string[] = [];
+  for (const raw of cloIds) {
+    const code = cloCodeById.value.get(raw);
+    if (code) out.push(code);
+    else if (raw && raw.length <= 16 && !raw.includes('-')) out.push(raw);
+  }
+  return out;
+};
+
+// Audit #32: hydrate saved draft using attemptData.user_id (no race condition with authStore)
+const hydratedDraftKey = ref<string | null>(null);
+watch(
+  [() => attemptData.value?.id, () => attemptData.value?.user_id, isInProgress],
+  ([attId, uid, inProg]) => {
+    if (!attId || !uid || !inProg) return;
+    const key = `${uid}:${attId}`;
+    if (hydratedDraftKey.value === key) return;
+    hydratedDraftKey.value = key;
+    const saved = loadPracticeDraft(uid, attId);
+    if (saved && Object.keys(saved).length > 0) {
+      userAnswers.value = { ...saved, ...userAnswers.value };
+    }
+  },
+  { immediate: true }
+);
+
+// Đồng bộ isWaitingForGrading CHỈ khi attemptData đang ở status === 'grading'
 watch(
   () => attemptData.value?.status,
   (status) => {
     if (status === 'grading' && !isWaitingForGrading.value) {
       isWaitingForGrading.value = true;
+    } else if (status && status !== 'grading' && isWaitingForGrading.value) {
+      isWaitingForGrading.value = false;
     }
   },
   { immediate: true }
@@ -122,6 +175,14 @@ watch(
           title: 'Bài làm đã được chấm',
           description: `AI đã chấm xong bài thi "${data.bank_name}". Điểm số: ${data.total_score} điểm.`,
           variant: 'success',
+        });
+      } else if (data.status === 'pending_regrade') {
+        isWaitingForGrading.value = false;
+        uiStore.addToast({
+          title: 'Đã chấm tạm phần khách quan',
+          description:
+            'AI tạm gián đoạn khi chấm câu tự luận. Điểm phần Trắc nghiệm/Câu ngắn đã được lưu — bạn có thể bấm "Chấm lại câu tự luận".',
+          variant: 'warning',
         });
       } else if (data.status === 'grading_failed' || data.status === 'failed') {
         isWaitingForGrading.value = false;
@@ -283,15 +344,17 @@ const getRubricRows = (
   return rubric as RubricCriterionGrade[];
 };
 
-// Xử lý chọn đáp án
+// Xử lý chọn đáp án + tự động lưu nháp (Audit #29 & #32)
 const handleAnswerChange = (questionId: string, val: string) => {
-  if (isGraded.value || isWaitingForGrading.value) return;
-  userAnswers.value = { ...userAnswers.value, [questionId]: val };
+  if (isInputsLocked.value) return;
+  const nextAnswers = { ...userAnswers.value, [questionId]: val };
+  userAnswers.value = nextAnswers;
+  savePracticeDraft(attemptData.value?.user_id, attemptId.value, nextAnswers);
 };
 
-// Nộp bài thi (Hỗ trợ HTTP 200, 202, 409)
+// Nộp bài thi (Hỗ trợ HTTP 200, 202, pending_regrade, 409)
 const handleSubmit = async () => {
-  if (!attemptId.value || isGraded.value || isWaitingForGrading.value) return;
+  if (!attemptId.value || isInputsLocked.value) return;
 
   // Gom dữ liệu câu trả lời qua hàm buildAnswerText
   const answersPayload = questions.value.map((q) => ({
@@ -305,11 +368,17 @@ const handleSubmit = async () => {
       payload: { answers: answersPayload },
     });
 
-    if (
-      res.status === 'grading' ||
-      res.graded_at === null ||
-      res.graded_at === undefined
-    ) {
+    clearPracticeDraft(attemptData.value?.user_id, attemptId.value);
+
+    if (res.status === 'pending_regrade') {
+      isWaitingForGrading.value = false;
+      uiStore.addToast({
+        title: 'Đã chấm phần khách quan · Chờ chấm lại tự luận',
+        description:
+          'AI đang tạm gián đoạn. Điểm Trắc nghiệm/Câu ngắn đã được lưu, bạn có thể bấm "Chấm lại câu tự luận" sau.',
+        variant: 'warning',
+      });
+    } else if (res.status === 'grading') {
       // Trường hợp HTTP 202 Accepted: Chấm nền bất đồng bộ qua Celery
       isWaitingForGrading.value = true;
       uiStore.addToast({
@@ -499,6 +568,9 @@ const questionCards = computed(() =>
           <Badge v-if="currentStatus === 'graded'" variant="success">
             Đã hoàn thành &amp; Chấm điểm
           </Badge>
+          <Badge v-else-if="isPendingRegrade" variant="warning">
+            Chờ chấm lại (AI tạm gián đoạn)
+          </Badge>
           <Badge
             v-else-if="currentStatus === 'grading' || isWaitingForGrading"
             variant="lavender"
@@ -528,21 +600,63 @@ const questionCards = computed(() =>
         <p class="text-xs text-[#64748B] mt-1 break-words">
           {{ formatBankDescription(bankData?.description) }}
         </p>
+
+        <!-- Export Review PDF / DOCX (YC 10 — unlocked once status === 'graded') -->
+        <div v-if="isGraded && attemptData?.id" class="pt-3">
+          <ExportButtons target="attempt" :target-id="attemptData.id" compact />
+        </div>
       </div>
 
-      <!-- Điểm tổng kết khi đã chấm -->
+      <!-- Điểm tổng kết khi đã chấm hoặc điểm tạm phần khách quan ở pending_regrade -->
       <div
-        v-if="isGraded"
-        class="px-5 py-3 rounded-2xl bg-[#EDE9FE] border border-[#DDD6FE] text-right shrink-0"
+        v-if="isGraded || isPendingRegrade"
+        class="px-5 py-3 rounded-2xl bg-primary-container/60 border border-primary-border text-right shrink-0"
       >
-        <span class="text-[10px] font-mono font-bold uppercase text-[#6D28D9] block">
-          Điểm tổng kết
+        <span class="text-[10px] font-mono font-bold uppercase text-on-primary-container block">
+          {{ isPendingRegrade ? 'Điểm tạm (phần đã chấm)' : 'Điểm tổng kết' }}
         </span>
-        <span class="text-2xl font-mono font-extrabold text-[#7C3AED] tabular-nums">
+        <span class="text-2xl font-mono font-extrabold text-primary-text tabular-nums">
           {{ formattedFinalScore }}
         </span>
       </div>
     </div>
+
+    <!-- Thông báo Tier 4 pending_regrade (Audit #29) -->
+    <div
+      v-if="isPendingRegrade"
+      role="status"
+      class="p-4 rounded-2xl bg-warning-container/60 border border-warning-border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-on-warning-container"
+    >
+      <div class="flex items-start gap-3">
+        <AlertCircle class="w-5 h-5 text-warning shrink-0 mt-0.5" aria-hidden="true" />
+        <div class="text-xs space-y-1">
+          <p class="font-bold">Một số câu tự luận đang chờ chấm lại (AI tạm gián đoạn)</p>
+          <p class="leading-relaxed">
+            Các câu Trắc nghiệm và Trả lời ngắn đã được chấm ngay bên dưới. Toàn bộ bài làm tự luận của bạn đã được lưu an toàn — bấm &ldquo;Chấm lại câu tự luận&rdquo; để hoàn tất điểm tổng.
+          </p>
+        </div>
+      </div>
+      <Button
+        variant="primary"
+        size="sm"
+        :is-loading="regradeAttemptMutation.isPending.value"
+        class="shrink-0"
+        @click="handleRegrade"
+      >
+        <template #leftIcon>
+          <RotateCcw class="w-3.5 h-3.5" />
+        </template>
+        Chấm lại câu tự luận
+      </Button>
+    </div>
+
+    <!-- Gợi ý ôn tập phần yếu 70/30 sau khi chấm xong (YC 9 & Mục 3.2) -->
+    <WeaknessRemediationCard
+      v-if="isGraded && bankData?.course_id"
+      :course-id="bankData.course_id"
+      title="Phát hiện phần kiến thức cần củng cố sau bài làm này"
+      compact
+    />
 
     <!-- Thông báo Chấm thất bại (grading_failed) kèm nút Chấm lại -->
     <div
@@ -605,10 +719,19 @@ const questionCards = computed(() =>
       >
         <!-- Header câu hỏi -->
         <div class="flex items-center justify-between gap-2 flex-wrap">
-          <span class="text-xs font-mono font-bold text-[#7C3AED] uppercase">
-            Câu 0{{ item.idx + 1 }}{{ item.q.difficulty ? ` • Mức độ: ${formatDifficultyLabel(item.q.difficulty)}` : '' }}
-          </span>
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span class="text-xs font-mono font-bold text-primary-text uppercase">
+              Câu {{ String(item.idx + 1).padStart(2, '0') }}{{ item.q.difficulty ? ` • Mức độ: ${formatDifficultyLabel(item.q.difficulty)}` : '' }}
+            </span>
+            <Badge
+              v-for="cloCode in resolveCloCodes(item.q.clo_ids)"
+              :key="cloCode"
+              variant="primary"
+            >
+              [{{ cloCode }}]
+            </Badge>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 flex-wrap">
             <Badge variant="neutral">
               {{
                 item.isEssay
@@ -618,9 +741,37 @@ const questionCards = computed(() =>
                     : 'TRẮC NGHIỆM'
               }}
             </Badge>
+            <Badge
+              v-if="canShowQuestionResults && item.resultItem?.confidence_level"
+              :variant="
+                item.resultItem.confidence_level === 'high'
+                  ? 'success'
+                  : item.resultItem.confidence_level === 'medium'
+                    ? 'warning'
+                    : 'danger'
+              "
+            >
+              {{
+                item.resultItem.confidence_level === 'high'
+                  ? 'Tin cậy cao'
+                  : item.resultItem.confidence_level === 'medium'
+                    ? 'Tin cậy TB'
+                    : 'Tin cậy thấp'
+              }}
+            </Badge>
+            <Badge
+              v-if="
+                isPendingRegrade &&
+                item.resultItem &&
+                (item.resultItem.grading_tier === 'tier4_degraded' || item.resultItem.score === null || item.resultItem.score === undefined)
+              "
+              variant="warning"
+            >
+              Chờ chấm lại
+            </Badge>
             <span
-              v-if="isGraded && item.resultItem"
-              class="text-xs font-mono font-bold text-[#7C3AED]"
+              v-else-if="canShowQuestionResults && item.resultItem"
+              class="text-xs font-mono font-bold text-primary-text"
             >
               {{ item.resultItem.score ?? 0 }} / {{ item.resultItem.max_score ?? (item.isEssay ? 3 : 1) }} điểm
             </span>
@@ -641,7 +792,7 @@ const questionCards = computed(() =>
             v-for="(opt, oIdx) in item.options"
             :key="oIdx"
             type="button"
-            :disabled="isGraded || isWaitingForGrading"
+            :disabled="isInputsLocked"
             :class="[
               'w-full min-w-0 text-left p-3.5 rounded-xl border text-sm transition-all flex items-center gap-3.5 cursor-pointer disabled:cursor-default',
               item.userAns === String(opt)
@@ -673,7 +824,7 @@ const questionCards = computed(() =>
         <div v-if="!item.isMultipleChoice" class="pt-1">
           <textarea
             :rows="item.isEssay ? 4 : 2"
-            :disabled="isGraded || isWaitingForGrading"
+            :disabled="isInputsLocked"
             :value="item.userAns"
             :placeholder="
               item.isEssay
@@ -685,10 +836,10 @@ const questionCards = computed(() =>
           />
         </div>
 
-        <!-- Khối hiển thị kết quả sau khi chấm -->
+        <!-- Khối hiển thị kết quả sau khi chấm (cả graded lẫn phần đã chấm trong pending_regrade, Audit #29) -->
         <div
-          v-if="isGraded && item.resultItem"
-          class="pt-3 border-t border-[#E5E7EB] space-y-3 min-w-0"
+          v-if="canShowQuestionResults && item.resultItem"
+          class="pt-3 border-t border-border space-y-3 min-w-0"
         >
           <!-- Nhận xét & Phản hồi -->
           <div
@@ -826,7 +977,29 @@ const questionCards = computed(() =>
         </Button>
       </div>
 
-      <div v-else-if="isGraded" class="flex items-center gap-3">
+      <div v-else-if="isPendingRegrade" class="flex flex-wrap items-center gap-3">
+        <Button
+          variant="primary"
+          size="md"
+          :is-loading="regradeAttemptMutation.isPending.value"
+          @click="handleRegrade"
+        >
+          <template #leftIcon>
+            <RotateCcw class="w-4 h-4" />
+          </template>
+          Chấm lại câu tự luận
+        </Button>
+        <Button variant="outline" size="md" @click="router.push('/practice')">
+          Về danh sách đề
+        </Button>
+      </div>
+
+      <div v-else-if="isGraded" class="flex flex-wrap items-center gap-3">
+        <ExportButtons
+          v-if="attemptData?.id"
+          target="attempt"
+          :target-id="attemptData.id"
+        />
         <Button variant="outline" size="md" @click="handleRetake">
           <template #leftIcon>
             <RotateCcw class="w-4 h-4" />
@@ -839,7 +1012,7 @@ const questionCards = computed(() =>
       </div>
 
       <Button
-        v-else-if="!isWaitingForGrading"
+        v-else-if="isInProgress && !isWaitingForGrading"
         variant="primary"
         size="lg"
         :disabled="submitAttemptMutation.isPending.value"

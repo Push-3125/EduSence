@@ -38,3 +38,35 @@ export interface CourseProgressResponse {
   data: CourseProgressResponseData;
   message?: string;
 }
+
+export interface WeaknessProfileData {
+  course_id: string;
+  target_type: 'chapter' | 'clo' | string;
+  chapter_id?: string | null;
+  clo_id?: string | null;
+  topic_name: string;
+  weighted_score: number;
+  weighted_score_pct: number;
+  questions_answered: number;
+  is_weak: boolean;
+  priority_rank?: number | null;
+  last_attempt_at?: string | null;
+  summary_url: string;
+  practice_url: string;
+}
+
+export interface CourseWeaknessAnalysisData {
+  course_id: string;
+  course_name: string;
+  weak_chapters: WeaknessProfileData[];
+  weak_clos: WeaknessProfileData[];
+  all_profiles: WeaknessProfileData[];
+  recommended_practice_url?: string | null;
+  remediation_summary?: string | null;
+}
+
+export interface StudyPlanBoostData {
+  study_plan_id?: string | null;
+  items_added: number;
+  added_titles: string[];
+}
