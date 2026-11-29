@@ -121,16 +121,20 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
             await session.commit()
             return {"status": "skipped", "reason": "Fewer than 5 questions"}
 
-        # 1. Ensure all questions have embeddings
+        # 1. Ensure all questions have content-only E5 embeddings (Audit #41)
         missing_embeddings = [q for q in questions if not _has_embedding(q.question_embedding)]
         if missing_embeddings:
-            texts = [f"{q.content} " + " ".join(q.options or []) for q in missing_embeddings]
-            vecs = await embedding_adapter.aembed_batch(texts)
+            texts = [(q.content or "").strip() for q in missing_embeddings]
+            vecs = await embedding_adapter.aembed_batch(texts, input_type="passage")
             for q, vec in zip(missing_embeddings, vecs):
                 q.question_embedding = vec
             await session.flush()
 
-        # 2. Pairwise cosine similarity clustering (Layer 1: pgvector similarity > 0.85)
+        # 2. Pairwise cosine similarity clustering using configured threshold (Audit #22)
+        from app.core.config import settings
+        from app.services.question_generation_service import QuestionGenerationService
+
+        dedup_threshold = float(settings.question_dedup_similarity_threshold)
         n = len(questions)
         eliminated_ids: set[uuid.UUID] = set()
 
@@ -138,13 +142,15 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
             q_i = questions[i]
             if q_i.id in eliminated_ids or not _has_embedding(q_i.question_embedding):
                 continue
+            norm_i = QuestionGenerationService._normalize_question_text(q_i.content or "")
             for j in range(i + 1, n):
                 q_j = questions[j]
                 if q_j.id in eliminated_ids or not _has_embedding(q_j.question_embedding):
                     continue
                 if q_i.question_type == q_j.question_type:
                     sim = _cosine_similarity(q_i.question_embedding, q_j.question_embedding)
-                    if sim >= 0.85:
+                    norm_j = QuestionGenerationService._normalize_question_text(q_j.content or "")
+                    if QuestionGenerationService._is_semantic_near_duplicate(sim, norm_i, norm_j, dedup_threshold):
                         if len(q_i.content) >= len(q_j.content):
                             eliminated_ids.add(q_j.id)
                         else:
@@ -164,7 +170,7 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
             preset_type=None,
         )
 
-        # Clone retained questions into the consolidated bank
+        # Clone retained questions preserving CLO, synonyms & citations (Audit #22)
         cloned_data = [
             {
                 "question_type": q.question_type,
@@ -176,6 +182,9 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
                 "taxonomy_level": q.taxonomy_level,
                 "chapter_index": q.chapter_index,
                 "chapter_name": q.chapter_name,
+                "accepted_synonyms": list(getattr(q, "accepted_synonyms", None) or []),
+                "clo_ids": [str(c) for c in (getattr(q, "clo_ids", None) or [])],
+                "citation_metadata": getattr(q, "citation_metadata", None),
                 "question_embedding": (
                     _to_float_list(q.question_embedding)
                     if _has_embedding(q.question_embedding)

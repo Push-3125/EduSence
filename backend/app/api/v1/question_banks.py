@@ -103,6 +103,11 @@ class GenerateQuestionsRequest(BaseModel):
                     "value_error",
                     "Total requested questions (num_multiple_choice + num_short_answer + num_essay) must be at least 1.",
                 )
+            if total > 30:
+                raise PydanticCustomError(
+                    "value_error",
+                    "Total requested questions per request cannot exceed 30.",
+                )
         elif self.document_id is None:
             raise PydanticCustomError(
                 "value_error",
@@ -124,7 +129,7 @@ class GenerateCustomQuestionsRequest(BaseModel):
         description="Step 3: Optional chapter UUIDs scoped to selected documents",
     )
     num_multiple_choice: int = Field(
-        default=0, ge=0, le=50, description="Step 4: Multiple-choice count (0-50)"
+        default=0, ge=0, le=30, description="Step 4: Multiple-choice count (0-30)"
     )
     num_short_answer: int = Field(
         default=0, ge=0, le=20, description="Step 4: Short-answer count (0-20)"
@@ -135,6 +140,14 @@ class GenerateCustomQuestionsRequest(BaseModel):
     difficulty: Literal["easy", "medium", "hard"] = Field(
         default="medium",
         description="Step 4: Difficulty level ('easy', 'medium', or 'hard')",
+    )
+    mode: str | None = Field(
+        default=None,
+        description="Optional generation mode (e.g. 'weakness_70_30' for 70% weak / 30% reinforcement)",
+    )
+    weak_chapter_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="Optional weak chapter UUIDs emphasized in 'weakness_70_30' mode",
     )
     quiz_set_id: uuid.UUID | None = Field(
         default=None, description="Optional existing question bank / quiz set UUID for in-place regeneration"
@@ -150,6 +163,11 @@ class GenerateCustomQuestionsRequest(BaseModel):
             raise PydanticCustomError(
                 "value_error",
                 "Total requested questions (num_multiple_choice + num_short_answer + num_essay) must be at least 1.",
+            )
+        if total > 30:
+            raise PydanticCustomError(
+                "value_error",
+                "Total requested questions per request cannot exceed 30.",
             )
         return self
 
@@ -169,7 +187,7 @@ class GenerateCourseCustomQuestionsRequest(BaseModel):
         description="Step 3: Optional chapter UUIDs scoped to selected documents",
     )
     num_multiple_choice: int = Field(
-        default=0, ge=0, le=50, description="Step 4: Multiple-choice count (0-50)"
+        default=0, ge=0, le=30, description="Step 4: Multiple-choice count (0-30)"
     )
     num_short_answer: int = Field(
         default=0, ge=0, le=20, description="Step 4: Short-answer count (0-20)"
@@ -180,6 +198,14 @@ class GenerateCourseCustomQuestionsRequest(BaseModel):
     difficulty: Literal["easy", "medium", "hard"] = Field(
         default="medium",
         description="Step 4: Difficulty level ('easy', 'medium', or 'hard')",
+    )
+    mode: str | None = Field(
+        default=None,
+        description="Optional generation mode (e.g. 'weakness_70_30' for 70% weak / 30% reinforcement)",
+    )
+    weak_chapter_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="Optional weak chapter UUIDs emphasized in 'weakness_70_30' mode",
     )
     quiz_set_id: uuid.UUID | None = Field(
         default=None, description="Optional existing question bank / quiz set UUID for in-place regeneration"
@@ -195,6 +221,11 @@ class GenerateCourseCustomQuestionsRequest(BaseModel):
             raise PydanticCustomError(
                 "value_error",
                 "Total requested questions (num_multiple_choice + num_short_answer + num_essay) must be at least 1.",
+            )
+        if total > 30:
+            raise PydanticCustomError(
+                "value_error",
+                "Total requested questions per request cannot exceed 30.",
             )
         return self
 
@@ -332,6 +363,11 @@ class PracticeGenerateRequest(BaseModel):
             raise PydanticCustomError(
                 "value_error",
                 "Total requested questions must be at least 1.",
+            )
+        if total > 30:
+            raise PydanticCustomError(
+                "value_error",
+                "Total requested questions per request cannot exceed 30.",
             )
         return self
 
@@ -538,6 +574,8 @@ async def generate_custom_question_bank(
             difficulty=body.difficulty,
             plan_code=current_user.current_plan_code or "free",
             quiz_set_id=body.quiz_set_id or body.bank_id,
+            mode=body.mode,
+            weak_chapter_ids=body.weak_chapter_ids,
         )
         return _build_bank_response(bank, "Custom question bank generated successfully.")
     except Exception as exc:
@@ -569,6 +607,8 @@ async def generate_course_custom_question_bank(
             difficulty=body.difficulty,
             plan_code=current_user.current_plan_code or "free",
             quiz_set_id=body.quiz_set_id or body.bank_id,
+            mode=body.mode,
+            weak_chapter_ids=body.weak_chapter_ids,
         )
         return _build_bank_response(bank, "Custom question bank generated successfully.")
     except Exception as exc:

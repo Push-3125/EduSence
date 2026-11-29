@@ -171,6 +171,9 @@ class Question(Base):
     accepted_synonyms: Mapped[list[str]] = mapped_column(
         JSONB, server_default=text("'[]'::jsonb"), default=list, nullable=False
     )
+    clo_ids: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list, nullable=False
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -671,6 +674,8 @@ class QuestionRepository:
                 chapter_index=item.get("chapter_index"),
                 chapter_name=item.get("chapter_name"),
                 question_embedding=item.get("question_embedding"),
+                accepted_synonyms=list(item.get("accepted_synonyms") or []),
+                clo_ids=[str(c) for c in (item.get("clo_ids") or [])],
                 created_by=item.get("created_by") or resolved_created_by,
                 is_visible_to_creator=item.get("is_visible_to_creator", True),
                 usage_count=item.get("usage_count", 1),
@@ -856,9 +861,21 @@ class QuestionRepository:
         course_id: uuid.UUID,
         question_type: str,
         query_embedding: list[float],
-        min_similarity: float = 0.90,
+        min_similarity: float | None = None,
     ) -> Question | None:
-        """Find a semantically near-duplicate question in the same course and type."""
+        """Find a semantically near-duplicate question in the same course and type (Audit #41)."""
+        threshold = (
+            float(min_similarity)
+            if min_similarity is not None
+            else float(settings.question_dedup_similarity_threshold)
+        )
+        # Enable pgvector 0.8+ iterative HNSW scan so tenant/course WHERE filters never starve recall
+        try:
+            async with self.session.begin_nested():
+                await self.session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        except Exception:
+            pass
+
         distance = Question.question_embedding.cosine_distance(query_embedding)
         similarity = 1.0 - distance
         stmt = (
@@ -869,7 +886,7 @@ class QuestionRepository:
                 Question.course_id == course_id,
                 Question.question_type == question_type,
                 Question.question_embedding.isnot(None),
-                similarity >= min_similarity,
+                similarity >= threshold,
             )
             .order_by(distance.asc())
             .limit(1)
@@ -1068,6 +1085,7 @@ class QuestionRepository:
         question_type: str,
         difficulty: str,
         limit: int,
+        user_id: uuid.UUID | None = None,
         chapter_ids: list[uuid.UUID] | None = None,
         course_code: str | None = None,
         course_name: str | None = None,
@@ -1075,20 +1093,20 @@ class QuestionRepository:
         chapter_titles: list[str] | None = None,
         exclude_question_ids: list[uuid.UUID] | None = None,
     ) -> list[Question]:
-        """Sample questions from the shared Global Pool without filtering by created_by.
+        """Sample questions strictly scoped to user_id (QĐ #7 / Audit #7: zero cross-tenant leakage).
 
-        Priority 1: Direct course_id + chapter_id match.
-        Priority 2: Cross-user match by normalized course_code (or exact normalized course_name
-                    when course_code is absent) combined with chapter_index / chapter_name.
+        Priority 1: Direct user_id + course_id + chapter_id match.
+        Priority 2: Same user's other courses with matching normalized course_code/course_name.
         """
-        if limit <= 0 or not getattr(self, "session", None):
+        if limit <= 0 or user_id is None or not getattr(self, "session", None):
             return []
 
         excluded_set = set(exclude_question_ids or [])
         collected: list[Question] = []
 
-        # Priority 1: Direct course_id + chapter_ids match
+        # Priority 1: Direct user_id + course_id + chapter_ids match
         direct_filters = [
+            QuestionBank.user_id == user_id,
             Question.course_id == course_id,
             Question.question_type == question_type,
             Question.difficulty == difficulty,
@@ -1100,6 +1118,7 @@ class QuestionRepository:
 
         stmt_direct = (
             select(Question)
+            .join(QuestionBank, Question.question_bank_id == QuestionBank.id)
             .where(*direct_filters)
             .order_by(func.random())
             .limit(limit)
@@ -1113,12 +1132,14 @@ class QuestionRepository:
         if remaining <= 0:
             return collected[:limit]
 
-        # Priority 2: Cross-user Global Pool by normalized course_code / course.name + chapter_index / title
+        # Priority 2: Same user's courses matching normalized course_code / course_name (strict user_id)
         norm_code = course_code.strip().lower() if course_code and course_code.strip() else None
         norm_name = course_name.strip().lower() if course_name and course_name.strip() else None
 
         if norm_code or norm_name:
             global_filters: list[Any] = [
+                QuestionBank.user_id == user_id,
+                Course.user_id == user_id,
                 Question.question_type == question_type,
                 Question.difficulty == difficulty,
             ]
@@ -1144,6 +1165,7 @@ class QuestionRepository:
 
             stmt_global = (
                 select(Question)
+                .join(QuestionBank, Question.question_bank_id == QuestionBank.id)
                 .join(Course, Question.course_id == Course.id)
                 .outerjoin(CourseChapter, Question.chapter_id == CourseChapter.id)
                 .where(*global_filters)

@@ -19,6 +19,7 @@ from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
+from app.repositories.chapter_repo import ChapterRepository, get_chapter_repo
 from app.repositories.practice_repo import (
     PracticeAttempt,
     PracticeRepository,
@@ -354,6 +355,14 @@ class BankStatisticsDTO(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+COMPLETED_ATTEMPT_STATUSES: tuple[str, ...] = (
+    "submitted",
+    "grading",
+    "graded",
+    "pending_regrade",
+)
+
+
 class PracticeService:
     """Service handling practice attempt lifecycles and student score analytics."""
 
@@ -363,11 +372,13 @@ class PracticeService:
         question_repo: QuestionRepository,
         grading_service: GradingService,
         storage_client: MinIOStorageClient | None = None,
+        chapter_repo: ChapterRepository | None = None,
     ) -> None:
         self.practice_repo = practice_repo
         self.question_repo = question_repo
         self.grading_service = grading_service
         self.storage_client = storage_client or get_storage_client()
+        self.chapter_repo = chapter_repo
 
     async def start_attempt(
         self,
@@ -376,15 +387,12 @@ class PracticeService:
     ) -> StartAttemptDTO:
         """Start a new practice attempt for a student on a question bank.
 
-        Args:
-            user_id: Authenticated student UUID (strict tenant isolation).
-            bank_id: Target question bank UUID.
-
-        Returns:
-            StartAttemptDTO containing attempt metadata.
-
-        Raises:
-            QuestionBankNotFoundError: If target question bank is not owned by user.
+        QĐ #1 (BS-06):
+        - 'midterm' ("Bài ôn tập") & 'custom' are NEVER locked.
+        - 'final' ("Bài tập tổng kết") requires:
+          (1) ALL course chapters summarized (completed_chapters == total_chapters > 0), AND
+          (2) At least 1 completed attempt (submitted/grading/graded/pending_regrade)
+              on the final chapter's practice exercise.
         """
         bank = await self.question_repo.get_bank(user_id=user_id, bank_id=bank_id)
         if bank is None:
@@ -394,12 +402,34 @@ class PracticeService:
         bank_type = getattr(bank, "bank_type", None)
         course_id = getattr(bank, "course_id", None)
         if (
-            preset_type in ("midterm", "final")
+            preset_type == "final"
             and bank_type != "consolidated"
             and course_id is not None
             and hasattr(self.question_repo, "list_banks")
             and hasattr(self.practice_repo, "list_attempts")
         ):
+            # Step 1 (QĐ #1): Check all chapters are summarized (if chapter_repo is available)
+            last_chapter = None
+            if self.chapter_repo is not None and hasattr(self.chapter_repo, "list_by_course"):
+                chapters = await self.chapter_repo.list_by_course(
+                    course_id=course_id, user_id=user_id
+                )
+                if isinstance(chapters, list) and chapters:
+                    total_chapters = len(chapters)
+                    summarized_chapters = [
+                        ch
+                        for ch in chapters
+                        if getattr(ch, "status", None) == "ready"
+                        and bool((getattr(ch, "detailed_summary", "") or "").strip())
+                    ]
+                    if len(summarized_chapters) < total_chapters:
+                        raise ExamLockedError(
+                            f"Bài tập tổng kết đang bị khóa. Bạn cần tóm tắt xong toàn bộ {total_chapters} chương "
+                            f"(hiện tại: {len(summarized_chapters)}/{total_chapters}) trước khi làm bài."
+                        )
+                    last_chapter = max(chapters, key=lambda c: int(getattr(c, "chapter_index", 0) or 0))
+
+            # Step 2 (QĐ #1): Check student completed at least 1 exercise of the final chapter
             listed_banks = await self.question_repo.list_banks(
                 user_id=user_id, course_id=course_id, limit=200
             )
@@ -410,33 +440,43 @@ class PracticeService:
                     for b in course_banks
                     if getattr(b, "preset_type", None) == "chapter_review"
                     or getattr(b, "bank_type", None) == "chapter"
+                    or getattr(b, "chapter_index", None) is not None
                 ]
-                n_chapters = len(chapter_banks)
-                if n_chapters > 0:
-                    listed_attempts = await self.practice_repo.list_attempts(
-                        user_id=user_id, skip=0, limit=500
-                    )
-                    attempts = listed_attempts[0] if isinstance(listed_attempts, tuple) else []
-                    completed_bank_ids = {
-                        getattr(a, "question_bank_id", None)
-                        for a in (attempts if isinstance(attempts, list) else [])
-                        if getattr(a, "status", None) in ("submitted", "grading", "graded")
+                listed_attempts = await self.practice_repo.list_attempts(
+                    user_id=user_id, skip=0, limit=500
+                )
+                attempts = listed_attempts[0] if isinstance(listed_attempts, tuple) else []
+                completed_bank_ids = {
+                    getattr(a, "question_bank_id", None)
+                    for a in (attempts if isinstance(attempts, list) else [])
+                    if getattr(a, "status", None) in COMPLETED_ATTEMPT_STATUSES
+                }
+
+                if last_chapter is not None:
+                    last_idx = int(getattr(last_chapter, "chapter_index", 0) or 0)
+                    last_title = getattr(last_chapter, "title", "") or f"Chương {last_idx}"
+                    last_ch_bank_ids = {
+                        b.id
+                        for b in chapter_banks
+                        if int(getattr(b, "chapter_index", -1) or -1) == last_idx
                     }
-                    chapter_bank_ids = {b.id for b in chapter_banks}
-                    completed_count = len(chapter_bank_ids & completed_bank_ids)
-                    if preset_type == "midterm":
-                        required = math.ceil(n_chapters / 2)
-                        if completed_count < required:
-                            raise ExamLockedError(
-                                f"Đề thi Giữa kỳ đang bị khóa. Bạn cần hoàn thành {required}/{n_chapters} "
-                                f"bài tập chương trước khi làm bài (hiện tại: {completed_count}/{required})."
-                            )
-                    elif preset_type == "final":
-                        if completed_count < n_chapters:
-                            raise ExamLockedError(
-                                f"Đề thi Cuối kỳ đang bị khóa. Bạn cần hoàn thành toàn bộ {n_chapters} "
-                                f"bài tập chương trước khi làm bài (hiện tại: {completed_count}/{n_chapters})."
-                            )
+                    if not (last_ch_bank_ids & completed_bank_ids):
+                        raise ExamLockedError(
+                            f"Bài tập tổng kết đang bị khóa. Bạn cần hoàn thành bài tập của chương cuối cùng "
+                            f"(Chương {last_idx}: {last_title}) trước khi làm bài."
+                        )
+                elif chapter_banks:
+                    # Fallback when chapter_repo is not injected: check highest chapter_index bank
+                    max_idx = max(int(getattr(b, "chapter_index", 0) or 0) for b in chapter_banks)
+                    last_ch_bank_ids = {
+                        b.id
+                        for b in chapter_banks
+                        if int(getattr(b, "chapter_index", 0) or 0) == max_idx
+                    }
+                    if not (last_ch_bank_ids & completed_bank_ids):
+                        raise ExamLockedError(
+                            "Bài tập tổng kết đang bị khóa. Bạn cần hoàn thành bài tập của chương cuối cùng trước khi làm bài."
+                        )
 
         raw_effective = getattr(bank, "effective_questions", None)
         if isinstance(raw_effective, list):
@@ -903,6 +943,7 @@ async def get_practice_service(
     question_repo: Annotated[QuestionRepository, Depends(get_question_repo)],
     grading_service: Annotated[GradingService, Depends(get_grading_service)],
     storage_client: Annotated[MinIOStorageClient, Depends(get_storage_client)],
+    chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
 ) -> PracticeService:
     """FastAPI dependency yielding a PracticeService instance."""
     return PracticeService(
@@ -910,4 +951,5 @@ async def get_practice_service(
         question_repo=question_repo,
         grading_service=grading_service,
         storage_client=storage_client,
+        chapter_repo=chapter_repo,
     )
