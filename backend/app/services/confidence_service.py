@@ -6,6 +6,7 @@ Dense Embedding & grounding signals rather than LLM self-reported numbers.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -225,12 +226,63 @@ def compute_question_gen_confidence(
     )
 
 
+ConfidenceReport = ConfidenceResult
+
+
+async def compute_generation_confidence(
+    *,
+    generated_text: str,
+    source_chunks: list[str],
+    embedding_adapter: Any,
+    feature: str = "summary",
+) -> ConfidenceResult:
+    """Measure real Dense Embedding alignment between generated output and source chunks (Audit #18)."""
+    clean_gen = (generated_text or "").strip()
+    clean_sources = [s.strip() for s in (source_chunks or []) if s and s.strip()][:12]
+    if not clean_gen or not clean_sources or embedding_adapter is None:
+        return ConfidenceResult(
+            score=0.0,
+            level="low",
+            breakdown={"source": feature, "reason": "no_source_or_output"},
+        )
+
+    try:
+        gen_vecs = await embedding_adapter.aembed_batch([clean_gen[:2000]], input_type="query")
+        src_vecs = await embedding_adapter.aembed_batch(
+            [s[:1200] for s in clean_sources], input_type="passage"
+        )
+        if not gen_vecs or not src_vecs:
+            return ConfidenceResult(score=0.0, level="low", breakdown={"source": feature})
+
+        gv = gen_vecs[0]
+        gn = math.sqrt(sum(x * x for x in gv))
+        sims: list[float] = []
+        for sv in src_vecs:
+            sn = math.sqrt(sum(x * x for x in sv))
+            if gn > 0.0 and sn > 0.0:
+                sims.append(sum(a * b for a, b in zip(gv, sv)) / (gn * sn))
+        if not sims:
+            return ConfidenceResult(score=0.0, level="low", breakdown={"source": feature})
+
+        top_sims = sorted(sims, reverse=True)[:3]
+        raw_sim = _clamp01(sum(top_sims) / len(top_sims))
+        return compute_summary_confidence(grounding_score=raw_sim, coverage_ratio=raw_sim)
+    except Exception:
+        return ConfidenceResult(
+            score=0.0,
+            level="low",
+            breakdown={"source": feature, "reason": "embedding_error"},
+        )
+
+
 __all__ = [
     "ConfidenceLevel",
+    "ConfidenceReport",
     "ConfidenceResult",
     "RAG_CAUTION_WARNING",
     "RagGateDecision",
     "classify_confidence_level",
+    "compute_generation_confidence",
     "compute_grading_confidence",
     "compute_question_gen_confidence",
     "compute_rag_confidence",

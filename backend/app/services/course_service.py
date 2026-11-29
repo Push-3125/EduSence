@@ -3,7 +3,7 @@
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
@@ -55,6 +55,7 @@ class CourseDTO:
     status: str
     created_at: datetime
     updated_at: datetime
+    final_exam_prompted_at: datetime | None = None
 
 
 class CourseService:
@@ -387,6 +388,21 @@ class CourseService:
 
         await self.course_repo.delete(course)
 
+    async def acknowledge_final_exam_prompt(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> CourseDTO:
+        """Record that the student has been prompted once for the final summary exam (BS-06 / Mục 3.3)."""
+        course = await self.course_repo.get_by_id_and_user(course_id, user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found.")
+        if getattr(course, "final_exam_prompted_at", None) is None:
+            course = await self.course_repo.update(
+                course, final_exam_prompted_at=datetime.now(UTC)
+            )
+        return self._to_dto(course)
+
     @staticmethod
     def _to_dto(course: Course) -> CourseDTO:
         """Map Course ORM model to domain CourseDTO."""
@@ -402,6 +418,7 @@ class CourseService:
             status=course.status,
             created_at=course.created_at,
             updated_at=course.updated_at,
+            final_exam_prompted_at=getattr(course, "final_exam_prompted_at", None),
         )
 
 

@@ -35,6 +35,7 @@ from app.repositories.user_repo import User
 
 # Mapping between application/task status names and PostgreSQL check constraint values
 STATUS_TO_DB: dict[str, str] = {
+    "pending": "queued",
     "running": "processing",
     "completed": "succeeded",
 }

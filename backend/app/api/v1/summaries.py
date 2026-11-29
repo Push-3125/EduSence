@@ -25,6 +25,7 @@ from app.services.auth_service import UserDTO
 from app.services.summary_service import (
     DocumentNotFoundError,
     EmptyDocumentError,
+    InvalidSummaryScopeModeError,
     InvalidSummaryTypeError,
     JobDTO,
     QuotaExceededError,
@@ -32,6 +33,7 @@ from app.services.summary_service import (
     SummaryDTO,
     SummaryNotFoundError,
     SummaryService,
+    SummaryServiceError,
     get_summary_service,
 )
 
@@ -44,12 +46,30 @@ router = APIRouter(prefix="/api/v1", tags=["summaries"])
 
 
 class SummaryCreateRequest(BaseModel):
-    """Optional request body schema for creating a summary."""
+    """Optional request body schema for creating a scoped summary (YC 4)."""
 
     summary_type: str | None = Field(
         default=None,
         description="Depth type of summary ('brief', 'general', 'detailed')",
     )
+    summary_scope_mode: str = Field(
+        default="document_outline",
+        description="Scope mode: 'chapter_current', 'chapter_cluster', or 'document_outline' ('full_document' blocked).",
+    )
+    chapter_id: uuid.UUID | None = Field(
+        default=None,
+        description="Target chapter ID when summary_scope_mode='chapter_current'.",
+    )
+    chapter_ids: list[uuid.UUID] | None = Field(
+        default=None,
+        description="Target chapter IDs when summary_scope_mode='chapter_cluster'.",
+    )
+
+
+class SummaryUpdateRequest(BaseModel):
+    """Payload for inline editing a document summary (YC 1)."""
+
+    content: str = Field(..., min_length=1, description="Edited Markdown summary content")
 
 
 class SummaryResponse(BaseModel):
@@ -109,6 +129,9 @@ async def create_document_summary(
 ) -> SummaryResponse | JobResponse:
     """Generate or queue an AI-powered summary for a university study document."""
     resolved_type = (body.summary_type if body and body.summary_type else summary_type).strip().lower()
+    resolved_scope = (body.summary_scope_mode if body else "document_outline").strip().lower()
+    resolved_chapter_id = body.chapter_id if body else None
+    resolved_chapter_ids = body.chapter_ids if body else None
 
     try:
         if async_mode:
@@ -117,6 +140,9 @@ async def create_document_summary(
                 document_id=document_id,
                 summary_type=resolved_type,
                 plan_code=current_user.current_plan_code,
+                summary_scope_mode=resolved_scope,
+                chapter_id=resolved_chapter_id,
+                chapter_ids=resolved_chapter_ids,
             )
             response.status_code = status.HTTP_202_ACCEPTED
             return JobResponse(
@@ -130,6 +156,9 @@ async def create_document_summary(
             document_id=document_id,
             summary_type=resolved_type,
             plan_code=current_user.current_plan_code,
+            summary_scope_mode=resolved_scope,
+            chapter_id=resolved_chapter_id,
+            chapter_ids=resolved_chapter_ids,
         )
         response.status_code = status.HTTP_201_CREATED
         return SummaryResponse(
@@ -139,7 +168,7 @@ async def create_document_summary(
         )
     except DocumentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except InvalidSummaryTypeError as exc:
+    except (InvalidSummaryTypeError, InvalidSummaryScopeModeError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except EmptyDocumentError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
@@ -218,6 +247,35 @@ async def get_summary(
         )
     except SummaryNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.patch(
+    "/summaries/{summary_id}",
+    response_model=SummaryResponse,
+    summary="Inline edit a document summary (YC 1)",
+)
+async def update_summary(
+    summary_id: uuid.UUID,
+    payload: SummaryUpdateRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[SummaryService, Depends(get_summary_service)],
+) -> SummaryResponse:
+    """Update a document summary directly and mark is_edited=True."""
+    try:
+        updated = await summary_service.update_summary(
+            user_id=current_user.id,
+            summary_id=summary_id,
+            content=payload.content,
+        )
+        return SummaryResponse(
+            success=True,
+            data=updated,
+            message="Summary updated successfully.",
+        )
+    except SummaryNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SummaryServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.delete(

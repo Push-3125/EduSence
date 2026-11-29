@@ -62,6 +62,9 @@ class Course(Base):
     reference_mode: Mapped[str] = mapped_column(
         String(30), default="content_driven", server_default="content_driven", nullable=False
     )
+    final_exam_prompted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -312,6 +315,7 @@ class CourseRepository:
             "has_syllabus",
             "syllabus_clos",
             "reference_mode",
+            "final_exam_prompted_at",
         }
         for key, value in kwargs.items():
             if key in allowed_fields:

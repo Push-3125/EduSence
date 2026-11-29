@@ -11,9 +11,12 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 # Import all ORM model modules so Base.metadata includes every table for Alembic autogenerate/check
 import app.repositories.ai_usage_repo
 import app.repositories.audit_repo
+import app.repositories.batch_checkpoint_repo
+import app.repositories.chapter_repo
 import app.repositories.chat_repo
 import app.repositories.chunk_repo
 import app.repositories.citation_repo
+import app.repositories.clo_repo
 import app.repositories.course_repo
 import app.repositories.course_summary_repo
 import app.repositories.document_repo

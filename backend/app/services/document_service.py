@@ -55,8 +55,8 @@ from app.services.extraction_service import (
 
 logger = logging.getLogger("edusense.documents")
 
-# Maximum upload file size: 20 MB per DECISION-PROP-03
-MAX_FILE_SIZE_BYTES: int = 20 * 1024 * 1024
+# Maximum upload file size: configurable via settings.max_document_size_mb (default 50 MB, YC 2)
+MAX_FILE_SIZE_BYTES: int = settings.max_document_size_mb * 1024 * 1024
 
 # Permitted MIME types and file extensions
 ALLOWED_EXTENSIONS: dict[str, str] = {
@@ -186,6 +186,8 @@ class DocumentDTO:
     document_role: str = "lecture"
     notebook_source_id: str | None = None
     notebook_sync_status: str = "PENDING"
+    is_scanned_pdf: bool = False
+    scan_warning: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -253,12 +255,52 @@ def detect_document_role(filename: str, title: str | None = None) -> str:
     return "lecture"
 
 
+def _inspect_page_count_before_upload(file_bytes: bytes, canonical_mime: str) -> int | None:
+    """Count pages/slides before uploading to MinIO so >max_document_pages is rejected early (Audit #26)."""
+    import io
+
+    if canonical_mime == "application/pdf":
+        from pypdf import PdfReader
+
+        try:
+            reader = PdfReader(io.BytesIO(file_bytes))
+            if reader.is_encrypted:
+                try:
+                    if reader.decrypt("") == 0:
+                        return None
+                except Exception:
+                    return None
+            return len(reader.pages)
+        except Exception:
+            return None
+    if (
+        canonical_mime
+        == "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    ):
+        try:
+            from pptx import Presentation
+
+            prs = Presentation(io.BytesIO(file_bytes))
+            return len(prs.slides)
+        except Exception:
+            return None
+    return None
+
+
 def _to_dto(
     document: Document,
     download_url: str | None = None,
     tags: list[str] | None = None,
 ) -> DocumentDTO:
     """Map SQLAlchemy Document model to decoupled DocumentDTO."""
+    err_code = document.processing_error_code
+    is_scanned = err_code == "SCAN_PDF_WARNING"
+    scan_warning: str | None = None
+    if is_scanned:
+        scan_warning = (
+            f"Tài liệu PDF có nhiều trang dạng ảnh scan (giới hạn OCR {settings.max_scan_ocr_pages} trang); "
+            "hệ thống đã trích xuất phần văn bản khả dụng."
+        )
     return DocumentDTO(
         id=document.id,
         user_id=document.user_id,
@@ -272,7 +314,7 @@ def _to_dto(
         status=document.status,
         total_chunks=document.total_chunks,
         chunks_processed=document.chunks_processed,
-        processing_error_code=document.processing_error_code,
+        processing_error_code=err_code,
         created_at=document.created_at,
         updated_at=document.updated_at,
         download_url=download_url,
@@ -280,6 +322,8 @@ def _to_dto(
         document_role=getattr(document, "document_role", None) or "lecture",
         notebook_source_id=getattr(document, "notebook_source_id", None),
         notebook_sync_status=getattr(document, "notebook_sync_status", None) or "PENDING",
+        is_scanned_pdf=is_scanned,
+        scan_warning=scan_warning,
     )
 
 
@@ -405,17 +449,29 @@ class DocumentService:
         else:
             raise DocumentValidationError("Invalid file upload payload format.")
 
-        # 2. Validate file size (max 20 MB, > 0 bytes)
+        # 2. Validate file size (max settings.max_document_size_mb MB, > 0 bytes)
+        max_size_mb = int(settings.max_document_size_mb)
+        max_size_bytes = max_size_mb * 1024 * 1024
         file_size = len(file_bytes)
-        if file_size > MAX_FILE_SIZE_BYTES:
+        if file_size > max_size_bytes:
             raise FileTooLargeError(
-                f"File size ({file_size / (1024 * 1024):.2f} MB) exceeds maximum allowed limit of 20 MB."
+                f"File size ({file_size / (1024 * 1024):.2f} MB) exceeds maximum allowed limit of {max_size_mb} MB."
             )
         if file_size == 0:
             raise DocumentValidationError("Uploaded file cannot be empty (0 bytes).")
 
-        # 3. Validate file type (PDF, Word, PNG, JPEG, WEBP)
+        # 3. Validate file type (PDF, Word, PPTX, PNG, JPEG, WEBP)
         canonical_mime = validate_file_type(orig_filename, raw_content_type)
+
+        # 3b. Validate page/slide count BEFORE uploading to MinIO (Audit #26)
+        detected_pages = await asyncio.to_thread(
+            _inspect_page_count_before_upload, file_bytes, canonical_mime
+        )
+        max_pages = int(settings.max_document_pages)
+        if detected_pages is not None and detected_pages > max_pages:
+            raise DocumentValidationError(
+                f"Tài liệu vượt quá giới hạn tối đa {max_pages} trang (phát hiện {detected_pages} trang)."
+            )
 
         # 4. Verify course ownership if course_id provided
         if course_id is not None:
@@ -483,7 +539,7 @@ class DocumentService:
                     storage_object_key=storage_key,
                     file_type=canonical_mime,
                     file_size_bytes=file_size,
-                    page_count=None,
+                    page_count=detected_pages,
                     status="pending",
                     document_role=resolved_role,
                 )
@@ -497,7 +553,7 @@ class DocumentService:
                     storage_object_key=storage_key,
                     file_type=canonical_mime,
                     file_size_bytes=file_size,
-                    page_count=None,
+                    page_count=detected_pages,
                     status="pending",
                 )
                 document.document_role = resolved_role
@@ -1116,13 +1172,14 @@ class DocumentService:
             await self.chunk_repo.delete_chunks_by_document(document.id)
             await self.chunk_repo.create_chunks(document_id=document.id, chunks_data=chunks_data)
 
+            scan_code = "SCAN_PDF_WARNING" if getattr(extracted, "is_scanned_pdf", False) else None
             document = await self.document_repo.update(
                 document,
                 status="embedded",
                 total_chunks=len(chunks),
                 chunks_processed=len(chunks),
                 page_count=extracted.total_pages,
-                processing_error_code=None,
+                processing_error_code=scan_code,
             )
             return document
 

@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -79,6 +80,15 @@ class CourseChapter(Base):
     status: Mapped[str] = mapped_column(
         String(20), default="ready", server_default="ready", nullable=False
     )
+    is_edited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    clo_ids: Mapped[Any] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    summary_scope_mode: Mapped[str] = mapped_column(
+        String(30), default="chapter_current", server_default="chapter_current", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -98,8 +108,12 @@ class CourseChapter(Base):
             name="ck_course_chapters_source_mode",
         ),
         CheckConstraint(
-            "status IN ('generating', 'ready', 'failed')",
+            "status IN ('pending', 'generating', 'ready', 'failed')",
             name="ck_course_chapters_status",
+        ),
+        CheckConstraint(
+            "summary_scope_mode IN ('chapter_current', 'chapter_cluster', 'document_outline')",
+            name="ck_course_chapters_scope_mode",
         ),
     )
 
@@ -169,6 +183,9 @@ class ChapterRepository:
         end_chunk_index: int | None = None,
         source_mode: str = "lecture_1to1",
         status: str = "ready",
+        is_edited: bool = False,
+        clo_ids: list[Any] | None = None,
+        summary_scope_mode: str = "chapter_current",
     ) -> CourseChapter:
         """Idempotently insert or update a chapter keyed on (course_id, chapter_index)."""
         values = {
@@ -188,6 +205,9 @@ class ChapterRepository:
             "end_chunk_index": end_chunk_index,
             "source_mode": source_mode,
             "status": status,
+            "is_edited": is_edited,
+            "clo_ids": clo_ids if clo_ids is not None else [],
+            "summary_scope_mode": summary_scope_mode,
         }
         insert_stmt = pg_insert(CourseChapter).values(values)
         upsert_stmt = insert_stmt.on_conflict_do_update(
@@ -205,6 +225,9 @@ class ChapterRepository:
                 "end_chunk_index": insert_stmt.excluded.end_chunk_index,
                 "source_mode": insert_stmt.excluded.source_mode,
                 "status": insert_stmt.excluded.status,
+                "is_edited": insert_stmt.excluded.is_edited,
+                "clo_ids": insert_stmt.excluded.clo_ids,
+                "summary_scope_mode": insert_stmt.excluded.summary_scope_mode,
                 "updated_at": func.now(),
             },
         ).returning(CourseChapter)
@@ -320,6 +343,9 @@ class ChapterRepository:
             "end_chunk_index",
             "source_mode",
             "status",
+            "is_edited",
+            "clo_ids",
+            "summary_scope_mode",
         }
         for key, value in kwargs.items():
             if key in allowed_fields:

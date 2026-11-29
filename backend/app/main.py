@@ -9,6 +9,7 @@ from app.api.v1 import (
     auth,
     calendar,
     chat,
+    clos,
     courses,
     documents,
     exams,
@@ -236,6 +237,7 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(courses.router)
+app.include_router(clos.router)
 app.include_router(exams.router)
 app.include_router(schedules.router)
 app.include_router(calendar.router)

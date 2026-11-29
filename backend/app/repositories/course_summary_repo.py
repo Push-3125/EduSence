@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -18,6 +19,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
     select,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,6 +58,15 @@ class CourseSummary(Base):
     source_document_ids: Mapped[Any] = mapped_column(
         JSONB, server_default="[]", default=list, nullable=False
     )
+    is_edited: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    clo_ids: Mapped[Any] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    summary_scope_mode: Mapped[str] = mapped_column(
+        String(30), default="document_outline", server_default="document_outline", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -71,6 +82,10 @@ class CourseSummary(Base):
         CheckConstraint(
             "status IN ('pending', 'processing', 'completed', 'failed')",
             name="ck_course_summaries_status",
+        ),
+        CheckConstraint(
+            "summary_scope_mode IN ('chapter_current', 'chapter_cluster', 'document_outline')",
+            name="ck_course_summaries_scope_mode",
         ),
         Index("idx_course_summaries_user_id", "user_id"),
         Index("idx_course_summaries_course_id", "course_id"),
@@ -92,6 +107,9 @@ class CourseSummaryDTO:
     source_document_ids: list[str]
     created_at: datetime
     updated_at: datetime
+    is_edited: bool = False
+    clo_ids: list[str] = field(default_factory=list)
+    summary_scope_mode: str = "document_outline"
 
     @classmethod
     def from_orm(cls, summary: CourseSummary) -> CourseSummaryDTO:
@@ -107,6 +125,9 @@ class CourseSummaryDTO:
             source_document_ids=[str(doc_id) for doc_id in (summary.source_document_ids or [])],
             created_at=summary.created_at,
             updated_at=summary.updated_at,
+            is_edited=bool(getattr(summary, "is_edited", False)),
+            clo_ids=[str(c) for c in (getattr(summary, "clo_ids", None) or [])],
+            summary_scope_mode=getattr(summary, "summary_scope_mode", None) or "document_outline",
         )
 
 
@@ -137,6 +158,9 @@ class CourseSummaryRepository:
         source_document_ids: list[uuid.UUID],
         model_name: str | None = None,
         status: str = "completed",
+        is_edited: bool = False,
+        clo_ids: list[str] | None = None,
+        summary_scope_mode: str = "document_outline",
     ) -> CourseSummary:
         """Create or update course summary record."""
         existing = await self.get_by_course_id(course_id=course_id, user_id=user_id)
@@ -147,6 +171,10 @@ class CourseSummaryRepository:
             existing.source_document_ids = [str(d) for d in source_document_ids]
             existing.model_name = model_name
             existing.status = status
+            existing.is_edited = is_edited
+            if clo_ids is not None:
+                existing.clo_ids = clo_ids
+            existing.summary_scope_mode = summary_scope_mode
             existing.updated_at = datetime.now(UTC)
             await self.session.flush()
             return existing
@@ -166,6 +194,9 @@ class CourseSummaryRepository:
                     source_document_ids=[str(d) for d in source_document_ids],
                     model_name=model_name,
                     status=status,
+                    is_edited=is_edited,
+                    clo_ids=clo_ids if clo_ids is not None else [],
+                    summary_scope_mode=summary_scope_mode,
                 )
                 .on_conflict_do_update(
                     constraint="uq_course_summaries_course",
@@ -177,6 +208,9 @@ class CourseSummaryRepository:
                         "source_document_ids": [str(d) for d in source_document_ids],
                         "model_name": model_name,
                         "status": status,
+                        "is_edited": is_edited,
+                        "clo_ids": clo_ids if clo_ids is not None else [],
+                        "summary_scope_mode": summary_scope_mode,
                         "updated_at": datetime.now(UTC),
                     },
                 )
@@ -194,8 +228,39 @@ class CourseSummaryRepository:
             source_document_ids=[str(d) for d in source_document_ids],
             model_name=model_name,
             status=status,
+            is_edited=is_edited,
+            clo_ids=clo_ids if clo_ids is not None else [],
+            summary_scope_mode=summary_scope_mode,
         )
         self.session.add(summary)
+        await self.session.flush()
+        return summary
+
+    async def update_summary(
+        self,
+        summary: CourseSummary,
+        *,
+        overview: str | None = None,
+        chapters: list[dict[str, Any]] | None = None,
+        key_concepts: list[dict[str, Any]] | None = None,
+        is_edited: bool | None = None,
+        clo_ids: list[str] | None = None,
+        summary_scope_mode: str | None = None,
+    ) -> CourseSummary:
+        """Partially update an existing course summary inline (YC 1)."""
+        if overview is not None:
+            summary.overview = overview
+        if chapters is not None:
+            summary.chapters = chapters
+        if key_concepts is not None:
+            summary.key_concepts = key_concepts
+        if is_edited is not None:
+            summary.is_edited = is_edited
+        if clo_ids is not None:
+            summary.clo_ids = clo_ids
+        if summary_scope_mode is not None:
+            summary.summary_scope_mode = summary_scope_mode
+        summary.updated_at = datetime.now(UTC)
         await self.session.flush()
         return summary
 

@@ -1,0 +1,675 @@
+"""Course Learning Outcomes (CLO) service: CRUD, Syllabus AI extraction & chapter mapping (YC 5).
+
+Security & Audit invariants enforced:
+- Audit #14: All CLO codes/descriptions and chapter titles are sanitized via PromptSanitizer
+  before being placed inside fenced prompt context (never raw in system_instruction).
+- Audit #39: QuotaError / QuotaExceededError / QuotaServiceUnavailableError /
+  TokenBudgetUnavailableError are ALWAYS re-raised (never swallowed by regex fallback).
+  All LLM calls go through token budget + AIUsageLogger.
+- Strict tenant isolation: every operation verifies (course_id, user_id) ownership.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Annotated, Any
+
+from fastapi import Depends
+from pydantic import BaseModel, Field
+
+from app.providers.gemini_adapter import (
+    GeminiAdapter,
+    GeminiAdapterError,
+    get_gemini_adapter,
+)
+from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.repositories.chapter_repo import ChapterRepository, get_chapter_repo
+from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
+from app.repositories.clo_repo import CLORepository, CourseCLO, get_clo_repo
+from app.repositories.course_repo import CourseRepository, get_course_repo
+from app.repositories.document_repo import DocumentRepository, get_document_repo
+from app.core.errors import TokenBudgetUnavailableError
+from app.services.quota_service import AIQuotaService, QuotaError, get_quota_service
+from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from app.services.token_budget_service import (
+    TokenBudgetService,
+    count_tokens,
+    fit_contexts_to_token_budget,
+    get_feature_token_budget,
+    get_token_budget_service,
+)
+
+logger = logging.getLogger("edusense.services.clo")
+
+_CLO_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\- ]{0,49}$")
+_FALLBACK_CLO_RE = re.compile(
+    r"^\s*(?:(CLO\s*\d+|G\d+|LO\s*\d+))\s*[:.\-–—]?\s*(.{10,400})$",
+    re.IGNORECASE,
+)
+
+
+class CLOServiceError(Exception):
+    """Base error for CLO service."""
+
+
+class CLOCourseNotFoundError(CLOServiceError):
+    """Raised when the target course does not exist or belongs to another user."""
+
+
+class CLOChapterNotFoundError(CLOServiceError):
+    """Raised when the target chapter does not exist in the course."""
+
+
+class CLONotFoundError(CLOServiceError):
+    """Raised when a CLO record does not exist or belongs to another user."""
+
+
+class CLOConflictError(CLOServiceError):
+    """Raised when a duplicate CLO code is created/updated in the same course."""
+
+
+class CLOValidationError(CLOServiceError):
+    """Raised when CLO input fields fail domain validation."""
+
+
+class _ExtractedCLOEntry(BaseModel):
+    code: str = Field(..., description="Short CLO code e.g. CLO1, CLO2")
+    description: str = Field(..., description="Concise learning outcome description")
+
+
+class _ExtractedCLOResponse(BaseModel):
+    clos: list[_ExtractedCLOEntry] = Field(default_factory=list)
+
+
+class _ChapterCLOMapEntry(BaseModel):
+    chapter_index: int = Field(..., ge=1)
+    clo_codes: list[str] = Field(default_factory=list)
+
+
+class _AutoMapCLOResponse(BaseModel):
+    mappings: list[_ChapterCLOMapEntry] = Field(default_factory=list)
+
+
+@dataclass
+class CLODTO:
+    """Decoupled Data Transfer Object representing a CourseCLO."""
+
+    id: uuid.UUID
+    course_id: uuid.UUID
+    user_id: uuid.UUID
+    code: str
+    description: str
+    source: str
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_orm(cls, clo: CourseCLO) -> CLODTO:
+        return cls(
+            id=clo.id,
+            course_id=clo.course_id,
+            user_id=clo.user_id,
+            code=clo.code,
+            description=clo.description,
+            source=clo.source,
+            created_at=clo.created_at,
+            updated_at=clo.updated_at,
+        )
+
+
+def sanitize_clo_text(text: str, sanitizer: PromptSanitizer | None = None, max_length: int = 400) -> str:
+    """Sanitize untrusted CLO text / chapter titles against prompt injection (Audit #14)."""
+    active = sanitizer or PromptSanitizer()
+    cleaned = active.sanitize_document_context(text or "", max_length=max_length)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def build_sanitized_clo_context(
+    clos: list[CLODTO | CourseCLO | dict[str, Any]],
+    sanitizer: PromptSanitizer | None = None,
+) -> str:
+    """Format CLOs as a sanitized untrusted-context block (never placed raw in system_instruction)."""
+    if not clos:
+        return ""
+    active = sanitizer or PromptSanitizer()
+    lines: list[str] = ["[DANH SÁCH CHUẨN ĐẦU RA (CLO) CỦA PHẠM VI NÀY]"]
+    for item in clos[:20]:
+        if isinstance(item, dict):
+            raw_code = str(item.get("code") or "").strip()
+            raw_desc = str(item.get("description") or "").strip()
+        else:
+            raw_code = str(getattr(item, "code", "") or "").strip()
+            raw_desc = str(getattr(item, "description", "") or "").strip()
+        safe_code = sanitize_clo_text(raw_code, active, max_length=32)
+        safe_desc = sanitize_clo_text(raw_desc, active, max_length=350)
+        if safe_code and safe_desc:
+            lines.append(f"- [{safe_code}]: {safe_desc}")
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def filter_valid_clo_codes(
+    candidate_codes: list[str],
+    valid_clos: list[CLODTO | CourseCLO],
+) -> list[str]:
+    """Strip any AI-hallucinated CLO codes not present in the course's valid CLOs."""
+    canonical = {c.code.strip().upper(): c.code.strip() for c in valid_clos if c.code}
+    seen: set[str] = set()
+    kept: list[str] = []
+    for raw in candidate_codes or []:
+        key = str(raw).strip().strip("[]").upper()
+        if key in canonical and key not in seen:
+            seen.add(key)
+            kept.append(canonical[key])
+    return kept
+
+
+class CLOService:
+    """Service managing Course Learning Outcomes (CLOs) and chapter mappings."""
+
+    def __init__(
+        self,
+        clo_repo: CLORepository,
+        course_repo: CourseRepository,
+        chapter_repo: ChapterRepository | None = None,
+        document_repo: DocumentRepository | None = None,
+        chunk_repo: DocumentChunkRepository | None = None,
+        gemini_adapter: GeminiAdapter | None = None,
+        usage_logger: AIUsageLogger | None = None,
+        quota_service: AIQuotaService | None = None,
+        token_budget_service: TokenBudgetService | None = None,
+        sanitizer: PromptSanitizer | None = None,
+    ) -> None:
+        self.clo_repo = clo_repo
+        self.course_repo = course_repo
+        self.chapter_repo = chapter_repo
+        self.document_repo = document_repo
+        self.chunk_repo = chunk_repo
+        self.gemini_adapter = gemini_adapter
+        self.usage_logger = usage_logger
+        self.quota_service = quota_service
+        self.token_budget_service = token_budget_service
+        self.sanitizer = sanitizer or PromptSanitizer()
+
+    async def _require_course(self, course_id: uuid.UUID, user_id: uuid.UUID):
+        course = await self.course_repo.get_by_id_and_user(course_id=course_id, user_id=user_id)
+        if course is None:
+            raise CLOCourseNotFoundError(f"Course '{course_id}' not found.")
+        return course
+
+    async def _sync_course_syllabus_clos(self, course_id: uuid.UUID, user_id: uuid.UUID) -> None:
+        """Keep courses.syllabus_clos synced with course_clos for backward compatibility."""
+        course = await self.course_repo.get_by_id_and_user(course_id=course_id, user_id=user_id)
+        if course is None:
+            return
+        all_clos = await self.clo_repo.list_by_course(course_id=course_id, user_id=user_id)
+        payload = [
+            {"id": str(c.id), "code": c.code, "description": c.description, "source": c.source}
+            for c in all_clos
+        ]
+        update_kwargs: dict[str, Any] = {"syllabus_clos": payload}
+        if all_clos:
+            update_kwargs["has_syllabus"] = True
+            update_kwargs["reference_mode"] = "syllabus"
+        await self.course_repo.update(course, **update_kwargs)
+
+    async def list_course_clos(self, course_id: uuid.UUID, user_id: uuid.UUID) -> list[CLODTO]:
+        await self._require_course(course_id, user_id)
+        rows = await self.clo_repo.list_by_course(course_id=course_id, user_id=user_id)
+        return [CLODTO.from_orm(r) for r in rows]
+
+    async def create_clo(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        code: str,
+        description: str,
+        source: str = "manual",
+    ) -> CLODTO:
+        await self._require_course(course_id, user_id)
+        clean_code = (code or "").strip().upper()
+        clean_desc = (description or "").strip()
+        if not clean_code or not _CLO_CODE_RE.match(clean_code):
+            raise CLOValidationError("CLO code must be 1-50 alphanumeric characters (e.g. CLO1).")
+        if not clean_desc:
+            raise CLOValidationError("CLO description cannot be empty.")
+
+        existing = await self.clo_repo.get_by_code(course_id=course_id, user_id=user_id, code=clean_code)
+        if existing is not None:
+            raise CLOConflictError(f"CLO code '{clean_code}' already exists in this course.")
+
+        created = await self.clo_repo.create(
+            course_id=course_id,
+            user_id=user_id,
+            code=clean_code,
+            description=clean_desc,
+            source=source if source in ("manual", "syllabus_ai") else "manual",
+        )
+        await self._sync_course_syllabus_clos(course_id, user_id)
+        return CLODTO.from_orm(created)
+
+    async def update_clo(
+        self,
+        course_id: uuid.UUID,
+        clo_id: uuid.UUID,
+        user_id: uuid.UUID,
+        code: str | None = None,
+        description: str | None = None,
+    ) -> CLODTO:
+        await self._require_course(course_id, user_id)
+        clo = await self.clo_repo.get_by_id(clo_id=clo_id, course_id=course_id, user_id=user_id)
+        if clo is None:
+            raise CLONotFoundError(f"CLO '{clo_id}' not found.")
+
+        updates: dict[str, Any] = {}
+        if code is not None:
+            clean_code = code.strip().upper()
+            if not clean_code or not _CLO_CODE_RE.match(clean_code):
+                raise CLOValidationError("CLO code must be 1-50 alphanumeric characters.")
+            dup = await self.clo_repo.get_by_code(course_id=course_id, user_id=user_id, code=clean_code)
+            if dup is not None and dup.id != clo.id:
+                raise CLOConflictError(f"CLO code '{clean_code}' already exists in this course.")
+            updates["code"] = clean_code
+        if description is not None:
+            clean_desc = description.strip()
+            if not clean_desc:
+                raise CLOValidationError("CLO description cannot be empty.")
+            updates["description"] = clean_desc
+
+        if updates:
+            clo = await self.clo_repo.update(clo, **updates)
+            await self._sync_course_syllabus_clos(course_id, user_id)
+        return CLODTO.from_orm(clo)
+
+    async def delete_clo(
+        self,
+        course_id: uuid.UUID,
+        clo_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> None:
+        await self._require_course(course_id, user_id)
+        clo = await self.clo_repo.get_by_id(clo_id=clo_id, course_id=course_id, user_id=user_id)
+        if clo is None:
+            raise CLONotFoundError(f"CLO '{clo_id}' not found.")
+        await self.clo_repo.delete(clo)
+        await self._sync_course_syllabus_clos(course_id, user_id)
+
+    async def get_chapter_clos(
+        self,
+        course_id: uuid.UUID,
+        chapter_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> list[CLODTO]:
+        await self._require_course(course_id, user_id)
+        if self.chapter_repo is None:
+            raise CLOServiceError("ChapterRepository is not configured.")
+        chapter = await self.chapter_repo.get_by_course_and_id(
+            course_id=course_id, chapter_id=chapter_id, user_id=user_id
+        )
+        if chapter is None:
+            raise CLOChapterNotFoundError(f"Chapter '{chapter_id}' not found.")
+        rows = await self.clo_repo.get_chapter_clos(chapter_id=chapter_id, user_id=user_id)
+        return [CLODTO.from_orm(r) for r in rows]
+
+    async def set_chapter_clos(
+        self,
+        course_id: uuid.UUID,
+        chapter_id: uuid.UUID,
+        user_id: uuid.UUID,
+        clo_ids: list[uuid.UUID],
+    ) -> list[CLODTO]:
+        await self._require_course(course_id, user_id)
+        if self.chapter_repo is None:
+            raise CLOServiceError("ChapterRepository is not configured.")
+        chapter = await self.chapter_repo.get_by_course_and_id(
+            course_id=course_id, chapter_id=chapter_id, user_id=user_id
+        )
+        if chapter is None:
+            raise CLOChapterNotFoundError(f"Chapter '{chapter_id}' not found.")
+
+        mapped = await self.clo_repo.replace_chapter_clos(
+            chapter_id=chapter_id,
+            course_id=course_id,
+            user_id=user_id,
+            clo_ids=clo_ids,
+        )
+        # Keep denormalized chapter.clo_ids synced
+        await self.chapter_repo.update(chapter, clo_ids=[str(c.id) for c in mapped])
+        return [CLODTO.from_orm(c) for c in mapped]
+
+    async def extract_clos_from_syllabus(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        plan_code: str = "free",
+        document_id: uuid.UUID | None = None,
+    ) -> list[CLODTO]:
+        """Extract CLOs from the course's syllabus document using AI (with regex fallback).
+
+        Never swallows QuotaError / TokenBudgetUnavailableError (Audit #39).
+        """
+        course = await self._require_course(course_id, user_id)
+        if self.document_repo is None or self.chunk_repo is None:
+            raise CLOServiceError("Document/Chunk repositories are not configured.")
+
+        docs, _ = await self.document_repo.list_documents(
+            user_id=user_id,
+            course_id=course_id,
+            status="embedded",
+            limit=50,
+        )
+        target_docs = []
+        if document_id is not None:
+            target_docs = [d for d in docs if d.id == document_id]
+        else:
+            target_docs = [d for d in docs if getattr(d, "document_role", "") == "syllabus"]
+            if not target_docs:
+                target_docs = docs[:3]
+
+        if not target_docs:
+            raise CLOValidationError("Chưa có tài liệu đề cương (hoặc tài liệu đã xử lý) để trích xuất CLO.")
+
+        raw_texts: list[str] = []
+        for doc in target_docs[:3]:
+            chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
+            raw_texts.extend(c.content.strip() for c in chunks if c.content and c.content.strip())
+
+        if not raw_texts:
+            raise CLOValidationError("Tài liệu đề cương chưa có nội dung văn bản để trích xuất CLO.")
+
+        packed = fit_contexts_to_token_budget(raw_texts, feature="clo_extract")
+        budget = get_feature_token_budget("clo_extract")
+        safe_course_name = sanitize_clo_text(course.name, self.sanitizer, max_length=150)
+
+        extracted_items: list[dict[str, str]] = []
+        start_time = time.monotonic()
+
+        if self.gemini_adapter is not None:
+            system_base = (
+                "Bạn là chuyên gia phân tích đề cương đại học của hệ thống EduSense.\n"
+                "Nhiệm vụ: Trích xuất danh sách Chuẩn đầu ra môn học (CLO — Course Learning Outcomes) "
+                "từ tài liệu đề cương trong khối ngữ cảnh bên dưới.\n"
+                "Yêu cầu:\n"
+                "- Trả về JSON với trường 'clos': danh sách {code, description}.\n"
+                "- Chuẩn hóa mã code ngắn gọn (ví dụ: CLO1, CLO2, ...).\n"
+                "- Chỉ trích xuất nội dung chuẩn đầu ra học thuật; bỏ qua thông tin hành chính/giảng viên.\n"
+                "- Viết bằng tiếng Việt rõ ràng."
+            )
+            isolated = self.sanitizer.build_isolated_prompt(
+                system_base=system_base,
+                user_query=f"Trích xuất danh sách Chuẩn đầu ra (CLO) cho môn học: {safe_course_name}",
+                retrieved_contexts=packed,
+            )
+
+            # Fail-closed daily token budget check (Audit #4, #5, #39)
+            route_to_ollama = False
+            if self.token_budget_service is not None:
+                est_tokens = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens
+                decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                    user_id=user_id,
+                    estimated_tokens=est_tokens,
+                )
+                route_to_ollama = decision.route_to_ollama
+
+            # Never swallow QuotaError or TokenBudgetUnavailableError (Audit #39)
+            try:
+                if self.quota_service is not None:
+                    async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+                        ai_resp: _ExtractedCLOResponse = await self.gemini_adapter.agenerate_structured(
+                            prompt=isolated.user_content,
+                            response_schema=_ExtractedCLOResponse,
+                            system_instruction=isolated.system_instruction,
+                            route_to_ollama=route_to_ollama,
+                        )
+                else:
+                    ai_resp = await self.gemini_adapter.agenerate_structured(
+                        prompt=isolated.user_content,
+                        response_schema=_ExtractedCLOResponse,
+                        system_instruction=isolated.system_instruction,
+                        route_to_ollama=route_to_ollama,
+                    )
+
+                extracted_items = [
+                    {"code": c.code.strip().upper(), "description": c.description.strip()}
+                    for c in (ai_resp.clos or [])
+                    if c.code.strip() and c.description.strip()
+                ]
+                await self._log_ai_call(
+                    user_id=user_id,
+                    feature="clo_extract",
+                    latency_ms=int((time.monotonic() - start_time) * 1000),
+                    status="success",
+                )
+            except (QuotaError, TokenBudgetUnavailableError):
+                raise
+            except (GeminiAdapterError, Exception) as exc:
+                logger.warning("AI CLO extraction failed for course %s, falling back to regex: %s", course_id, exc)
+                await self._log_ai_call(
+                    user_id=user_id,
+                    feature="clo_extract",
+                    latency_ms=int((time.monotonic() - start_time) * 1000),
+                    status="failed",
+                    error_message=str(exc),
+                )
+
+        if not extracted_items:
+            extracted_items = self._regex_extract_clos(packed)
+
+        if not extracted_items:
+            return await self.list_course_clos(course_id=course_id, user_id=user_id)
+
+        await self.clo_repo.upsert_bulk(
+            course_id=course_id,
+            user_id=user_id,
+            items=extracted_items,
+            source="syllabus_ai",
+        )
+        await self._sync_course_syllabus_clos(course_id, user_id)
+        return await self.list_course_clos(course_id=course_id, user_id=user_id)
+
+    async def auto_map_clos_to_chapters(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+        plan_code: str = "free",
+    ) -> dict[str, list[str]]:
+        """Auto-map course CLOs to chapters with sanitized prompts, token budget & usage logging (#14, #39)."""
+        await self._require_course(course_id, user_id)
+        if self.chapter_repo is None:
+            raise CLOServiceError("ChapterRepository is not configured.")
+
+        clos = await self.clo_repo.list_by_course(course_id=course_id, user_id=user_id)
+        chapters = await self.chapter_repo.list_by_course(course_id=course_id, user_id=user_id)
+        if not clos or not chapters:
+            return {}
+
+        code_to_clo = {c.code.strip().upper(): c for c in clos}
+        chapter_by_idx = {ch.chapter_index: ch for ch in chapters}
+        mapped_result: dict[int, list[uuid.UUID]] = {}
+
+        if self.gemini_adapter is not None:
+            clo_context = build_sanitized_clo_context(clos, self.sanitizer)
+            chapter_lines = [
+                f"- Chương {ch.chapter_index}: {sanitize_clo_text(ch.title, self.sanitizer, 160)} | "
+                f"{sanitize_clo_text(ch.short_description or '', self.sanitizer, 220)}"
+                for ch in chapters[:30]
+            ]
+            system_base = (
+                "Bạn là trợ lý sư phạm EduSense. Hãy ánh xạ mỗi chương học với các mã CLO phù hợp "
+                "chỉ sử dụng đúng các mã CLO có trong danh sách ngữ cảnh. Trả về JSON {mappings: [{chapter_index, clo_codes}]}."
+            )
+            isolated = self.sanitizer.build_isolated_prompt(
+                system_base=system_base,
+                user_query="Ánh xạ các chương học với mã CLO tương ứng.",
+                retrieved_contexts=[clo_context, "\n".join(chapter_lines)],
+            )
+            budget = get_feature_token_budget("clo_extract")
+            start_time = time.monotonic()
+
+            route_to_ollama = False
+            if self.token_budget_service is not None:
+                est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens
+                decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                    user_id=user_id, estimated_tokens=est
+                )
+                route_to_ollama = decision.route_to_ollama
+
+            try:
+                if self.quota_service is not None:
+                    async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+                        resp: _AutoMapCLOResponse = await self.gemini_adapter.agenerate_structured(
+                            prompt=isolated.user_content,
+                            response_schema=_AutoMapCLOResponse,
+                            system_instruction=isolated.system_instruction,
+                            route_to_ollama=route_to_ollama,
+                        )
+                else:
+                    resp = await self.gemini_adapter.agenerate_structured(
+                        prompt=isolated.user_content,
+                        response_schema=_AutoMapCLOResponse,
+                        system_instruction=isolated.system_instruction,
+                        route_to_ollama=route_to_ollama,
+                    )
+
+                for entry in resp.mappings or []:
+                    if entry.chapter_index in chapter_by_idx:
+                        valid_codes = filter_valid_clo_codes(entry.clo_codes, clos)
+                        mapped_result[entry.chapter_index] = [
+                            code_to_clo[c.upper()].id for c in valid_codes if c.upper() in code_to_clo
+                        ]
+                await self._log_ai_call(
+                    user_id=user_id,
+                    feature="clo_auto_map",
+                    latency_ms=int((time.monotonic() - start_time) * 1000),
+                    status="success",
+                )
+            except (QuotaError, TokenBudgetUnavailableError):
+                raise
+            except (GeminiAdapterError, Exception) as exc:
+                logger.warning("AI CLO auto-map failed for course %s: %s", course_id, exc)
+                await self._log_ai_call(
+                    user_id=user_id,
+                    feature="clo_auto_map",
+                    latency_ms=int((time.monotonic() - start_time) * 1000),
+                    status="failed",
+                    error_message=str(exc),
+                )
+
+        # Deterministic keyword-overlap fallback for any unmapped chapter
+        summary_out: dict[str, list[str]] = {}
+        for ch in chapters:
+            clo_ids = mapped_result.get(ch.chapter_index)
+            if clo_ids is None:
+                ch_tokens = set(re.findall(r"\w{3,}", f"{ch.title} {ch.short_description}".lower()))
+                scored: list[tuple[int, uuid.UUID]] = []
+                for clo in clos:
+                    clo_tokens = set(re.findall(r"\w{3,}", clo.description.lower()))
+                    overlap = len(ch_tokens & clo_tokens)
+                    if overlap > 0:
+                        scored.append((overlap, clo.id))
+                scored.sort(key=lambda x: x[0], reverse=True)
+                clo_ids = [cid for _, cid in scored[:3]] or [clos[0].id]
+
+            persisted = await self.clo_repo.replace_chapter_clos(
+                chapter_id=ch.id,
+                course_id=course_id,
+                user_id=user_id,
+                clo_ids=clo_ids,
+            )
+            await self.chapter_repo.update(ch, clo_ids=[str(c.id) for c in persisted])
+            summary_out[str(ch.id)] = [c.code for c in persisted]
+
+        return summary_out
+
+    @staticmethod
+    def _regex_extract_clos(texts: list[str]) -> list[dict[str, str]]:
+        found: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for block in texts:
+            for line in block.splitlines():
+                m = _FALLBACK_CLO_RE.match(line.strip())
+                if not m:
+                    continue
+                code = re.sub(r"\s+", "", m.group(1).upper())
+                desc = m.group(2).strip()
+                if code not in seen and len(desc) >= 10:
+                    seen.add(code)
+                    found.append({"code": code, "description": desc})
+                if len(found) >= 15:
+                    return found
+        return found
+
+    async def _log_ai_call(
+        self,
+        user_id: uuid.UUID,
+        feature: str,
+        latency_ms: int,
+        status: str,
+        error_message: str | None = None,
+    ) -> None:
+        if self.usage_logger is None:
+            return
+        adapter_model = getattr(self.gemini_adapter, "model", None)
+        model_name = (
+            adapter_model
+            if isinstance(adapter_model, str) and adapter_model.strip()
+            else "gemini-structured"
+        )
+        await self.usage_logger.log_ai_call(
+            user_id=user_id,
+            feature=feature,
+            model_name=model_name,
+            prompt_tokens=0,
+            completion_tokens=0,
+            total_tokens=0,
+            latency_ms=latency_ms,
+            request_status=status,
+            error_message=error_message,
+        )
+
+
+def get_clo_service(
+    clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
+    course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
+    chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
+    document_repo: Annotated[DocumentRepository, Depends(get_document_repo)],
+    chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
+    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
+    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
+    token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
+    sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
+) -> CLOService:
+    """FastAPI dependency provider for CLOService."""
+    return CLOService(
+        clo_repo=clo_repo,
+        course_repo=course_repo,
+        chapter_repo=chapter_repo,
+        document_repo=document_repo,
+        chunk_repo=chunk_repo,
+        gemini_adapter=gemini_adapter,
+        usage_logger=usage_logger,
+        quota_service=quota_service,
+        token_budget_service=token_budget_service,
+        sanitizer=sanitizer,
+    )
+
+
+__all__ = [
+    "CLOChapterNotFoundError",
+    "CLOConflictError",
+    "CLOCourseNotFoundError",
+    "CLODTO",
+    "CLONotFoundError",
+    "CLOService",
+    "CLOServiceError",
+    "CLOValidationError",
+    "build_sanitized_clo_context",
+    "filter_valid_clo_codes",
+    "get_clo_service",
+    "sanitize_clo_text",
+]

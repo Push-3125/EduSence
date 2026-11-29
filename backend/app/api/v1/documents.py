@@ -112,6 +112,8 @@ class DocumentData(BaseModel):
     document_role: str = "lecture"
     notebook_source_id: str | None = None
     notebook_sync_status: str = "PENDING"
+    is_scanned_pdf: bool = False
+    scan_warning: str | None = None
 
 
 class DocumentResponse(BaseModel):
@@ -174,6 +176,8 @@ def _to_document_data(dto: DocumentDTO) -> DocumentData:
         document_role=dto.document_role,
         notebook_source_id=dto.notebook_source_id,
         notebook_sync_status=dto.notebook_sync_status,
+        is_scanned_pdf=dto.is_scanned_pdf,
+        scan_warning=dto.scan_warning,
     )
 
 

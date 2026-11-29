@@ -97,22 +97,26 @@ def ingest_document_task(
                 if (
                     processed_doc.status == "embedded"
                     and isinstance(processed_doc.course_id, uuid.UUID)
-                    and doc_role == "syllabus"
+                    and doc_role in ("syllabus", "textbook", "lecture")
                 ):
+                    from app.repositories.clo_repo import CLORepository
+
                     chapter_service = ChapterService(
                         course_repo=course_repo,
                         chapter_repo=ChapterRepository(session),
                         chunk_repo=chunk_repo,
                         summary_repo=CourseSummaryRepository(session),
+                        clo_repo=CLORepository(session),
                         gemini_adapter=get_gemini_adapter(),
                         usage_logger=AIUsageLogger(repository=AIUsageRepository(session)),
                         sanitizer=get_prompt_sanitizer(),
                     )
                     try:
+                        # QĐ #8 Phương án A: dựng khung chương 'pending' (0 token tóm tắt chi tiết) + trích CLO syllabus
                         await chapter_service.process_document_post_ingestion(processed_doc)
                     except Exception:
                         logger.exception(
-                            "Post-ingestion syllabus processing failed for document %s",
+                            "Post-ingestion chapter/syllabus processing failed for document %s",
                             document_id,
                         )
                 await session.commit()
