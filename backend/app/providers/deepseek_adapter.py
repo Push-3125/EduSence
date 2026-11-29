@@ -42,7 +42,7 @@ class DeepSeekAdapter:
         api_key: str | None = None,
         base_url: str | None = None,
         model: str | None = None,
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float | None = None,
     ) -> None:
         self._api_key = (api_key if api_key is not None else settings.deepseek_api_key) or ""
         self._base_url = (
@@ -50,7 +50,11 @@ class DeepSeekAdapter:
             or "https://api.deepseek.com"
         ).rstrip("/")
         self._model = (model if model is not None else settings.deepseek_model) or "deepseek-chat"
-        self._timeout = timeout_seconds
+        self._timeout = float(
+            timeout_seconds
+            if timeout_seconds is not None
+            else getattr(settings, "cloud_llm_timeout_seconds", 20.0)
+        )
 
     @property
     def is_configured(self) -> bool:
@@ -118,6 +122,8 @@ class DeepSeekAdapter:
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
             finish_reason=str(finish_reason) if finish_reason is not None else None,
+            provider_used="deepseek",
+            fallback_reason="none",
         )
 
     @staticmethod
@@ -150,9 +156,16 @@ class DeepSeekAdapter:
         if not self.is_configured:
             raise DeepSeekAdapterError("DeepSeek API is not configured.")
         url = f"{self._base_url}/chat/completions"
+        from app.clients.redis_client import get_shared_http_client
+
         try:
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                resp = await client.post(url, headers=self._headers(), json=payload)
+            client = get_shared_http_client()
+            resp = await client.post(
+                url,
+                headers=self._headers(),
+                json=payload,
+                timeout=self._timeout,
+            )
         except httpx.TimeoutException as exc:
             raise DeepSeekAdapterError(
                 f"DeepSeek request timed out: {type(exc).__name__}",
