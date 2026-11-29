@@ -11,6 +11,7 @@ const props = withDefaults(
     content: string;
     title?: string;
     subtitle?: string;
+    variant?: 'default' | 'notebook';
     isEdited?: boolean;
     isSaving?: boolean;
     isRegenerating?: boolean;
@@ -23,6 +24,7 @@ const props = withDefaults(
   {
     title: 'Tóm tắt chi tiết kiến thức',
     subtitle: '',
+    variant: 'default',
     isEdited: false,
     isSaving: false,
     isRegenerating: false,
@@ -107,19 +109,38 @@ const handleCloseOverwrite = () => {
 <template>
   <div class="space-y-4">
     <!-- Header & Action Controls -->
-    <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border">
-      <div class="min-w-0">
-        <div class="flex items-center gap-2 flex-wrap">
-          <FileText class="w-4.5 h-4.5 text-primary-text shrink-0" aria-hidden="true" />
-          <h2 class="text-base sm:text-lg font-bold text-text-primary">
+    <div
+      :class="
+        variant === 'notebook'
+          ? 'flex flex-col sm:flex-row sm:items-start justify-between gap-3 pb-3 border-b border-border/70'
+          : 'flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-border'
+      "
+    >
+      <div class="min-w-0 flex-1">
+        <template v-if="variant === 'notebook'">
+          <h2 class="text-xl sm:text-2xl font-extrabold text-text-primary tracking-tight leading-snug">
             {{ title }}
           </h2>
-          <Badge v-if="isEdited" variant="warning">Đã chỉnh sửa</Badge>
-          <Badge v-else variant="lavender">Tóm tắt AI</Badge>
-        </div>
-        <p v-if="subtitle" class="text-xs text-text-secondary mt-0.5">
-          {{ subtitle }}
-        </p>
+          <div class="flex items-center gap-2 flex-wrap mt-1.5">
+            <p v-if="subtitle" class="text-xs sm:text-sm font-medium text-text-secondary">
+              {{ subtitle }}
+            </p>
+            <Badge v-if="isEdited" variant="warning">Đã chỉnh sửa</Badge>
+          </div>
+        </template>
+        <template v-else>
+          <div class="flex items-center gap-2 flex-wrap">
+            <FileText class="w-4.5 h-4.5 text-primary-text shrink-0" aria-hidden="true" />
+            <h2 class="text-base sm:text-lg font-bold text-text-primary">
+              {{ title }}
+            </h2>
+            <Badge v-if="isEdited" variant="warning">Đã chỉnh sửa</Badge>
+            <Badge v-else variant="lavender">Tóm tắt AI</Badge>
+          </div>
+          <p v-if="subtitle" class="text-xs text-text-secondary mt-0.5">
+            {{ subtitle }}
+          </p>
+        </template>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -211,7 +232,11 @@ const handleCloseOverwrite = () => {
     <!-- Rendered Read Mode -->
     <div
       v-else
-      class="text-sm sm:text-base leading-relaxed text-text-primary bg-surface-container-low/70 p-4 rounded-xl border border-border"
+      :class="
+        variant === 'notebook'
+          ? 'text-sm sm:text-[15px] leading-relaxed text-text-primary'
+          : 'text-sm sm:text-base leading-relaxed text-text-primary bg-surface-container-low/70 p-4 rounded-xl border border-border'
+      "
     >
       <AIMarkdown :content="content" />
     </div>

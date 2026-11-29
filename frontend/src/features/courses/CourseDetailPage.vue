@@ -38,6 +38,7 @@ import UploadQueueTray from '../documents/UploadQueueTray.vue';
 import DropzoneArea from '../documents/DropzoneArea.vue';
 import InlineSummaryEditor from './components/InlineSummaryEditor.vue';
 import CourseCLOPanel from './components/CourseCLOPanel.vue';
+import CourseScopedSummaryPanels from './components/CourseScopedSummaryPanels.vue';
 import FinalExamPromptModal from './components/FinalExamPromptModal.vue';
 import {
   useCourse,
@@ -95,6 +96,9 @@ const showAllConcepts = ref(false);
 const expandedPracticeGroup = ref<'chapter' | 'review' | 'final' | null>(null);
 const confirmSummaryOverwrite = ref(false);
 const isFinalPromptDismissedLocally = ref(false);
+const summaryScopeTab = ref<'document_outline' | 'chapter_current' | 'chapter_cluster'>(
+  'document_outline',
+);
 
 // Reset state cục bộ khi chuyển sang môn học khác
 watch(id, () => {
@@ -110,6 +114,7 @@ watch(id, () => {
   expandedPracticeGroup.value = null;
   confirmSummaryOverwrite.value = false;
   isFinalPromptDismissedLocally.value = false;
+  summaryScopeTab.value = 'document_outline';
 });
 
 const toggleMaterialFolder = (roleKey: DocumentRole) => {
@@ -266,6 +271,24 @@ const isCompleted = computed(
   () => summary.value?.status === 'completed' && Boolean(summary.value?.overview),
 );
 const hasSummary = computed(() => isCompleted.value);
+
+const formatVietnameseSummaryDate = (iso?: string | null): string => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getDate()} thg ${d.getMonth() + 1}, ${d.getFullYear()}`;
+};
+
+const summaryNotebookSubtitle = computed(() => {
+  const sourceCount =
+    summary.value?.source_document_ids?.length ||
+    readyDocs.value.length ||
+    documents.value.length;
+  const dateStr = formatVietnameseSummaryDate(
+    summary.value?.updated_at || summary.value?.created_at,
+  );
+  return dateStr ? `${sourceCount} nguồn · ${dateStr}` : `${sourceCount} nguồn`;
+});
 const chapters = computed(() => summary.value?.chapters || []);
 const keyConcepts = computed(() => summary.value?.key_concepts || []);
 const visibleConcepts = computed(() =>
@@ -469,7 +492,12 @@ const getRoleLabel = (role?: string) => {
 };
 
 const cleanChapterTitle = (title: string) =>
-  title.replace(/^(chương|chapter)\s*\d+\s*[:.\-–—]?\s*/i, '').trim() || title;
+  title
+    .replace(/\.(pdf|docx?|pptx?)$/i, '')
+    .replace(/^[A-Z]{2,6}\d{2,4}[_\-\s]+/i, '')
+    .replace(/^(chương|chapter|ch\.?)\s*\d+\s*[:.\-–—_]?\s*/i, '')
+    .replace(/_/g, ' ')
+    .trim() || title;
 
 const formatScore = (score: number | string, maxScore?: number | null) => {
   const num = Number(score);
@@ -614,6 +642,13 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
 
     <!-- TAB 1: TÓM TẮT MÔN HỌC (AI) -->
     <div v-if="activeTab === 'summary'" class="space-y-6">
+      <!-- Course CLO Panel (YC 5 — positioned at top of Summary tab in both states) -->
+      <CourseCLOPanel
+        :course-id="course.id"
+        :documents="documents"
+        :chapters="displayChapters"
+      />
+
       <Card v-if="isSummaryLoading || isDocsLoading" class="w-full p-6 rounded-2xl space-y-4">
         <Skeleton class-name="h-6 w-1/3 rounded-lg" />
         <Skeleton class-name="h-20 w-full rounded-xl" />
@@ -684,80 +719,67 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
             </div>
           </div>
         </Card>
-
-        <Card v-if="displayChapters.length > 0" class="space-y-4 rounded-2xl">
-          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3">
-            <div>
-              <h2 class="text-base font-bold text-text-primary">
-                Cấu trúc các chương trọng tâm ({{ displayChapters.length }})
-              </h2>
-              <p class="text-xs text-text-secondary mt-0.5">
-                Chọn một chương bên dưới để tóm tắt chi tiết theo nhu cầu hoặc xem khái niệm cốt lõi
-              </p>
-            </div>
-            <Badge variant="neutral">
-              Đã tóm tắt {{ completedChaptersCount }}/{{ cachedChapters.length || displayChapters.length }}
-            </Badge>
-          </div>
-          <div class="flex flex-col gap-4">
-            <RouterLink
-              v-for="chap in displayChapters"
-              :key="chap.linkId"
-              :to="`/courses/${course.id}/chapters/${chap.linkId}`"
-              class="group w-full p-4 sm:p-5 rounded-xl border border-border bg-surface hover:border-primary hover:bg-surface-container-low transition-colors flex items-center justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-            >
-              <div class="min-w-0 space-y-1.5">
-                <div class="flex items-center gap-2 flex-wrap">
-                  <h3 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors">
-                    Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
-                  </h3>
-                  <Badge v-if="chap.is_edited" variant="warning">Đã chỉnh sửa</Badge>
-                  <Badge v-else-if="chap.has_summary || chap.status === 'completed' || chap.status === 'ready'" variant="success">
-                    Đã tóm tắt
-                  </Badge>
-                  <Badge v-else-if="chap.status === 'generating'" variant="warning">Đang tóm tắt</Badge>
-                  <Badge v-else variant="neutral">Chờ tóm tắt</Badge>
-                  <Badge
-                    v-for="code in resolveChapterCloCodes(chap.clo_ids)"
-                    :key="code"
-                    variant="primary"
-                  >
-                    [{{ code }}]
-                  </Badge>
-                </div>
-                <p v-if="chap.short_description" class="text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-3">
-                  {{ chap.short_description }}
-                </p>
-                <p
-                  v-else-if="!chap.has_summary && chap.status !== 'completed' && chap.status !== 'ready'"
-                  class="text-xs text-primary-text font-medium"
-                >
-                  Mở chương để bấm Tóm tắt bằng AI →
-                </p>
-              </div>
-              <ChevronRight
-                class="w-5 h-5 text-text-muted group-hover:text-primary-text shrink-0 transition-transform group-hover:translate-x-0.5 motion-reduce:transform-none"
-                aria-hidden="true"
-              />
-            </RouterLink>
-          </div>
-        </Card>
-
-        <!-- Course CLO Panel (YC 5) -->
-        <CourseCLOPanel
-          :course-id="course.id"
-          :documents="documents"
-          :chapters="displayChapters"
-        />
       </template>
 
-      <div v-else-if="hasSummary && summary" class="space-y-6">
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div v-else-if="hasSummary && summary" class="space-y-5">
+        <!-- Horizontal 3-Tab Scope Switcher (YC 4 — directly below CLO panel after summary is created) -->
+        <div
+          role="tablist"
+          aria-label="Chế độ phạm vi tóm tắt"
+          class="flex items-center gap-1.5 p-1.5 rounded-2xl bg-surface-container-low border border-border overflow-x-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="summaryScopeTab === 'document_outline'"
+            :class="`flex-1 min-w-fit px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+              summaryScopeTab === 'document_outline'
+                ? 'bg-surface text-primary-text shadow-2xs border border-primary-border'
+                : 'text-text-secondary hover:text-text-primary hover:bg-surface/60 border border-transparent'
+            }`"
+            @click="summaryScopeTab = 'document_outline'"
+          >
+            Tổng quan khung tài liệu
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="summaryScopeTab === 'chapter_current'"
+            :class="`flex-1 min-w-fit px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+              summaryScopeTab === 'chapter_current'
+                ? 'bg-surface text-primary-text shadow-2xs border border-primary-border'
+                : 'text-text-secondary hover:text-text-primary hover:bg-surface/60 border border-transparent'
+            }`"
+            @click="summaryScopeTab = 'chapter_current'"
+          >
+            Tóm tắt chương hiện tại
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="summaryScopeTab === 'chapter_cluster'"
+            :class="`flex-1 min-w-fit px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+              summaryScopeTab === 'chapter_cluster'
+                ? 'bg-surface text-primary-text shadow-2xs border border-primary-border'
+                : 'text-text-secondary hover:text-text-primary hover:bg-surface/60 border border-transparent'
+            }`"
+            @click="summaryScopeTab = 'chapter_cluster'"
+          >
+            Tổng hợp cụm chương đã học
+          </button>
+        </div>
+
+        <!-- Scope Tab 1: document_outline -->
+        <div
+          v-if="summaryScopeTab === 'document_outline'"
+          class="grid grid-cols-1 lg:grid-cols-12 gap-6"
+        >
           <Card class="lg:col-span-8 space-y-6 rounded-2xl">
             <InlineSummaryEditor
               :content="summary.overview"
-              title="Tổng quan nội dung học phần"
-              subtitle="Bản đồ tri thức và cấu trúc học thuật của môn học"
+              variant="notebook"
+              :title="course.name"
+              :subtitle="summaryNotebookSubtitle"
               :is-edited="Boolean(summary.is_edited)"
               :is-saving="editCourseSummaryMutation.isPending.value"
               :is-regenerating="isSubmitting || generateSummaryMutation.isPending.value"
@@ -780,8 +802,8 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
               </div>
 
               <div v-if="isChaptersLoading && displayChapters.length === 0" class="flex flex-col gap-4">
-                <Skeleton class-name="h-24 w-full" />
-                <Skeleton class-name="h-24 w-full" />
+                <Skeleton class-name="h-16 w-full" />
+                <Skeleton class-name="h-16 w-full" />
               </div>
               <p v-else-if="displayChapters.length === 0" class="text-xs text-text-secondary italic p-3">
                 Chưa có thông tin chương học chi tiết.
@@ -791,19 +813,16 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
                   v-for="chap in displayChapters"
                   :key="chap.linkId"
                   :to="`/courses/${course.id}/chapters/${chap.linkId}`"
-                  class="group w-full p-4 sm:p-5 rounded-xl border border-border bg-surface hover:border-primary hover:bg-surface-container-low transition-colors flex items-center justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  class="group w-full px-4 py-3.5 sm:px-5 sm:py-4 rounded-xl border border-border bg-surface hover:border-primary hover:bg-surface-container-low transition-colors flex items-start justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
-                  <div class="min-w-0 space-y-1.5">
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <h4 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors">
-                        Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
-                      </h4>
-                      <Badge v-if="chap.is_edited" variant="warning">Đã chỉnh sửa</Badge>
-                      <Badge v-else-if="chap.has_summary || chap.status === 'completed' || chap.status === 'ready'" variant="success">
-                        Đã tóm tắt
-                      </Badge>
-                      <Badge v-else-if="chap.status === 'generating'" variant="warning">Đang tóm tắt</Badge>
-                      <Badge v-else variant="neutral">Chờ tóm tắt</Badge>
+                  <div class="min-w-0 flex-1 space-y-1.5">
+                    <h4 class="text-sm sm:text-base font-semibold text-text-primary group-hover:text-primary-text transition-colors leading-snug">
+                      Chương {{ chap.chapter_index }}: {{ cleanChapterTitle(chap.title) }}
+                    </h4>
+                    <div
+                      v-if="resolveChapterCloCodes(chap.clo_ids).length > 0"
+                      class="flex items-center gap-1.5 flex-wrap"
+                    >
                       <Badge
                         v-for="code in resolveChapterCloCodes(chap.clo_ids)"
                         :key="code"
@@ -812,20 +831,19 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
                         [{{ code }}]
                       </Badge>
                     </div>
-                    <p v-if="chap.short_description" class="text-xs sm:text-sm text-text-secondary leading-relaxed line-clamp-3">
-                      {{ chap.short_description }}
-                    </p>
-                    <p
-                      v-else-if="!chap.has_summary && chap.status !== 'completed' && chap.status !== 'ready'"
-                      class="text-xs text-primary-text font-medium"
-                    >
-                      Mở chương để bấm Tóm tắt bằng AI →
-                    </p>
                   </div>
-                  <ChevronRight
-                    class="w-5 h-5 text-text-muted group-hover:text-primary-text shrink-0 transition-transform group-hover:translate-x-0.5 motion-reduce:transform-none"
-                    aria-hidden="true"
-                  />
+                  <div class="flex items-center gap-2 shrink-0 pt-0.5">
+                    <Badge v-if="chap.is_edited" variant="warning">Đã chỉnh sửa</Badge>
+                    <Badge v-else-if="chap.has_summary || chap.status === 'completed' || chap.status === 'ready'" variant="success">
+                      Đã tóm tắt
+                    </Badge>
+                    <Badge v-else-if="chap.status === 'generating'" variant="warning">Đang tóm tắt</Badge>
+                    <Badge v-else variant="neutral">Chờ tóm tắt</Badge>
+                    <ChevronRight
+                      class="w-4 h-4 text-text-muted group-hover:text-primary-text shrink-0 transition-transform group-hover:translate-x-0.5 motion-reduce:transform-none"
+                      aria-hidden="true"
+                    />
+                  </div>
                 </RouterLink>
               </div>
             </div>
@@ -898,10 +916,11 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
           </Card>
         </div>
 
-        <!-- Course CLO Panel (YC 5) -->
-        <CourseCLOPanel
+        <!-- Scope Tab 2 & 3: chapter_current & chapter_cluster -->
+        <CourseScopedSummaryPanels
+          v-else
           :course-id="course.id"
-          :documents="documents"
+          :mode="summaryScopeTab"
           :chapters="displayChapters"
         />
       </div>

@@ -18,6 +18,7 @@ import inspect
 import logging
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
@@ -299,10 +300,17 @@ class CourseSummaryService:
             raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
 
         # 2. Check existing summary & 409 overwrite guard for manually edited summaries (YC 1/4)
+        # Audit #40: chapter_cluster / chapter_current never overwrite an existing document_outline,
+        # so only enforce 409 overwrite conflict when regenerating document_outline.
         existing = await self.summary_repo.get_by_course_id(course_id=course_id, user_id=user_id)
         if existing and not force_refresh and clean_scope == "document_outline":
             return CourseSummaryDTO.from_orm(existing)
-        if existing and bool(getattr(existing, "is_edited", False)) and not confirm_overwrite:
+        if (
+            clean_scope == "document_outline"
+            and existing
+            and bool(getattr(existing, "is_edited", False))
+            and not confirm_overwrite
+        ):
             raise CourseSummaryEditedConflictError(
                 "Bản tóm tắt môn học đã được chỉnh sửa thủ công. Vui lòng xác nhận ghi đè (confirm_overwrite=true) nếu muốn AI tạo lại."
             )
@@ -427,9 +435,18 @@ class CourseSummaryService:
         safe_course_name = sanitize_clo_text(course.name, self.sanitizer, 150)
 
         scope_guidance = {
-            "chapter_cluster": "Chế độ 'chapter_cluster': Tổng hợp liên kết kiến thức từ các bản tóm tắt chương đã cho (KHÔNG bịa thêm kiến thức ngoài các chương này).",
+            "chapter_cluster": (
+                "Chế độ 'chapter_cluster': Tổng hợp liên kết kiến thức mạch lạc giữa các chương đã chọn "
+                "từ các bản tóm tắt chương đã cho (**in đậm** các khái niệm giao thoa và mạch nối giữa các chương; "
+                "KHÔNG bịa thêm kiến thức ngoài các chương đã chọn)."
+            ),
             "chapter_current": "Chế độ 'chapter_current': Tập trung chuyên sâu vào chương hiện tại.",
-            "document_outline": "Chế độ 'document_outline': Lập tổng quan môn học, dàn ý khung chương mục và các khái niệm cốt lõi.",
+            "document_outline": (
+                "Chế độ 'document_outline' (phong cách tổng quan NotebookLM): Trường 'overview' PHẢI là "
+                "đúng 1 đoạn văn súc tích gồm 4–6 câu, **in đậm** các thuật ngữ và khái niệm cốt lõi nhất của môn học "
+                "(KHÔNG viết nhiều đoạn dàn trải, KHÔNG dùng gạch đầu dòng hay tiêu đề con trong 'overview'); "
+                "đồng thời bóc tách dàn ý khung chương mục và các khái niệm cốt lõi."
+            ),
         }[clean_scope]
 
         system_base = (
@@ -458,7 +475,7 @@ class CourseSummaryService:
                 + budget.max_output_tokens
             )
             decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                user_id=user_id, estimated_tokens=est_tokens
+                user_id=user_id, estimated_tokens=est_tokens, plan_code=plan_code
             )
             route_to_ollama = decision.route_to_ollama
 
@@ -512,21 +529,26 @@ class CourseSummaryService:
             conf_score = conf.score
             conf_level = conf.level
 
-        # Persist summary (Audit #40: preserve existing overview if cluster mode and existing outline exists?
-        # Here explicit POST /summary with scope mode stores the requested synthesis cleanly.)
-        summary = await self.summary_repo.upsert_summary(
-            course_id=course_id,
-            user_id=user_id,
-            overview=overview_text,
-            chapters=chapters_data,
-            key_concepts=concepts_data,
-            source_document_ids=source_doc_ids,
-            model_name=resolved_model,
-            status="completed",
-            is_edited=False,
-            clo_ids=target_clo_ids,
-            summary_scope_mode=clean_scope,
+        # Audit #40: When generating chapter_cluster or chapter_current while a course document_outline
+        # already exists, NEVER overwrite course_summaries.overview in DB — return the scoped synthesis DTO directly.
+        preserve_existing_outline = (
+            clean_scope != "document_outline" and existing_summary is not None
         )
+        summary: Any | None = None
+        if not preserve_existing_outline:
+            summary = await self.summary_repo.upsert_summary(
+                course_id=course_id,
+                user_id=user_id,
+                overview=overview_text,
+                chapters=chapters_data,
+                key_concepts=concepts_data,
+                source_document_ids=source_doc_ids,
+                model_name=resolved_model,
+                status="completed",
+                is_edited=False,
+                clo_ids=target_clo_ids,
+                summary_scope_mode=clean_scope,
+            )
 
         # Sync chapters ONLY for document_outline when course_chapters has no chapters yet,
         # and NEVER overwrite manually edited chapters (YC 1 / QĐ #8 Phương án A)!
@@ -595,7 +617,26 @@ class CourseSummaryService:
                 if inspect.isawaitable(commit_res):
                     await commit_res
 
-        return CourseSummaryDTO.from_orm(summary)
+        if summary is not None:
+            return CourseSummaryDTO.from_orm(summary)
+
+        now_utc = datetime.now(UTC)
+        return CourseSummaryDTO(
+            id=getattr(existing_summary, "id", uuid.uuid4()),
+            course_id=course_id,
+            user_id=user_id,
+            overview=overview_text,
+            chapters=chapters_data,
+            key_concepts=concepts_data,
+            status="completed",
+            model_name=resolved_model,
+            source_document_ids=[str(doc_id) for doc_id in source_doc_ids],
+            created_at=now_utc,
+            updated_at=now_utc,
+            is_edited=False,
+            clo_ids=list(target_clo_ids),
+            summary_scope_mode=clean_scope,
+        )
 
 
 def get_course_summary_service(
