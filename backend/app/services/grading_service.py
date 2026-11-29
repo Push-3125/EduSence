@@ -71,6 +71,7 @@ from app.services.retrieval_service import (
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.semantic_grading_helper import evaluate_short_answer_tiers
+from app.services.weakness_service import WeaknessService, get_weakness_service
 
 logger = logging.getLogger("edusense.services.grading")
 
@@ -375,6 +376,7 @@ class GradingService:
         jev_adapter: JevAdapter | None = None,
         retrieval_service: RetrievalService | None = None,
         embedding_adapter: EmbeddingAdapter | None = None,
+        weakness_service: WeaknessService | None = None,
     ) -> None:
         self.practice_repo = practice_repo
         self.question_repo = question_repo
@@ -388,6 +390,44 @@ class GradingService:
         self.jev_adapter = jev_adapter if jev_adapter is not None else get_jev_adapter()
         self.retrieval_service = retrieval_service
         self.embedding_adapter = embedding_adapter
+        self.weakness_service = weakness_service
+
+    async def _sync_weakness_after_grading(
+        self,
+        *,
+        user_id: uuid.UUID,
+        attempt: Any,
+    ) -> None:
+        """Recalculate course weakness profiles & boost active Study Plan after grading (YC 9 / Audit #9)."""
+        if self.weakness_service is None or getattr(attempt, "status", None) != "graded":
+            return
+        bank = getattr(attempt, "bank", None)
+        course_id = getattr(bank, "course_id", None) if bank is not None else None
+        if course_id is None:
+            for res in getattr(attempt, "results", None) or []:
+                q = getattr(res, "question", None)
+                if q is not None and getattr(q, "course_id", None) is not None:
+                    course_id = q.course_id
+                    break
+        if course_id is None:
+            return
+        try:
+            analysis = await self.weakness_service.recalculate_and_get_analysis(
+                user_id=user_id,
+                course_id=course_id,
+            )
+            if analysis.weak_chapters or analysis.weak_clos:
+                await self.weakness_service.boost_study_plan_with_weaknesses(
+                    user_id=user_id,
+                    course_id=course_id,
+                    analysis=analysis,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Non-fatal weakness sync failure after grading attempt %s: %s",
+                getattr(attempt, "id", None),
+                exc,
+            )
 
     async def _preflight_check_quota(
         self,
@@ -1464,6 +1504,13 @@ class GradingService:
             status=final_status,
         )
 
+        # 5b. YC 9 / Audit #9: Automatically update weakness profiles & boost active Study Plan
+        if final_status == "graded":
+            await self._sync_weakness_after_grading(
+                user_id=user_id,
+                attempt=updated_attempt,
+            )
+
         # 6. Return AttemptResultDTO (No duplicate notification for immediate objective grading)
         return AttemptResultDTO.from_orm_model(updated_attempt)
 
@@ -1786,6 +1833,10 @@ class GradingService:
             else "Bài luyện tập"
         )
         if final_status == "graded":
+            await self._sync_weakness_after_grading(
+                user_id=user_id,
+                attempt=updated_attempt,
+            )
             await self._send_graded_notification(
                 user_id=user_id,
                 attempt_id=attempt.id,
@@ -2103,6 +2154,7 @@ async def get_grading_service(
     jev_adapter: Annotated[JevAdapter, Depends(get_jev_adapter)],
     retrieval_service: Annotated[RetrievalService, Depends(get_retrieval_service)],
     embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
+    weakness_service: Annotated[WeaknessService, Depends(get_weakness_service)],
 ) -> GradingService:
     """FastAPI dependency yielding a GradingService instance."""
     return GradingService(
@@ -2118,4 +2170,5 @@ async def get_grading_service(
         jev_adapter=jev_adapter,
         retrieval_service=retrieval_service,
         embedding_adapter=embedding_adapter,
+        weakness_service=weakness_service,
     )

@@ -32,10 +32,13 @@ from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.notification_repo import NotificationRepository
 from app.repositories.practice_repo import PracticeRepository
 from app.repositories.question_repo import QuestionRepository
+from app.repositories.study_plan_repo import StudyPlanRepository
+from app.repositories.weakness_repo import WeaknessRepository
 from app.services.grading_service import GradingService
 from app.services.quota_service import get_quota_service
 from app.services.retrieval_service import RetrievalService
 from app.services.sanitizer import get_prompt_sanitizer
+from app.services.weakness_service import WeaknessService
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
 
@@ -100,6 +103,10 @@ def grade_essay_attempt_task(
             usage_logger = AIUsageLogger(repository=usage_repo)
             quota_service = get_quota_service()
             sanitizer = get_prompt_sanitizer()
+            weakness_service = WeaknessService(
+                weakness_repo=WeaknessRepository(session),
+                study_plan_repo=StudyPlanRepository(session),
+            )
 
             grading_service = GradingService(
                 practice_repo=practice_repo,
@@ -112,6 +119,7 @@ def grade_essay_attempt_task(
                 jev_adapter=jev_adapter,
                 retrieval_service=retrieval_service,
                 embedding_adapter=embedding_adapter,
+                weakness_service=weakness_service,
             )
 
             try:

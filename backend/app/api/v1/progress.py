@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.core.security import get_current_active_user
@@ -23,6 +23,14 @@ from app.services.progress_service import (
     DashboardProgressDTO,
     ProgressService,
     get_progress_service,
+)
+from app.services.weakness_service import (
+    CourseWeaknessAnalysisDTO,
+    StudyPlanBoostResultDTO,
+    WeaknessCourseNotFoundError,
+    WeaknessProfileDTO,
+    WeaknessService,
+    get_weakness_service,
 )
 
 router = APIRouter(prefix="/api/v1/progress", tags=["progress"])
@@ -200,4 +208,149 @@ async def recalculate_progress(
         success=True,
         data=[_to_course_progress_data(i) for i in items],
         message="Academic progress recalculated successfully.",
+    )
+
+
+# ---------------------------------------------------------------------------
+# YC 9: Weakness Profiling & Study Plan Boost Endpoints
+# ---------------------------------------------------------------------------
+
+
+class WeaknessProfileData(BaseModel):
+    course_id: uuid.UUID
+    target_type: str
+    chapter_id: uuid.UUID | None = None
+    clo_id: uuid.UUID | None = None
+    topic_name: str
+    weighted_score: float
+    weighted_score_pct: float
+    questions_answered: int
+    is_weak: bool
+    priority_rank: int | None = None
+    last_attempt_at: datetime | None = None
+    summary_url: str
+    practice_url: str
+
+
+class CourseWeaknessAnalysisData(BaseModel):
+    course_id: uuid.UUID
+    course_name: str
+    weak_chapters: list[WeaknessProfileData]
+    weak_clos: list[WeaknessProfileData]
+    all_profiles: list[WeaknessProfileData]
+    recommended_practice_url: str | None = None
+    remediation_summary: str | None = None
+
+
+class WeaknessListResponse(BaseModel):
+    success: bool = True
+    data: list[CourseWeaknessAnalysisData]
+    message: str = "Weakness analysis retrieved successfully."
+
+
+class StudyPlanBoostData(BaseModel):
+    study_plan_id: uuid.UUID | None = None
+    items_added: int
+    added_titles: list[str] = Field(default_factory=list)
+
+
+class StudyPlanBoostResponse(BaseModel):
+    success: bool = True
+    data: StudyPlanBoostData
+    message: str = "Study plan updated with priority weak topics."
+
+
+def _to_weakness_profile_data(dto: WeaknessProfileDTO) -> WeaknessProfileData:
+    return WeaknessProfileData(
+        course_id=dto.course_id,
+        target_type=dto.target_type,
+        chapter_id=dto.chapter_id,
+        clo_id=dto.clo_id,
+        topic_name=dto.topic_name,
+        weighted_score=dto.weighted_score,
+        weighted_score_pct=dto.weighted_score_pct,
+        questions_answered=dto.questions_answered,
+        is_weak=dto.is_weak,
+        priority_rank=dto.priority_rank,
+        last_attempt_at=dto.last_attempt_at,
+        summary_url=dto.summary_url,
+        practice_url=dto.practice_url,
+    )
+
+
+def _to_course_weakness_data(dto: CourseWeaknessAnalysisDTO) -> CourseWeaknessAnalysisData:
+    return CourseWeaknessAnalysisData(
+        course_id=dto.course_id,
+        course_name=dto.course_name,
+        weak_chapters=[_to_weakness_profile_data(i) for i in dto.weak_chapters],
+        weak_clos=[_to_weakness_profile_data(i) for i in dto.weak_clos],
+        all_profiles=[_to_weakness_profile_data(i) for i in dto.all_profiles],
+        recommended_practice_url=dto.recommended_practice_url,
+        remediation_summary=dto.remediation_summary,
+    )
+
+
+@router.get(
+    "/weaknesses",
+    response_model=WeaknessListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get prioritized weak chapters/CLOs & 70/30 remediation plan (YC 9)",
+)
+async def get_weaknesses(
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    weakness_service: Annotated[WeaknessService, Depends(get_weakness_service)],
+    course_id: Annotated[uuid.UUID | None, Query(description="Optional course UUID filter")] = None,
+) -> WeaknessListResponse:
+    """Recalculate and return prioritized weakness profiles scoped strictly to current_user."""
+    try:
+        items = await weakness_service.list_all_course_weaknesses(
+            user_id=current_user.id,
+            course_id=course_id,
+        )
+    except WeaknessCourseNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Course not found.",
+        ) from exc
+
+    return WeaknessListResponse(
+        success=True,
+        data=[_to_course_weakness_data(i) for i in items],
+        message="Weakness analysis retrieved successfully.",
+    )
+
+
+@router.post(
+    "/weaknesses/{course_id}/sync-study-plan",
+    response_model=StudyPlanBoostResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Push weak chapters/CLOs of a course to the top of active Study Plan (YC 9)",
+)
+async def sync_weaknesses_to_study_plan(
+    course_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    weakness_service: Annotated[WeaknessService, Depends(get_weakness_service)],
+) -> StudyPlanBoostResponse:
+    """Recalculate course weaknesses and insert priority remediation items at top of active Study Plan."""
+    try:
+        boost: StudyPlanBoostResultDTO = (
+            await weakness_service.boost_study_plan_with_weaknesses(
+                user_id=current_user.id,
+                course_id=course_id,
+            )
+        )
+    except WeaknessCourseNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Course not found.",
+        ) from exc
+
+    return StudyPlanBoostResponse(
+        success=True,
+        data=StudyPlanBoostData(
+            study_plan_id=boost.study_plan_id,
+            items_added=boost.items_added,
+            added_titles=boost.added_titles,
+        ),
+        message="Study plan updated with priority weak topics.",
     )
