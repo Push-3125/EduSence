@@ -157,3 +157,76 @@ def ingest_document_task(
         logger.exception("Task ingest_document_task failed for document %s", document_id)
         # Re-raise for Celery retry policy if transient
         raise
+
+
+async def reembed_null_vectors_async(batch_size: int = 64) -> dict[str, int]:
+    """Re-embed all document_chunks and questions whose embedding is NULL after vector migration."""
+    from sqlalchemy import select
+
+    from app.repositories.chunk_repo import DocumentChunk
+    from app.repositories.question_repo import Question
+
+    adapter = get_embedding_adapter()
+    chunks_updated = 0
+    questions_updated = 0
+
+    async with async_session_factory() as session:
+        while True:
+            stmt = (
+                select(DocumentChunk)
+                .where(DocumentChunk.embedding.is_(None))
+                .order_by(DocumentChunk.created_at.asc())
+                .limit(batch_size)
+            )
+            rows = list((await session.execute(stmt)).scalars().all())
+            if not rows:
+                break
+            vectors = await adapter.aembed_passages([r.content for r in rows])
+            for row, vec in zip(rows, vectors, strict=False):
+                row.embedding = vec
+            await session.commit()
+            chunks_updated += len(rows)
+
+        while True:
+            q_stmt = (
+                select(Question)
+                .where(Question.question_embedding.is_(None))
+                .order_by(Question.created_at.asc())
+                .limit(batch_size)
+            )
+            q_rows = list((await session.execute(q_stmt)).scalars().all())
+            if not q_rows:
+                break
+            q_vectors = await adapter.aembed_passages([q.content for q in q_rows])
+            for q_row, q_vec in zip(q_rows, q_vectors, strict=False):
+                q_row.question_embedding = q_vec
+            await session.commit()
+            questions_updated += len(q_rows)
+
+    logger.info(
+        "reembed_null_vectors_async finished: chunks=%d, questions=%d (model=%s, dim=%d)",
+        chunks_updated,
+        questions_updated,
+        adapter.model,
+        adapter.dimension,
+    )
+    return {
+        "chunks_reembedded": chunks_updated,
+        "questions_reembedded": questions_updated,
+    }
+
+
+@celery_app.task(
+    name="app.worker.tasks.document_tasks.reembed_missing_vectors_task",
+    queue="documents",
+)
+def reembed_missing_vectors_task(batch_size: int = 64) -> dict[str, int]:
+    """Celery worker task to re-embed all NULL pgvector rows after vector dimension migration."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError("Event loop is closed")
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    return loop.run_until_complete(reembed_null_vectors_async(batch_size=batch_size))

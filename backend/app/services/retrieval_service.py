@@ -149,9 +149,13 @@ class RetrievalService:
         if not (0.0 <= min_similarity <= 1.0):
             raise RetrievalError("min_similarity must be between 0.0 and 1.0.")
 
-        # Step 2: Generate 768-dim query vector via shared EmbeddingAdapter (Invariant 4)
+        # Step 2: Generate query vector via shared EmbeddingAdapter (Invariant 4)
         try:
-            query_vector = await self.embedding_adapter.aembed_text(cleaned_query)
+            embed_query_fn = getattr(self.embedding_adapter, "aembed_query", None)
+            if callable(embed_query_fn):
+                query_vector = await embed_query_fn(cleaned_query)
+            else:
+                query_vector = await self.embedding_adapter.aembed_text(cleaned_query)
         except Exception as exc:
             if isinstance(exc, RetrievalError):
                 raise
