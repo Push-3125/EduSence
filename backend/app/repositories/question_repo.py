@@ -35,6 +35,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 
+from app.core.config import settings
 from app.core.database import Base, get_db
 from app.repositories.chapter_repo import CourseChapter
 from app.repositories.course_repo import Course
@@ -164,7 +165,9 @@ class Question(Base):
     )
     chapter_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chapter_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    question_embedding: Mapped[list[float] | None] = mapped_column(Vector(768), nullable=True)
+    question_embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(settings.embedding_dimension), nullable=True
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),

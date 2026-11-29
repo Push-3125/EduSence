@@ -83,8 +83,78 @@ class Settings(BaseSettings):
     minio_bucket_name: str = Field(default="edusense-documents", alias="MINIO_BUCKET_NAME")
     minio_secure: bool = Field(default=False, alias="MINIO_SECURE")
 
-    # Document Extraction & Limits
-    max_pdf_pages: int = Field(default=200, alias="MAX_PDF_PAGES")
+    # Document Extraction & Limits (YC 2)
+    max_pdf_pages: int = Field(default=500, alias="MAX_PDF_PAGES")
+    max_document_size_mb: int = Field(default=50, alias="MAX_DOCUMENT_SIZE_MB")
+    max_document_pages: int = Field(default=500, alias="MAX_DOCUMENT_PAGES")
+    max_scan_ocr_pages: int = Field(default=30, alias="MAX_SCAN_OCR_PAGES")
+
+    # Shared Dense Embedding Configuration (YC 6, 7)
+    embedding_provider: str = Field(default="local_dense", alias="EMBEDDING_PROVIDER")
+    embedding_model: str = Field(
+        default="intfloat/multilingual-e5-small", alias="EMBEDDING_MODEL"
+    )
+    embedding_dimension: int = Field(default=384, alias="EMBEDDING_DIMENSION")
+    hybrid_bm25_enabled: bool = Field(default=True, alias="HYBRID_BM25_ENABLED")
+    fastembed_cache_path: str = Field(
+        default="/app/.fastembed_cache", alias="FASTEMBED_CACHE_PATH"
+    )
+
+    # Token Budget & Cost Control (YC 3)
+    daily_user_token_budget: int = Field(default=100000, alias="DAILY_USER_TOKEN_BUDGET")
+    max_input_tokens_summary: int = Field(default=6000, alias="MAX_INPUT_TOKENS_SUMMARY")
+    max_input_tokens_question_gen: int = Field(default=4000, alias="MAX_INPUT_TOKENS_QUESTION_GEN")
+    max_input_tokens_grading: int = Field(default=3000, alias="MAX_INPUT_TOKENS_GRADING")
+    max_input_tokens_chat: int = Field(default=4000, alias="MAX_INPUT_TOKENS_CHAT")
+    max_input_tokens_clo_extract: int = Field(default=4000, alias="MAX_INPUT_TOKENS_CLO_EXTRACT")
+    max_output_tokens_summary: int = Field(default=2500, alias="MAX_OUTPUT_TOKENS_SUMMARY")
+    max_output_tokens_question_gen: int = Field(default=3000, alias="MAX_OUTPUT_TOKENS_QUESTION_GEN")
+    max_output_tokens_grading: int = Field(default=1500, alias="MAX_OUTPUT_TOKENS_GRADING")
+    max_output_tokens_chat: int = Field(default=2000, alias="MAX_OUTPUT_TOKENS_CHAT")
+    max_output_tokens_clo_extract: int = Field(default=1500, alias="MAX_OUTPUT_TOKENS_CLO_EXTRACT")
+
+    # Confidence & Semantic Grading Thresholds (YC 6, 7, 8)
+    confidence_high_threshold: float = Field(default=0.75, alias="CONFIDENCE_HIGH_THRESHOLD")
+    confidence_medium_threshold: float = Field(default=0.50, alias="CONFIDENCE_MEDIUM_THRESHOLD")
+    rag_chat_abstain_threshold: float = Field(default=0.35, alias="RAG_CHAT_ABSTAIN_THRESHOLD")
+    grading_semantic_high_threshold: float = Field(
+        default=0.82, alias="GRADING_SEMANTIC_HIGH_THRESHOLD"
+    )
+    grading_semantic_low_threshold: float = Field(
+        default=0.45, alias="GRADING_SEMANTIC_LOW_THRESHOLD"
+    )
+
+    # Weakness & Question Deduplication Thresholds (YC 9, 11)
+    weakness_score_threshold: float = Field(default=0.60, alias="WEAKNESS_SCORE_THRESHOLD")
+    weakness_recovery_threshold: float = Field(default=0.75, alias="WEAKNESS_RECOVERY_THRESHOLD")
+    weakness_min_questions: int = Field(default=3, alias="WEAKNESS_MIN_QUESTIONS")
+    question_dedup_similarity_threshold: float = Field(
+        default=0.88, alias="QUESTION_DEDUP_SIMILARITY_THRESHOLD"
+    )
+
+    # Local Ollama & Circuit Breaker / Cloud Timeout (YC 3, 12, 13)
+    ollama_enabled: bool = Field(default=False, alias="OLLAMA_ENABLED")
+    ollama_base_url: str = Field(
+        default="http://host.docker.internal:11434", alias="OLLAMA_BASE_URL"
+    )
+    ollama_model: str = Field(default="qwen2.5:3b", alias="OLLAMA_MODEL")
+    ollama_timeout_seconds: int = Field(default=75, alias="OLLAMA_TIMEOUT_SECONDS")
+    ollama_max_concurrency: int = Field(default=2, alias="OLLAMA_MAX_CONCURRENCY")
+    ollama_prompt_max_input_tokens: int = Field(
+        default=2000, alias="OLLAMA_PROMPT_MAX_INPUT_TOKENS"
+    )
+    ollama_system_max_tokens: int = Field(
+        default=500, alias="OLLAMA_SYSTEM_MAX_TOKENS"
+    )
+    cloud_llm_timeout_seconds: float = Field(
+        default=20.0, alias="CLOUD_LLM_TIMEOUT_SECONDS"
+    )
+    circuit_breaker_failure_threshold: int = Field(
+        default=3, alias="CIRCUIT_BREAKER_FAILURE_THRESHOLD"
+    )
+    circuit_breaker_recovery_seconds: int = Field(
+        default=180, alias="CIRCUIT_BREAKER_RECOVERY_SECONDS"
+    )
 
     # Gemini AI Model Configuration
     gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
@@ -98,7 +168,7 @@ class Settings(BaseSettings):
         alias="GEMINI_FALLBACK_MODELS",
     )
     gemini_embedding_model: str = Field(default="gemini-embedding-2", alias="GEMINI_EMBEDDING_MODEL")
-    gemini_embedding_dimension: int = Field(default=768, alias="GEMINI_EMBEDDING_DIMENSION")
+    gemini_embedding_dimension: int = Field(default=384, alias="GEMINI_EMBEDDING_DIMENSION")
     enable_gemini_ocr: bool = Field(default=False, alias="ENABLE_GEMINI_OCR")
 
     # Primary Generation Provider ('deepseek' or 'gemini'; embeddings always use Gemini)

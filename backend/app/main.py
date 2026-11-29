@@ -210,6 +210,7 @@ if settings.cors_origins:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
 
 # Webhook Payload Limit Middleware (64KB ASGI Streaming Guard)

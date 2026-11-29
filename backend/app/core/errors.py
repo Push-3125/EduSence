@@ -102,6 +102,18 @@ class GlobalChatExceptionHandler:
         return spec
 
 
+class AllAIProvidersUnavailableError(RuntimeError):
+    """Raised when all configured AI tiers (Cloud + Local Ollama) are unavailable."""
+
+    def __init__(self, message: str = "All AI providers are unavailable.", *, fallback_reason: str = "all_tiers_failed") -> None:
+        super().__init__(message)
+        self.fallback_reason = fallback_reason
+
+
+class TokenBudgetUnavailableError(RuntimeError):
+    """Raised when the token budget backend (Redis) is unreachable (fail-closed)."""
+
+
 class ErrorDetail(BaseModel):
     """Payload format for standardized error responses."""
 
@@ -183,6 +195,41 @@ def register_exception_handlers(app: FastAPI) -> None:
                 },
                 "message": spec.degraded_message,
             },
+        )
+
+    @app.exception_handler(AllAIProvidersUnavailableError)
+    async def all_ai_providers_unavailable_handler(
+        _: Request, exc: AllAIProvidersUnavailableError
+    ) -> JSONResponse:
+        """Tier 4 Graceful Degradation safety net: return HTTP 202 when all AI tiers fail."""
+        degraded_msg = (
+            "Hệ thống AI hiện đang tạm gián đoạn hoặc đã vượt hạn mức token hôm nay "
+            "(cả Cloud AI và Local Ollama đều tạm không khả dụng). "
+            "Vui lòng nhấn Thử lại sau ít phút."
+        )
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={
+                "success": True,
+                "degraded": True,
+                "retryable": True,
+                "provider_used": "degraded",
+                "fallback_reason": exc.fallback_reason,
+                "data": None,
+                "message": degraded_msg,
+            },
+        )
+
+    @app.exception_handler(TokenBudgetUnavailableError)
+    async def token_budget_unavailable_handler(
+        _: Request, _exc: TokenBudgetUnavailableError
+    ) -> JSONResponse:
+        """Fail-closed response when Redis token budget store is unavailable."""
+        return create_error_response(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="TOKEN_BUDGET_UNAVAILABLE",
+            message="Hệ thống kiểm soát hạn mức AI tạm thời không khả dụng. Vui lòng thử lại sau ít phút.",
+            details=None,
         )
 
     @app.exception_handler(Exception)
