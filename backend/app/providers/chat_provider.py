@@ -32,6 +32,7 @@ from app.providers.notebooklm_provider import (
     NotebookLMNotSyncedError,
 )
 from app.repositories.notebook_mapping_repo import NotebookMappingRepository
+from app.services.confidence_service import RagGateDecision, evaluate_rag_retrieval_gate
 from app.services.grounding_checker import FALLBACK_NO_INFO_TEXT
 from app.services.retrieval_service import (
     RetrievalService,
@@ -64,6 +65,8 @@ class ChatProviderResult:
     retrieved_chunks: list[RetrievedChunk] = field(default_factory=list)
     raw_references: list[dict[str, Any]] = field(default_factory=list)
     has_relevant_context: bool = True
+    retrieval_score: float = 0.0
+    gate_decision: RagGateDecision = "answer"
 
 
 def format_history_context(history: list[ChatTurn], max_chars_per_turn: int = 400) -> str:
@@ -239,7 +242,9 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 document_ids=document_ids,
             )
 
-        if not has_context or not chunks:
+        gate_decision, retrieval_score = evaluate_rag_retrieval_gate(chunks)
+
+        if not has_context or not chunks or gate_decision == "abstain":
             return ChatProviderResult(
                 raw_text=FALLBACK_NO_INFO_TEXT,
                 provider="primary_rag",
@@ -249,6 +254,8 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 total_tokens=0,
                 retrieved_chunks=[],
                 has_relevant_context=False,
+                retrieval_score=retrieval_score,
+                gate_decision="abstain",
             )
 
         sys_prompt, user_prompt = self._build_prompt_with_history(
@@ -270,6 +277,8 @@ class PrimaryRAGProvider(ChatProviderInterface):
             total_tokens=gemini_response.total_tokens,
             retrieved_chunks=chunks,
             has_relevant_context=True,
+            retrieval_score=retrieval_score,
+            gate_decision=gate_decision,
         )
 
 
@@ -295,16 +304,18 @@ class FailoverChatProvider(ChatProviderInterface):
         history: list[ChatTurn],
         document_ids: list[uuid.UUID] | None = None,
         system_instruction: str | None = None,
+        pre_retrieved: tuple[bool, list[RetrievedChunk]] | None = None,
     ) -> ChatProviderResult:
         """Attempt PrimaryRAGProvider first; fail over to NotebookLM only on quota/infra failures."""
-        pre_retrieved: tuple[bool, list[RetrievedChunk]] | None = None
+        resolved_retrieved: tuple[bool, list[RetrievedChunk]] | None = pre_retrieved
         try:
-            pre_retrieved = await self.primary_provider.retrieve_for_query(
-                user_id=user_id,
-                course_id=course_id,
-                query=query,
-                document_ids=document_ids,
-            )
+            if resolved_retrieved is None:
+                resolved_retrieved = await self.primary_provider.retrieve_for_query(
+                    user_id=user_id,
+                    course_id=course_id,
+                    query=query,
+                    document_ids=document_ids,
+                )
             return await self.primary_provider.generate_reply(
                 user_id=user_id,
                 course_id=course_id,
@@ -312,7 +323,7 @@ class FailoverChatProvider(ChatProviderInterface):
                 history=history,
                 document_ids=document_ids,
                 system_instruction=system_instruction,
-                pre_retrieved=pre_retrieved,
+                pre_retrieved=resolved_retrieved,
             )
         except Exception as exc:
             if not is_primary_failover_error(exc):
@@ -350,7 +361,8 @@ class FailoverChatProvider(ChatProviderInterface):
                 query=query,
                 history_context=history_text,
             )
-            retrieved_chunks = pre_retrieved[1] if pre_retrieved is not None else []
+            retrieved_chunks = resolved_retrieved[1] if resolved_retrieved is not None else []
+            gate_decision, retrieval_score = evaluate_rag_retrieval_gate(retrieved_chunks)
             return ChatProviderResult(
                 raw_text=nlm_result.text,
                 provider="notebooklm_fallback",
@@ -361,6 +373,8 @@ class FailoverChatProvider(ChatProviderInterface):
                 retrieved_chunks=retrieved_chunks,
                 raw_references=nlm_result.references,
                 has_relevant_context=True,
+                retrieval_score=retrieval_score,
+                gate_decision=gate_decision if retrieved_chunks else "answer",
             )
 
 

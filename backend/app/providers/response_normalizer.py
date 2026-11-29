@@ -7,6 +7,7 @@ via `GroundingChecker` so both `primary_rag` and `notebooklm_fallback` return id
 
 from __future__ import annotations
 
+import asyncio
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -41,6 +42,7 @@ class NormalizedChatResponse:
     citations: list[NormalizedCitation] = field(default_factory=list)
     provider: Literal["primary_rag", "notebooklm_fallback"] = "primary_rag"
     verified_citations: list[VerifiedCitation] = field(default_factory=list)
+    grounding_score: float = 0.0
 
 
 def _normalize_markdown(text: str) -> str:
@@ -140,12 +142,14 @@ class ResponseNormalizer:
                     citations=self._to_normalized_citations(grounding_eval.verified_citations),
                     provider=provider,
                     verified_citations=grounding_eval.verified_citations,
+                    grounding_score=grounding_eval.grounding_score,
                 )
             return NormalizedChatResponse(
                 content=clean_markdown,
                 citations=[],
                 provider=provider,
                 verified_citations=[],
+                grounding_score=0.0,
             )
 
         # NotebookLM Fallback normalization:
@@ -153,26 +157,37 @@ class ResponseNormalizer:
         # when retrieved_chunks are sparse or absent.
         verified: list[VerifiedCitation] = []
         final_content = clean_markdown
+        grounding_score = 0.0
 
         if self.grounding_checker is not None and retrieved_chunks:
             grounding_eval = await self.grounding_checker.verify_and_ground(
                 generated_text=clean_markdown,
                 retrieved_chunks=retrieved_chunks,
             )
+            grounding_score = grounding_eval.grounding_score
             verified = list(grounding_eval.verified_citations)
             if grounding_eval.is_grounded and grounding_eval.final_text:
                 final_content = grounding_eval.final_text
 
         if not verified and retrieved_chunks:
-            verified = self._fallback_chunk_matching(
-                clean_markdown, retrieved_chunks, raw_references=raw_references
+            # Audit #23: Offload synchronous chunk matching off the async event loop
+            verified = await asyncio.to_thread(
+                self._fallback_chunk_matching,
+                clean_markdown,
+                retrieved_chunks,
+                raw_references,
             )
+            if verified and grounding_score == 0.0:
+                grounding_score = round(
+                    sum(vc.relevance_score for vc in verified) / len(verified), 4
+                )
 
         return NormalizedChatResponse(
             content=final_content,
             citations=self._to_normalized_citations(verified),
             provider=provider,
             verified_citations=verified,
+            grounding_score=grounding_score,
         )
 
 

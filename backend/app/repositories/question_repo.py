@@ -168,6 +168,9 @@ class Question(Base):
     question_embedding: Mapped[list[float] | None] = mapped_column(
         Vector(settings.embedding_dimension), nullable=True
     )
+    accepted_synonyms: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb"), default=list, nullable=False
+    )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="SET NULL"),

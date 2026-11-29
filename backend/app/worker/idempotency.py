@@ -381,7 +381,11 @@ def idempotent_task(
 
                 try:
                     result = await func(*args, **kwargs)
-                    if isinstance(result, dict) and result.get("status") in ("failed", "grading_failed"):
+                    if isinstance(result, dict) and result.get("status") in (
+                        "failed",
+                        "grading_failed",
+                        "pending_regrade",
+                    ):
                         active_guard.fail(key=task_key, task_name=task_identifier, delete_lock=True)
                     else:
                         active_guard.complete(key=task_key, task_name=task_identifier)
@@ -411,7 +415,11 @@ def idempotent_task(
 
             try:
                 result = func(*args, **kwargs)
-                if isinstance(result, dict) and result.get("status") in ("failed", "grading_failed"):
+                if isinstance(result, dict) and result.get("status") in (
+                    "failed",
+                    "grading_failed",
+                    "pending_regrade",
+                ):
                     active_guard.fail(key=task_key, task_name=task_identifier, delete_lock=True)
                 else:
                     active_guard.complete(key=task_key, task_name=task_identifier)

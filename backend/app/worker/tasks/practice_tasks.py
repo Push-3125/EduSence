@@ -92,9 +92,10 @@ def grade_essay_attempt_task(
 
             gemini_adapter = get_gemini_adapter()
             jev_adapter = get_jev_adapter()
+            embedding_adapter = get_embedding_adapter()
             retrieval_service = RetrievalService(
                 chunk_repo=DocumentChunkRepository(session),
-                embedding_adapter=get_embedding_adapter(),
+                embedding_adapter=embedding_adapter,
             )
             usage_logger = AIUsageLogger(repository=usage_repo)
             quota_service = get_quota_service()
@@ -110,6 +111,7 @@ def grade_essay_attempt_task(
                 notification_repo=notification_repo,
                 jev_adapter=jev_adapter,
                 retrieval_service=retrieval_service,
+                embedding_adapter=embedding_adapter,
             )
 
             try:

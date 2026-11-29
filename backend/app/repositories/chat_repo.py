@@ -16,6 +16,7 @@ from fastapi import Depends
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -27,7 +28,7 @@ from sqlalchemy import (
     text,
     update,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -104,6 +105,10 @@ class AIMessage(Base):
     prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    confidence_breakdown: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    gate_decision: Mapped[str | None] = mapped_column(String(30), nullable=True)
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -305,6 +310,10 @@ class ChatRepository:
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
         latency_ms: int | None = None,
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict | None = None,
+        gate_decision: str | None = None,
     ) -> AIMessage:
         """Add and persist a message to a conversation, updating conversation updated_at.
 
@@ -329,6 +338,10 @@ class ChatRepository:
             prompt_tokens=max(0, prompt_tokens),
             completion_tokens=max(0, completion_tokens),
             latency_ms=max(0, latency_ms) if latency_ms is not None else None,
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            confidence_breakdown=confidence_breakdown,
+            gate_decision=gate_decision,
         )
         self.session.add(message)
 
@@ -360,6 +373,8 @@ class ChatRepository:
         Returns:
             List of AIMessage in chronological order (created_at ASC).
         """
+        # Audit #17: Fetch the latest `limit` messages (DESC) then reverse to chronological ASC order
+        # so conversations with >50 messages never drop message #51+.
         stmt = (
             select(AIMessage)
             .join(AIConversation, AIMessage.conversation_id == AIConversation.id)
@@ -367,11 +382,13 @@ class ChatRepository:
                 AIMessage.conversation_id == conversation_id,
                 AIConversation.user_id == user_id,
             )
-            .order_by(AIMessage.created_at.asc())
+            .order_by(AIMessage.created_at.desc(), AIMessage.id.desc())
             .limit(limit)
         )
         result = await self.session.execute(stmt)
-        return list(result.scalars().all())
+        rows = list(result.scalars().all())
+        rows.reverse()
+        return rows
 
 
 async def get_chat_repo(

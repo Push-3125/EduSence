@@ -127,7 +127,7 @@ class PracticeAttempt(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('in_progress', 'submitted', 'grading', 'graded', 'failed', 'grading_failed')",
+            "status IN ('in_progress', 'submitted', 'grading', 'graded', 'failed', 'grading_failed', 'pending_regrade')",
             name="ck_practice_attempts_status",
         ),
         CheckConstraint(
@@ -172,6 +172,10 @@ class PracticeAnswerResult(Base):
     reference_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
     grader_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     confidence_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    confidence_level: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    confidence_breakdown: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
+    grading_tier: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    semantic_similarity: Mapped[float | None] = mapped_column(Float, nullable=True)
     needs_review: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false"), default=False, nullable=False
     )
@@ -504,7 +508,7 @@ class PracticeRepository:
         now = datetime.now(UTC)
         attempt.total_score = total_score
         attempt.status = status
-        attempt.graded_at = now if status != "grading" else None
+        attempt.graded_at = now if status not in ("grading", "pending_regrade") else None
         if attempt.submitted_at is None:
             attempt.submitted_at = now
 
@@ -515,6 +519,7 @@ class PracticeRepository:
         await self.session.flush()
 
         for data in results_data:
+            row_graded = data.get("score") is not None and status != "grading"
             answer_result = PracticeAnswerResult(
                 attempt_id=attempt.id,
                 question_id=data["question_id"],
@@ -527,9 +532,13 @@ class PracticeRepository:
                 reference_answer=data.get("reference_answer"),
                 grader_model=data.get("grader_model"),
                 confidence_score=data.get("confidence_score"),
+                confidence_level=data.get("confidence_level"),
+                confidence_breakdown=data.get("confidence_breakdown"),
+                grading_tier=data.get("grading_tier"),
+                semantic_similarity=data.get("semantic_similarity"),
                 needs_review=bool(data.get("needs_review", False)),
                 cited_chunk_ids=data.get("cited_chunk_ids"),
-                graded_at=now if status != "grading" else None,
+                graded_at=now if row_graded else None,
             )
             self.session.add(answer_result)
 

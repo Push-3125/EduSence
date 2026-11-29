@@ -481,6 +481,17 @@ class PracticeService:
         if attempt is None:
             raise AttemptNotFoundError(f"Practice attempt {attempt_id} not found.")
 
+        # Audit #25: Invoke stale-grading timeout recovery when attempt is stuck in 'grading'
+        if attempt.status == "grading" and hasattr(self.grading_service, "get_attempt"):
+            await self.grading_service.get_attempt(
+                user_id=user_id, attempt_id=attempt_id
+            )
+            refreshed = await self.practice_repo.get_attempt(
+                user_id=user_id, attempt_id=attempt_id
+            )
+            if refreshed is not None:
+                attempt = refreshed
+
         bank_name = attempt.bank.name if getattr(attempt, "bank", None) else ""
         if not bank_name or not getattr(attempt.bank, "questions", None):
             bank = await self.question_repo.get_bank(
