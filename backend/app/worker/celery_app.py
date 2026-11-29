@@ -46,11 +46,6 @@ celery_app.conf.update(
         "app.worker.tasks.practice_tasks.*": {"queue": "default"},
     },
     beat_schedule={
-        "scan-assignment-deadlines-hourly": {
-            "task": "app.worker.tasks.reminder_tasks.scan_assignment_deadline_reminders",
-            "schedule": crontab(minute=0),  # Run every hour at minute 0
-            "kwargs": {"hours_ahead": 24},
-        },
         "scan-exam-reminders-daily": {
             "task": "app.worker.tasks.reminder_tasks.scan_upcoming_exam_reminders",
             "schedule": crontab(hour=8, minute=0),  # Run daily at 08:00 UTC

@@ -3,7 +3,6 @@ export * from './httpClient';
 export * as authApi from './auth';
 export * as usersApi from './users';
 export * as coursesApi from './courses';
-export * as assignmentsApi from './assignments';
 export * as examsApi from './exams';
 export * as schedulesApi from './schedules';
 export * as calendarApi from './calendar';

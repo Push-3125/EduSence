@@ -83,7 +83,7 @@ const upcomingUrgentCount = computed(() =>
 const calendarEvents = computed(() => calendarData.value?.events ?? []);
 
 const urgentEvents = computed(() =>
-  calendarEvents.value.filter((e) => e.event_type === 'assignment' || e.event_type === 'exam'),
+  calendarEvents.value.filter((e) => e.event_type === 'exam'),
 );
 const upcomingEvents = computed(() => calendarEvents.value.slice(0, 3));
 
@@ -452,7 +452,7 @@ const formatShortDate = (iso: string) =>
               v-for="ev in urgentEvents"
               v-else
               :key="ev.id"
-              :to="ev.event_type === 'exam' ? '/exams' : '/assignments'"
+              :to="ev.event_type === 'exam' ? '/exams' : '/calendar'"
               :title="getDeadlineUrgency(ev.start_time, ev.status).label"
               class="flex items-center gap-3.5 p-3.5 rounded-xl border border-[#E5E7EB] hover:border-[#7C3AED]/50 bg-[#F8FAFC]/40 hover:bg-white transition-all group"
             >

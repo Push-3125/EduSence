@@ -32,7 +32,7 @@ class CalendarEventResponse(BaseModel):
     id: uuid.UUID
     event_type: str = Field(
         ...,
-        description="Event type: 'class_session', 'assignment', 'exam', or 'study_plan_item'",
+        description="Event type: 'class_session', 'exam', or 'study_plan_item'",
     )
     title: str = Field(..., description="Event title or course name")
     course_id: uuid.UUID | None = Field(default=None, description="Associated course UUID")
@@ -144,7 +144,7 @@ async def get_calendar(
         Query(
             description=(
                 "Optional comma-separated event types filter "
-                "(e.g. 'class_session,assignment,exam')"
+                "(e.g. 'class_session,exam,study_plan_item')"
             )
         ),
     ] = None,

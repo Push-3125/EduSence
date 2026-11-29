@@ -41,7 +41,7 @@ type SettingsSection = 'security' | 'notifications' | 'appearance';
 interface NotificationPreferences {
   studyReminderEnabled: boolean;
   reminderLeadMinutes: 15 | 30 | 60 | 1440;
-  assignmentDeadlineAlert: boolean;
+  examReminderAlert: boolean;
   aiCompletionAlert: boolean;
   weeklyDigestEmail: boolean;
   quietHoursEnabled: boolean;
@@ -50,7 +50,7 @@ interface NotificationPreferences {
 const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
   studyReminderEnabled: true,
   reminderLeadMinutes: 30,
-  assignmentDeadlineAlert: true,
+  examReminderAlert: true,
   aiCompletionAlert: true,
   weeklyDigestEmail: false,
   quietHoursEnabled: false,
@@ -224,7 +224,7 @@ const handleSaveNotifications = () => {
   uiStore.addToast({
     title: 'Đã lưu cài đặt thông báo',
     description:
-      'Tùy chọn nhắc học, cảnh báo hạn nộp và thông báo hệ thống đã được cập nhật.',
+      'Tùy chọn nhắc học, cảnh báo lịch kiểm tra và thông báo hệ thống đã được cập nhật.',
     variant: 'success',
   });
 };
@@ -281,7 +281,7 @@ const menuItems = [
   {
     id: 'notifications' as const,
     label: 'Cài đặt thông báo',
-    description: 'Nhắc nhở lịch học, hạn bài tập & thông báo AI',
+    description: 'Nhắc nhở lịch học, lịch kiểm tra & thông báo AI',
     icon: Bell,
   },
   {
@@ -537,7 +537,7 @@ const fontSizeOptions = [
                   Cài đặt thông báo
                 </h2>
                 <p class="text-xs text-[#64748B]">
-                  Tùy chỉnh nhắc nhở lịch học, cảnh báo hạn bài tập và thông báo xử lý AI.
+                  Tùy chỉnh nhắc nhở lịch học, cảnh báo lịch kiểm tra và thông báo xử lý AI.
                 </p>
               </div>
             </div>
@@ -616,7 +616,7 @@ const fontSizeOptions = [
               </div>
             </div>
 
-            <!-- Cảnh báo hạn nộp bài tập & lịch thi -->
+            <!-- Cảnh báo lịch kiểm tra sắp tới -->
             <div
               class="flex items-center justify-between p-4 rounded-xl bg-[#F3F4F6] border border-[#E5E7EB] gap-3"
             >
@@ -624,30 +624,30 @@ const fontSizeOptions = [
                 <Clock class="w-5 h-5 text-[#7C3AED] shrink-0 mt-0.5" />
                 <div>
                   <p class="text-sm font-bold text-[#334155]">
-                    Cảnh báo hạn nộp bài tập &amp; lịch kiểm tra
+                    Cảnh báo lịch kiểm tra sắp tới
                   </p>
                   <p class="text-xs text-[#64748B] mt-0.5">
-                    Nhắc nhở tự động trước hạn nộp bài tập và kỳ thi sắp diễn ra.
+                    Nhắc nhở tự động trước các kỳ thi và bài kiểm tra sắp diễn ra.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 role="switch"
-                :aria-checked="notificationPrefs.assignmentDeadlineAlert"
+                :aria-checked="notificationPrefs.examReminderAlert"
                 :class="[
                   'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out',
-                  notificationPrefs.assignmentDeadlineAlert ? 'bg-[#7C3AED]' : 'bg-[#CBD5E1]',
+                  notificationPrefs.examReminderAlert ? 'bg-[#7C3AED]' : 'bg-[#CBD5E1]',
                 ]"
                 @click="
-                  notificationPrefs.assignmentDeadlineAlert =
-                    !notificationPrefs.assignmentDeadlineAlert
+                  notificationPrefs.examReminderAlert =
+                    !notificationPrefs.examReminderAlert
                 "
               >
                 <span
                   :class="[
                     'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200 ease-in-out',
-                    notificationPrefs.assignmentDeadlineAlert
+                    notificationPrefs.examReminderAlert
                       ? 'translate-x-5'
                       : 'translate-x-0',
                   ]"

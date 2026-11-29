@@ -6,12 +6,31 @@ describe('resolveNotificationTargetUrl', () => {
   it('returns explicit target_url when valid path is present', () => {
     assert.equal(
       resolveNotificationTargetUrl({
-        target_url: '/assignments',
+        target_url: '/courses',
         category: 'system',
         notification_type: 'info',
         title: 'Thông báo chung',
       }),
-      '/assignments',
+      '/courses',
+    );
+  });
+
+  it('normalizes removed /assignments paths to /courses (BS-07)', () => {
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/assignments',
+        category: 'assignments',
+        notification_type: 'deadline_reminder',
+      }),
+      '/courses',
+    );
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/assignments?course_id=123',
+        category: 'assignments',
+        notification_type: 'deadline_reminder',
+      }),
+      '/courses',
     );
   });
 
@@ -23,7 +42,7 @@ describe('resolveNotificationTargetUrl', () => {
         notification_type: 'deadline_reminder',
         title: 'Sắp đến hạn bài tập',
       }),
-      '/assignments',
+      '/courses',
     );
     assert.equal(
       resolveNotificationTargetUrl({

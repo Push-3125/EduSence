@@ -4,10 +4,8 @@ import * as coursesApi from '../../api/courses';
 import * as documentsApi from '../../api/documents';
 import * as questionBanksApi from '../../api/questionBanks';
 import * as practiceApi from '../../api/practice';
-import * as assignmentsApi from '../../api/assignments';
 import * as examsApi from '../../api/exams';
 import type {
-  AssignmentListData,
   AttemptDetailDTO,
   Body_upload_document_api_v1_documents_upload_post,
   ChapterDetailData,
@@ -216,15 +214,6 @@ export function useStartPracticeAttempt() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['practice', 'attempts'] });
     },
-  });
-}
-
-export function useCourseAssignments(courseId: MaybeRefOrGetter<string | undefined>) {
-  const resolvedId = computed(() => toValue(courseId));
-  return useQuery<AssignmentListData>({
-    queryKey: computed(() => ['assignments', { courseId: resolvedId.value }]),
-    queryFn: () => assignmentsApi.listAssignments({ course_id: resolvedId.value }),
-    enabled: computed(() => Boolean(resolvedId.value)),
   });
 }
 

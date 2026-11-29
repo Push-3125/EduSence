@@ -136,8 +136,7 @@ const handleDelete = (n: NotificationData) => {
 };
 
 const getCategoryLabel = (cat?: string | null) => {
-  if (cat === 'assignments' || cat === 'deadline') return 'Bài tập';
-  if (cat === 'exam') return 'Kiểm tra';
+  if (cat === 'exam' || cat === 'exams') return 'Kiểm tra';
   if (cat === 'practice') return 'Luyện đề';
   if (cat === 'study_plan') return 'Lộ trình';
   if (cat === 'academic') return 'Học tập';
@@ -191,7 +190,6 @@ const getCategoryLabel = (cat?: string | null) => {
         <option value="all">Tất cả danh mục</option>
         <option value="practice">Luyện đề</option>
         <option value="ai">Trợ lý AI</option>
-        <option value="assignments">Bài tập &amp; Hạn nộp</option>
         <option value="exam">Kiểm tra</option>
         <option value="study_plan">Lộ trình học</option>
         <option value="academic">Kết quả học tập</option>

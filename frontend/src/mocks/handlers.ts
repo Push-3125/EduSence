@@ -2,7 +2,6 @@ import { tokenStorage } from '../api/tokenStorage';
 import type {
   AnswerResultDTO,
   ApiSuccessEnvelope,
-  AssignmentData,
   AttemptDetailDTO,
   ConversationData,
   CourseData,
@@ -30,7 +29,6 @@ import {
   MOCK_ADMIN_USER,
   MOCK_AI_ANALYTICS,
   MOCK_AI_LOGS,
-  MOCK_ASSIGNMENTS,
   MOCK_ATTEMPTS,
   MOCK_BANK_STATISTICS,
   MOCK_CALENDAR_DATA,
@@ -69,7 +67,6 @@ interface DynamicDoc extends DocumentData {
 }
 
 const dynamicCourses: CourseData[] = [...MOCK_COURSES];
-const dynamicAssignments: AssignmentData[] = MOCK_ASSIGNMENTS.map((a) => ({ ...a }));
 const dynamicExams: ExamData[] = MOCK_EXAMS.map((e) => ({ ...e }));
 const dynamicStudyPlans: StudyPlanDTO[] = MOCK_STUDY_PLANS.map((p) => ({
   ...p,
@@ -446,89 +443,6 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
         dynamicCourses.splice(foundIndex, 1);
       }
       return { success: true, message: 'Đã xóa môn học thành công.' };
-    }
-  }
-
-  // Assignments
-  if (cleanPath === '/api/v1/assignments') {
-    if (method === 'GET') {
-      const queryParams = new URLSearchParams((ctx.queryString || '').replace(/^\?/, ''));
-      const courseIdParam = queryParams.get('course_id');
-      const statusParam = queryParams.get('status');
-      const priorityParam = queryParams.get('priority');
-      const skip = Number(queryParams.get('skip') || 0);
-      const limit = Number(queryParams.get('limit') || 50);
-
-      let filtered = [...dynamicAssignments];
-      if (courseIdParam) {
-        filtered = filtered.filter((a) => a.course_id === courseIdParam);
-      }
-      if (statusParam) {
-        filtered = filtered.filter((a) => a.status === statusParam);
-      }
-      if (priorityParam) {
-        filtered = filtered.filter((a) => a.priority === priorityParam);
-      }
-
-      return envelope({
-        items: filtered.slice(skip, skip + limit),
-        total: filtered.length,
-        skip,
-        limit,
-      });
-    }
-    if (method === 'POST') {
-      const statusVal = typeof bodyObj.status === 'string' ? bodyObj.status : 'pending';
-      const created: AssignmentData = {
-        id: crypto.randomUUID(),
-        course_id: typeof bodyObj.course_id === 'string' ? bodyObj.course_id : dynamicCourses[0]?.id || MOCK_COURSES[0].id,
-        title: typeof bodyObj.title === 'string' ? bodyObj.title : 'Bài tập mới',
-        description: typeof bodyObj.description === 'string' ? bodyObj.description : null,
-        due_at: typeof bodyObj.due_at === 'string' ? bodyObj.due_at : null,
-        priority: typeof bodyObj.priority === 'string' ? bodyObj.priority : 'medium',
-        status: statusVal,
-        completed_at: statusVal === 'completed' ? new Date().toISOString() : null,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
-      dynamicAssignments.unshift(created);
-      return envelope(created, 'Tạo bài tập thành công.');
-    }
-  }
-
-  const singleAssignmentMatch = cleanPath.match(/^\/api\/v1\/assignments\/([^/]+)$/);
-  if (singleAssignmentMatch) {
-    const assignmentId = singleAssignmentMatch[1];
-    const idx = dynamicAssignments.findIndex((a) => a.id === assignmentId);
-    const found = idx >= 0 ? dynamicAssignments[idx] : {
-      ...MOCK_ASSIGNMENTS[0],
-      id: assignmentId,
-    };
-    if (method === 'GET') {
-      return envelope(found);
-    }
-    if (method === 'PUT' || method === 'PATCH') {
-      const nextStatus = typeof bodyObj.status === 'string' ? bodyObj.status : found.status;
-      const updated: AssignmentData = {
-        ...found,
-        ...(bodyObj as Partial<AssignmentData>),
-        status: nextStatus,
-        completed_at:
-          nextStatus === 'completed'
-            ? found.completed_at || new Date().toISOString()
-            : null,
-        updated_at: new Date().toISOString(),
-      };
-      if (idx >= 0) {
-        dynamicAssignments[idx] = updated;
-      }
-      return envelope(updated, 'Cập nhật bài tập thành công.');
-    }
-    if (method === 'DELETE') {
-      if (idx >= 0) {
-        dynamicAssignments.splice(idx, 1);
-      }
-      return { success: true, message: 'Đã xóa bài tập thành công.' };
     }
   }
 

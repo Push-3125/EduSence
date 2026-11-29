@@ -12,7 +12,6 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.courses import CourseSummaryRequest, generate_course_summary
-from app.services.assignment_service import AssignmentService, GeneratedCourseProject
 from app.services.course_summary_service import (
     ChapterItem,
     CourseSummaryService,
@@ -140,98 +139,6 @@ async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() 
 
     mock_task.delay.assert_called_once()
     assert mock_task.delay.call_args.kwargs["new_ch_indices"] == [3]
-
-
-@pytest.mark.asyncio
-async def test_assignment_service_force_regenerate_project_overwrite_vs_archive() -> None:
-    """0 submissions overwrites existing system project; >0 submissions marks ARCHIVED and creates new."""
-    course_id = uuid.uuid4()
-    user_id = uuid.uuid4()
-    now = datetime.now(UTC)
-
-    existing_project = SimpleNamespace(
-        id=uuid.uuid4(),
-        course_id=course_id,
-        title="Đồ án môn học: Old",
-        description="Old desc",
-        due_at=now,
-        priority="high",
-        status="pending",
-        completed_at=None,
-        ai_review_status="none",
-        ai_score=None,
-        ai_max_score=10.0,
-        ai_feedback=None,
-        ai_rubric_breakdown=None,
-        ai_reviewed_at=None,
-        is_system_generated=True,
-        files=[],
-        created_at=now,
-        updated_at=now,
-    )
-
-    gemini_adapter = MagicMock()
-    gemini_adapter.model = "gemini-2.5-flash"
-    gemini_adapter.agenerate_structured = AsyncMock(
-        return_value=GeneratedCourseProject(
-            title="Đồ án môn học: New",
-            description="New desc",
-        )
-    )
-    sanitizer = MagicMock()
-    sanitizer.build_isolated_prompt.return_value = SimpleNamespace(
-        user_content="p", system_instruction="s"
-    )
-
-    # Case 1: 0 submissions -> update in place
-    assignment_repo = AsyncMock()
-    assignment_repo.list_by_course.return_value = [existing_project]
-    assignment_repo.count_assignment_files.return_value = 0
-    assignment_repo.update.return_value = SimpleNamespace(
-        **{**existing_project.__dict__, "title": "Đồ án môn học: New", "description": "New desc"}
-    )
-
-    svc = AssignmentService(
-        assignment_repo=assignment_repo,
-        course_repo=AsyncMock(),
-        gemini_adapter=gemini_adapter,
-        usage_logger=AsyncMock(),
-        sanitizer=sanitizer,
-    )
-    dto = await svc.generate_course_project_from_content(
-        user_id=user_id,
-        course_id=course_id,
-        course_name="OS",
-        course_contexts=["ctx"],
-        due_at=now,
-        reserve_quota=False,
-        force_regenerate=True,
-    )
-    assert dto is not None
-    assert dto.title == "Đồ án môn học: New"
-    assignment_repo.update.assert_awaited_once()
-    assignment_repo.create.assert_not_awaited()
-
-    # Case 2: >0 submissions -> ARCHIVED old, create new
-    assignment_repo.reset_mock()
-    assignment_repo.list_by_course.return_value = [existing_project]
-    assignment_repo.count_assignment_files.return_value = 2
-    assignment_repo.create.return_value = SimpleNamespace(
-        **{**existing_project.__dict__, "id": uuid.uuid4(), "title": "Đồ án môn học: New"}
-    )
-
-    dto2 = await svc.generate_course_project_from_content(
-        user_id=user_id,
-        course_id=course_id,
-        course_name="OS",
-        course_contexts=["ctx"],
-        due_at=now,
-        reserve_quota=False,
-        force_regenerate=True,
-    )
-    assert dto2 is not None
-    assignment_repo.update.assert_awaited_once_with(existing_project, status="ARCHIVED")
-    assignment_repo.create.assert_awaited_once()
 
 
 @pytest.mark.asyncio

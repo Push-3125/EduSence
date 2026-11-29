@@ -2,7 +2,6 @@ export * from './common';
 export * from './auth';
 export * from './users';
 export * from './courses';
-export * from './assignments';
 export * from './exams';
 export * from './schedules';
 export * from './calendar';

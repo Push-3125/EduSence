@@ -6,7 +6,6 @@ from fastapi.responses import JSONResponse
 
 from app.api import health
 from app.api.v1 import (
-    assignments,
     auth,
     calendar,
     chat,
@@ -74,10 +73,6 @@ OPENAPI_TAGS = [
     {
         "name": "courses",
         "description": "Academic course CRUD operations, syllabus tracking, and enrolled subjects.",
-    },
-    {
-        "name": "assignments",
-        "description": "Course assignments, submission deadlines, priorities, and completion tracking.",
     },
     {
         "name": "exams",
@@ -241,7 +236,6 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(courses.router)
-app.include_router(assignments.router)
 app.include_router(exams.router)
 app.include_router(schedules.router)
 app.include_router(calendar.router)

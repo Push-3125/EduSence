@@ -45,7 +45,6 @@ from app.core.security import create_access_token, hash_password
 from app.main import app
 from app.providers.gemini_adapter import GeminiAdapter
 from app.providers.usage_logger import AIUsageLogger
-from app.repositories.assignment_repo import AssignmentRepository
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
 from app.repositories.exam_repo import ExamRepository
 from app.repositories.schedule_repo import ScheduleRepository
@@ -415,14 +414,6 @@ def fake_plan_repo() -> FakeStudyPlanRepository:
 
 
 @pytest.fixture
-def mock_assignment_repo() -> AsyncMock:
-    repo = AsyncMock(spec=AssignmentRepository)
-    repo.list_by_user = AsyncMock(return_value=([], 0))
-    repo.list_by_date_range = AsyncMock(return_value=[])
-    return repo
-
-
-@pytest.fixture
 def mock_exam_repo() -> AsyncMock:
     repo = AsyncMock(spec=ExamRepository)
     repo.list_by_user = AsyncMock(return_value=([], 0))
@@ -441,14 +432,12 @@ def mock_schedule_repo() -> AsyncMock:
 @pytest.fixture
 def calendar_service(
     fake_course_repo: FakeCourseRepository,
-    mock_assignment_repo: AsyncMock,
     mock_exam_repo: AsyncMock,
     mock_schedule_repo: AsyncMock,
     fake_plan_repo: FakeStudyPlanRepository,
 ) -> CalendarService:
     return CalendarService(
         course_repo=fake_course_repo,
-        assignment_repo=mock_assignment_repo,
         exam_repo=mock_exam_repo,
         schedule_repo=mock_schedule_repo,
         study_plan_repo=fake_plan_repo,

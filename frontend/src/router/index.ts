@@ -21,7 +21,6 @@ const ChatPage = () => import('../features/chat/ChatPage.vue');
 const PracticePage = () => import('../features/practice/PracticePage.vue');
 const PracticeAttemptPage = () => import('../features/practice/PracticeAttemptPage.vue');
 const QuestionBankPage = () => import('../features/practice/QuestionBankPage.vue');
-const AssignmentsPage = () => import('../features/assignments/AssignmentsPage.vue');
 const ExamsPage = () => import('../features/exams/ExamsPage.vue');
 const CalendarPage = () => import('../features/calendar/CalendarPage.vue');
 const StudyPlansPage = () => import('../features/studyPlans/StudyPlansPage.vue');
@@ -104,7 +103,6 @@ const routes: RouteRecordRaw[] = [
         component: ChapterDetailPage,
         meta: { title: 'ChapterDetailPage' },
       },
-      { path: 'assignments', name: 'assignments', component: AssignmentsPage, meta: { title: 'AssignmentsPage' } },
       { path: 'exams', name: 'exams', component: ExamsPage, meta: { title: 'ExamsPage' } },
       { path: 'exams/:examId', redirect: '/exams' },
       { path: 'calendar', name: 'calendar', component: CalendarPage, meta: { title: 'CalendarPage' } },

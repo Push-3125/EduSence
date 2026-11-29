@@ -15,6 +15,9 @@ export function resolveNotificationTargetUrl(n: NotificationTargetInput): string
     if (raw === '/admin/payments' || raw.startsWith('/admin/payments/')) {
       return '/admin/stats';
     }
+    if (raw === '/assignments' || raw.startsWith('/assignments/') || raw.startsWith('/assignments?')) {
+      return '/courses';
+    }
     return raw;
   }
 
@@ -25,8 +28,8 @@ export function resolveNotificationTargetUrl(n: NotificationTargetInput): string
   if (type === 'payment_review' || type === 'notebooklm_session_expired') {
     return '/admin/stats';
   }
-  if (category === 'deadline' || type.includes('assignment') || title.includes('deadline')) {
-    return '/assignments';
+  if (category === 'deadline' || category === 'assignments' || type.includes('assignment') || title.includes('deadline')) {
+    return '/courses';
   }
   if (category === 'exam' || category === 'exams' || type.includes('exam') || title.includes('kỳ thi') || title.includes('bài thi')) {
     return '/exams';

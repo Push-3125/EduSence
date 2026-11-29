@@ -15,14 +15,12 @@ import {
   Folder,
   HelpCircle,
   Play,
-  CheckSquare,
   CheckCircle2,
   Lock,
   Trash2,
 } from 'lucide-vue-next';
 import { useMutation, useQueryClient } from '@tanstack/vue-query';
 import * as documentsApi from '../../api/documents';
-import * as assignmentsApi from '../../api/assignments';
 import ConfirmDialog from '../../components/ui/ConfirmDialog.vue';
 import Card from '../../components/ui/Card.vue';
 import Badge from '../../components/ui/Badge.vue';
@@ -48,7 +46,6 @@ import {
   useCourseQuestionBanks,
   useBankAttempts,
   useStartPracticeAttempt,
-  useCourseAssignments,
   useCourseExams,
 } from './composables';
 import { usePracticeAttempts } from '../practice/composables';
@@ -59,30 +56,10 @@ import {
   normalizeCourseChaptersList,
   resolveSyllabusBannerState,
   type AttemptDetailDTO,
-  type AssignmentData,
   type DocumentData,
   type DocumentRole,
   type PracticeQuestionBankDTO,
 } from '../../types';
-
-const formatProjectTitle = (title: string): string => {
-  const cleaned = title
-    .trim()
-    .replace(/^đồ\s*án(?:\s+(?:môn\s*học|cá\s*nhân|học\s*phần))?\s*[:\-–]?\s*/i, '')
-    .trim();
-  return cleaned ? `Đồ án: ${cleaned}` : 'Đồ án cá nhân';
-};
-
-const getShortProjectExcerpt = (description?: string | null): string => {
-  if (!description) return '';
-  return description
-    .replace(/#{1,6}\s*/g, '')
-    .replace(/\*\*/g, '')
-    .replace(/\|[^\n]*\|/g, ' ')
-    .replace(/`+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-};
 
 const route = useRoute();
 const router = useRouter();
@@ -92,12 +69,13 @@ const uploadQueue = useUploadQueue();
 
 const id = computed(() => (typeof route.params.id === 'string' ? route.params.id : undefined));
 
-const activeTab = ref<'summary' | 'materials' | 'assignments' | 'exams'>('summary');
+const activeTab = ref<'summary' | 'materials' | 'assignments' | 'exams'>(
+  route.query.tab === 'practice' ? 'assignments' : 'summary',
+);
 const uploadRole = ref<DocumentRole>('lecture');
 const isUploadModalOpen = ref(false);
 const expandedMaterialFolders = ref<Record<string, boolean>>({});
 const selectedBank = ref<PracticeQuestionBankDTO | null>(null);
-const selectedAssignment = ref<AssignmentData | null>(null);
 const pollStartTime = ref<number | null>(null);
 const pollTimedOut = ref(false);
 const docToDelete = ref<DocumentData | null>(null);
@@ -107,11 +85,10 @@ const expandedPracticeGroup = ref<'chapter' | 'midterm' | 'final' | 'other' | nu
 
 // Reset state cục bộ khi chuyển sang môn học khác
 watch(id, () => {
-  activeTab.value = 'summary';
+  activeTab.value = route.query.tab === 'practice' ? 'assignments' : 'summary';
   isUploadModalOpen.value = false;
   expandedMaterialFolders.value = {};
   selectedBank.value = null;
-  selectedAssignment.value = null;
   pollStartTime.value = null;
   pollTimedOut.value = false;
   docToDelete.value = null;
@@ -130,7 +107,6 @@ const toggleMaterialFolder = (roleKey: DocumentRole) => {
 const { data: course, isLoading: isCourseLoading, isError: isCourseError } = useCourse(id);
 const { data: chapterListData, isLoading: isChaptersLoading } = useCourseChapters(id);
 const { data: documentsData, isLoading: isDocsLoading } = useCourseDocuments(id);
-const { data: assignmentsData } = useCourseAssignments(id);
 const { data: examsData } = useCourseExams(id);
 
 const documents = computed(() => documentsData.value?.items ?? []);
@@ -327,21 +303,6 @@ const { data: bankAttemptsData } = useBankAttempts(selectedBankId);
 const bankAttempts = computed(() => bankAttemptsData.value?.data ?? []);
 const latestAttempt = computed<AttemptDetailDTO | undefined>(() => bankAttempts.value[0]);
 
-const handleOpenAssignmentDetail = (as: AssignmentData) => {
-  const hasFiles = Boolean(as.files && as.files.length > 0);
-  if (as.status === 'pending' && !hasFiles) {
-    selectedAssignment.value = { ...as, status: 'in_progress' };
-    void assignmentsApi
-      .patchAssignment(as.id, { status: 'in_progress' })
-      .then(() => {
-        void queryClient.invalidateQueries({ queryKey: ['assignments'] });
-      })
-      .catch(() => undefined);
-  } else {
-    selectedAssignment.value = as;
-  }
-};
-
 const handleFilesSelected = (files: File[]) => {
   if (!files || files.length === 0 || !id.value) return;
   isUploadModalOpen.value = false;
@@ -486,7 +447,7 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
     >
       <AlertCircle class="w-4.5 h-4.5 shrink-0 mt-0.5 sm:mt-0 text-warning" aria-hidden="true" />
       <p class="font-medium leading-relaxed">
-        {{ syllabusStatusMessage }}. Hãy tải lên Đề cương môn học để có đầu ra tóm tắt, bài tập và đồ án tốt nhất.
+        {{ syllabusStatusMessage }}. Hãy tải lên Đề cương môn học để có đầu ra tóm tắt và bài tập tốt nhất.
       </p>
     </div>
 
@@ -497,7 +458,7 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         :items="[
           { id: 'summary', label: 'Tóm tắt môn học (AI)' },
           { id: 'materials', label: 'Tài liệu học tập', badgeCount: isDocsLoading ? undefined : documents.length },
-          { id: 'assignments', label: 'Bài tập', badgeCount: assignmentsData?.items?.length },
+          { id: 'assignments', label: 'Bài tập', badgeCount: questionBanks.length || undefined },
           { id: 'exams', label: 'Lịch thi', badgeCount: examsData?.total },
         ]"
         @change="(tab) => { activeTab = tab as any; }"
@@ -1107,83 +1068,6 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
           Môn học chưa có bộ đề luyện tập nào. Hãy bấm &ldquo;Sinh đề luyện tập AI&rdquo; để bắt đầu.
         </p>
       </Card>
-
-      <div class="space-y-4 pt-4 border-t border-border">
-        <div>
-          <h2 class="text-base font-extrabold text-text-primary flex items-center gap-2">
-            <CheckSquare class="w-4.5 h-4.5 text-primary-text" aria-hidden="true" />
-            <span>Việc cần làm (Nhiệm vụ &amp; Bài tập học phần)</span>
-          </h2>
-          <p class="text-xs text-text-secondary">
-            Các bài tập lớn, đồ án và hạn nộp được giao cho môn học này
-          </p>
-        </div>
-
-        <div class="space-y-3">
-          <Card
-            v-for="as in assignmentsData?.items ?? []"
-            :key="as.id"
-            hoverable
-            class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 cursor-pointer"
-            @click="handleOpenAssignmentDetail(as)"
-          >
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2 mb-1 flex-wrap">
-                <Badge
-                  :variant="
-                    as.priority === 'high' ? 'danger' : as.priority === 'medium' ? 'warning' : 'neutral'
-                  "
-                >
-                  Ưu tiên:
-                  {{
-                    as.priority === 'high'
-                      ? 'Cao'
-                      : as.priority === 'medium'
-                        ? 'Trung bình'
-                        : as.priority === 'low'
-                          ? 'Thấp'
-                          : as.priority || 'Trung bình'
-                  }}
-                </Badge>
-                <span class="text-xs font-mono text-text-secondary tabular-nums">
-                  Hạn: {{ as.due_at ? new Date(as.due_at).toLocaleDateString('vi-VN') : 'Không có' }}
-                </span>
-              </div>
-              <h3 class="text-sm font-bold text-text-primary">
-                {{ formatProjectTitle(as.title) }}
-              </h3>
-              <p v-if="getShortProjectExcerpt(as.description)" class="text-xs text-text-secondary mt-1 line-clamp-2">
-                {{ getShortProjectExcerpt(as.description) }}
-              </p>
-            </div>
-
-            <div class="flex items-center gap-2 self-start sm:self-center shrink-0">
-              <Badge
-                :variant="
-                  as.status === 'completed'
-                    ? 'success'
-                    : as.status === 'in_progress'
-                      ? 'lavender'
-                      : 'neutral'
-                "
-              >
-                {{
-                  as.status === 'completed'
-                    ? 'Hoàn thành'
-                    : as.status === 'in_progress'
-                      ? 'Đang làm'
-                      : 'Chưa làm'
-                }}
-              </Badge>
-              <ChevronRight class="w-4 h-4 text-text-muted" aria-hidden="true" />
-            </div>
-          </Card>
-
-          <Card v-if="(assignmentsData?.items ?? []).length === 0" class="p-6 text-center text-xs text-text-secondary">
-            Không có bài tập nào cần làm cho môn học này.
-          </Card>
-        </div>
-      </div>
     </div>
 
     <!-- TAB 4: LỊCH THI -->
@@ -1300,79 +1184,6 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
           </Button>
         </div>
       </div>
-    </Modal>
-
-    <!-- Modal chi tiết Đồ án -->
-    <Modal
-      v-if="selectedAssignment"
-      :is-open="Boolean(selectedAssignment)"
-      :title="formatProjectTitle(selectedAssignment.title)"
-      max-width-class="max-w-4xl"
-      @close="selectedAssignment = null"
-    >
-      <div class="space-y-4">
-        <div class="flex flex-wrap items-center gap-2 pb-3 border-b border-border">
-          <Badge
-            :variant="
-              selectedAssignment.priority === 'high'
-                ? 'danger'
-                : selectedAssignment.priority === 'medium'
-                  ? 'warning'
-                  : 'neutral'
-            "
-          >
-            Ưu tiên:
-            {{
-              selectedAssignment.priority === 'high'
-                ? 'Cao'
-                : selectedAssignment.priority === 'medium'
-                  ? 'Trung bình'
-                  : selectedAssignment.priority === 'low'
-                    ? 'Thấp'
-                    : selectedAssignment.priority || 'Trung bình'
-            }}
-          </Badge>
-          <Badge
-            :variant="
-              selectedAssignment.status === 'completed'
-                ? 'success'
-                : selectedAssignment.status === 'in_progress'
-                  ? 'lavender'
-                  : 'neutral'
-            "
-          >
-            {{
-              selectedAssignment.status === 'completed'
-                ? 'Hoàn thành'
-                : selectedAssignment.status === 'in_progress'
-                  ? 'Đang làm'
-                  : 'Chưa làm'
-            }}
-          </Badge>
-          <span class="text-xs font-mono text-text-secondary tabular-nums">
-            Hạn:
-            {{
-              selectedAssignment.due_at
-                ? new Date(selectedAssignment.due_at).toLocaleDateString('vi-VN')
-                : 'Không có'
-            }}
-          </span>
-        </div>
-
-        <div v-if="selectedAssignment.description" class="text-sm text-text-primary leading-relaxed">
-          <AIMarkdown :content="selectedAssignment.description" />
-        </div>
-        <p v-else class="text-xs text-text-secondary italic">
-          Chưa có nội dung mô tả chi tiết cho đồ án này.
-        </p>
-      </div>
-
-      <template #footer>
-        <Button variant="ghost" size="md" @click="selectedAssignment = null">Đóng</Button>
-        <RouterLink :to="`/assignments?course_id=${course.id}`">
-          <Button variant="primary" size="md">Mở trang Bài tập &amp; Nộp bài</Button>
-        </RouterLink>
-      </template>
     </Modal>
 
     <!-- Modal xác nhận xóa tài liệu -->

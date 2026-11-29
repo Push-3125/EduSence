@@ -430,13 +430,11 @@ async def _run_course_assessments(
     from app.providers.gemini_adapter import get_gemini_adapter
     from app.providers.usage_logger import AIUsageLogger
     from app.repositories.ai_usage_repo import AIUsageRepository
-    from app.repositories.assignment_repo import AssignmentRepository
     from app.repositories.chapter_repo import ChapterRepository
     from app.repositories.chunk_repo import DocumentChunkRepository
     from app.repositories.course_summary_repo import CourseSummaryRepository
     from app.repositories.document_repo import DocumentRepository
     from app.repositories.exam_repo import ExamRepository
-    from app.services.assignment_service import AssignmentService
     from app.services.question_generation_service import QuestionGenerationService
     from app.services.quota_service import (
         QuotaExceededError,
@@ -474,13 +472,11 @@ async def _run_course_assessments(
             get_gemini_adapter=get_gemini_adapter,
             AIUsageLogger=AIUsageLogger,
             AIUsageRepository=AIUsageRepository,
-            AssignmentRepository=AssignmentRepository,
             ChapterRepository=ChapterRepository,
             DocumentChunkRepository=DocumentChunkRepository,
             CourseSummaryRepository=CourseSummaryRepository,
             DocumentRepository=DocumentRepository,
             ExamRepository=ExamRepository,
-            AssignmentService=AssignmentService,
             QuestionGenerationService=QuestionGenerationService,
             QuotaExceededError=QuotaExceededError,
             QuotaServiceUnavailableError=QuotaServiceUnavailableError,
@@ -507,13 +503,11 @@ async def _execute_course_assessments(
     get_gemini_adapter: Any,
     AIUsageLogger: Any,
     AIUsageRepository: Any,
-    AssignmentRepository: Any,
     ChapterRepository: Any,
     DocumentChunkRepository: Any,
     CourseSummaryRepository: Any,
     DocumentRepository: Any,
     ExamRepository: Any,
-    AssignmentService: Any,
     QuestionGenerationService: Any,
     QuotaExceededError: Any,
     QuotaServiceUnavailableError: Any,
@@ -531,7 +525,6 @@ async def _execute_course_assessments(
         doc_repo = DocumentRepository(session)
         chunk_repo = DocumentChunkRepository(session)
         exam_repo = ExamRepository(session)
-        assignment_repo = AssignmentRepository(session)
         summary_repo = CourseSummaryRepository(session)
         notif_repo = NotificationRepository(session)
         usage_repo = AIUsageRepository(session)
@@ -563,14 +556,6 @@ async def _execute_course_assessments(
             embedding_adapter=get_embedding_adapter(),
             usage_logger=usage_logger,
             quota_service=quota_service,
-            sanitizer=sanitizer,
-        )
-        assignment_service = AssignmentService(
-            assignment_repo=assignment_repo,
-            course_repo=course_repo,
-            quota_service=quota_service,
-            gemini_adapter=gemini_adapter,
-            usage_logger=usage_logger,
             sanitizer=sanitizer,
         )
 
@@ -614,7 +599,6 @@ async def _execute_course_assessments(
         created_chapters = 0
         created_exams = 0
         created_schedules = 0
-        created_projects = 0
 
         try:
             async with quota_service.reserve(
@@ -808,46 +792,6 @@ async def _execute_course_assessments(
                                     course_id,
                                     fex_exc,
                                 )
-
-                # 4. Auto-generate 1 comprehensive course project assignment (due at course end: +30 days)
-                try:
-                    course_summary = await summary_repo.get_by_course_id(
-                        course_id=course_id, user_id=user_id
-                    )
-                    course_contexts: list[str] = []
-                    if course_summary and getattr(course_summary, "overview", None):
-                        course_contexts.append(f"Tổng quan môn học: {course_summary.overview}")
-                    for ch in chapters:
-                        topics_str = ", ".join(ch.key_topics or []) if getattr(ch, "key_topics", None) else ""
-                        ch_desc = getattr(ch, "short_description", "") or ""
-                        course_contexts.append(
-                            f"Chương {ch.chapter_index}: {ch.title}\n{ch_desc}"
-                            + (f"\nChủ đề chính: {topics_str}" if topics_str else "")
-                        )
-
-                    project_due_at = (now_utc + timedelta_cls(days=final_days)).replace(
-                        hour=16, minute=59, second=0, microsecond=0
-                    )
-                    created_project = await assignment_service.generate_course_project_from_content(
-                        user_id=user_id,
-                        course_id=course_id,
-                        course_name=course_name,
-                        course_contexts=course_contexts,
-                        due_at=project_due_at,
-                        plan_code=plan_code,
-                        reserve_quota=False,
-                        force_regenerate=(len(new_ch_set) > 0),
-                    )
-                    if created_project is not None:
-                        await session.commit()
-                        created_projects += 1
-                except Exception as proj_exc:
-                    await session.rollback()
-                    logger.warning(
-                        "Auto course project generation failed for course=%s: %s",
-                        course_id,
-                        proj_exc,
-                    )
         except (QuotaExceededError, QuotaServiceUnavailableError) as q_exc:
             logger.warning(
                 "Auto assessment generation skipped for course=%s due to quota: %s",
@@ -856,17 +800,17 @@ async def _execute_course_assessments(
             )
             return {"status": "skipped", "reason": str(q_exc)}
 
-        if created_chapters or created_exams or created_schedules or created_projects:
+        if created_chapters or created_exams or created_schedules:
             await notif_repo.create(
                 user_id=user_id,
                 notification_type="system",
                 category="ai",
-                title="Đã tạo bài tập chương, đồ án và lịch thi tự động",
+                title="Đã tạo bài tập chương và lịch thi tự động",
                 content=(
                     f"Môn '{course_name}' đã được tạo tự động {created_chapters} bài tập chương, "
-                    f"{created_exams} đề thi (Giữa kỳ / Cuối kỳ), {created_schedules} lịch thi "
-                    f"và {created_projects} đồ án môn học."
+                    f"{created_exams} bộ đề ôn tập/tổng kết và {created_schedules} lịch thi."
                 ),
+                target_url=f"/courses/{course_id}?tab=practice",
             )
             await session.commit()
 
@@ -877,5 +821,4 @@ async def _execute_course_assessments(
             "created_chapters": created_chapters,
             "created_exams": created_exams,
             "created_schedules": created_schedules,
-            "created_projects": created_projects,
         }

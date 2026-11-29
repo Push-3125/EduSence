@@ -17,7 +17,6 @@ import {
   User,
   Zap,
   FileText,
-  CheckSquare,
   GraduationCap,
   Calendar,
   HelpCircle,
@@ -181,7 +180,7 @@ const userInitial = computed(() => {
 });
 
 const isAiToolsActive = computed(() =>
-  ['/chat', '/documents', '/practice', '/question-bank', '/assignments', '/exams', '/pricing'].some(
+  ['/chat', '/documents', '/practice', '/question-bank', '/exams', '/pricing'].some(
     (path) => route.path.startsWith(path),
   ),
 );
@@ -344,13 +343,6 @@ const isNavActive = (prefix: string) => {
                 </div>
               </RouterLink>
               <div class="my-1.5 border-t border-border" />
-              <RouterLink
-                to="/assignments"
-                class="flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-text-primary hover:bg-surface-container hover:text-primary-text"
-              >
-                <CheckSquare class="w-5 h-5 text-text-secondary" :stroke-width="2.2" aria-hidden="true" />
-                <span>Bài tập &amp; Nhiệm vụ</span>
-              </RouterLink>
               <RouterLink
                 to="/exams"
                 class="flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-semibold text-text-primary hover:bg-surface-container hover:text-primary-text"
@@ -703,18 +695,6 @@ const isNavActive = (prefix: string) => {
             >
               <Database class="w-4 h-4" aria-hidden="true" />
               <span>Ngân hàng câu hỏi</span>
-            </RouterLink>
-
-            <RouterLink
-              to="/assignments"
-              :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold ${
-                isNavActive('/assignments')
-                  ? 'bg-primary-container text-on-primary-container'
-                  : 'text-text-primary hover:bg-surface-container'
-              }`"
-            >
-              <CheckSquare class="w-4 h-4" aria-hidden="true" />
-              <span>Bài tập</span>
             </RouterLink>
 
             <RouterLink
