@@ -120,6 +120,7 @@ const fillQuickAccount = (quickEmail: string) => {
     <div>
       <button
         type="button"
+        tabindex="-1"
         class="w-full py-2.5 px-4 rounded-xl border border-[#E5E7EB] hover:border-[#7C3AED]/40 hover:bg-[#F8FAFC] flex items-center justify-center gap-2.5 text-xs sm:text-sm font-bold text-[#334155] transition-all cursor-pointer shadow-2xs active:scale-[0.99]"
         @click="handleGoogleLogin"
       >
@@ -182,6 +183,7 @@ const fillQuickAccount = (quickEmail: string) => {
           />
           <button
             type="button"
+            tabindex="-1"
             :aria-label="showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'"
             class="absolute right-3.5 text-[#64748B] hover:text-[#334155] p-1 cursor-pointer"
             @click="showPassword = !showPassword"
@@ -197,12 +199,14 @@ const fillQuickAccount = (quickEmail: string) => {
           <input
             v-model="rememberMe"
             type="checkbox"
+            tabindex="-1"
             class="w-4 h-4 rounded border-[#D1D5DB] text-[#7C3AED] focus:ring-[#7C3AED] cursor-pointer"
           />
           <span>Ghi nhớ đăng nhập</span>
         </label>
         <RouterLink
           to="/forgot-password"
+          tabindex="-1"
           class="font-bold text-[#7C3AED] hover:text-[#6D28D9] hover:underline"
         >
           Quên mật khẩu?
@@ -211,6 +215,7 @@ const fillQuickAccount = (quickEmail: string) => {
 
       <Button
         type="submit"
+        tabindex="-1"
         variant="primary"
         size="lg"
         class="w-full font-bold shadow-md hover:shadow-lg shadow-[#7C3AED]/20 cursor-pointer"
@@ -228,6 +233,7 @@ const fillQuickAccount = (quickEmail: string) => {
       <div class="grid grid-cols-2 gap-2">
         <button
           type="button"
+          tabindex="-1"
           class="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[#334155] hover:bg-[#EDE9FE] hover:border-[#7C3AED]/40 hover:text-[#6D28D9] transition-all cursor-pointer"
           @click="fillQuickAccount('student@edusense.vn')"
         >
@@ -236,6 +242,7 @@ const fillQuickAccount = (quickEmail: string) => {
         </button>
         <button
           type="button"
+          tabindex="-1"
           class="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[#334155] hover:bg-amber-50 hover:border-amber-300 hover:text-amber-800 transition-all cursor-pointer"
           @click="fillQuickAccount('admin@edusense.vn')"
         >
@@ -249,6 +256,7 @@ const fillQuickAccount = (quickEmail: string) => {
       Chưa có tài khoản EduSense?
       <RouterLink
         to="/register"
+        tabindex="-1"
         class="font-bold text-[#7C3AED] hover:text-[#6D28D9] hover:underline ml-1"
       >
         Đăng ký miễn phí

@@ -210,6 +210,7 @@ const handleResendOtp = async () => {
 
       <Button
         type="submit"
+        tabindex="-1"
         variant="primary"
         size="lg"
         class="w-full font-bold shadow-md hover:shadow-lg shadow-[#7C3AED]/20 cursor-pointer"
@@ -221,6 +222,7 @@ const handleResendOtp = async () => {
       <div class="flex items-center justify-between text-xs pt-1">
         <button
           type="button"
+          tabindex="-1"
           :disabled="resendCooldown > 0 || isLoading"
           class="font-bold text-[#7C3AED] hover:underline disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           @click="handleResendOtp"
@@ -229,6 +231,7 @@ const handleResendOtp = async () => {
         </button>
         <RouterLink
           to="/login"
+          tabindex="-1"
           class="font-semibold text-[#64748B] hover:text-[#334155] hover:underline"
         >
           Về trang đăng nhập
@@ -278,6 +281,7 @@ const handleResendOtp = async () => {
           />
           <button
             type="button"
+            tabindex="-1"
             :aria-label="showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'"
             class="absolute right-3.5 text-[#64748B] hover:text-[#334155] p-1 cursor-pointer"
             @click="showPassword = !showPassword"
@@ -301,6 +305,7 @@ const handleResendOtp = async () => {
           />
           <button
             type="button"
+            tabindex="-1"
             :aria-label="showConfirmPassword ? 'Ẩn mật khẩu xác nhận' : 'Hiện mật khẩu xác nhận'"
             class="absolute right-3.5 text-[#64748B] hover:text-[#334155] p-1 cursor-pointer"
             @click="showConfirmPassword = !showConfirmPassword"
@@ -316,15 +321,16 @@ const handleResendOtp = async () => {
           <input
             v-model="agreeTerms"
             type="checkbox"
+            tabindex="-1"
             class="w-4 h-4 mt-0.5 rounded border-[#D1D5DB] text-[#7C3AED] focus:ring-[#7C3AED] cursor-pointer shrink-0"
           />
           <span>
             Tôi đồng ý với
-            <a href="#terms" class="font-bold text-[#7C3AED] hover:underline" @click.prevent>
+            <a href="#terms" tabindex="-1" class="font-bold text-[#7C3AED] hover:underline" @click.prevent>
               Điều khoản Dịch vụ
             </a>
             và
-            <a href="#privacy" class="font-bold text-[#7C3AED] hover:underline" @click.prevent>
+            <a href="#privacy" tabindex="-1" class="font-bold text-[#7C3AED] hover:underline" @click.prevent>
               Chính sách Bảo mật
             </a>
             của EduSense
@@ -334,6 +340,7 @@ const handleResendOtp = async () => {
 
       <Button
         type="submit"
+        tabindex="-1"
         variant="primary"
         size="lg"
         class="w-full font-bold shadow-md hover:shadow-lg shadow-[#7C3AED]/20 cursor-pointer"
@@ -347,6 +354,7 @@ const handleResendOtp = async () => {
       Đã có tài khoản?
       <RouterLink
         to="/login"
+        tabindex="-1"
         class="font-bold text-[#7C3AED] hover:text-[#6D28D9] hover:underline ml-1"
       >
         Đăng nhập ngay
