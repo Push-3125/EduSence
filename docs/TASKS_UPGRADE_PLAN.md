@@ -249,14 +249,23 @@ Ký hiệu mức độ chạm code gốc `origin/main`:
 - **File gốc móc nối:** `frontend/src/features/documents/DocumentsPage.vue` (xóa khối chọn "Phân loại tài liệu khi tải lên" và khung kéo-thả upload; giữ nguyên thanh tìm kiếm, bộ lọc theo môn/loại/trạng thái/định dạng, danh sách tài liệu gom nhóm theo môn học và nút `Vào khóa học >` để tải tài liệu trong từng môn).
 - **Cách kiểm chứng:** Mở `/documents` → không còn khu vực tải file lên, lọc/tìm kiếm/xem tài liệu hoạt động bình thường.
 
-#### `T-M06` — Rút gọn "Tổng quan Kiến thức" Như NotebookLM (`BS-13`) & Làm Gọn Thẻ Chương (`BS-14` mục 13) `[Song song]`
-- **Nguồn:** `BS-13` (mục 12, `image5.png`), `BS-14` (mục 13, `image6.png`)
+#### `T-M06` — Cải tổ Bố cục Tab Tóm tắt Môn học (`YC 4` 3 Chế độ Phạm vi + CLO Lên Trên), Rút gọn Tổng quan NotebookLM (`BS-13`) & Làm Gọn Thẻ Chương (`BS-14` mục 13) `[Song song]`
+- **Nguồn:** YC 4 (3 chế độ phạm vi), `BS-13` (mục 12, `image5.png`), `BS-14` (mục 13, `image6.png`), Audit `#40`
 - **Phụ thuộc:** `T-H08`, `T-H11`
-- **Mức chạm code `main`:** 🟡 Rất ít
+- **Mức chạm code `main`:** 🟡 Ít (tập trung ở `CourseDetailPage.vue` tab Tóm tắt + `course_summary_service.py`)
 - **File gốc móc nối:**
-  - Prompt tổng quan (`backend/app/services/course_summary_service.py` cho chế độ `document_outline` / overview): chỉnh prompt xuất **1 đoạn tổng quan súc tích 4–6 câu, in đậm các khái niệm cốt lõi** giống phong cách NotebookLM (`image5.png`), không liệt kê dàn trải.
-  - Thẻ chương trên `CourseDetailPage.vue` (`image6.png`): đặt badge trạng thái (`Đã tóm tắt` / `Chưa tóm tắt`) cố định **góc trên sát phải** bằng layout flex/grid có khoảng cách rõ để tiêu đề không bao giờ đè lên badge; **xóa bỏ đoạn mô tả ngắn bên dưới** — chỉ hiển thị tiêu đề chương (và làm sạch mã tiền tố thừa nếu trùng tên file).
-- **Cách kiểm chứng:** So sánh trực quan với `image5.png` và `image6.png` trên màn hình desktop & mobile.
+  - **Bố cục tab `Tóm tắt môn học (AI)` trên `CourseDetailPage.vue`:**
+    1. **Đưa khối `Chuẩn đầu ra môn học (CLO)` (`CourseCLOPanel`) lên đầu tab** — hiển thị ngay bên dưới thanh chọn tab chính (`Tóm tắt môn học (AI) / Tài liệu học tập / Bài tập`) ở **cả 2 trạng thái** (chưa tóm tắt và đã tóm tắt).
+    2. **Trạng thái chưa nhấn `Tạo tóm tắt` (`!isCompleted`):** Thứ tự từ trên xuống: `CourseCLOPanel` → Ô `Chưa có tóm tắt tổng quan môn học` (nút `Tạo tóm tắt`) → `Cấu trúc các chương trọng tâm (N)`.
+    3. **Trạng thái sau khi đã nhấn `Tạo tóm tắt` (`isCompleted`):** Thứ tự từ trên xuống: `CourseCLOPanel` → **Thanh ngang 3 tab chế độ phạm vi `YC 4`** ngay bên dưới CLO:
+       - **Tab 1 — `Tổng quan khung tài liệu` (`document_outline`):** Tổng quan rút gọn 4–6 câu kiểu NotebookLM (`BS-13`, có `InlineSummaryEditor`), danh sách `Cấu trúc các chương trọng tâm` (thẻ gọn theo `BS-14`) và cột `Khái niệm cốt lõi`.
+       - **Tab 2 — `Tóm tắt chương hiện tại` (`chapter_current`):** Chọn nhanh 1 chương để xem trạng thái / bấm tóm tắt chương đó ngay (gọi `POST /courses/{id}/chapters/{ch_id}/summarize`) hoặc sửa inline, kèm link mở trang chi tiết chương (tuân thủ Mục 3.2: không đặt nút tạo bài tập trực tiếp trên `CourseDetailPage`).
+       - **Tab 3 — `Tổng hợp cụm chương đã học` (`chapter_cluster`):** Checklist tích chọn các chương đã học/đã tóm tắt → gọi `POST /courses/{id}/summary` với `summary_scope_mode: "chapter_cluster"` + `chapter_ids` (tái sử dụng bản tóm tắt chương sẵn có & bản đã sửa tay, 0 lần đọc raw PDF).
+  - **Backend (`backend/app/services/course_summary_service.py`):**
+    - Chỉnh prompt `document_outline` xuất **1 đoạn tổng quan súc tích 4–6 câu, in đậm các khái niệm cốt lõi** giống phong cách NotebookLM (`BS-13`, `image5.png`).
+    - Bảo vệ `course_summaries.overview` của `document_outline` (Audit `#40`): khi chạy `chapter_cluster`, **không ghi đè mất** bản `document_outline` đang lưu ở Tab 1 (trả về kết quả cụm chương riêng / cache theo khóa `(user_id, course_id)`).
+  - **Thẻ chương gọn (`BS-14`, `image6.png`):** Đặt badge trạng thái (`Đã tóm tắt` / `Chờ tóm tắt` / `Đã chỉnh sửa`) cố định **góc trên sát phải** bằng layout flex/grid có khoảng cách rõ để tiêu đề không bao giờ đè lên badge; **xóa bỏ đoạn mô tả ngắn bên dưới** — chỉ hiển thị tiêu đề chương (và làm sạch mã tiền tố thừa nếu trùng tên file).
+- **Cách kiểm chứng:** Kiểm tra đúng thứ tự bố cục trước & sau khi bấm `Tạo tóm tắt`, test chạy đủ cả 3 tab chế độ `YC 4` (chuyển qua lại không mất nội dung Tab 1), và đối chiếu trực quan với `image5.png` & `image6.png` trên desktop/mobile.
 
 #### `T-M07` — Bảng Thống kê Token & Chi phí Cho Người dùng trên Cài đặt (`YC 3`) `[Song song]`
 - **Nguồn:** YC 3, Audit `#45`
@@ -292,7 +301,6 @@ Ký hiệu mức độ chạm code gốc `origin/main`:
   - `frontend/index.html`: tải Google Font **`Inter`** (weights `400;500;600;700`, subset tiếng Việt đầy đủ) thay cho `Be Vietnam Pro` (giữ `JetBrains Mono` cho code).
   - `frontend/src/index.css`: đổi `--font-sans` & `--font-display` sang `'Inter', system-ui, -apple-system, sans-serif`; tinh chỉnh `letter-spacing`, `line-height`, `word-spacing` cân đối cho tiếng Việt; thêm fluid root sizing `html { font-size: clamp(14px, 0.35vw + 13px, 16px); }` để chữ & bố cục `rem` co giãn hợp lý trên mọi màn hình (mobile/laptop/desktop).
   - **Làm nhạt đúng vùng nền theo `image7.png` (QĐ #6):** **Giữ nguyên** màu nền toàn trang (`--background: #F9F8FD`), chỉ làm nhạt màu nền tím của ô nội dung `"Khái niệm & Định nghĩa cốt lõi"` và các thẻ khái niệm bên phải (`"Tổng chi phí chất lượng (COQ)"`, ...) — vd `--primary-container` / `--tertiary-container` từ `#EDE8FD` / `#F6F3FF` xuống `#F6F4FF` / `#FAF9FF` kèm viền dịu, dễ đọc hơn.
-  - Cập nhật đồng bộ `docs/DESIGN.md` và dọn mã màu hex cứng trên các trang mới chạm tới.
 - **Cách kiểm chứng:** Kiểm tra trên 3 kích thước màn hình (390px mobile, 1280px laptop, 1920px desktop) + đối chiếu trực tiếp với `image7.png` ở cả Light & Dark mode.
 
 #### `T-L03` — Sửa Lỗi Vặt UI & Script Chạy Test Windows (`Audit #48`) `[Song song]`
