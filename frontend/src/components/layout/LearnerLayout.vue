@@ -199,7 +199,7 @@ const isNavActive = (prefix: string) => {
 
     <!-- Top Header Navbar -->
     <header class="h-16 bg-surface/95 backdrop-blur-md border-b border-border sticky top-0 z-30 shadow-[var(--elevation-card)]">
-      <div class="max-w-7xl mx-auto px-3 sm:px-5 lg:px-6 h-full flex items-center justify-between gap-2 xl:gap-4">
+      <div class="max-w-[var(--page-max-width)] mx-auto px-4 sm:px-7 lg:px-[4.5rem] h-full flex items-center justify-between gap-2 xl:gap-5 2xl:gap-8">
         <!-- Left: Brand Logo & Title -->
         <RouterLink to="/dashboard" class="flex items-center gap-2.5 shrink-0 group">
           <div class="w-9 h-9 rounded-xl bg-[image:var(--gradient-brand)] text-on-primary flex items-center justify-center font-bold shadow-sm group-hover:scale-105 motion-reduce:group-hover:scale-100 transition-transform">
@@ -216,52 +216,52 @@ const isNavActive = (prefix: string) => {
         </RouterLink>
 
         <!-- Center: Navigation Tabs (Desktop) -->
-        <nav class="hidden md:flex items-center gap-0.5 xl:gap-1.5 h-full min-w-0" aria-label="Điều hướng chính">
+        <nav class="hidden md:flex items-center gap-0.5 lg:gap-1 xl:gap-2 2xl:gap-3 h-full min-w-0" aria-label="Điều hướng chính">
           <RouterLink
             to="/dashboard"
-            :class="`h-16 px-2 xl:px-3.5 flex items-center gap-1.5 xl:gap-2 text-xs xl:text-sm font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap ${
+            :class="`h-16 px-2 lg:px-2.5 xl:px-3.5 2xl:px-4.5 flex items-center gap-1.5 xl:gap-2 2xl:gap-2.5 text-xs xl:text-sm 2xl:text-[15px] font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap ${
               isNavActive('/dashboard')
                 ? 'text-primary-text border-primary'
                 : 'text-text-secondary hover:text-primary-text border-transparent'
             }`"
           >
-            <LayoutGrid class="w-4 h-4 xl:w-5 xl:h-5 shrink-0" :stroke-width="2.2" aria-hidden="true" />
+            <LayoutGrid class="w-4 h-4 xl:w-[18px] xl:h-[18px] 2xl:w-5 2xl:h-5 shrink-0" :stroke-width="2.2" aria-hidden="true" />
             <span>Trang chủ</span>
           </RouterLink>
 
           <RouterLink
             to="/courses"
-            :class="`h-16 px-2 xl:px-3.5 flex items-center gap-1.5 xl:gap-2 text-xs xl:text-sm font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap ${
+            :class="`h-16 px-2 lg:px-2.5 xl:px-3.5 2xl:px-4.5 flex items-center gap-1.5 xl:gap-2 2xl:gap-2.5 text-xs xl:text-sm 2xl:text-[15px] font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap ${
               isNavActive('/courses')
                 ? 'text-primary-text border-primary'
                 : 'text-text-secondary hover:text-primary-text border-transparent'
             }`"
           >
-            <BookOpen class="w-4 h-4 xl:w-5 xl:h-5 shrink-0" :stroke-width="2.2" aria-hidden="true" />
+            <BookOpen class="w-4 h-4 xl:w-[18px] xl:h-[18px] 2xl:w-5 2xl:h-5 shrink-0" :stroke-width="2.2" aria-hidden="true" />
             <span>Khóa học</span>
           </RouterLink>
 
           <RouterLink
             to="/study-plans"
-            :class="`h-16 px-2 xl:px-3.5 flex items-center gap-1.5 xl:gap-2 text-xs xl:text-sm font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap ${
+            :class="`h-16 px-2 lg:px-2.5 xl:px-3.5 2xl:px-4.5 flex items-center gap-1.5 xl:gap-2 2xl:gap-2.5 text-xs xl:text-sm 2xl:text-[15px] font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap ${
               isNavActive('/study-plans')
                 ? 'text-primary-text border-primary'
                 : 'text-text-secondary hover:text-primary-text border-transparent'
             }`"
           >
-            <GitBranch class="w-4 h-4 xl:w-5 xl:h-5 shrink-0" :stroke-width="2.2" aria-hidden="true" />
+            <GitBranch class="w-4 h-4 xl:w-[18px] xl:h-[18px] 2xl:w-5 2xl:h-5 shrink-0" :stroke-width="2.2" aria-hidden="true" />
             <span>Lộ trình học</span>
           </RouterLink>
 
           <RouterLink
             to="/calendar"
-            :class="`hidden xl:flex h-16 px-3 flex items-center gap-2 text-sm font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap ${
+            :class="`hidden xl:flex h-16 px-3.5 2xl:px-4.5 flex items-center gap-2 2xl:gap-2.5 text-sm 2xl:text-[15px] font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap ${
               isNavActive('/calendar')
                 ? 'text-primary-text border-primary'
                 : 'text-text-secondary hover:text-primary-text border-transparent'
             }`"
           >
-            <Calendar class="w-5 h-5 shrink-0" :stroke-width="2.2" aria-hidden="true" />
+            <Calendar class="w-[18px] h-[18px] 2xl:w-5 2xl:h-5 shrink-0" :stroke-width="2.2" aria-hidden="true" />
             <span>Thời khóa biểu</span>
           </RouterLink>
 
@@ -270,14 +270,14 @@ const isNavActive = (prefix: string) => {
             <button
               type="button"
               :aria-expanded="isAiToolsOpen"
-              :class="`h-16 px-2 xl:px-3.5 flex items-center gap-1.5 text-xs xl:text-sm font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap cursor-pointer ${
+              :class="`h-16 px-2 lg:px-2.5 xl:px-3.5 2xl:px-4.5 flex items-center gap-1.5 xl:gap-2 2xl:gap-2.5 text-xs xl:text-sm 2xl:text-[15px] font-bold tracking-tight transition-colors border-b-2 whitespace-nowrap cursor-pointer ${
                 isAiToolsActive
                   ? 'text-primary-text border-primary'
                   : 'text-text-secondary hover:text-primary-text border-transparent'
               }`"
               @click="isAiToolsOpen = !isAiToolsOpen"
             >
-              <Sparkles class="w-4 h-4 xl:w-5 xl:h-5 text-primary-text shrink-0" :stroke-width="2.2" aria-hidden="true" />
+              <Sparkles class="w-4 h-4 xl:w-[18px] xl:h-[18px] 2xl:w-5 2xl:h-5 text-primary-text shrink-0" :stroke-width="2.2" aria-hidden="true" />
               <span>Công cụ AI</span>
               <ChevronDown
                 :class="`w-4 h-4 transition-transform duration-200 motion-reduce:transition-none ${
@@ -375,7 +375,7 @@ const isNavActive = (prefix: string) => {
                 type="text"
                 placeholder="Tìm khóa học, tài liệu..."
                 aria-label="Tìm kiếm khóa học hoặc tài liệu"
-                class="w-36 lg:w-44 xl:w-52 pl-9.5 pr-7 py-1.5 bg-surface border border-outline rounded-lg text-xs text-text-primary placeholder:text-text-muted transition-all focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary"
+                class="w-40 lg:w-44 xl:w-60 2xl:w-80 pl-9.5 pr-7 py-1.5 2xl:py-2 bg-surface border border-outline rounded-lg text-xs 2xl:text-sm text-text-primary placeholder:text-text-muted transition-all focus:outline-none focus:ring-2 focus:ring-primary focus:border-primary"
                 @focus="() => { if (globalSearch.trim()) isSearchOpen = true; }"
                 @input="isSearchOpen = Boolean(globalSearch.trim())"
                 @keydown.esc="isSearchOpen = false"
@@ -753,7 +753,7 @@ const isNavActive = (prefix: string) => {
     <LearnerBreadcrumb />
 
     <!-- Main Content Area -->
-    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 w-full flex-1">
+    <main class="max-w-[var(--page-max-width)] mx-auto px-4 sm:px-7 lg:px-[4.5rem] py-4 w-full flex-1">
       <RouterView />
     </main>
 

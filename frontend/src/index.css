@@ -3,8 +3,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme inline {
-  --font-sans: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
-  --font-display: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-display: 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace;
 
   /* Purple Ramp (One Hue Family — 250°–263°) */
@@ -115,10 +115,11 @@
   :root {
     /* Light Mode — EduSense Design System v2.3 */
     --background: #F9F8FD;
+    --page-max-width: 1680px;
     --surface: #FFFFFF;
     --surface-dim: #F0EEF7;
     --surface-elevated: #FFFFFF;
-    --surface-container-low: #F7F6FC;
+    --surface-container-low: #FAF9FE;
     --surface-container: #F0EEF7;
     --surface-container-high: #E8E5F2;
     --surface-container-highest: #DEDAE8;
@@ -138,9 +139,9 @@
     --primary-strong: #4300CF;
     --primary-text: #5B34E6;
     --primary-glow: #8B5CF6;
-    --primary-container: #EDE8FD;
+    --primary-container: #F4F1FE;
     --on-primary-container: #2A1188;
-    --primary-border: #D6CDFF;
+    --primary-border: #E2DBFE;
     --inverse-primary: #C9BEFF;
 
     --secondary: #5F5C6E;
@@ -150,7 +151,7 @@
 
     --tertiary: #7547E6;
     --on-tertiary: #FFFFFF;
-    --tertiary-container: #F6F3FF;
+    --tertiary-container: #FAF8FF;
     --on-tertiary-container: #3C1875;
     --tertiary-glow: #8B5CF6;
 
@@ -313,6 +314,7 @@
   }
 
   html {
+    font-size: clamp(14px, 0.35vw + 13px, 16px);
     scroll-behavior: smooth;
     overflow-y: scroll;
     scrollbar-gutter: stable;
@@ -338,6 +340,8 @@
     background-attachment: fixed;
     color: var(--text-primary);
     font-family: var(--font-sans);
+    line-height: 1.6;
+    letter-spacing: -0.006em;
     margin: 0;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -350,6 +354,7 @@
 
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-display);
+    line-height: 1.3;
     letter-spacing: -0.02em;
   }
 }

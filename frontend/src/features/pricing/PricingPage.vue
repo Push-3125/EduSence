@@ -126,7 +126,7 @@ const handleCancelSubscription = () => {
 </script>
 
 <template>
-  <div class="space-y-6 max-w-4xl mx-auto">
+  <div class="space-y-6 max-w-6xl mx-auto">
     <!-- Header -->
     <div class="text-center py-4">
       <Badge variant="lavender" class="mb-2">

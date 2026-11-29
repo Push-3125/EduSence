@@ -514,7 +514,7 @@ const questionCards = computed(() =>
 </script>
 
 <template>
-  <div class="space-y-6 max-w-4xl mx-auto pb-12 min-w-0 overflow-x-hidden">
+  <div class="space-y-6 max-w-6xl mx-auto pb-12 min-w-0 overflow-x-hidden">
     <!-- Top Navigation -->
     <div class="flex items-center justify-between">
       <RouterLink

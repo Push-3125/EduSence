@@ -172,7 +172,7 @@ const handleLogout = async () => {
           </div>
         </header>
 
-        <main class="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main class="flex-1 px-4 sm:px-7 lg:px-[4.5rem] py-4 sm:py-5 lg:py-6 max-w-[var(--page-max-width)] w-full mx-auto">
           <RouterView />
         </main>
       </div>

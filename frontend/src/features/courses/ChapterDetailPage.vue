@@ -372,7 +372,7 @@ const pageRangeLabel = computed(() => {
 
 <template>
   <!-- Loading Skeleton -->
-  <div v-if="isLoading" class="max-w-[800px] mx-auto space-y-6 py-2">
+  <div v-if="isLoading" class="max-w-5xl mx-auto space-y-6 py-2">
     <Skeleton class-name="h-6 w-48" />
     <Skeleton class-name="h-40 w-full rounded-2xl" />
     <Skeleton class-name="h-72 w-full rounded-2xl" />
@@ -380,7 +380,7 @@ const pageRangeLabel = computed(() => {
   </div>
 
   <!-- Error State -->
-  <div v-else-if="isError || !chapter" class="max-w-[800px] mx-auto py-6">
+  <div v-else-if="isError || !chapter" class="max-w-5xl mx-auto py-6">
     <Card class="p-8 text-center space-y-4 border-error-border">
       <AlertCircle class="w-10 h-10 text-error mx-auto" aria-hidden="true" />
       <div class="space-y-1">
@@ -411,7 +411,7 @@ const pageRangeLabel = computed(() => {
   </div>
 
   <!-- Chapter Detail -->
-  <article v-else class="max-w-[800px] mx-auto space-y-6 pb-8">
+  <article v-else class="max-w-5xl mx-auto space-y-6 pb-8">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <RouterLink
         :to="`/courses/${chapter.course_id}`"

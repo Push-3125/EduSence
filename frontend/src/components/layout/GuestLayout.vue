@@ -11,7 +11,7 @@ const currentYear = new Date().getFullYear();
   <div class="min-h-screen bg-[#F3F4F6] studio-grid-bg flex flex-col font-sans text-[#334155]">
     <MockBanner />
 
-    <header class="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-5 pb-2 flex items-center justify-between">
+    <header class="w-full max-w-[var(--page-max-width)] mx-auto px-4 sm:px-7 lg:px-[4.5rem] pt-5 pb-2 flex items-center justify-between">
       <RouterLink to="/" class="flex items-center gap-3 shrink-0 group">
         <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#7C3AED] to-[#6D28D9] text-white flex items-center justify-center font-bold shadow-sm group-hover:scale-105 transition-transform">
           <Star class="w-4.5 h-4.5 fill-white text-white" />
