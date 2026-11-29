@@ -152,6 +152,10 @@ class GenerateCustomQuestionsRequest(BaseModel):
         default=None,
         description="Optional generation mode (e.g. 'weakness_70_30' for 70% weak / 30% reinforcement)",
     )
+    preset_type: Literal["chapter_review"] | None = Field(
+        default=None,
+        description="Optional preset tag ('chapter_review' when created from ChapterDetailPage Entry Point 1)",
+    )
     weak_chapter_ids: list[uuid.UUID] | None = Field(
         default=None,
         description="Optional weak chapter UUIDs emphasized in 'weakness_70_30' mode",
@@ -209,6 +213,10 @@ class GenerateCourseCustomQuestionsRequest(BaseModel):
     mode: str | None = Field(
         default=None,
         description="Optional generation mode (e.g. 'weakness_70_30' for 70% weak / 30% reinforcement)",
+    )
+    preset_type: Literal["chapter_review"] | None = Field(
+        default=None,
+        description="Optional preset tag ('chapter_review' when created from ChapterDetailPage Entry Point 1)",
     )
     weak_chapter_ids: list[uuid.UUID] | None = Field(
         default=None,
@@ -582,6 +590,7 @@ async def generate_custom_question_bank(
             plan_code=current_user.current_plan_code or "free",
             quiz_set_id=body.quiz_set_id or body.bank_id,
             mode=body.mode,
+            preset_type=body.preset_type,
             weak_chapter_ids=body.weak_chapter_ids,
         )
         return _build_bank_response(bank, "Custom question bank generated successfully.")
@@ -615,6 +624,7 @@ async def generate_course_custom_question_bank(
             plan_code=current_user.current_plan_code or "free",
             quiz_set_id=body.quiz_set_id or body.bank_id,
             mode=body.mode,
+            preset_type=body.preset_type,
             weak_chapter_ids=body.weak_chapter_ids,
         )
         return _build_bank_response(bank, "Custom question bank generated successfully.")

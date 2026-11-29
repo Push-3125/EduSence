@@ -47,8 +47,13 @@ const uiStore = useUIStore();
 
 const initialCourseParam =
   typeof route.query.course_id === 'string' ? route.query.course_id : '';
+const validPresets: ReadonlySet<string> = new Set(['chapter_review', 'midterm', 'final']);
+const initialPresetParam: BackendQuizPreset | null =
+  typeof route.query.preset === 'string' && validPresets.has(route.query.preset)
+    ? (route.query.preset as BackendQuizPreset)
+    : null;
 const initialModeParam: GeneratorMode =
-  route.query.mode === 'preset' ? 'preset' : 'custom';
+  route.query.mode === 'preset' || initialPresetParam !== null ? 'preset' : 'custom';
 
 // 2 independent generator modes
 const generatorMode = ref<GeneratorMode>(initialModeParam);
@@ -62,7 +67,7 @@ const numEssay = ref<number>(0);
 const difficulty = ref<DifficultyLevel>('medium');
 
 // Mode 2 (Preset 4-step) state
-const preset = ref<BackendQuizPreset>('chapter_review');
+const preset = ref<BackendQuizPreset>(initialPresetParam ?? 'chapter_review');
 const presetChapterId = ref<string>('');
 
 // Fallback status, created bank modal & bank list filter

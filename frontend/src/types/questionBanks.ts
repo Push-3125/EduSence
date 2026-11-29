@@ -103,6 +103,7 @@ export interface GenerateCustomQuestionsRequest {
   num_short_answer: number;
   num_essay: number;
   difficulty: DifficultyLevel;
+  preset_type?: 'chapter_review' | null;
   quiz_set_id?: string | null;
 }
 

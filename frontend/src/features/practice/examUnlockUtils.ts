@@ -14,10 +14,23 @@ export interface AttemptLike {
   status?: string | null;
 }
 
-const COMPLETED_ATTEMPT_STATUSES = new Set(['submitted', 'grading', 'graded']);
+export interface ChapterUnlockLike {
+  id?: string;
+  chapter_index: number;
+  status?: string | null;
+  has_summary?: boolean;
+}
+
+// Audit #46: include pending_regrade as a completed submission for unlock checks
+const COMPLETED_ATTEMPT_STATUSES = new Set([
+  'submitted',
+  'grading',
+  'graded',
+  'pending_regrade',
+]);
 
 export function getCompletedBankIds(
-  attempts: AttemptLike[] | undefined | null
+  attempts: AttemptLike[] | undefined | null,
 ): Set<string> {
   const ids = new Set<string>();
   if (!Array.isArray(attempts)) return ids;
@@ -30,15 +43,21 @@ export function getCompletedBankIds(
   return ids;
 }
 
+function isChapterSummarized(ch: ChapterUnlockLike): boolean {
+  if (ch.has_summary === true) return true;
+  return ch.status === 'completed' || ch.status === 'ready';
+}
+
 export function getExamUnlockStatus(
   bank: PracticeQuestionBankDTO,
   allBanks: PracticeQuestionBankDTO[],
-  completedBankIds: Set<string>
+  completedBankIds: Set<string>,
+  chapters?: ChapterUnlockLike[],
 ): ExamUnlockStatus {
-  const isMidterm = bank.preset_type === 'midterm';
+  // QĐ #1 & BS-06: Midterm ("Bài ôn tập") and custom banks are ALWAYS unlocked
   const isFinal = bank.preset_type === 'final' && bank.bank_type !== 'consolidated';
 
-  if (!bank.course_id || (!isMidterm && !isFinal)) {
+  if (!bank.course_id || !isFinal) {
     return {
       isLocked: false,
       completedCount: 0,
@@ -51,8 +70,54 @@ export function getExamUnlockStatus(
   const chapterBanks = allBanks.filter(
     (b) =>
       b.course_id === bank.course_id &&
-      (b.preset_type === 'chapter_review' || b.bank_type === 'chapter')
+      (b.preset_type === 'chapter_review' || b.bank_type === 'chapter'),
   );
+
+  // QĐ #1 (full check when course chapters metadata is available):
+  // 1) 100% of chapters must be summarized (completed/ready/has_summary)
+  // 2) At least one chapter exercise for the final chapter (max chapter_index) must be completed
+  if (Array.isArray(chapters) && chapters.length > 0) {
+    const totalChapters = chapters.length;
+    const summarizedCount = chapters.filter(isChapterSummarized).length;
+
+    if (summarizedCount < totalChapters) {
+      return {
+        isLocked: true,
+        completedCount: summarizedCount,
+        requiredCount: totalChapters,
+        totalChapters,
+        lockReason: `Cần tóm tắt đủ toàn bộ ${totalChapters} chương để mở Bài tập tổng kết (đã tóm tắt ${summarizedCount}/${totalChapters})`,
+      };
+    }
+
+    const lastChapterIndex = Math.max(...chapters.map((c) => c.chapter_index));
+    const finalChapterBanks = chapterBanks.filter(
+      (b) => b.chapter_index === lastChapterIndex,
+    );
+    const hasCompletedLastChapter = finalChapterBanks.some((b) =>
+      completedBankIds.has(b.id),
+    );
+
+    if (!hasCompletedLastChapter) {
+      return {
+        isLocked: true,
+        completedCount: 0,
+        requiredCount: 1,
+        totalChapters,
+        lockReason: `Cần hoàn thành bài tập Chương ${lastChapterIndex} (chương cuối cùng) để mở Bài tập tổng kết`,
+      };
+    }
+
+    return {
+      isLocked: false,
+      completedCount: totalChapters,
+      requiredCount: totalChapters,
+      totalChapters,
+      lockReason: null,
+    };
+  }
+
+  // Fallback for 3-arg callers without chapter metadata: check final chapter bank group
   if (chapterBanks.length === 0) {
     return {
       isLocked: false,
@@ -63,46 +128,37 @@ export function getExamUnlockStatus(
     };
   }
 
-  // Group chapter banks by unique chapter (avoid double-counting when a chapter has multiple banks
-  // or when a whole-course chapter_review bank has no chapter_index/chapter_id)
-  const indexedBanks = chapterBanks.filter(
-    (b) => b.chapter_index != null || Boolean(b.chapter_name)
-  );
-  const effectiveBanks = indexedBanks.length > 0 ? indexedBanks : chapterBanks;
-  const chapterGroups = new Map<string, PracticeQuestionBankDTO[]>();
-  for (const cb of effectiveBanks) {
-    const key =
-      cb.chapter_index != null
-        ? `idx:${cb.chapter_index}`
-        : cb.chapter_name
-          ? `name:${cb.chapter_name.trim().toLowerCase()}`
-          : `id:${cb.id}`;
-    const list = chapterGroups.get(key) || [];
-    list.push(cb);
-    chapterGroups.set(key, list);
+  const indexedBanks = chapterBanks.filter((b) => b.chapter_index != null);
+  if (indexedBanks.length > 0) {
+    const lastChapterIndex = Math.max(
+      ...indexedBanks.map((b) => b.chapter_index as number),
+    );
+    const finalChapterBanks = indexedBanks.filter(
+      (b) => b.chapter_index === lastChapterIndex,
+    );
+    const hasCompletedLastChapter = finalChapterBanks.some((b) =>
+      completedBankIds.has(b.id),
+    );
+    const uniqueIndices = new Set(indexedBanks.map((b) => b.chapter_index));
+    return {
+      isLocked: !hasCompletedLastChapter,
+      completedCount: hasCompletedLastChapter ? uniqueIndices.size : 0,
+      requiredCount: uniqueIndices.size,
+      totalChapters: uniqueIndices.size,
+      lockReason: hasCompletedLastChapter
+        ? null
+        : `Cần hoàn thành bài tập Chương ${lastChapterIndex} (chương cuối cùng) để mở Bài tập tổng kết`,
+    };
   }
 
-  const totalChapters = chapterGroups.size;
-  let completedCount = 0;
-  for (const group of chapterGroups.values()) {
-    if (group.some((b) => completedBankIds.has(b.id))) {
-      completedCount += 1;
-    }
-  }
-  const requiredCount = isMidterm ? Math.ceil(totalChapters / 2) : totalChapters;
-  const isLocked = completedCount < requiredCount;
-
-  const lockReason = isLocked
-    ? isMidterm
-      ? `Cần hoàn thành ${requiredCount}/${totalChapters} bài tập chương để mở Giữa kỳ (đã xong ${completedCount}/${requiredCount})`
-      : `Cần hoàn thành toàn bộ ${totalChapters} bài tập chương để mở Cuối kỳ (đã xong ${completedCount}/${totalChapters})`
-    : null;
-
+  const anyCompleted = chapterBanks.some((b) => completedBankIds.has(b.id));
   return {
-    isLocked,
-    completedCount,
-    requiredCount,
-    totalChapters,
-    lockReason,
+    isLocked: !anyCompleted,
+    completedCount: anyCompleted ? 1 : 0,
+    requiredCount: 1,
+    totalChapters: 1,
+    lockReason: anyCompleted
+      ? null
+      : 'Cần hoàn thành bài tập chương cuối cùng để mở Bài tập tổng kết',
   };
 }

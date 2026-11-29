@@ -182,7 +182,7 @@ async def extract_course_clos(
         items = await clo_service.extract_clos_from_syllabus(
             course_id=course_id,
             user_id=current_user.id,
-            plan_code=getattr(current_user, "plan_code", "free") or "free",
+            plan_code=getattr(current_user, "current_plan_code", None) or "free",
             document_id=payload.document_id if payload else None,
         )
     except CLOCourseNotFoundError as exc:
@@ -210,7 +210,7 @@ async def auto_map_course_clos(
         mapping = await clo_service.auto_map_clos_to_chapters(
             course_id=course_id,
             user_id=current_user.id,
-            plan_code=getattr(current_user, "plan_code", "free") or "free",
+            plan_code=getattr(current_user, "current_plan_code", None) or "free",
         )
     except CLOCourseNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found.") from exc

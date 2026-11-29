@@ -781,6 +781,7 @@ class QuestionGenerationService:
         questions_data: list[dict[str, Any]],
         similarity_threshold: float | None = None,
         exclude_questions: list[tuple[str, str]] | None = None,
+        exclude_embeddings: list[tuple[str, list[float], str]] | None = None,
     ) -> list[dict[str, Any]]:
         """Compute content-only E5 embeddings and remove exact & near-duplicate questions (Audit #41)."""
         if not questions_data:
@@ -848,6 +849,10 @@ class QuestionGenerationService:
 
         unique_items: list[dict[str, Any]] = []
         accepted_by_type: dict[str, list[tuple[list[float], str]]] = {}
+        for ex_type, ex_vec, ex_content in exclude_embeddings or []:
+            ex_norm = self._normalize_question_text(ex_content)
+            if ex_vec:
+                accepted_by_type.setdefault(ex_type, []).append((list(ex_vec), ex_norm))
 
         for q in questions_data:
             q_type = q["question_type"]
@@ -1692,36 +1697,61 @@ class QuestionGenerationService:
         chapter_by_index: dict[int, CourseChapter],
         route_to_ollama: bool = False,
         clo_context: str = "",
+        db_avoid_contents: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Perform 1 targeted AI regeneration pass to fill questions dropped by dedup (fixes 12->9 deficit)."""
+        """Perform targeted AI regeneration to fill questions dropped by dedup (with DB-aware avoidance & buffer)."""
         total_missing = sum(max(0, v) for v in deficit_counts.values())
         if total_missing <= 0 or total_missing > MAX_QUESTIONS_PER_REQUEST:
             return []
 
-        parts: list[str] = []
-        if deficit_counts.get("multiple_choice", 0) > 0:
-            parts.append(f"- Chính xác {deficit_counts['multiple_choice']} câu trắc nghiệm ('multiple_choice') với 4 lựa chọn rõ ràng.")
-        if deficit_counts.get("short_answer", 0) > 0:
-            parts.append(
-                f"- Chính xác {deficit_counts['short_answer']} câu hỏi ngắn ('short_answer') kèm 'accepted_synonyms' (2-5 từ đồng nghĩa/viết tắt hợp lệ)."
-            )
-        if deficit_counts.get("essay", 0) > 0:
-            parts.append(f"- Chính xác {deficit_counts['essay']} câu tự luận ('essay') kèm đáp án mẫu và barem điểm.")
+        # Ask for a small buffer (+1..2 per missing type) so dedup collisions still yield exact requested counts
+        ask_counts: dict[str, int] = {}
+        remaining_cap = MAX_QUESTIONS_PER_REQUEST
+        for qt in ("multiple_choice", "short_answer", "essay"):
+            need = max(0, deficit_counts.get(qt, 0))
+            if need == 0:
+                ask_counts[qt] = 0
+                continue
+            buf = min(2, need)
+            ask = min(need + buf, remaining_cap)
+            ask_counts[qt] = ask
+            remaining_cap = max(0, remaining_cap - ask)
+        total_ask = sum(ask_counts.values())
 
-        avoid_lines = [
-            f"- {q['content'][:160]}"
-            for q in existing_questions[:20]
-            if q.get("content")
-        ]
+        parts: list[str] = []
+        if ask_counts["multiple_choice"] > 0:
+            parts.append(
+                f"- Chính xác {ask_counts['multiple_choice']} câu trắc nghiệm ('multiple_choice') với 4 lựa chọn rõ ràng."
+            )
+        if ask_counts["short_answer"] > 0:
+            parts.append(
+                f"- Chính xác {ask_counts['short_answer']} câu hỏi ngắn ('short_answer') kèm 'accepted_synonyms' (2-5 từ đồng nghĩa/viết tắt hợp lệ)."
+            )
+        if ask_counts["essay"] > 0:
+            parts.append(
+                f"- Chính xác {ask_counts['essay']} câu tự luận ('essay') kèm đáp án mẫu và barem điểm."
+            )
+
+        avoid_seen: set[str] = set()
+        avoid_lines: list[str] = []
+        for raw_txt in [q.get("content", "") for q in existing_questions] + list(db_avoid_contents or []):
+            snippet = " ".join(str(raw_txt or "").split())[:130]
+            key = snippet.lower()
+            if snippet and key not in avoid_seen:
+                avoid_seen.add(key)
+                avoid_lines.append(f"- {snippet}")
+                if len(avoid_lines) >= 40:
+                    break
         avoid_block = (
-            "TUYỆT ĐỐI KHÔNG lặp lại hoặc hỏi lại các ý đã xuất hiện trong danh sách sau:\n"
+            "TUYỆT ĐỐI KHÔNG lặp lại hoặc hỏi lại các ý/góc độ đã xuất hiện trong danh sách sau "
+            "(hãy chuyển sang tình huống thực tế, bài toán số liệu, so sánh khái niệm, hoặc tìm lỗi sai):\n"
             + "\n".join(avoid_lines)
             if avoid_lines
             else ""
         )
         system_base = (
-            f"Bạn là chuyên gia khảo thí của EduSense. Hãy bổ sung chính xác {total_missing} câu hỏi MỚI "
-            f"(khác hoàn toàn về góc độ/khái niệm so với các câu đã có) cho môn '{course_name}', mức độ '{difficulty}':\n"
+            f"Bạn là chuyên gia khảo thí của EduSense. Hãy bổ sung chính xác {total_ask} câu hỏi HOÀN TOÀN MỚI "
+            f"(khác hẳn về tình huống/góc độ/khái niệm so với các câu đã có) cho môn '{course_name}', mức độ '{difficulty}':\n"
             + "\n".join(parts)
             + (f"\n{avoid_block}\n" if avoid_block else "\n")
             + f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n{AI_JSON_FORMAT_INSTRUCTIONS}"
@@ -1729,7 +1759,7 @@ class QuestionGenerationService:
         contexts = ([clo_context] if clo_context else []) + sampled_chunks
         isolated = self.sanitizer.build_isolated_prompt(
             system_base=system_base,
-            user_query=f"Sinh bổ sung {total_missing} câu hỏi mới không trùng lặp cho môn '{course_name}'.",
+            user_query=f"Sinh bổ sung {total_ask} câu hỏi mới không trùng lặp cho môn '{course_name}'.",
             retrieved_contexts=contexts,
         )
         try:
@@ -1761,7 +1791,7 @@ class QuestionGenerationService:
                 fallback_title=course_name,
             )
             qt = norm["question_type"]
-            if len(norm_by_type[qt]) < deficit_counts.get(qt, 0):
+            if len(norm_by_type[qt]) < ask_counts.get(qt, 0):
                 norm["created_by"] = user_id
                 norm["is_visible_to_creator"] = True
                 norm["usage_count"] = 1
@@ -1776,12 +1806,27 @@ class QuestionGenerationService:
             for q in existing_questions
             if q.get("content")
         ]
-        return await self._prepare_embeddings_and_deduplicate(
+        existing_embeddings = [
+            (q["question_type"], q["question_embedding"], q.get("content") or "")
+            for q in existing_questions
+            if q.get("question_embedding") is not None
+        ]
+        deduped = await self._prepare_embeddings_and_deduplicate(
             user_id=user_id,
             course_id=course_id,
             questions_data=extra_candidates,
             exclude_questions=all_exclusions,
+            exclude_embeddings=existing_embeddings,
         )
+        # Trim strictly to exact remaining deficit per type
+        trimmed: list[dict[str, Any]] = []
+        taken = {"multiple_choice": 0, "short_answer": 0, "essay": 0}
+        for q in deduped:
+            qt = q["question_type"]
+            if taken[qt] < max(0, deficit_counts.get(qt, 0)):
+                taken[qt] += 1
+                trimmed.append(q)
+        return trimmed
 
     async def _resolve_target_clos(
         self,
@@ -1836,6 +1881,7 @@ class QuestionGenerationService:
         plan_code: str = "free",
         quiz_set_id: uuid.UUID | None = None,
         mode: str | None = None,
+        preset_type: str | None = None,
         weak_chapter_ids: list[uuid.UUID] | None = None,
     ) -> QuestionBankDTO:
         """Mode 1 (Custom 4-step): Generate custom question bank scoped by course, docs, chapters, and exact counts."""
@@ -1910,6 +1956,13 @@ class QuestionGenerationService:
 
         single_chapter = selected_chapters[0] if len(selected_chapters) == 1 else None
         chapter_by_index = {ch.chapter_index: ch for ch in selected_chapters}
+        is_chapter_review_bank = (
+            (preset_type or "").strip().lower() == "chapter_review"
+            and single_chapter is not None
+        )
+        resolved_bank_type = "chapter" if is_chapter_review_bank else "custom"
+        resolved_preset_type = "chapter_review" if is_chapter_review_bank else None
+        resolved_source_type = "chapter" if is_chapter_review_bank else "custom"
 
         # Step 3b: Global Pool ("Lấy 1 nuôi nhiều") & Delta Calculation
         type_counts = {
@@ -1972,15 +2025,22 @@ class QuestionGenerationService:
                 f"Bộ {total_requested} câu hỏi từ kho chung ({num_multiple_choice} TN, "
                 f"{num_short_answer} TL ngắn, {num_essay} Tự luận) - mức độ {clean_diff}"
             )
+            default_pool_title = (
+                f"[{course.name}] Chương {single_chapter.chapter_index}: {single_chapter.title} ({total_requested} câu)"
+                if is_chapter_review_bank and single_chapter is not None
+                else f"[{course.name}] Đề luyện tập ({total_requested} câu)"
+            )
             bank = await self.question_repo.create_bank(
                 user_id=user_id,
-                name=f"[{course.name}] Đề luyện tập ({total_requested} câu)"[:255],
+                name=default_pool_title[:255],
                 description=bank_desc,
                 course_id=course_id,
                 document_id=None,
-                bank_type="custom",
+                bank_type=resolved_bank_type,
+                preset_type=resolved_preset_type,
                 chapter_index=single_chapter.chapter_index if single_chapter else None,
                 chapter_name=single_chapter.title if single_chapter else None,
+                source_type=resolved_source_type,
             )
             reused_ids = [q.id for q in reused_questions]
             if self._can_use_repo_method(
@@ -2092,6 +2152,36 @@ class QuestionGenerationService:
                 f"- Sắp xếp độ khó nâng dần từ Cơ bản (recognition/comprehension) → Vận dụng (application).\n"
             )
 
+        # Fetch existing question stems so Pass 1 + Pass 2 proactively avoid colliding with prior banks
+        db_avoid_contents: list[str] = []
+        if self._can_use_repo_method(
+            self.question_repo, "list_existing_question_contents", QuestionRepository
+        ):
+            try:
+                existing_pairs = await self._safe_await(
+                    self.question_repo.list_existing_question_contents(
+                        user_id=user_id,
+                        course_id=course_id,
+                        limit=35,
+                    )
+                )
+                if isinstance(existing_pairs, list):
+                    db_avoid_contents = [
+                        " ".join(str(c).split())[:130]
+                        for _, c in existing_pairs
+                        if c and str(c).strip()
+                    ]
+            except Exception as avoid_exc:
+                logger.warning("Failed to fetch existing question stems for prompt avoidance: %s", avoid_exc)
+
+        avoid_existing_block = (
+            "\nCÁC CÂU HỎI ĐÃ TỒN TẠI TRONG MÔN (TUYỆT ĐỐI KHÔNG HỎI LẠI CÙNG Ý — hãy tạo câu mới ở góc độ tình huống, tính toán, so sánh hoặc phân tích lỗi):\n"
+            + "\n".join(f"- {line}" for line in db_avoid_contents[:30])
+            + "\n"
+            if db_avoid_contents
+            else ""
+        )
+
         # Build isolated prompt ONLY for the delta (total_deficit = N - K)
         req_mc = deficit_counts["multiple_choice"]
         req_sa = deficit_counts["short_answer"]
@@ -2118,6 +2208,7 @@ class QuestionGenerationService:
             + "\n"
             + weakness_instruction
             + (f"\n{objective_instructions}\n" if objective_instructions else "")
+            + avoid_existing_block
             + "\nYêu cầu bắt buộc:\n"
             + "1. Ghi rõ 'taxonomy_level' ('recognition', 'comprehension', 'application', 'advanced_application') và 'chapter_index' nếu xác định được.\n"
             + "2. Viết bằng ngôn ngữ của tài liệu (tiếng Việt nếu tài liệu là tiếng Việt).\n"
@@ -2233,7 +2324,7 @@ class QuestionGenerationService:
             used_chunk_ids=used_chunk_ids,
         )
 
-        # Supplement any remaining deficit: 1 targeted AI regeneration pass FIRST (fixes 12->9),
+        # Supplement any remaining deficit: up to 2 targeted AI regeneration passes with DB-aware avoidance,
         # then DB pool fallback preserving CLO/synonyms/citations only if still short (Audit #22)
         produced_counts = {"multiple_choice": 0, "short_answer": 0, "essay": 0}
         for q in unique_questions:
@@ -2242,7 +2333,15 @@ class QuestionGenerationService:
             q_t: max(0, deficit_counts[q_t] - produced_counts[q_t])
             for q_t in ("multiple_choice", "short_answer", "essay")
         }
-        if any(v > 0 for v in remaining_deficit.values()):
+        dropped_contents = [
+            c["content"]
+            for c in candidates
+            if c not in unique_questions and c.get("content")
+        ]
+        all_avoid_for_regen = list(db_avoid_contents) + dropped_contents
+        for _regen_pass in range(2):
+            if not any(v > 0 for v in remaining_deficit.values()):
+                break
             regenerated = await self._regenerate_deficit_questions(
                 user_id=user_id,
                 course_id=course_id,
@@ -2256,20 +2355,22 @@ class QuestionGenerationService:
                 chapter_by_index=chapter_by_index,
                 route_to_ollama=route_to_ollama,
                 clo_context=clo_context,
+                db_avoid_contents=all_avoid_for_regen,
             )
-            if regenerated:
-                self._attach_citations_and_track_used_chunks(
-                    questions_data=regenerated,
-                    chunk_records=chunk_records,
-                    used_chunk_ids=used_chunk_ids,
-                )
-                unique_questions.extend(regenerated)
-                for q in regenerated:
-                    produced_counts[q["question_type"]] += 1
-                remaining_deficit = {
-                    q_t: max(0, deficit_counts[q_t] - produced_counts[q_t])
-                    for q_t in ("multiple_choice", "short_answer", "essay")
-                }
+            if not regenerated:
+                break
+            self._attach_citations_and_track_used_chunks(
+                questions_data=regenerated,
+                chunk_records=chunk_records,
+                used_chunk_ids=used_chunk_ids,
+            )
+            unique_questions.extend(regenerated)
+            for q in regenerated:
+                produced_counts[q["question_type"]] += 1
+            remaining_deficit = {
+                q_t: max(0, deficit_counts[q_t] - produced_counts[q_t])
+                for q_t in ("multiple_choice", "short_answer", "essay")
+            }
 
         if any(v > 0 for v in remaining_deficit.values()) and not has_edited_chapter:
             existing_contents = {
@@ -2298,7 +2399,11 @@ class QuestionGenerationService:
 
         bank_name = (generated_set.bank_name or "").strip()
         if not bank_name or bank_name.startswith("mock_"):
-            bank_name = f"[{course.name}] Đề luyện tập tùy chỉnh ({total_requested} câu)"
+            bank_name = (
+                f"[{course.name}] Chương {single_chapter.chapter_index}: {single_chapter.title} ({total_requested} câu)"
+                if is_chapter_review_bank and single_chapter is not None
+                else f"[{course.name}] Đề luyện tập tùy chỉnh ({total_requested} câu)"
+            )
         diff_labels_vi = {"easy": "Dễ", "medium": "Trung bình", "hard": "Khó"}
         diff_label_vi = diff_labels_vi.get(clean_diff, clean_diff)
         bank_desc = (generated_set.description or "").strip()
@@ -2314,10 +2419,11 @@ class QuestionGenerationService:
             description=bank_desc,
             course_id=course_id,
             document_id=selected_doc_ids[0] if len(selected_doc_ids) == 1 else None,
-            bank_type="custom",
+            bank_type=resolved_bank_type,
+            preset_type=resolved_preset_type,
             chapter_index=single_chapter.chapter_index if single_chapter else None,
             chapter_name=single_chapter.title if single_chapter else None,
-            source_type="custom",
+            source_type=resolved_source_type,
             quiz_set_id=quiz_set_id,
             allow_duplicate=True,
         )
