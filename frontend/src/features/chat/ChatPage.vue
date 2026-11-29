@@ -13,6 +13,9 @@ import {
   Check,
   ChevronDown,
   Info,
+  AlertTriangle,
+  ShieldCheck,
+  ShieldAlert,
   PanelLeftOpen,
   PanelLeftClose,
   X,
@@ -37,7 +40,12 @@ import FormattedMessage from './FormattedMessage.vue';
 import CitationChipsSection from './CitationChipsSection.vue';
 import GracefulDegradationBanner from './GracefulDegradationBanner.vue';
 import ProviderIndicatorBadge from './ProviderIndicatorBadge.vue';
-import { getProviderBadgeMeta, type DegradationNoticeState } from './chatPresentationUtils';
+import {
+  getConfidenceBadgeMeta,
+  getProviderBadgeMeta,
+  getRagGateBannerMeta,
+  type DegradationNoticeState,
+} from './chatPresentationUtils';
 import { ApiError, type MessageData } from '../../types';
 import { resolveConversationType } from '../../types/chat';
 import { buildSuggestedPrompts } from './suggestedPromptsUtils';
@@ -401,6 +409,17 @@ const handleInputKeydown = (e: KeyboardEvent) => {
 const toggleCitation = (citationKey: string) => {
   activeCitationKey.value = activeCitationKey.value === citationKey ? null : citationKey;
 };
+
+const isDegradedMessage = (m: MessageData): boolean =>
+  Boolean(m.degraded || m.model_name === 'edusense-degraded');
+
+const getMessageConfidenceBadge = (m: MessageData) =>
+  m.role === 'user'
+    ? null
+    : getConfidenceBadgeMeta(m.confidence_level, m.confidence_score, m.gate_decision);
+
+const getMessageGateBanner = (m: MessageData) =>
+  m.role === 'user' ? null : getRagGateBannerMeta(m.gate_decision, isDegradedMessage(m));
 </script>
 
 <template>
@@ -722,7 +741,11 @@ const toggleCitation = (citationKey: string) => {
               <Bot
                 v-if="m.role !== 'user'"
                 :class="`w-6 h-6 shrink-0 mt-1 ${
-                  m.degraded || m.model_name === 'edusense-degraded' ? 'text-warning' : 'text-primary-text'
+                  isDegradedMessage(m)
+                    ? 'text-warning'
+                    : m.gate_decision === 'caution' || m.gate_decision === 'abstain'
+                      ? 'text-error'
+                      : 'text-primary-text'
                 }`"
                 :stroke-width="2.2"
                 aria-hidden="true"
@@ -732,24 +755,56 @@ const toggleCitation = (citationKey: string) => {
                 :class="`max-w-[92%] sm:max-w-3xl p-4 rounded-2xl text-sm leading-relaxed ${
                   m.role === 'user'
                     ? 'bg-primary text-on-primary rounded-tr-xs shadow-xs'
-                    : m.degraded || m.model_name === 'edusense-degraded'
+                    : isDegradedMessage(m)
                       ? 'bg-warning-container text-on-warning-container border border-warning-border rounded-tl-xs shadow-xs'
-                      : 'bg-surface text-text-primary border border-border border-l-[3px] border-l-primary rounded-tl-xs shadow-xs'
+                      : m.gate_decision === 'caution' || m.gate_decision === 'abstain'
+                        ? 'bg-surface text-text-primary border border-error-border border-l-[3px] border-l-error rounded-tl-xs shadow-xs'
+                        : 'bg-surface text-text-primary border border-border border-l-[3px] border-l-primary rounded-tl-xs shadow-xs'
                 }`"
               >
-                <div v-if="m.degraded || m.model_name === 'edusense-degraded'" class="space-y-2">
+                <div v-if="isDegradedMessage(m)" class="space-y-2">
                   <div class="flex items-center gap-1.5 text-xs font-bold">
                     <Info class="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>Thông báo trạng thái hệ thống</span>
+                    <span>
+                      {{
+                        Array.isArray(m.citations) && m.citations.length > 0
+                          ? 'Chế độ trích xuất dự phòng — Trợ lý AI tạm gián đoạn'
+                          : 'Thông báo trạng thái hệ thống'
+                      }}
+                    </span>
                   </div>
-                  <p class="text-sm leading-relaxed">{{ m.content }}</p>
+                  <FormattedMessage :content="m.content" :is-user="false" />
                 </div>
-                <FormattedMessage v-else :content="m.content" :is-user="m.role === 'user'" />
+                <template v-else>
+                  <div
+                    v-if="getMessageGateBanner(m)"
+                    role="alert"
+                    :class="`mb-3 px-3 py-2 rounded-xl flex items-start gap-2 text-xs ${getMessageGateBanner(m)!.containerClassName}`"
+                  >
+                    <ShieldAlert
+                      v-if="getMessageGateBanner(m)!.gateDecision === 'abstain'"
+                      class="w-4 h-4 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <AlertTriangle
+                      v-else
+                      class="w-4 h-4 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <div class="space-y-0.5 min-w-0">
+                      <p class="font-bold">{{ getMessageGateBanner(m)!.title }}</p>
+                      <p class="leading-relaxed opacity-90">
+                        {{ getMessageGateBanner(m)!.description }}
+                      </p>
+                    </div>
+                  </div>
+                  <FormattedMessage :content="m.content" :is-user="m.role === 'user'" />
+                </template>
 
                 <CitationChipsSection
-                  v-if="m.role !== 'user' && !(m.degraded || m.model_name === 'edusense-degraded')"
+                  v-if="m.role !== 'user' && Array.isArray(m.citations) && m.citations.length > 0"
                   :message-id="m.id"
-                  :citations="Array.isArray(m.citations) ? m.citations : []"
+                  :citations="m.citations"
                   :active-citation-key="activeCitationKey"
                   :effective-course-id="effectiveCourseId"
                   @toggle-citation="toggleCitation"
@@ -759,13 +814,44 @@ const toggleCitation = (citationKey: string) => {
                 <div
                   v-if="
                     m.role !== 'user' &&
-                    !(m.degraded || m.model_name === 'edusense-degraded') &&
-                    getProviderBadgeMeta(m.provider, m.model_name)
+                    ((!isDegradedMessage(m) && getProviderBadgeMeta(m.provider, m.model_name)) ||
+                      getMessageConfidenceBadge(m))
                   "
                   class="mt-2.5 pt-2 border-t border-border flex items-center justify-between gap-2 flex-wrap text-[11px]"
                 >
                   <div class="flex items-center gap-1.5 flex-wrap">
-                    <ProviderIndicatorBadge :provider="m.provider" :model-name="m.model_name" />
+                    <ProviderIndicatorBadge
+                      v-if="!isDegradedMessage(m)"
+                      :provider="m.provider"
+                      :model-name="m.model_name"
+                    />
+                    <span
+                      v-if="getMessageConfidenceBadge(m)"
+                      :class="`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-tight ${getMessageConfidenceBadge(m)!.className}`"
+                    >
+                      <ShieldCheck
+                        v-if="getMessageConfidenceBadge(m)!.level === 'high'"
+                        class="w-3 h-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <AlertTriangle
+                        v-else-if="getMessageConfidenceBadge(m)!.level === 'medium'"
+                        class="w-3 h-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <ShieldAlert
+                        v-else
+                        class="w-3 h-3 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span>{{ getMessageConfidenceBadge(m)!.label }}</span>
+                      <span
+                        v-if="getMessageConfidenceBadge(m)!.scoreLabel"
+                        class="font-mono opacity-85"
+                      >
+                        ({{ getMessageConfidenceBadge(m)!.scoreLabel }})
+                      </span>
+                    </span>
                   </div>
                 </div>
               </div>
