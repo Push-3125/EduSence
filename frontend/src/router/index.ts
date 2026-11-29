@@ -106,6 +106,7 @@ const routes: RouteRecordRaw[] = [
       },
       { path: 'assignments', name: 'assignments', component: AssignmentsPage, meta: { title: 'AssignmentsPage' } },
       { path: 'exams', name: 'exams', component: ExamsPage, meta: { title: 'ExamsPage' } },
+      { path: 'exams/:examId', redirect: '/exams' },
       { path: 'calendar', name: 'calendar', component: CalendarPage, meta: { title: 'CalendarPage' } },
       { path: 'documents', name: 'documents', component: DocumentsPage, meta: { title: 'DocumentsPage' } },
       { path: 'chat', name: 'chat', component: ChatPage, meta: { title: 'ChatPage' } },
@@ -121,6 +122,26 @@ const routes: RouteRecordRaw[] = [
         name: 'practice-attempt',
         component: PracticeAttemptPage,
         meta: { title: 'PracticeAttemptPage' },
+      },
+      {
+        // Backward-compatible resolver for legacy `/practice/{attempt_id}` notifications (BS-08)
+        path: 'practice/:attemptId',
+        name: 'practice-attempt-legacy',
+        component: PracticePage,
+        beforeEnter: async (to) => {
+          const attemptId = typeof to.params.attemptId === 'string' ? to.params.attemptId : '';
+          if (!attemptId) return '/practice';
+          try {
+            const { getAttempt } = await import('../api/practice');
+            const detail = await getAttempt(attemptId);
+            if (detail?.bank_id) {
+              return `/practice/${detail.bank_id}/attempt?attempt_id=${encodeURIComponent(attemptId)}`;
+            }
+          } catch {
+            // Fall through to practice list if attempt was deleted or inaccessible
+          }
+          return '/practice';
+        },
       },
       { path: 'question-bank', name: 'question-bank', component: QuestionBankPage, meta: { title: 'QuestionBankPage' } },
       { path: 'study-plans', name: 'study-plans', component: StudyPlansPage, meta: { title: 'StudyPlansPage' } },
@@ -141,6 +162,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'users', name: 'admin-users', component: AdminUsersPage, meta: { title: 'AdminUsersPage' } },
       { path: 'stats', name: 'admin-stats', component: AdminStatsPage, meta: { title: 'AdminStatsPage' } },
       { path: 'quotas', name: 'admin-quotas', component: AdminQuotasPage, meta: { title: 'AdminQuotasPage' } },
+      { path: 'payments', redirect: '/admin/stats' },
     ],
   },
 

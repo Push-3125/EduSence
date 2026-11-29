@@ -196,6 +196,7 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
             category="ai",
             title="Đã tổng hợp bộ đề thi môn học chuẩn",
             content=f"Hệ thống đã tự động lọc trùng và tổng hợp {len(retained_questions)} câu hỏi chất lượng nhất cho môn '{course.name}' thành bộ đề chuẩn.",
+            target_url=f"/courses/{course_id}?tab=practice",
         )
 
         await session.commit()

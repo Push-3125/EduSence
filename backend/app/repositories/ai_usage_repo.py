@@ -41,6 +41,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, get_db
 
+# Ensure referenced FK tables (users, ai_conversations, ai_messages) are registered in Base.metadata
+# inside Celery worker processes that do not import app.main.
+from app.repositories.chat_repo import AIConversation, AIMessage  # noqa: F401
+
 VALID_REQUEST_STATUSES = frozenset({"success", "failed", "timeout", "rejected"})
 
 
@@ -309,8 +313,15 @@ class AIUsageRepository:
             fallback_reason=(fallback_reason or "none").strip().lower(),
         )
 
-        self.session.add(log_entry)
-        await self.session.flush()
+        # Isolate telemetry flush in a SAVEPOINT so a logging error can never poison caller's session
+        begin_nested = getattr(self.session, "begin_nested", None)
+        if callable(begin_nested) and getattr(self.session, "in_transaction", lambda: False)():
+            async with begin_nested():
+                self.session.add(log_entry)
+                await self.session.flush()
+        else:
+            self.session.add(log_entry)
+            await self.session.flush()
         return log_entry
 
     async def get_user_summary(

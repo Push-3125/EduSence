@@ -56,4 +56,39 @@ describe('resolveNotificationTargetUrl', () => {
       '/dashboard',
     );
   });
+
+  it('normalizes legacy 404 target_urls and handles plural categories (BS-08)', () => {
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/exams/1234-5678',
+        category: 'exams',
+        notification_type: 'exam_reminder',
+      }),
+      '/exams',
+    );
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/admin/payments',
+        category: 'payments',
+        notification_type: 'payment_review',
+      }),
+      '/admin/stats',
+    );
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/practice/bank-1/attempt?attempt_id=att-1',
+        category: 'practice',
+        notification_type: 'practice_graded',
+      }),
+      '/practice/bank-1/attempt?attempt_id=att-1',
+    );
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: null,
+        category: 'ai',
+        notification_type: 'notebooklm_session_expired',
+      }),
+      '/admin/stats',
+    );
+  });
 });

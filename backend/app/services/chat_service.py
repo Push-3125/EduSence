@@ -774,6 +774,7 @@ class ChatService:
                             content=body,
                             channel="in_app",
                             deduplication_key=dedup_key,
+                            target_url="/admin/stats",
                             sent_at=datetime.now(UTC),
                             status="sent",
                         )

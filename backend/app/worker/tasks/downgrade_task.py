@@ -123,6 +123,7 @@ def scan_and_downgrade_expired_subscriptions(
                         content="Gói Pro của bạn đã hết hạn. Tài khoản đã được chuyển về gói Miễn phí (Free).",
                         channel="in_app",
                         deduplication_key=f"sub_expired:{sub_id}",
+                        target_url="/pricing",
                         status="sent",
                         sent_at=datetime.now(UTC),
                     )

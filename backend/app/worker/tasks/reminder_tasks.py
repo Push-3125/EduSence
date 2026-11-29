@@ -290,7 +290,7 @@ def scan_upcoming_exam_reminders(
                         content=f"Exam '{exam.title}' for {course.name} is scheduled on {exam_str}.",
                         channel="email",
                         deduplication_key=dedup_key,
-                        target_url=f"/exams/{exam.id}",
+                        target_url="/exams",
                         status="sent",
                         sent_at=datetime.now(UTC),
                     )

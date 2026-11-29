@@ -379,6 +379,7 @@ class GradingService:
         bank_name: str,
         total_score: float | None,
         max_score: float | None,
+        bank_id: uuid.UUID | None = None,
     ) -> None:
         """Create an in-app notification when practice attempt grading is completed."""
         if not self.notification_repo:
@@ -386,6 +387,11 @@ class GradingService:
         score_val = total_score or 0.0
         max_val = max_score or 10.0
         pct = round((score_val / max_val) * 100.0, 1) if max_val > 0 else 0.0
+        target_url = (
+            f"/practice/{bank_id}/attempt?attempt_id={attempt_id}"
+            if bank_id is not None
+            else f"/practice/{attempt_id}"
+        )
         try:
             await self.notification_repo.create(
                 user_id=user_id,
@@ -393,7 +399,7 @@ class GradingService:
                 category="practice",
                 title=f"Đã chấm xong bài luyện tập: {bank_name}",
                 content=f"Bài làm của bạn đạt {score_val:.1f}/{max_val:.1f} điểm ({pct:.0f}%). Nhấn để xem chi tiết kết quả.",
-                target_url=f"/practice/{attempt_id}",
+                target_url=target_url,
                 channel="in_app",
                 deduplication_key=f"practice_graded:{attempt_id}",
             )
@@ -405,10 +411,16 @@ class GradingService:
         user_id: uuid.UUID,
         attempt_id: uuid.UUID,
         bank_name: str,
+        bank_id: uuid.UUID | None = None,
     ) -> None:
         """Create an in-app notification if background essay grading encountered a fatal failure."""
         if not self.notification_repo:
             return
+        target_url = (
+            f"/practice/{bank_id}/attempt?attempt_id={attempt_id}"
+            if bank_id is not None
+            else f"/practice/{attempt_id}"
+        )
         try:
             await self.notification_repo.create(
                 user_id=user_id,
@@ -416,7 +428,7 @@ class GradingService:
                 category="practice",
                 title=f"Chấm bài tự luận không thành công: {bank_name}",
                 content="Hệ thống AI gặp sự cố khi chấm bài tự luận. Bài làm của bạn đã được lưu lại an toàn.",
-                target_url=f"/practice/{attempt_id}",
+                target_url=target_url,
                 channel="in_app",
                 deduplication_key=f"practice_failed:{attempt_id}",
             )
@@ -507,6 +519,7 @@ class GradingService:
                         user_id=user_id,
                         attempt_id=attempt.id,
                         bank_name=bank_name,
+                        bank_id=attempt.question_bank_id,
                     )
                 else:
                     logger.info(
@@ -1276,6 +1289,7 @@ class GradingService:
                     user_id=user_id,
                     attempt_id=attempt.id,
                     bank_name=bank_name,
+                    bank_id=attempt.question_bank_id,
                 )
                 raise
 
@@ -1551,6 +1565,7 @@ class GradingService:
             bank_name=bank_name,
             total_score=total_score,
             max_score=total_max_score,
+            bank_id=attempt.question_bank_id,
         )
 
         return AttemptResultDTO.from_orm_model(updated_attempt)
@@ -1634,6 +1649,7 @@ class GradingService:
                 user_id=user_id,
                 attempt_id=attempt.id,
                 bank_name=bank_name,
+                bank_id=attempt.question_bank_id,
             )
             raise
 

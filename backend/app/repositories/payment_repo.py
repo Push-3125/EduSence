@@ -852,7 +852,7 @@ class PaymentRepository:
                     title=title,
                     content=content,
                     channel="in_app",
-                    target_url="/admin/payments",
+                    target_url="/admin/stats",
                     status="sent",
                     created_at=now,
                     updated_at=now,
