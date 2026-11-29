@@ -3,7 +3,6 @@ import { computed, onUnmounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import {
   FileText,
-  Upload,
   Folder,
   ChevronRight,
   ChevronDown,
@@ -35,9 +34,6 @@ import {
   type DocumentData,
   type DocumentRole,
 } from '../../types';
-import { useUploadQueue } from './useUploadQueue';
-import UploadQueueTray from './UploadQueueTray.vue';
-import DropzoneArea from './DropzoneArea.vue';
 import DocumentItemCard from './DocumentItemCard.vue';
 
 const route = useRoute();
@@ -49,11 +45,6 @@ const selectedCourseId = ref(
 const selectedStatus = ref('all');
 const selectedFileType = ref('all');
 const selectedRoleFilter = ref('all');
-const uploadRole = ref<DocumentRole>('lecture');
-const uploadCourseId = ref(
-  typeof route.query.course_id === 'string' ? route.query.course_id : '',
-);
-const isUploadModalOpen = ref(false);
 const searchQuery = ref(typeof route.query.q === 'string' ? route.query.q : '');
 const debouncedQuery = ref(searchQuery.value);
 const expandedCourseIds = ref<Record<string, boolean>>({});
@@ -62,8 +53,6 @@ const expandedFolderKeys = ref<Record<string, boolean>>({});
 const tagModalDoc = ref<DocumentData | null>(null);
 const newTagName = ref('');
 const deletingDoc = ref<DocumentData | null>(null);
-
-const uploadQueue = useUploadQueue();
 
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 watch(searchQuery, (val) => {
@@ -214,32 +203,6 @@ const handleRetry = (doc: DocumentData) => {
   });
 };
 
-const handleFilesSelected = (files: File[], overrideCourseId?: string) => {
-  if (!files || files.length === 0) return;
-
-  const assignedCourseId =
-    overrideCourseId ||
-    (selectedCourseId.value !== 'all' ? selectedCourseId.value : courses.value[0]?.id);
-
-  if (!assignedCourseId) {
-    uiStore.addToast({
-      title: 'Chưa có môn học',
-      description: 'Vui lòng tạo hoặc chọn một môn học trước khi tải tài liệu lên.',
-      variant: 'warning',
-    });
-    return;
-  }
-
-  isUploadModalOpen.value = false;
-  uploadQueue.enqueueFiles(files, assignedCourseId, uploadRole.value);
-};
-
-const openUploadModal = () => {
-  uploadCourseId.value =
-    selectedCourseId.value !== 'all' ? selectedCourseId.value : courses.value[0]?.id || '';
-  isUploadModalOpen.value = true;
-};
-
 const handleDeleteDoc = async () => {
   if (!deletingDoc.value) return;
   try {
@@ -365,14 +328,6 @@ const handleDownload = (doc: DocumentData) => {
         <FileText class="w-8 h-8 text-primary-text shrink-0" :stroke-width="2.2" aria-hidden="true" />
       </div>
     </div>
-
-    <!-- Drag & Drop Multi-file Upload Zone -->
-    <DropzoneArea
-      :document-role="uploadRole"
-      :course-title="selectedCourseId !== 'all' ? getCourse(selectedCourseId)?.name : null"
-      @update:document-role="uploadRole = $event"
-      @files-selected="(files) => handleFilesSelected(files)"
-    />
 
     <!-- Filter & Search Bar -->
     <div class="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 bg-surface p-4 rounded-2xl border border-border shadow-[var(--elevation-card)]">
@@ -626,14 +581,19 @@ const handleDownload = (doc: DocumentData) => {
             Không tìm thấy tài liệu nào phù hợp với bộ lọc
           </p>
           <p class="text-xs text-text-secondary">
-            Hãy thử thay đổi từ khóa tìm kiếm hoặc điều chỉnh điều kiện lọc môn học.
+            Hãy thử thay đổi từ khóa tìm kiếm, điều chỉnh bộ lọc hoặc vào từng môn học để tải thêm tài liệu.
           </p>
-          <Button variant="primary" size="md" @click="openUploadModal">
-            <template #leftIcon>
-              <Upload class="w-4 h-4" />
-            </template>
-            Tải tài liệu mới lên
-          </Button>
+          <RouterLink
+            :to="selectedCourseId !== 'all' ? `/courses/${selectedCourseId}` : '/courses'"
+            class="inline-flex"
+          >
+            <Button variant="primary" size="md">
+              <template #rightIcon>
+                <ChevronRight class="w-4 h-4" />
+              </template>
+              Đi tới khóa học
+            </Button>
+          </RouterLink>
         </Card>
       </div>
     </template>
@@ -730,49 +690,5 @@ const handleDownload = (doc: DocumentData) => {
         </div>
       </div>
     </Modal>
-
-    <!-- Modal Tải tài liệu lên -->
-    <Modal
-      :is-open="isUploadModalOpen"
-      title="Tải tài liệu học tập lên"
-      max-width-class="max-w-2xl"
-      @close="isUploadModalOpen = false"
-    >
-      <div class="space-y-4">
-        <div class="space-y-1.5">
-          <label for="upload-course-select" class="block text-xs font-semibold text-text-primary">
-            Gán vào môn học
-          </label>
-          <select
-            id="upload-course-select"
-            v-model="uploadCourseId"
-            class="w-full min-h-[40px] max-sm:min-h-[44px] px-3 py-2 rounded-lg bg-surface border border-outline text-xs sm:text-sm font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
-          >
-            <option v-if="courses.length === 0" value="">
-              Chưa có môn học nào — hãy tạo môn học trước
-            </option>
-            <option v-for="c in courses" v-else :key="c.id" :value="c.id">
-              {{ c.course_code ? `${c.course_code} - ` : '' }}{{ c.name }}
-            </option>
-          </select>
-        </div>
-
-        <DropzoneArea
-          :document-role="uploadRole"
-          :course-title="getCourse(uploadCourseId)?.name"
-          @update:document-role="uploadRole = $event"
-          @files-selected="(files) => handleFilesSelected(files, uploadCourseId || undefined)"
-        />
-      </div>
-    </Modal>
-
-    <!-- Floating Multi-file Upload Queue Tray -->
-    <UploadQueueTray
-      :items="uploadQueue.items.value"
-      @remove="uploadQueue.removeItem"
-      @cancel="uploadQueue.cancelItem"
-      @retry="uploadQueue.retryItem"
-      @clear-completed="uploadQueue.clearCompleted"
-    />
   </div>
 </template>

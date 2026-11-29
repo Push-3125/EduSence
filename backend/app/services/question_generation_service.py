@@ -1140,6 +1140,39 @@ class QuestionGenerationService:
             }
         return tracked
 
+    async def _build_versioned_chapter_bank_name(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        chapter_index: int,
+        chapter_title: str | None = None,
+    ) -> str:
+        """Build sequential versioned chapter quiz title: 'Chương X: <Title> — Phiên bản N'."""
+        existing_names: list[str] = []
+        if self._can_use_repo_method(
+            self.question_repo, "list_chapter_bank_names", QuestionRepository
+        ):
+            existing_names = (
+                await self._safe_await(
+                    self.question_repo.list_chapter_bank_names(
+                        user_id=user_id,
+                        course_id=course_id,
+                        chapter_index=chapter_index,
+                    )
+                )
+                or []
+            )
+
+        max_ver = 0
+        for existing in existing_names:
+            match = re.search(r"phiên\s*bản\s*(\d+)", existing, flags=re.IGNORECASE)
+            if match:
+                max_ver = max(max_ver, int(match.group(1)))
+        next_ver = max(max_ver, len(existing_names)) + 1
+
+        return f"Chương {chapter_index}: Phiên bản {next_ver}"[:255]
+
     async def _resolve_or_create_bank(
         self,
         *,
@@ -2025,11 +2058,15 @@ class QuestionGenerationService:
                 f"Bộ {total_requested} câu hỏi từ kho chung ({num_multiple_choice} TN, "
                 f"{num_short_answer} TL ngắn, {num_essay} Tự luận) - mức độ {clean_diff}"
             )
-            default_pool_title = (
-                f"[{course.name}] Chương {single_chapter.chapter_index}: {single_chapter.title} ({total_requested} câu)"
-                if is_chapter_review_bank and single_chapter is not None
-                else f"[{course.name}] Đề luyện tập ({total_requested} câu)"
-            )
+            if is_chapter_review_bank and single_chapter is not None:
+                default_pool_title = await self._build_versioned_chapter_bank_name(
+                    user_id=user_id,
+                    course_id=course_id,
+                    chapter_index=single_chapter.chapter_index,
+                    chapter_title=single_chapter.title,
+                )
+            else:
+                default_pool_title = f"[{course.name}] Đề luyện tập ({total_requested} câu)"
             bank = await self.question_repo.create_bank(
                 user_id=user_id,
                 name=default_pool_title[:255],
@@ -2397,13 +2434,17 @@ class QuestionGenerationService:
 
         self._filter_question_clo_ids(unique_questions, valid_clos)
 
-        bank_name = (generated_set.bank_name or "").strip()
-        if not bank_name or bank_name.startswith("mock_"):
-            bank_name = (
-                f"[{course.name}] Chương {single_chapter.chapter_index}: {single_chapter.title} ({total_requested} câu)"
-                if is_chapter_review_bank and single_chapter is not None
-                else f"[{course.name}] Đề luyện tập tùy chỉnh ({total_requested} câu)"
+        if is_chapter_review_bank and single_chapter is not None:
+            bank_name = await self._build_versioned_chapter_bank_name(
+                user_id=user_id,
+                course_id=course_id,
+                chapter_index=single_chapter.chapter_index,
+                chapter_title=single_chapter.title,
             )
+        else:
+            bank_name = (generated_set.bank_name or "").strip()
+            if not bank_name or bank_name.startswith("mock_"):
+                bank_name = f"[{course.name}] Đề luyện tập tùy chỉnh ({total_requested} câu)"
         diff_labels_vi = {"easy": "Dễ", "medium": "Trung bình", "hard": "Khó"}
         diff_label_vi = diff_labels_vi.get(clean_diff, clean_diff)
         bank_desc = (generated_set.description or "").strip()
@@ -2658,7 +2699,14 @@ class QuestionGenerationService:
             )
             route_to_ollama = decision.route_to_ollama
 
-        if resolved_chapter_index is not None:
+        if clean_preset == "chapter_review" and resolved_chapter_index is not None:
+            bank_title = await self._build_versioned_chapter_bank_name(
+                user_id=user_id,
+                course_id=course_id,
+                chapter_index=resolved_chapter_index,
+                chapter_title=resolved_chapter_name,
+            )
+        elif resolved_chapter_index is not None:
             bank_title = f"Chương {resolved_chapter_index}"
         elif resolved_chapter_name:
             clean_chap_title = re.sub(

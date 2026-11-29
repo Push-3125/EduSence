@@ -57,6 +57,10 @@ import {
 import { usePracticeAttempts } from '../practice/composables';
 import { getCompletedBankIds, getExamUnlockStatus } from '../practice/examUnlockUtils';
 import {
+  buildChapterBankVersionMap,
+  formatChapterBankDisplayTitle,
+} from './chapterQuizHelpers';
+import {
   DOCUMENT_ROLE_OPTIONS,
   groupDocumentsByFolder,
   normalizeCourseChaptersList,
@@ -339,9 +343,14 @@ const questionBanks = computed(() =>
 const { data: practiceAttemptsData } = usePracticeAttempts();
 const completedBankIds = computed(() => getCompletedBankIds(practiceAttemptsData.value?.data));
 
+const chapterBankVersionMap = computed(() =>
+  buildChapterBankVersionMap(questionBanks.value),
+);
+
 const formatCourseBankTitle = (bank: PracticeQuestionBankDTO): string => {
-  if ((bank.preset_type === 'chapter_review' || bank.bank_type === 'chapter') && bank.chapter_index) {
-    return `Chương ${bank.chapter_index}`;
+  const chapterTitle = formatChapterBankDisplayTitle(bank, chapterBankVersionMap.value);
+  if (chapterTitle) {
+    return chapterTitle;
   }
   const clean = bank.name
     .replace(/^\[[^\]]+\]\s*/, '')
@@ -352,9 +361,14 @@ const formatCourseBankTitle = (bank: PracticeQuestionBankDTO): string => {
 
 // BS-05 & BS-06: Group into Bài tập theo chương, Bài ôn tập (midterm + custom/other), Bài tập tổng kết (final)
 const practiceGroups = computed(() => {
+  const versionMap = chapterBankVersionMap.value;
   const chapterBanks = [...questionBanks.value]
     .filter((b) => b.preset_type === 'chapter_review' || b.bank_type === 'chapter')
-    .sort((a, b) => (a.chapter_index ?? 999) - (b.chapter_index ?? 999));
+    .sort((a, b) => {
+      const chDiff = (a.chapter_index ?? 999) - (b.chapter_index ?? 999);
+      if (chDiff !== 0) return chDiff;
+      return (versionMap.get(a.id) ?? 0) - (versionMap.get(b.id) ?? 0);
+    });
   const finalBanks = questionBanks.value.filter(
     (b) => b.preset_type === 'final' && b.bank_type !== 'consolidated',
   );

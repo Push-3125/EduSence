@@ -438,6 +438,27 @@ class QuestionRepository:
         res = await self.session.execute(stmt)
         return list(res.scalars().all()), total
 
+    async def list_chapter_bank_names(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        chapter_index: int,
+    ) -> list[str]:
+        """Return active chapter-quiz bank names for sequential version numbering."""
+        stmt = select(QuestionBank.name).where(
+            QuestionBank.user_id == user_id,
+            QuestionBank.course_id == course_id,
+            QuestionBank.chapter_index == chapter_index,
+            QuestionBank.status == "ACTIVE",
+            or_(
+                QuestionBank.preset_type == "chapter_review",
+                QuestionBank.bank_type == "chapter",
+            ),
+        )
+        res = await self.session.execute(stmt)
+        return [str(name) for name in res.scalars().all() if name]
+
     async def find_duplicate_bank(
         self,
         user_id: uuid.UUID,

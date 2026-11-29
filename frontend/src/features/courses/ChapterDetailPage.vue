@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  CheckCircle2,
   ClipboardList,
   Layers,
   Play,
@@ -14,7 +13,6 @@ import {
   Sparkles,
   Tag,
 } from 'lucide-vue-next';
-import type { PracticeQuestionBankDTO } from '../../types';
 import AIMarkdown from '../../components/ui/AIMarkdown.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Button from '../../components/ui/Button.vue';
@@ -25,6 +23,10 @@ import { useUIStore } from '../../stores/ui';
 import { usePracticeAttempts } from '../practice/composables';
 import InlineSummaryEditor from './components/InlineSummaryEditor.vue';
 import FinalExamPromptModal from './components/FinalExamPromptModal.vue';
+import ChapterQuizConfigModal, {
+  type ChapterQuizConfigSubmitPayload,
+} from './ChapterQuizConfigModal.vue';
+import { getChapterExerciseButtonState } from './chapterQuizHelpers';
 import {
   useAcknowledgeFinalExamPrompt,
   useChapterCLOs,
@@ -60,7 +62,7 @@ const {
 
 const { data: course } = useCourse(courseId);
 const { data: chapterListData } = useCourseChapters(courseId);
-const { data: courseClosData } = useCourseCLOs(courseId);
+const { data: courseClosData, isLoading: isLoadingClos } = useCourseCLOs(courseId);
 const { data: chapterClosData } = useChapterCLOs(courseId, chapterId);
 const { data: questionBanksData } = useCourseQuestionBanks(courseId);
 const { data: attemptsData } = usePracticeAttempts();
@@ -108,26 +110,26 @@ const chapterBanks = computed(() => {
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 });
 
-// Entry Point 1 (Mục 3.1 & Audit #30): Always show "Tạo bài tập" when chapter summary is completed
-const canCreateExercise = computed(
-  () => hasDetailedSummary.value && !isChapterGenerating.value,
-);
-
 // Overwrite confirmation triggered by backend 409
 const confirmOverwriteExternal = ref(false);
 
-// Newly created bank banner (lets user click "Làm bài ngay" explicitly instead of auto-redirecting)
-const newlyCreatedBank = ref<PracticeQuestionBankDTO | null>(null);
+// Track most recently created bank ID so the action button switches immediately to "Làm bài ngay"
+const newlyCreatedBankId = ref<string | null>(null);
+
+// 4-state exercise button lifecycle (BS-10, Mục 3.1, YC 11, Audit #30)
+const exerciseBtnState = computed(() =>
+  getChapterExerciseButtonState({
+    hasDetailedSummary: hasDetailedSummary.value,
+    chapterStatus: chapter.value?.status ?? null,
+    isSummarizing: isChapterGenerating.value,
+    chapterBanks: chapterBanks.value,
+    attempts: attemptsData.value?.data ?? [],
+    newlyCreatedBankId: newlyCreatedBankId.value,
+  }),
+);
 
 // Quiz config modal state (Entry Point 1 — YC 11 unlimited generation)
 const isQuizModalOpen = ref(false);
-const quizMcqCount = ref(5);
-const quizShortCount = ref(2);
-const quizEssayCount = ref(0);
-const quizDifficulty = ref<'easy' | 'medium' | 'hard'>('medium');
-const totalQuizCount = computed(
-  () => quizMcqCount.value + quizShortCount.value + quizEssayCount.value,
-);
 
 // CLO tagging modal state
 const isCloModalOpen = ref(false);
@@ -154,7 +156,7 @@ watch([courseId, chapterId], () => {
   confirmOverwriteExternal.value = false;
   isQuizModalOpen.value = false;
   isCloModalOpen.value = false;
-  newlyCreatedBank.value = null;
+  newlyCreatedBankId.value = null;
 });
 
 const openCloModal = () => {
@@ -260,9 +262,11 @@ const handleSaveEditedSummary = (newSummary: string) => {
   );
 };
 
-const handleCreateChapterQuiz = () => {
+const handleCreateChapterQuiz = (payload: ChapterQuizConfigSubmitPayload) => {
   if (!chapter.value || generateCustomQuizMutation.isPending.value) return;
-  if (totalQuizCount.value < 1 || totalQuizCount.value > 30) {
+  const totalRequested =
+    payload.num_multiple_choice + payload.num_short_answer + payload.num_essay;
+  if (totalRequested < 1 || totalRequested > 30) {
     uiStore.addToast({
       title: 'Số lượng câu hỏi không hợp lệ',
       description: 'Tổng số câu hỏi cho mỗi đề phải từ 1 đến 30 câu.',
@@ -275,17 +279,17 @@ const handleCreateChapterQuiz = () => {
     {
       course_id: chapter.value.course_id,
       chapter_ids: [chapter.value.id],
-      num_multiple_choice: quizMcqCount.value,
-      num_short_answer: quizShortCount.value,
-      num_essay: quizEssayCount.value,
-      difficulty: quizDifficulty.value,
+      num_multiple_choice: payload.num_multiple_choice,
+      num_short_answer: payload.num_short_answer,
+      num_essay: payload.num_essay,
+      difficulty: payload.difficulty,
       preset_type: 'chapter_review',
     },
     {
       onSuccess: (bank) => {
         isQuizModalOpen.value = false;
-        newlyCreatedBank.value = bank;
-        const actualCount = bank.question_count ?? bank.questions?.length ?? totalQuizCount.value;
+        newlyCreatedBankId.value = bank.id;
+        const actualCount = bank.question_count ?? bank.questions?.length ?? totalRequested;
         uiStore.addToast({
           title: 'Đã tạo bài tập theo chương',
           description: `Bộ đề "${bank.name}" (${actualCount} câu) đã sẵn sàng. Bấm "Làm bài ngay" khi bạn muốn bắt đầu.`,
@@ -304,6 +308,7 @@ const handleCreateChapterQuiz = () => {
 };
 
 const handleStartBankPractice = (bankId: string) => {
+  newlyCreatedBankId.value = null;
   // Audit #32: resume active/grading attempt instead of creating a duplicate attempt
   const existingActive = (attemptsData.value?.data ?? []).find(
     (a) =>
@@ -469,7 +474,7 @@ const pageRangeLabel = computed(() => {
         {{ chapter.short_description }}
       </p>
 
-      <!-- Mapped CLO Badges (YC 5) -->
+      <!-- Mapped CLO Badges (YC 5) / Text-only missing CLO notice (BS-04, QĐ #5) -->
       <div v-if="chapterClos.length > 0" class="flex flex-wrap items-center gap-1.5 pt-1">
         <span class="text-xs font-semibold text-text-muted mr-1">Chuẩn đầu ra:</span>
         <Badge
@@ -481,8 +486,14 @@ const pageRangeLabel = computed(() => {
           [{{ clo.code }}]
         </Badge>
       </div>
+      <div
+        v-else-if="!isLoadingClos && courseClos.length === 0"
+        class="rounded-xl bg-warning-container/60 border border-warning-border px-3.5 py-2 text-xs text-on-warning-container"
+      >
+        Môn học chưa có Chuẩn đầu ra (CLO). Tóm tắt và câu hỏi vẫn được tạo bình thường theo nội dung chương.
+      </div>
 
-      <!-- Primary Chapter Actions: Phương án A Summarize + Entry Point 1 Create Exercise -->
+      <!-- Primary Chapter Actions: Phương án A Summarize + 4-State Entry Point 1 Exercise Button (BS-10) -->
       <div class="flex flex-wrap items-center gap-2.5 pt-2 border-t border-border">
         <Button
           v-if="!hasDetailedSummary"
@@ -498,10 +509,9 @@ const pageRangeLabel = computed(() => {
           {{ isChapterGenerating ? 'AI đang tóm tắt chương...' : 'Tóm tắt chương này' }}
         </Button>
 
-        <template v-else>
-          <!-- Entry Point 1 (Mục 3.1 & YC 11): Always available to create new exercises -->
+        <template v-else-if="exerciseBtnState.mode !== 'hidden'">
           <Button
-            v-if="canCreateExercise"
+            v-if="exerciseBtnState.mode === 'create_first'"
             variant="primary"
             size="sm"
             @click="isQuizModalOpen = true"
@@ -513,55 +523,32 @@ const pageRangeLabel = computed(() => {
           </Button>
 
           <Button
-            v-if="chapterBanks.length > 0"
-            variant="outline"
+            v-else-if="exerciseBtnState.mode === 'start_now' && exerciseBtnState.targetBankId"
+            variant="primary"
             size="sm"
             :is-loading="startAttemptMutation.isPending.value"
-            @click="handleStartBankPractice(chapterBanks[0].id)"
+            @click="handleStartBankPractice(exerciseBtnState.targetBankId)"
           >
             <template #leftIcon>
               <Play class="w-3.5 h-3.5" />
             </template>
-            Làm bài ngay ({{ chapterBanks.length }} đề)
+            Làm bài ngay
+          </Button>
+
+          <Button
+            v-else-if="exerciseBtnState.mode === 'create_new'"
+            variant="primary"
+            size="sm"
+            @click="isQuizModalOpen = true"
+          >
+            <template #leftIcon>
+              <ClipboardList class="w-4 h-4" />
+            </template>
+            Tạo bài tập mới
           </Button>
         </template>
       </div>
     </Card>
-
-    <!-- Newly Created Chapter Quiz Ready Banner (user clicks "Làm bài ngay" explicitly) -->
-    <div
-      v-if="newlyCreatedBank"
-      role="status"
-      class="rounded-2xl bg-success-container/70 border border-success-border px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-    >
-      <div class="flex items-start gap-3 min-w-0">
-        <CheckCircle2 class="w-5 h-5 text-success shrink-0 mt-0.5" aria-hidden="true" />
-        <div class="min-w-0">
-          <p class="text-sm font-bold text-on-success-container truncate">
-            Đã tạo xong: {{ newlyCreatedBank.name }}
-          </p>
-          <p class="text-xs text-text-secondary mt-0.5">
-            Gồm {{ newlyCreatedBank.question_count ?? newlyCreatedBank.questions?.length ?? 0 }} câu hỏi · Đã lưu vào mục <strong>Bài tập theo chương</strong>.
-          </p>
-        </div>
-      </div>
-      <div class="flex items-center gap-2 shrink-0">
-        <Button
-          variant="primary"
-          size="sm"
-          :is-loading="startAttemptMutation.isPending.value"
-          @click="handleStartBankPractice(newlyCreatedBank.id)"
-        >
-          <template #leftIcon>
-            <Play class="w-3.5 h-3.5" />
-          </template>
-          Làm bài ngay
-        </Button>
-        <Button variant="ghost" size="sm" @click="newlyCreatedBank = null">
-          Đóng
-        </Button>
-      </div>
-    </div>
 
     <!-- Pending Chapter On-Demand Summarize Card (QĐ #8 Phương án A) -->
     <Card
@@ -684,105 +671,13 @@ const pageRangeLabel = computed(() => {
     </nav>
 
     <!-- Quick Create Chapter Exercise Modal (Entry Point 1) -->
-    <Modal
+    <ChapterQuizConfigModal
       :is-open="isQuizModalOpen"
-      :title="`Tạo bài tập — Chương ${chapter.chapter_index}`"
-      max-width-class="max-w-md"
+      :chapter-index="chapter.chapter_index"
+      :is-loading="generateCustomQuizMutation.isPending.value"
       @close="isQuizModalOpen = false"
-    >
-      <div class="space-y-4">
-        <p class="text-xs text-text-secondary leading-relaxed">
-          Sinh bộ đề mới cho chương này (tối đa 30 câu/lần, tự động lọc câu trùng lặp và giữ nguyên các đề cũ).
-        </p>
-
-        <div class="grid grid-cols-3 gap-3">
-          <div>
-            <label class="block text-xs font-semibold text-text-primary mb-1" for="q-mcq">
-              Trắc nghiệm
-            </label>
-            <input
-              id="q-mcq"
-              v-model.number="quizMcqCount"
-              type="number"
-              min="0"
-              max="30"
-              class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text-primary tabular-nums focus:outline-none focus:ring-2 focus:ring-primary"
-            />
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-text-primary mb-1" for="q-short">
-              Trả lời ngắn
-            </label>
-            <input
-              id="q-short"
-              v-model.number="quizShortCount"
-              type="number"
-              min="0"
-              max="20"
-              class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text-primary tabular-nums focus:outline-none focus:ring-2 focus:ring-primary"
-            />
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-text-primary mb-1" for="q-essay">
-              Tự luận
-            </label>
-            <input
-              id="q-essay"
-              v-model.number="quizEssayCount"
-              type="number"
-              min="0"
-              max="10"
-              class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text-primary tabular-nums focus:outline-none focus:ring-2 focus:ring-primary"
-            />
-          </div>
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold text-text-primary mb-1" for="q-diff">
-            Độ khó
-          </label>
-          <select
-            id="q-diff"
-            v-model="quizDifficulty"
-            class="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
-          >
-            <option value="easy">Cơ bản</option>
-            <option value="medium">Trung bình</option>
-            <option value="hard">Nâng cao</option>
-          </select>
-        </div>
-
-        <p class="text-xs font-semibold text-text-secondary">
-          Tổng số câu:
-          <span :class="totalQuizCount < 1 || totalQuizCount > 30 ? 'text-error' : 'text-primary-text'">
-            {{ totalQuizCount }} / 30 câu
-          </span>
-        </p>
-      </div>
-
-      <template #footer>
-        <Button
-          variant="outline"
-          size="md"
-          :disabled="generateCustomQuizMutation.isPending.value"
-          @click="isQuizModalOpen = false"
-        >
-          Hủy
-        </Button>
-        <Button
-          variant="primary"
-          size="md"
-          :disabled="totalQuizCount < 1 || totalQuizCount > 30"
-          :is-loading="generateCustomQuizMutation.isPending.value"
-          @click="handleCreateChapterQuiz"
-        >
-          <template #leftIcon>
-            <Sparkles class="w-4 h-4" />
-          </template>
-          Tạo bài tập
-        </Button>
-      </template>
-    </Modal>
+      @submit="handleCreateChapterQuiz"
+    />
 
     <!-- Chapter CLO Mapping Modal (YC 5) -->
     <Modal

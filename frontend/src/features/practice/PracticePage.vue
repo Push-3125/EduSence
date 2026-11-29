@@ -38,6 +38,10 @@ import {
   type DifficultyLevel,
   type PracticeQuestionBankDTO,
 } from '../../types';
+import {
+  buildChapterBankVersionMap,
+  formatChapterBankDisplayTitle,
+} from '../courses/chapterQuizHelpers';
 
 type GeneratorMode = 'custom' | 'preset';
 type BankFilterKey = 'all' | 'chapter_review' | 'midterm' | 'final' | 'custom';
@@ -410,6 +414,7 @@ const filterPills = computed(() => {
 });
 
 const filteredBankRows = computed(() => {
+  const chapterVersionMap = buildChapterBankVersionMap(banks.value);
   const list =
     bankFilter.value === 'all'
       ? banks.value
@@ -460,10 +465,7 @@ const filteredBankRows = computed(() => {
     const unlock = getExamUnlockStatus(bank, banks.value, completedBankIds.value);
 
     const displayTitle =
-      (category === 'chapter_review' || bank.bank_type === 'chapter') &&
-      bank.chapter_index
-        ? `Chương ${bank.chapter_index}`
-        : bank.name;
+      formatChapterBankDisplayTitle(bank, chapterVersionMap) || bank.name;
 
     return {
       bank,
