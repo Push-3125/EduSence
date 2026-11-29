@@ -767,17 +767,60 @@ class GeminiAdapter:
         elif isinstance(response, dict) and "finish_reason" in response:
             finish_reason = response["finish_reason"]
 
+        resolved_model = model_name or self.model
+        from app.providers.usage_logger import record_last_llm_usage
+
+        record_last_llm_usage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            model_name=resolved_model,
+            provider_used="google",
+        )
         return GeminiResponse(
             text=text,
-            model=model_name or self.model,
+            model=resolved_model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
             finish_reason=finish_reason,
         )
 
-    def _parse_structured_response(self, response: Any, response_schema: type[ModelT]) -> ModelT:
+    def _parse_structured_response(
+        self,
+        response: Any,
+        response_schema: type[ModelT],
+        model_name: str | None = None,
+    ) -> ModelT:
         """Parse structured response using SDK parsed attribute or Pydantic JSON parsing."""
+        # Record real Gemini token usage for structured calls too (BS-02)
+        u = (
+            getattr(response, "usage_metadata", None)
+            if not isinstance(response, dict)
+            else response.get("usage_metadata")
+        )
+        if u is not None:
+            if isinstance(u, dict):
+                p_tok = int(u.get("prompt_token_count", 0) or 0)
+                c_raw = int(u.get("candidates_token_count", 0) or 0)
+                t_raw = int(u.get("thoughts_token_count", 0) or 0)
+                tot_raw = int(u.get("total_token_count", 0) or 0)
+            else:
+                p_tok = int(getattr(u, "prompt_token_count", 0) or 0)
+                c_raw = int(getattr(u, "candidates_token_count", 0) or 0)
+                t_raw = int(getattr(u, "thoughts_token_count", 0) or 0)
+                tot_raw = int(getattr(u, "total_token_count", 0) or 0)
+            c_tok = max(c_raw + t_raw, tot_raw - p_tok if tot_raw >= p_tok else c_raw)
+            from app.providers.usage_logger import record_last_llm_usage
+
+            record_last_llm_usage(
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                total_tokens=p_tok + c_tok,
+                model_name=model_name or self.model,
+                provider_used="google",
+            )
+
         if hasattr(response, "parsed") and response.parsed is not None:
             if isinstance(response.parsed, response_schema):
                 return response.parsed
@@ -1212,7 +1255,7 @@ class GeminiAdapter:
                 contents=prompt,
                 config=config,
             )
-            return self._parse_structured_response(res, response_schema)
+            return self._parse_structured_response(res, response_schema, model_name=active_model)
 
         try:
             return self._execute_with_retry_sync(_call)
@@ -1278,7 +1321,7 @@ class GeminiAdapter:
 
         async def _call(client: Any, active_model: str) -> ModelT:
             response = await self._acall_generate_content(client, active_model, prompt, config)
-            return self._parse_structured_response(response, response_schema)
+            return self._parse_structured_response(response, response_schema, model_name=active_model)
 
         try:
             return await self._execute_with_retry_async(_call)

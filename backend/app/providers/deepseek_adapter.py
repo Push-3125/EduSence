@@ -89,6 +89,7 @@ class DeepSeekAdapter:
 
     def _parse_response(self, data: dict[str, Any]) -> GeminiResponse:
         from app.providers.gemini_adapter import GeminiResponse
+        from app.providers.usage_logger import record_last_llm_usage
 
         choices = data.get("choices") or []
         first = choices[0] if choices else {}
@@ -96,12 +97,26 @@ class DeepSeekAdapter:
         text = str(message.get("content") or "")
         finish_reason = first.get("finish_reason")
         usage = data.get("usage") or {}
+        model_used = str(data.get("model") or self._model)
+        prompt_tokens = int(usage.get("prompt_tokens") or 0)
+        completion_tokens = int(usage.get("completion_tokens") or 0)
+        raw_total = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+        if raw_total > prompt_tokens + completion_tokens:
+            completion_tokens += raw_total - (prompt_tokens + completion_tokens)
+        total_tokens = prompt_tokens + completion_tokens
+        record_last_llm_usage(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            model_name=model_used,
+            provider_used="deepseek",
+        )
         return GeminiResponse(
             text=text,
-            model=str(data.get("model") or self._model),
-            prompt_tokens=int(usage.get("prompt_tokens") or 0),
-            completion_tokens=int(usage.get("completion_tokens") or 0),
-            total_tokens=int(usage.get("total_tokens") or 0),
+            model=model_used,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
             finish_reason=str(finish_reason) if finish_reason is not None else None,
         )
 

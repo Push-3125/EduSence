@@ -12,7 +12,25 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.providers.notebooklm_provider import (
+
+class AllAIProvidersUnavailableError(RuntimeError):
+    """Raised when all configured AI tiers (Cloud + Local Ollama) are unavailable."""
+
+    def __init__(
+        self,
+        message: str = "All AI providers are unavailable.",
+        *,
+        fallback_reason: str = "all_tiers_failed",
+    ) -> None:
+        super().__init__(message)
+        self.fallback_reason = fallback_reason
+
+
+class TokenBudgetUnavailableError(RuntimeError):
+    """Raised when the token budget backend (Redis) is unreachable (fail-closed)."""
+
+
+from app.providers.notebooklm_provider import (  # noqa: E402
     NotebookLMNotSyncedError,
     NotebookLMQuotaError,
     NotebookLMServiceError,
@@ -100,18 +118,6 @@ class GlobalChatExceptionHandler:
                     await res
 
         return spec
-
-
-class AllAIProvidersUnavailableError(RuntimeError):
-    """Raised when all configured AI tiers (Cloud + Local Ollama) are unavailable."""
-
-    def __init__(self, message: str = "All AI providers are unavailable.", *, fallback_reason: str = "all_tiers_failed") -> None:
-        super().__init__(message)
-        self.fallback_reason = fallback_reason
-
-
-class TokenBudgetUnavailableError(RuntimeError):
-    """Raised when the token budget backend (Redis) is unreachable (fail-closed)."""
 
 
 class ErrorDetail(BaseModel):
