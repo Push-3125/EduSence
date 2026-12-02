@@ -190,6 +190,7 @@ class BatchSummaryService:
         clo_context: str = "",
         max_batch_tokens: int | None = None,
         on_progress: ProgressCallback | None = None,
+        plan_code: str = "free",
     ) -> BatchSummaryResult:
         """Execute resumable Map-Reduce summarization, committing checkpoint after every batch."""
         start_time = time.monotonic()
@@ -245,7 +246,7 @@ class BatchSummaryService:
             if self.token_budget_service is not None:
                 est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                    user_id=user_id, estimated_tokens=est
+                    user_id=user_id, estimated_tokens=est, plan_code=plan_code
                 )
                 route_to_ollama = decision.route_to_ollama
 
@@ -314,7 +315,7 @@ class BatchSummaryService:
             if self.token_budget_service is not None:
                 est = count_tokens(isolated_reduce.system_instruction) + count_tokens(isolated_reduce.user_content) + budget.max_output_tokens
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                    user_id=user_id, estimated_tokens=est
+                    user_id=user_id, estimated_tokens=est, plan_code=plan_code
                 )
                 route_to_ollama = decision.route_to_ollama
 

@@ -85,6 +85,7 @@ class CourseService:
         semester: str | None = None,
         academic_year: str | None = None,
         status: str = "active",
+        plan_code: str = "free",
     ) -> CourseDTO:
         """Create a new course after validating inputs and uniqueness constraints.
 
@@ -113,6 +114,27 @@ class CourseService:
 
         if status not in ("active", "archived"):
             raise CourseValidationError("Status must be either 'active' or 'archived'.")
+
+        if status == "active" and hasattr(self.course_repo, "count_active_by_user"):
+            from app.services.plan_entitlements import (
+                PlanLimitExceededError,
+                get_plan_entitlements,
+            )
+
+            entitlements = await get_plan_entitlements(
+                plan_code, session=getattr(self.course_repo, "session", None)
+            )
+            if entitlements.max_courses is not None:
+                active_count = await self.course_repo.count_active_by_user(user_id)
+                if active_count >= entitlements.max_courses:
+                    raise PlanLimitExceededError(
+                        f"Gói {entitlements.plan_code.upper()} chỉ cho phép tối đa {entitlements.max_courses} môn học đang hoạt động. "
+                        "Hãy lưu trữ môn cũ hoặc nâng cấp gói Pro để không giới hạn môn học.",
+                        limit_type="max_courses",
+                        current_value=active_count,
+                        max_value=entitlements.max_courses,
+                        plan_code=entitlements.plan_code,
+                    )
 
         clean_code = course_code.strip() if course_code else None
         clean_desc = description.strip() if description else None
@@ -222,6 +244,7 @@ class CourseService:
         semester: str | None | Any = _UNSET,
         academic_year: str | None | Any = _UNSET,
         status: str | None | Any = _UNSET,
+        plan_code: str = "free",
         **kwargs: Any,
     ) -> CourseDTO:
         """Update an existing course with partial or full attributes.
@@ -263,6 +286,30 @@ class CourseService:
         if status is not _UNSET:
             if status not in ("active", "archived"):
                 raise CourseValidationError("Status must be either 'active' or 'archived'.")
+            if (
+                status == "active"
+                and course.status != "active"
+                and hasattr(self.course_repo, "count_active_by_user")
+            ):
+                from app.services.plan_entitlements import (
+                    PlanLimitExceededError,
+                    get_plan_entitlements,
+                )
+
+                entitlements = await get_plan_entitlements(
+                    plan_code, session=getattr(self.course_repo, "session", None)
+                )
+                if entitlements.max_courses is not None:
+                    active_count = await self.course_repo.count_active_by_user(user_id)
+                    if active_count >= entitlements.max_courses:
+                        raise PlanLimitExceededError(
+                            f"Gói {entitlements.plan_code.upper()} chỉ cho phép tối đa {entitlements.max_courses} môn học đang hoạt động. "
+                            "Hãy lưu trữ môn cũ hoặc nâng cấp gói Pro để không giới hạn môn học.",
+                            limit_type="max_courses",
+                            current_value=active_count,
+                            max_value=entitlements.max_courses,
+                            plan_code=entitlements.plan_code,
+                        )
             update_fields["status"] = status
 
         if description is not _UNSET:

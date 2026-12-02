@@ -2275,7 +2275,7 @@ class QuestionGenerationService:
                 + q_budget.max_output_tokens
             )
             decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                user_id=user_id, estimated_tokens=est_tokens
+                user_id=user_id, estimated_tokens=est_tokens, plan_code=plan_code
             )
             route_to_ollama = decision.route_to_ollama
 
@@ -2695,7 +2695,7 @@ class QuestionGenerationService:
                 + q_budget.max_output_tokens
             )
             decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                user_id=user_id, estimated_tokens=est_tokens
+                user_id=user_id, estimated_tokens=est_tokens, plan_code=plan_code
             )
             route_to_ollama = decision.route_to_ollama
 

@@ -53,6 +53,12 @@ from app.services.sanitizer import (
     PromptSanitizer,
     get_prompt_sanitizer,
 )
+from app.services.token_budget_service import (
+    TokenBudgetService,
+    count_tokens,
+    get_feature_token_budget,
+    get_token_budget_service,
+)
 
 logger = logging.getLogger("edusense.services.study_plan")
 VN_TZ = timezone(timedelta(hours=7))
@@ -192,6 +198,7 @@ class StudyPlanService:
         quota_service: AIQuotaService,
         usage_logger: AIUsageLogger,
         job_repo: JobRepository | None = None,
+        token_budget_service: TokenBudgetService | None = None,
     ) -> None:
         self.study_plan_repo = study_plan_repo
         self.calendar_service = calendar_service
@@ -200,6 +207,7 @@ class StudyPlanService:
         self.quota_service = quota_service
         self.usage_logger = usage_logger
         self.job_repo = job_repo
+        self.token_budget_service = token_budget_service
 
     async def enqueue_ai_study_plan(
         self,
@@ -348,16 +356,34 @@ class StudyPlanService:
             strict_check=False,
         )
 
-        # 4. Atomic Quota Reservation & Gemini Generation (Invariant 4 & 7)
+        # 4. Atomic Quota Reservation, Token Budget Check (§2.2) & Gemini Generation (Invariant 4 & 7)
         async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-            start_perf = py_time.perf_counter()
-            structured_plan: GeneratedPlanOutput = (
-                await self.gemini_adapter.agenerate_structured(
-                    prompt=isolated_prompt.user_content,
-                    response_schema=GeneratedPlanOutput,
-                    system_instruction=isolated_prompt.system_instruction,
-                    temperature=0.2,
+            route_to_ollama = False
+            if self.token_budget_service is not None:
+                plan_budget = get_feature_token_budget("summary")
+                est_tokens = (
+                    count_tokens(isolated_prompt.system_instruction)
+                    + count_tokens(isolated_prompt.user_content)
+                    + plan_budget.max_output_tokens
                 )
+                decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                    user_id=user_id,
+                    estimated_tokens=est_tokens,
+                    plan_code=plan_code,
+                )
+                route_to_ollama = decision.route_to_ollama
+            start_perf = py_time.perf_counter()
+            gen_kwargs: dict[str, Any] = {
+                "prompt": isolated_prompt.user_content,
+                "response_schema": GeneratedPlanOutput,
+                "system_instruction": isolated_prompt.system_instruction,
+                "temperature": 0.2,
+            }
+            if route_to_ollama:
+                gen_kwargs["route_to_ollama"] = True
+                gen_kwargs["fallback_reason"] = "budget_exceeded"
+            structured_plan: GeneratedPlanOutput = (
+                await self.gemini_adapter.agenerate_structured(**gen_kwargs)
             )
             latency_ms = int((py_time.perf_counter() - start_perf) * 1000)
 
@@ -723,6 +749,7 @@ def get_study_plan_service(
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
     job_repo: Annotated[JobRepository, Depends(get_job_repo)],
+    token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
 ) -> StudyPlanService:
     """FastAPI dependency provider for StudyPlanService."""
     return StudyPlanService(
@@ -733,6 +760,7 @@ def get_study_plan_service(
         quota_service=quota_service,
         usage_logger=usage_logger,
         job_repo=job_repo,
+        token_budget_service=token_budget_service,
     )
 
 

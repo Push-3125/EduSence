@@ -30,6 +30,22 @@ class TokenBudgetUnavailableError(RuntimeError):
     """Raised when the token budget backend (Redis) is unreachable (fail-closed)."""
 
 
+class TokenBudgetError(Exception):
+    """Base error for token budget service."""
+
+
+class TokenBudgetExceededError(TokenBudgetError):
+    """Raised when daily cloud token budget is reached while Local Ollama is disabled (HTTP 429)."""
+
+    def __init__(self, used_tokens: int, daily_budget: int, plan_code: str = "free") -> None:
+        self.used_tokens = int(used_tokens)
+        self.daily_budget = int(daily_budget)
+        self.plan_code = (plan_code or "free").strip().lower()
+        super().__init__(
+            f"Daily token budget exceeded ({self.used_tokens}/{self.daily_budget}) for {self.plan_code} plan."
+        )
+
+
 from app.providers.notebooklm_provider import (  # noqa: E402
     NotebookLMNotSyncedError,
     NotebookLMQuotaError,
@@ -236,6 +252,53 @@ def register_exception_handlers(app: FastAPI) -> None:
             code="TOKEN_BUDGET_UNAVAILABLE",
             message="Hệ thống kiểm soát hạn mức AI tạm thời không khả dụng. Vui lòng thử lại sau ít phút.",
             details=None,
+        )
+
+    @app.exception_handler(TokenBudgetExceededError)
+    async def token_budget_exceeded_handler(
+        _: Request, exc: TokenBudgetExceededError
+    ) -> JSONResponse:
+        """Return HTTP 429 when daily token budget is reached (never auto-falls back to Ollama)."""
+        if exc.plan_code == "free":
+            msg = (
+                f"Bạn đã dùng hết hạn mức token AI trong ngày ({exc.used_tokens:,}/{exc.daily_budget:,} tokens). "
+                "Nâng cấp gói Pro để nhận 80.000 tokens/ngày và 300 lượt AI mỗi ngày."
+            )
+        else:
+            msg = (
+                f"Bạn đã dùng hết hạn mức token AI trong ngày ({exc.used_tokens:,}/{exc.daily_budget:,} tokens). "
+                "Hạn mức sẽ được đặt lại vào 00:00 UTC ngày mai."
+            )
+        return create_error_response(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            code="TOKEN_BUDGET_EXCEEDED",
+            message=msg,
+            details={
+                "plan_code": exc.plan_code,
+                "used_tokens": exc.used_tokens,
+                "daily_budget": exc.daily_budget,
+                "upgrade_url": "/pricing" if exc.plan_code == "free" else None,
+            },
+        )
+
+    from app.services.plan_entitlements import PlanLimitExceededError
+
+    @app.exception_handler(PlanLimitExceededError)
+    async def plan_limit_exceeded_handler(
+        _: Request, exc: PlanLimitExceededError
+    ) -> JSONResponse:
+        """Return HTTP 403 PLAN_LIMIT_EXCEEDED when user exceeds plan file/page/course cap."""
+        return create_error_response(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="PLAN_LIMIT_EXCEEDED",
+            message=exc.message,
+            details={
+                "limit_type": exc.limit_type,
+                "current_value": exc.current_value,
+                "max_value": exc.max_value,
+                "plan_code": exc.plan_code,
+                "upgrade_url": "/pricing",
+            },
         )
 
     @app.exception_handler(Exception)

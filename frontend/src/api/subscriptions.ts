@@ -1,5 +1,12 @@
-import type { SubscriptionData } from '../types';
+import type { SubscriptionData, SubscriptionPlanData } from '../types';
 import { requestData } from './httpClient';
+
+export async function getSubscriptionPlans(): Promise<SubscriptionPlanData[]> {
+  return requestData<SubscriptionPlanData[]>('/api/v1/subscriptions/plans', {
+    method: 'GET',
+    requiresAuth: false,
+  });
+}
 
 export async function getCurrentSubscription(): Promise<SubscriptionData> {
   return requestData<SubscriptionData>('/api/v1/subscriptions/current', {

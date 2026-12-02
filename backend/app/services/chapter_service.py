@@ -1019,7 +1019,7 @@ class ChapterService:
         if self.token_budget_service is not None:
             est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens
             decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                user_id=user_id, estimated_tokens=est
+                user_id=user_id, estimated_tokens=est, plan_code=plan_code
             )
             route_to_ollama = decision.route_to_ollama
 

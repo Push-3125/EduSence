@@ -26,9 +26,9 @@ from app.core.config import settings
 
 logger = logging.getLogger("edusense.services.quota")
 
-# Constants per DECISION-PROP-04 and architecture specification
-DEFAULT_FREE_DAILY_QUOTA: int = 10
-DEFAULT_PRO_DAILY_QUOTA: int = 150
+# Constants per DECISION-PO-02 / DECISION-PROP-04 (Pro 99k upgrade)
+DEFAULT_FREE_DAILY_QUOTA: int = 50
+DEFAULT_PRO_DAILY_QUOTA: int = 300
 DEFAULT_FREE_QUESTION_GEN_QUOTA: int = 5
 DEFAULT_PRO_QUESTION_GEN_QUOTA: int = 50
 WARNING_THRESHOLD_PERCENT: float = 80.0
@@ -194,6 +194,9 @@ class AIQuotaService:
         self._redis = redis_client
         self._free_limit = free_limit
         self._pro_limit = pro_limit
+        self._custom_limits = (
+            free_limit != DEFAULT_FREE_DAILY_QUOTA or pro_limit != DEFAULT_PRO_DAILY_QUOTA
+        )
         self._free_question_gen_limit = free_question_gen_limit
         self._pro_question_gen_limit = pro_question_gen_limit
         self.warning_threshold_percent = warning_threshold_percent
@@ -269,6 +272,18 @@ class AIQuotaService:
         if pro_question_gen_limit is not None:
             self._pro_question_gen_limit = pro_question_gen_limit
 
+    async def _resolve_global_policy(self, plan_code: str | None) -> tuple[int, float]:
+        """Resolve effective global daily request limit and warning % (prefers DB/Redis policy)."""
+        if getattr(self, "_custom_limits", False):
+            return self.get_limit_for_plan(plan_code), self.warning_threshold_percent
+        try:
+            from app.services.plan_entitlements import get_cached_quota_policy
+
+            policy = await get_cached_quota_policy(plan_code, redis_client=self.redis)
+            return policy.request_limit_per_day, policy.warning_threshold_percent
+        except Exception:
+            return self.get_limit_for_plan(plan_code), self.warning_threshold_percent
+
     def get_quota_key(
         self,
         user_id: uuid.UUID | str,
@@ -329,7 +344,11 @@ class AIQuotaService:
         """
         uid = self._coerce_uuid(user_id)
         norm_feature = self._normalize_feature(feature)
-        limit = self.get_limit_for_plan(plan_code, feature=norm_feature)
+        if norm_feature is None:
+            limit, warning_pct = await self._resolve_global_policy(plan_code)
+        else:
+            limit = self.get_limit_for_plan(plan_code, feature=norm_feature)
+            warning_pct = self.warning_threshold_percent
         key = self.get_quota_key(uid, target_date=target_date, feature=norm_feature)
 
         try:
@@ -342,7 +361,7 @@ class AIQuotaService:
 
         used = int(raw_val) if raw_val is not None else 0
         remaining = max(0, limit - used)
-        warning_threshold = limit * (self.warning_threshold_percent / 100.0)
+        warning_threshold = limit * (warning_pct / 100.0)
         is_warning = used >= warning_threshold
         can_proceed = used < limit
         reset_at = self._get_next_reset_time()
@@ -378,7 +397,7 @@ class AIQuotaService:
         """
         uid = self._coerce_uuid(user_id)
         norm_feature = self._normalize_feature(feature)
-        global_limit = self.get_limit_for_plan(plan_code)
+        global_limit, warning_pct = await self._resolve_global_policy(plan_code)
         global_key = self.get_quota_key(uid, target_date=target_date)
 
         if norm_feature is None:
@@ -442,7 +461,7 @@ class AIQuotaService:
             limit = feature_limit
 
         remaining = max(0, limit - used)
-        warning_threshold = limit * (self.warning_threshold_percent / 100.0)
+        warning_threshold = limit * (warning_pct / 100.0)
         is_warning = used >= warning_threshold
         reset_at = self._get_next_reset_time()
 

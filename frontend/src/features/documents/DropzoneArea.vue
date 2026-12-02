@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { UploadCloud } from 'lucide-vue-next';
+import { useAuthStore } from '../../stores/auth';
 import { DOCUMENT_ROLE_OPTIONS, type DocumentRole } from '../../types';
 
 const props = withDefaults(
@@ -23,6 +24,12 @@ const emit = defineEmits<{
   (e: 'files-selected', files: File[]): void;
   (e: 'update:documentRole', role: DocumentRole): void;
 }>();
+
+const authStore = useAuthStore();
+const isProUser = computed(() => (authStore.user?.current_plan_code || 'free').toLowerCase() === 'pro');
+const maxSizeHint = computed(() =>
+  isProUser.value ? '(Tối đa 50MB · 500 trang/tệp)' : '(Tối đa 20MB · 100 trang/tệp · Pro 50MB)'
+);
 
 const isDragging = ref(false);
 const fileInputRef = ref<HTMLInputElement | null>(null);
@@ -176,7 +183,7 @@ const handleTriggerPicker = () => {
         <span class="text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full bg-surface-container text-text-secondary border border-border">
           TXT
         </span>
-        <span class="text-[11px] text-text-muted font-medium ml-1">(Tối đa 20MB/tệp)</span>
+        <span class="text-[11px] text-text-muted font-medium ml-1">{{ maxSizeHint }}</span>
       </div>
     </div>
   </div>

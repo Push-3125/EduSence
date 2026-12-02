@@ -108,6 +108,9 @@ def grade_essay_attempt_task(
                 study_plan_repo=StudyPlanRepository(session),
             )
 
+            from app.clients.redis_client import get_redis_client
+            from app.services.token_budget_service import TokenBudgetService
+
             grading_service = GradingService(
                 practice_repo=practice_repo,
                 question_repo=question_repo,
@@ -120,6 +123,7 @@ def grade_essay_attempt_task(
                 retrieval_service=retrieval_service,
                 embedding_adapter=embedding_adapter,
                 weakness_service=weakness_service,
+                token_budget_service=TokenBudgetService(redis_client=get_redis_client()),
             )
 
             try:

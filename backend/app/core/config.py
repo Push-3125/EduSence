@@ -100,8 +100,9 @@ class Settings(BaseSettings):
         default="/app/.fastembed_cache", alias="FASTEMBED_CACHE_PATH"
     )
 
-    # Token Budget & Cost Control (YC 3)
-    daily_user_token_budget: int = Field(default=100000, alias="DAILY_USER_TOKEN_BUDGET")
+    # Token Budget & Cost Control (YC 3 / Pro 99k: Free 15k, Pro 80k)
+    daily_user_token_budget: int = Field(default=15000, alias="DAILY_USER_TOKEN_BUDGET")
+    pro_daily_token_budget: int = Field(default=80000, alias="PRO_DAILY_TOKEN_BUDGET")
     max_input_tokens_summary: int = Field(default=6000, alias="MAX_INPUT_TOKENS_SUMMARY")
     max_input_tokens_question_gen: int = Field(default=4000, alias="MAX_INPUT_TOKENS_QUESTION_GEN")
     max_input_tokens_grading: int = Field(default=3000, alias="MAX_INPUT_TOKENS_GRADING")

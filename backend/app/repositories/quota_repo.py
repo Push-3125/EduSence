@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base, get_db
+from app.repositories.audit_repo import SystemSetting
 from app.repositories.user_repo import SubscriptionPlan, User
 
 
@@ -242,6 +243,15 @@ class QuotaPolicyRepository:
         refetched = await self.get_by_plan_code(norm_code)
         return refetched or policy
 
+    async def get_system_setting_json(self, key: str) -> dict | None:
+        """Read a JSONB configuration payload from system_settings by key."""
+        stmt = select(SystemSetting).where(SystemSetting.key == key)
+        result = await self.session.execute(stmt)
+        row = result.scalars().first()
+        if row is None or not isinstance(row.value_json, dict):
+            return None
+        return dict(row.value_json)
+
 
 def get_quota_repo(
     session: Annotated[AsyncSession, Depends(get_db)],
@@ -254,5 +264,6 @@ __all__ = [
     "QuotaPolicy",
     "QuotaPolicyNotFoundError",
     "QuotaPolicyRepository",
+    "SystemSetting",
     "get_quota_repo",
 ]

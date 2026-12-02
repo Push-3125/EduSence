@@ -304,6 +304,15 @@ class PaymentRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def list_plans(self, *, active_only: bool = True) -> list[SubscriptionPlan]:
+        """List subscription plans ordered by price ascending (Free before Pro)."""
+        stmt = select(SubscriptionPlan)
+        if active_only:
+            stmt = stmt.where(SubscriptionPlan.is_active.is_(True))
+        stmt = stmt.order_by(SubscriptionPlan.price_vnd.asc().nullsfirst(), SubscriptionPlan.code.asc())
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def create_payment_order(
         self,
         user_id: uuid.UUID,

@@ -53,6 +53,7 @@ import {
   MOCK_STUDENT_USER,
   MOCK_STUDY_PLANS,
   MOCK_SUBSCRIPTION_CURRENT,
+  MOCK_SUBSCRIPTION_PLANS,
   MOCK_SUMMARIES,
   MOCK_SYSTEM_JOBS,
   MOCK_SYSTEM_OVERVIEW,
@@ -1501,8 +1502,8 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
     const qrData: PaymentQRData = {
       payment_id: paymentId,
       reference_code: refCode,
-      amount_vnd: 50000,
-      qr_url: `https://img.vietqr.io/image/MB-0123456789-compact2.png?amount=50000&addInfo=${refCode}`,
+      amount_vnd: 99000,
+      qr_url: `https://img.vietqr.io/image/MB-0123456789-compact2.png?amount=99000&addInfo=${refCode}`,
       account_number: '0123456789',
       bank_name: 'MBBank',
       status: 'pending',
@@ -1510,7 +1511,7 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
     dynamicPayments[paymentId] = {
       payment_id: paymentId,
       reference_code: refCode,
-      amount_vnd: 50000,
+      amount_vnd: 99000,
       status: 'pending',
       paid_at: null,
       plan_code: planCode,
@@ -1562,6 +1563,10 @@ export async function resolveMockRequest(ctx: MockRequestContext): Promise<unkno
   }
 
   // Subscriptions
+  if (cleanPath === '/api/v1/subscriptions/plans' && method === 'GET') {
+    return envelope(MOCK_SUBSCRIPTION_PLANS, 'Subscription plans retrieved successfully.');
+  }
+
   if (cleanPath === '/api/v1/subscriptions/current' && method === 'GET') {
     return envelope(dynamicSubscription);
   }

@@ -462,6 +462,7 @@ async def create_course(
             semester=payload.semester,
             academic_year=payload.academic_year,
             status=payload.status,
+            plan_code=current_user.current_plan_code or "free",
         )
     except CourseConflictError as exc:
         raise HTTPException(
@@ -586,6 +587,7 @@ async def update_course_put(
         dto = await course_service.update_course(
             course_id=course_id,
             user_id=current_user.id,
+            plan_code=current_user.current_plan_code or "free",
             **update_data,
         )
     except CourseNotFoundError as exc:
@@ -629,6 +631,7 @@ async def update_course_patch(
         dto = await course_service.update_course(
             course_id=course_id,
             user_id=current_user.id,
+            plan_code=current_user.current_plan_code or "free",
             **update_data,
         )
     except CourseNotFoundError as exc:

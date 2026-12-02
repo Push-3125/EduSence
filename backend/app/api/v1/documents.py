@@ -232,6 +232,7 @@ async def upload_document(
             "file": file,
             "title": title,
             "course_id": parsed_course_id,
+            "plan_code": current_user.current_plan_code or "free",
         }
         if document_role is not None:
             upload_kwargs["document_role"] = document_role

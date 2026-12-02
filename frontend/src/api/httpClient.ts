@@ -236,7 +236,37 @@ async function executeRawRequest(
   }
 
   if (!response.ok) {
-    throw normalizeApiError(response.status, payload);
+    const apiErr = normalizeApiError(response.status, payload);
+    if (typeof window !== 'undefined') {
+      const errDetails =
+        apiErr.details && typeof apiErr.details === 'object'
+          ? (apiErr.details as Record<string, unknown>)
+          : null;
+      if (apiErr.code === 'PLAN_LIMIT_EXCEEDED') {
+        window.dispatchEvent(
+          new CustomEvent('edusense:upgrade-prompt', {
+            detail: {
+              title: 'Đã đạt giới hạn gói hiện tại',
+              message: apiErr.message,
+              limitType: typeof errDetails?.limit_type === 'string' ? errDetails.limit_type : null,
+              ctaLabel: 'Nâng cấp gói Pro',
+            },
+          })
+        );
+      } else if (apiErr.code === 'TOKEN_BUDGET_EXCEEDED' && errDetails?.upgrade_url) {
+        window.dispatchEvent(
+          new CustomEvent('edusense:upgrade-prompt', {
+            detail: {
+              title: 'Đã hết hạn mức token AI hôm nay',
+              message: apiErr.message,
+              limitType: 'token_budget',
+              ctaLabel: 'Xem gói Pro',
+            },
+          })
+        );
+      }
+    }
+    throw apiErr;
   }
 
   return payload;

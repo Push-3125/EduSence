@@ -372,6 +372,7 @@ class SummaryService:
                     scope_mode=clean_scope,
                     clo_context=clo_context,
                     on_progress=on_batch_progress,
+                    plan_code=plan_code,
                 )
             summary_content = batch_result.content
             model_name = batch_result.model_name
@@ -399,6 +400,7 @@ class SummaryService:
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                     user_id=user_id,
                     estimated_tokens=est_tokens,
+                    plan_code=plan_code,
                 )
                 route_to_ollama = decision.route_to_ollama
 

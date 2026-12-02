@@ -230,6 +230,7 @@ class PrimaryRAGProvider(ChatProviderInterface):
         document_ids: list[uuid.UUID] | None = None,
         system_instruction: str | None = None,
         pre_retrieved: tuple[bool, list[RetrievedChunk]] | None = None,
+        route_to_ollama: bool = False,
     ) -> ChatProviderResult:
         """Execute vector retrieval + Gemini generation with 3-5 turn context injection."""
         if pre_retrieved is not None:
@@ -264,10 +265,14 @@ class PrimaryRAGProvider(ChatProviderInterface):
             chunks=chunks,
             system_base=system_instruction or self.default_system_instruction,
         )
-        gemini_response = await self.gemini_adapter.agenerate_text(
-            prompt=user_prompt,
-            system_instruction=sys_prompt,
-        )
+        gen_text_kwargs: dict[str, Any] = {
+            "prompt": user_prompt,
+            "system_instruction": sys_prompt,
+        }
+        if route_to_ollama:
+            gen_text_kwargs["route_to_ollama"] = True
+            gen_text_kwargs["fallback_reason"] = "budget_exceeded"
+        gemini_response = await self.gemini_adapter.agenerate_text(**gen_text_kwargs)
         return ChatProviderResult(
             raw_text=gemini_response.text,
             provider="primary_rag",
@@ -305,6 +310,7 @@ class FailoverChatProvider(ChatProviderInterface):
         document_ids: list[uuid.UUID] | None = None,
         system_instruction: str | None = None,
         pre_retrieved: tuple[bool, list[RetrievedChunk]] | None = None,
+        route_to_ollama: bool = False,
     ) -> ChatProviderResult:
         """Attempt PrimaryRAGProvider first; fail over to NotebookLM only on quota/infra failures."""
         resolved_retrieved: tuple[bool, list[RetrievedChunk]] | None = pre_retrieved
@@ -316,15 +322,18 @@ class FailoverChatProvider(ChatProviderInterface):
                     query=query,
                     document_ids=document_ids,
                 )
-            return await self.primary_provider.generate_reply(
-                user_id=user_id,
-                course_id=course_id,
-                query=query,
-                history=history,
-                document_ids=document_ids,
-                system_instruction=system_instruction,
-                pre_retrieved=resolved_retrieved,
-            )
+            primary_kwargs: dict[str, Any] = {
+                "user_id": user_id,
+                "course_id": course_id,
+                "query": query,
+                "history": history,
+                "document_ids": document_ids,
+                "system_instruction": system_instruction,
+                "pre_retrieved": resolved_retrieved,
+            }
+            if route_to_ollama:
+                primary_kwargs["route_to_ollama"] = True
+            return await self.primary_provider.generate_reply(**primary_kwargs)
         except Exception as exc:
             if not is_primary_failover_error(exc):
                 raise

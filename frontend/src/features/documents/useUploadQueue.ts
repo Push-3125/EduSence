@@ -1,11 +1,19 @@
 import { computed, onUnmounted, ref } from 'vue';
 import { useQueryClient } from '@tanstack/vue-query';
 import { uploadDocument, getDocument } from '../../api/documents';
+import { useAuthStore } from '../../stores/auth';
 import { useUIStore } from '../../stores/ui';
 import type { DocumentData, DocumentRole } from '../../types';
 
-export const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB
+export const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB (Free default)
+export const PRO_MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB (Pro cap)
 export const MAX_CONCURRENT_UPLOADS = 2;
+
+export function getMaxFileSizeBytesForPlan(planCode?: string | null): number {
+  return (planCode || '').trim().toLowerCase() === 'pro'
+    ? PRO_MAX_FILE_SIZE_BYTES
+    : MAX_FILE_SIZE_BYTES;
+}
 
 export const SUPPORTED_EXTENSIONS = [
   '.pdf',
@@ -225,10 +233,16 @@ export function useUploadQueue() {
   const enqueueFiles = (files: File[], courseId?: string | null, documentRole?: DocumentRole) => {
     if (!files || files.length === 0) return;
 
+    const authStore = useAuthStore();
+    const planCode = (authStore.user?.current_plan_code || 'free').trim().toLowerCase();
+    const maxBytes = getMaxFileSizeBytesForPlan(planCode);
+    const maxMb = Math.round(maxBytes / (1024 * 1024));
+    let triggeredUpgradePrompt = false;
+
     const newItems: UploadQueueItem[] = files.map((file) => {
       const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
       const isSupported = SUPPORTED_EXTENSIONS.includes(ext);
-      const isTooLarge = file.size > MAX_FILE_SIZE_BYTES;
+      const isTooLarge = file.size > maxBytes;
 
       let status: UploadQueueItem['status'] = 'pending';
       let error: string | undefined;
@@ -238,7 +252,16 @@ export function useUploadQueue() {
         error = `Định dạng '${ext}' không hỗ trợ. Cho phép: PDF, Word, Slide (.pptx), TXT, Ảnh.`;
       } else if (isTooLarge) {
         status = 'failed';
-        error = `Dung lượng ${formatFileSize(file.size)} vượt quá giới hạn 20MB.`;
+        error = `Dung lượng ${formatFileSize(file.size)} vượt quá giới hạn ${maxMb}MB của gói ${planCode.toUpperCase()}.`;
+        if (planCode !== 'pro' && file.size <= PRO_MAX_FILE_SIZE_BYTES && !triggeredUpgradePrompt) {
+          triggeredUpgradePrompt = true;
+          uiStore.showUpgradePrompt({
+            title: 'Tệp vượt giới hạn gói Free (20 MB)',
+            message: `Tệp "${file.name}" (${formatFileSize(file.size)}) vượt quá giới hạn 20 MB của gói Free. Nâng cấp Pro để tải tệp tối đa 50 MB và 500 trang.`,
+            limitType: 'file_size_mb',
+            ctaLabel: 'Nâng cấp gói Pro',
+          });
+        }
       }
 
       return {

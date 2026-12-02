@@ -18,16 +18,24 @@ import Skeleton from '../../components/ui/Skeleton.vue';
 import { useUIStore } from '../../stores/ui';
 import type { PaymentQRData } from '../../types/payments';
 import {
+  useSubscriptionPlans,
   useCurrentSubscription,
   useSubscriptionHistory,
   useCancelSubscription,
   useCreatePaymentQr,
   usePaymentStatus,
 } from './composables';
+import type { SubscriptionPlanData } from '../../types';
 
 const queryClient = useQueryClient();
 const uiStore = useUIStore();
 
+const {
+  data: plansData,
+  isLoading: isPlansLoading,
+  isError: isPlansError,
+  refetch: refetchPlans,
+} = useSubscriptionPlans();
 const {
   data: currentSub,
   isLoading: isSubLoading,
@@ -39,6 +47,55 @@ const {
   isLoading: isHistoryLoading,
 } = useSubscriptionHistory();
 const historyList = computed(() => historyListData.value ?? []);
+
+const isPageLoading = computed(() => isSubLoading.value || isPlansLoading.value);
+const isPageError = computed(() => isSubError.value || isPlansError.value);
+
+const fallbackPlans: SubscriptionPlanData[] = [
+  {
+    code: 'free',
+    name: 'Free',
+    price_vnd: 0,
+    duration_days: null,
+    is_active: true,
+    request_limit_per_day: 50,
+    token_limit_per_day: 15000,
+    question_gen_limit_per_day: 5,
+    max_file_mb: 20,
+    max_pages: 100,
+    max_courses: 5,
+    features: {},
+  },
+  {
+    code: 'pro',
+    name: 'Pro',
+    price_vnd: 99000,
+    duration_days: 30,
+    is_active: true,
+    request_limit_per_day: 300,
+    token_limit_per_day: 80000,
+    question_gen_limit_per_day: 50,
+    max_file_mb: 50,
+    max_pages: 500,
+    max_courses: null,
+    features: {},
+  },
+];
+
+const freePlan = computed<SubscriptionPlanData>(
+  () => plansData.value?.find((p) => p.code === 'free') ?? fallbackPlans[0]
+);
+const proPlan = computed<SubscriptionPlanData>(
+  () => plansData.value?.find((p) => p.code === 'pro') ?? fallbackPlans[1]
+);
+
+const formatVnd = (amount: number) => amount.toLocaleString('vi-VN');
+const formatCount = (n: number) => n.toLocaleString('vi-VN');
+
+const handleRetryAll = () => {
+  void refetchPlans();
+  void refetchSub();
+};
 
 const cancelMutation = useCancelSubscription();
 const createQrMutation = useCreatePaymentQr();
@@ -141,7 +198,7 @@ const handleCancelSubscription = () => {
     </div>
 
     <!-- State 1: Loading -->
-    <div v-if="isSubLoading" class="grid grid-cols-1 md:grid-cols-2 gap-6">
+    <div v-if="isPageLoading" class="grid grid-cols-1 md:grid-cols-2 gap-6">
       <Card class="p-8 space-y-4">
         <Skeleton class-name="h-6 w-40" />
         <Skeleton class-name="h-8 w-32" />
@@ -158,18 +215,18 @@ const handleCancelSubscription = () => {
 
     <!-- State 2: Error -->
     <Card
-      v-if="isSubError && !isSubLoading"
-      class="p-8 text-center space-y-3 border-red-200 bg-red-50/40"
+      v-if="isPageError && !isPageLoading"
+      class="p-8 text-center space-y-3 border-error-border bg-error-container/40"
     >
-      <AlertCircle class="w-10 h-10 text-[#EF4444] mx-auto" />
-      <h2 class="text-base font-bold text-[#334155]">
+      <AlertCircle class="w-10 h-10 text-error mx-auto" />
+      <h2 class="text-base font-bold text-text-primary">
         Không thể tải thông tin gói cước
       </h2>
-      <p class="text-xs text-[#64748B]">
-        Đã xảy ra lỗi khi kiểm tra gói thuê bao hiện tại. Vui lòng thử lại.
+      <p class="text-xs text-text-secondary">
+        Đã xảy ra lỗi khi kiểm tra bảng giá và gói thuê bao hiện tại. Vui lòng thử lại.
       </p>
       <div>
-        <Button variant="primary" size="sm" @click="refetchSub()">
+        <Button variant="primary" size="sm" @click="handleRetryAll">
           Thử tải lại
         </Button>
       </div>
@@ -177,12 +234,12 @@ const handleCancelSubscription = () => {
 
     <!-- Current Subscription Summary Banner -->
     <Card
-      v-if="!isSubLoading && !isSubError && currentSub"
-      class="p-5 bg-white border border-[#E5E7EB] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      v-if="!isPageLoading && !isPageError && currentSub"
+      class="p-5 bg-surface border border-border flex flex-col sm:flex-row sm:items-center justify-between gap-4"
     >
       <div class="space-y-1">
         <div class="flex items-center gap-2">
-          <span class="text-xs font-semibold text-[#64748B]">
+          <span class="text-xs font-semibold text-text-secondary">
             Gói hiện tại:
           </span>
           <Badge :variant="isProActive ? 'primary' : 'neutral'">
@@ -192,7 +249,7 @@ const handleCancelSubscription = () => {
             {{ currentSub.status === 'active' ? 'Đang hoạt động' : currentSub.status }}
           </Badge>
         </div>
-        <p class="text-xs text-[#64748B]">
+        <p class="text-xs text-text-secondary">
           {{
             isProActive
               ? `Còn lại ${currentSub.days_remaining} ngày sử dụng đặc quyền Pro.`
@@ -206,46 +263,60 @@ const handleCancelSubscription = () => {
         variant="outline"
         size="sm"
         :is-loading="cancelMutation.isPending.value"
-        class="text-[#EF4444] border-red-200 hover:bg-red-50"
+        class="text-error border-error-border hover:bg-error-container/40"
         @click="handleCancelSubscription"
       >
         <template #leftIcon>
-          <XCircle class="w-4 h-4 text-[#EF4444]" />
+          <XCircle class="w-4 h-4 text-error" />
         </template>
         Hủy gói Pro
       </Button>
     </Card>
 
-    <!-- Pricing Cards -->
+    <!-- Pricing Cards (rendered dynamically from GET /api/v1/subscriptions/plans) -->
     <div
-      v-if="!isSubLoading && !isSubError"
+      v-if="!isPageLoading && !isPageError"
       class="grid grid-cols-1 md:grid-cols-2 gap-6"
     >
       <!-- Free Plan -->
       <Card class="flex flex-col justify-between p-8">
         <div>
-          <span class="text-xs font-semibold text-[#94A3B8] uppercase tracking-wider block mb-1">
+          <span class="text-xs font-semibold text-text-muted uppercase tracking-wider block mb-1">
             Học tập cơ bản
           </span>
-          <h2 class="text-xl font-bold text-[#334155] mb-2">
-            Gói Miễn Phí (Free)
+          <h2 class="text-xl font-bold text-text-primary mb-2">
+            Gói Miễn Phí ({{ freePlan.name }})
           </h2>
-          <div class="text-2xl font-extrabold text-[#334155] mb-6">
-            0 <span class="text-sm font-normal text-[#94A3B8]">VNĐ / tháng</span>
+          <div class="text-2xl font-extrabold text-text-primary mb-6">
+            {{ formatVnd(freePlan.price_vnd) }}
+            <span class="text-sm font-normal text-text-muted">VNĐ / Không giới hạn</span>
           </div>
 
-          <ul class="space-y-3 text-xs sm:text-sm text-[#334155] mb-8">
+          <ul class="space-y-3 text-xs sm:text-sm text-text-primary mb-8">
             <li class="flex items-center gap-2.5">
               <Check class="w-5 h-5 text-emerald-700 shrink-0" :stroke-width="2.5" />
-              <span>20 lượt hỏi đáp AI mỗi ngày</span>
+              <span>
+                <strong>{{ formatCount(freePlan.request_limit_per_day) }} lượt</strong> AI mỗi ngày
+                ({{ formatCount(freePlan.token_limit_per_day) }} tokens/ngày)
+              </span>
             </li>
             <li class="flex items-center gap-2.5">
               <Check class="w-5 h-5 text-emerald-700 shrink-0" :stroke-width="2.5" />
-              <span>Upload tài liệu tối đa 20MB</span>
+              <span>
+                Sinh bộ câu hỏi AI tối đa <strong>{{ freePlan.question_gen_limit_per_day }} lượt</strong>/ngày
+              </span>
             </li>
             <li class="flex items-center gap-2.5">
               <Check class="w-5 h-5 text-emerald-700 shrink-0" :stroke-width="2.5" />
-              <span>Luyện thi và chấm điểm trắc nghiệm</span>
+              <span>
+                Upload tài liệu tối đa <strong>{{ freePlan.max_file_mb }} MB</strong> · {{ freePlan.max_pages }} trang
+              </span>
+            </li>
+            <li class="flex items-center gap-2.5">
+              <Check class="w-5 h-5 text-emerald-700 shrink-0" :stroke-width="2.5" />
+              <span>
+                Tối đa <strong>{{ freePlan.max_courses ?? 'Không giới hạn' }} môn học</strong> đang hoạt động
+              </span>
             </li>
           </ul>
         </div>
@@ -256,40 +327,54 @@ const handleCancelSubscription = () => {
       </Card>
 
       <!-- Pro Plan -->
-      <Card class="flex flex-col justify-between p-8 border-2 border-[#7C3AED] relative shadow-md">
+      <Card class="flex flex-col justify-between p-8 border-2 border-primary relative shadow-md">
         <div class="absolute -top-3 right-6">
           <Badge variant="primary">Khuyên Dùng</Badge>
         </div>
 
         <div>
-          <span class="text-xs font-semibold text-[#7C3AED] uppercase tracking-wider block mb-1">
+          <span class="text-xs font-semibold text-primary uppercase tracking-wider block mb-1">
             Tối đa hóa hiệu suất
           </span>
-          <h2 class="text-xl font-bold text-[#334155] mb-2">
-            Gói Nâng Cao (Pro)
+          <h2 class="text-xl font-bold text-text-primary mb-2">
+            Gói Nâng Cao ({{ proPlan.name }})
           </h2>
-          <div class="text-2xl font-extrabold text-[#7C3AED] mb-6">
-            50.000 <span class="text-sm font-normal text-[#94A3B8]">VNĐ / tháng</span>
+          <div class="text-2xl font-extrabold text-primary mb-6">
+            {{ formatVnd(proPlan.price_vnd) }}
+            <span class="text-sm font-normal text-text-muted">
+              VNĐ / {{ proPlan.duration_days ?? 30 }} ngày
+            </span>
           </div>
 
-          <ul class="space-y-3 text-xs sm:text-sm text-[#334155] mb-8">
+          <ul class="space-y-3 text-xs sm:text-sm text-text-primary mb-8">
             <li class="flex items-center gap-2.5">
-              <Check class="w-5 h-5 text-[#6D28D9] shrink-0" :stroke-width="2.5" />
+              <Check class="w-5 h-5 text-primary shrink-0" :stroke-width="2.5" />
               <span>
-                <strong>200 lượt</strong> hỏi đáp AI mỗi ngày
+                <strong>{{ formatCount(proPlan.request_limit_per_day) }} lượt</strong> AI mỗi ngày
+                ({{ formatCount(proPlan.token_limit_per_day) }} tokens/ngày)
               </span>
             </li>
             <li class="flex items-center gap-2.5">
-              <Check class="w-5 h-5 text-[#6D28D9] shrink-0" :stroke-width="2.5" />
-              <span>Chấm điểm tự luận chuyên sâu bằng AI Rubric</span>
+              <Check class="w-5 h-5 text-primary shrink-0" :stroke-width="2.5" />
+              <span>
+                Sinh bộ câu hỏi AI lên tới <strong>{{ proPlan.question_gen_limit_per_day }} lượt</strong>/ngày
+              </span>
             </li>
             <li class="flex items-center gap-2.5">
-              <Check class="w-5 h-5 text-[#6D28D9] shrink-0" :stroke-width="2.5" />
-              <span>Tạo kế hoạch học tập AI cá nhân hóa</span>
+              <Check class="w-5 h-5 text-primary shrink-0" :stroke-width="2.5" />
+              <span>
+                Upload tài liệu tối đa <strong>{{ proPlan.max_file_mb }} MB</strong> · {{ proPlan.max_pages }} trang
+              </span>
             </li>
             <li class="flex items-center gap-2.5">
-              <Check class="w-5 h-5 text-[#6D28D9] shrink-0" :stroke-width="2.5" />
-              <span>Thanh toán VietQR tự động kích hoạt</span>
+              <Check class="w-5 h-5 text-primary shrink-0" :stroke-width="2.5" />
+              <span>
+                <strong>{{ proPlan.max_courses === null || proPlan.max_courses === undefined ? 'Không giới hạn' : `${proPlan.max_courses}` }}</strong> môn học đang hoạt động
+              </span>
+            </li>
+            <li class="flex items-center gap-2.5">
+              <Check class="w-5 h-5 text-primary shrink-0" :stroke-width="2.5" />
+              <span>Chấm tự luận AI Rubric chuyên sâu &amp; thanh toán VietQR tự động kích hoạt</span>
             </li>
           </ul>
         </div>
@@ -303,7 +388,7 @@ const handleCancelSubscription = () => {
           <template #leftIcon>
             <CheckCircle2 class="w-5 h-5 text-emerald-600" />
           </template>
-          Đang sử dụng Gói Pro ({{ currentSub?.days_remaining ?? 30 }} ngày còn lại)
+          Đang sử dụng Gói Pro ({{ currentSub?.days_remaining ?? proPlan.duration_days ?? 30 }} ngày còn lại)
         </Button>
         <Button
           v-else
@@ -315,7 +400,7 @@ const handleCancelSubscription = () => {
           <template #leftIcon>
             <Zap class="w-5 h-5" :stroke-width="2.2" />
           </template>
-          Nâng cấp ngay với VietQR
+          Nâng cấp ngay ({{ formatVnd(proPlan.price_vnd) }} VNĐ)
         </Button>
       </Card>
     </div>

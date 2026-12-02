@@ -44,7 +44,7 @@ class UserUsageSummaryDTO(BaseModel):
     total_tokens: int = 0
     estimated_cost: float = 0.0
     daily_tokens_used: int = 0
-    daily_token_budget: int = 100000
+    daily_token_budget: int = 15000
     by_feature: list[FeatureUsageItemDTO] = Field(default_factory=list)
     by_provider: list[ProviderUsageItemDTO] = Field(default_factory=list)
 
@@ -76,7 +76,7 @@ class UsageService:
         daily_budget = (
             self.token_budget_service.resolve_daily_budget(plan_code)
             if self.token_budget_service is not None
-            else 100000
+            else (80000 if (plan_code or "").strip().lower() == "pro" else 15000)
         )
         if self.token_budget_service is not None:
             try:

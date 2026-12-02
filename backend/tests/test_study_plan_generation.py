@@ -547,6 +547,9 @@ async def client(
     app.dependency_overrides[get_quota_service] = lambda: fake_quota_service
     app.dependency_overrides[get_gemini_adapter] = lambda: mock_gemini_adapter
     app.dependency_overrides[get_prompt_sanitizer] = lambda: sanitizer
+    from app.services.token_budget_service import TokenBudgetService, get_token_budget_service
+
+    app.dependency_overrides[get_token_budget_service] = lambda: TokenBudgetService(redis_client=None)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

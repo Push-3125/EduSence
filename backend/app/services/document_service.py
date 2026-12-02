@@ -408,6 +408,7 @@ class DocumentService:
         title: str | None = None,
         course_id: uuid.UUID | None = None,
         document_role: str | None = None,
+        plan_code: str = "free",
     ) -> DocumentDTO:
         """Validate, store, and persist a new study document upload.
 
@@ -449,13 +450,30 @@ class DocumentService:
         else:
             raise DocumentValidationError("Invalid file upload payload format.")
 
-        # 2. Validate file size (max settings.max_document_size_mb MB, > 0 bytes)
-        max_size_mb = int(settings.max_document_size_mb)
-        max_size_bytes = max_size_mb * 1024 * 1024
+        # 2. Validate file size (plan entitlement cap vs absolute system cap)
+        from app.services.plan_entitlements import (
+            PlanLimitExceededError,
+            get_plan_entitlements,
+        )
+
+        entitlements = await get_plan_entitlements(
+            plan_code, session=getattr(self.document_repo, "session", None)
+        )
+        abs_max_size_mb = int(settings.max_document_size_mb)
+        plan_max_size_mb = min(entitlements.max_file_mb, abs_max_size_mb)
         file_size = len(file_bytes)
-        if file_size > max_size_bytes:
+        if file_size > abs_max_size_mb * 1024 * 1024:
             raise FileTooLargeError(
-                f"File size ({file_size / (1024 * 1024):.2f} MB) exceeds maximum allowed limit of {max_size_mb} MB."
+                f"File size ({file_size / (1024 * 1024):.2f} MB) exceeds maximum allowed limit of {abs_max_size_mb} MB."
+            )
+        if file_size > plan_max_size_mb * 1024 * 1024:
+            raise PlanLimitExceededError(
+                f"Gói {entitlements.plan_code.upper()} chỉ hỗ trợ tệp tối đa {plan_max_size_mb} MB "
+                f"(tệp hiện tại {file_size / (1024 * 1024):.1f} MB). Nâng cấp gói Pro để tải tệp tối đa {abs_max_size_mb} MB.",
+                limit_type="file_size_mb",
+                current_value=round(file_size / (1024 * 1024), 2),
+                max_value=plan_max_size_mb,
+                plan_code=entitlements.plan_code,
             )
         if file_size == 0:
             raise DocumentValidationError("Uploaded file cannot be empty (0 bytes).")
@@ -463,14 +481,24 @@ class DocumentService:
         # 3. Validate file type (PDF, Word, PPTX, PNG, JPEG, WEBP)
         canonical_mime = validate_file_type(orig_filename, raw_content_type)
 
-        # 3b. Validate page/slide count BEFORE uploading to MinIO (Audit #26)
+        # 3b. Validate page/slide count BEFORE uploading to MinIO (Audit #26 + P99-04)
         detected_pages = await asyncio.to_thread(
             _inspect_page_count_before_upload, file_bytes, canonical_mime
         )
-        max_pages = int(settings.max_document_pages)
-        if detected_pages is not None and detected_pages > max_pages:
+        abs_max_pages = int(settings.max_document_pages)
+        plan_max_pages = min(entitlements.max_pages, abs_max_pages)
+        if detected_pages is not None and detected_pages > abs_max_pages:
             raise DocumentValidationError(
-                f"Tài liệu vượt quá giới hạn tối đa {max_pages} trang (phát hiện {detected_pages} trang)."
+                f"Tài liệu vượt quá giới hạn tối đa {abs_max_pages} trang (phát hiện {detected_pages} trang)."
+            )
+        if detected_pages is not None and detected_pages > plan_max_pages:
+            raise PlanLimitExceededError(
+                f"Gói {entitlements.plan_code.upper()} chỉ hỗ trợ tài liệu tối đa {plan_max_pages} trang "
+                f"(phát hiện {detected_pages} trang). Nâng cấp gói Pro để tải tài liệu lên tới {abs_max_pages} trang.",
+                limit_type="page_count",
+                current_value=detected_pages,
+                max_value=plan_max_pages,
+                plan_code=entitlements.plan_code,
             )
 
         # 4. Verify course ownership if course_id provided

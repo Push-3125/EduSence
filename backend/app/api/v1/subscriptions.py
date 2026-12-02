@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
@@ -93,9 +93,67 @@ class QuotaStatusResponse(BaseModel):
     message: str = "AI quota status retrieved successfully."
 
 
+class PublicPlanData(BaseModel):
+    """Public pricing & entitlement catalog item for Free / Pro."""
+
+    code: str
+    name: str
+    price_vnd: int
+    duration_days: int | None = None
+    is_active: bool = True
+    request_limit_per_day: int
+    token_limit_per_day: int
+    question_gen_limit_per_day: int
+    max_file_mb: int
+    max_pages: int
+    max_courses: int | None = None
+    features: dict[str, Any] = {}
+
+
+class PublicPlansResponse(BaseModel):
+    """Standardized response envelope for public subscription plan catalog."""
+
+    success: bool = True
+    data: list[PublicPlanData]
+    message: str = "Subscription plans retrieved successfully."
+
+
 # ---------------------------------------------------------------------------
 # Router Endpoints
 # ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/plans",
+    response_model=PublicPlansResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List public subscription plans with live pricing, quotas, and entitlements",
+)
+async def list_public_plans(
+    service: Annotated[SubscriptionService, Depends(get_subscription_service)],
+) -> PublicPlansResponse:
+    """Public endpoint returning active plans (Free, Pro) directly from DB policies & settings."""
+    plans = await service.list_public_plans()
+    return PublicPlansResponse(
+        data=[
+            PublicPlanData(
+                code=p.code,
+                name=p.name,
+                price_vnd=p.price_vnd,
+                duration_days=p.duration_days,
+                is_active=p.is_active,
+                request_limit_per_day=p.request_limit_per_day,
+                token_limit_per_day=p.token_limit_per_day,
+                question_gen_limit_per_day=p.question_gen_limit_per_day,
+                max_file_mb=p.max_file_mb,
+                max_pages=p.max_pages,
+                max_courses=p.max_courses,
+                features=p.features,
+            )
+            for p in plans
+        ],
+        message="Subscription plans retrieved successfully.",
+    )
 
 
 @router.get(

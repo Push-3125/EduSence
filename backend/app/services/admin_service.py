@@ -557,7 +557,7 @@ class AdminAIService:
         except QuotaPolicyNotFoundError as exc:
             raise AdminActionError(str(exc)) from exc
 
-        # Update in-memory defaults on AIQuotaService if present
+        # Update in-memory defaults on AIQuotaService and invalidate Redis policy cache
         if self.quota_service:
             if norm_code == "free":
                 self.quota_service.update_limits(
@@ -569,6 +569,9 @@ class AdminAIService:
                     pro_limit=request_limit_per_day,
                     warning_threshold_percent=float(warning_threshold_percent),
                 )
+        from app.services.plan_entitlements import invalidate_quota_policy_cache
+
+        await invalidate_quota_policy_cache(norm_code)
 
         # Log security audit event (US 2.23 / Invariant 6)
         await self.audit_repo.log_security_event(

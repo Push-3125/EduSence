@@ -10,6 +10,13 @@ export interface ToastItem {
   variant: ToastVariant;
 }
 
+export interface UpgradePromptPayload {
+  title: string;
+  message: string;
+  limitType?: string | null;
+  ctaLabel?: string;
+}
+
 let activeToastTimer: ReturnType<typeof setTimeout> | null = null;
 let activeToastShownAt = 0;
 const TOAST_DURATION_MS = 4000;
@@ -19,6 +26,7 @@ export const useUIStore = defineStore('ui', () => {
   const isSidebarCollapsed = ref(false);
   const isMobileDrawerOpen = ref(false);
   const toasts = ref<ToastItem[]>([]);
+  const upgradePrompt = ref<UpgradePromptPayload | null>(null);
 
   const scheduleNextToastTimer = (delayMs: number = TOAST_DURATION_MS, resetShownAt = true) => {
     if (activeToastTimer !== null) {
@@ -89,14 +97,25 @@ export const useUIStore = defineStore('ui', () => {
     scheduleNextToastTimer(remainingBeforeNext, false);
   };
 
+  const showUpgradePrompt = (payload: UpgradePromptPayload) => {
+    upgradePrompt.value = payload;
+  };
+
+  const closeUpgradePrompt = () => {
+    upgradePrompt.value = null;
+  };
+
   return {
     isSidebarCollapsed,
     isMobileDrawerOpen,
     toasts,
+    upgradePrompt,
     toggleSidebar,
     setSidebarCollapsed,
     setMobileDrawerOpen,
     addToast,
     removeToast,
+    showUpgradePrompt,
+    closeUpgradePrompt,
   };
 });

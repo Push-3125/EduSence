@@ -36,7 +36,11 @@ from redis.exceptions import RedisError
 
 from app.clients.redis_client import get_redis_client
 from app.core.config import settings
-from app.core.errors import TokenBudgetUnavailableError
+from app.core.errors import (
+    TokenBudgetError,
+    TokenBudgetExceededError,
+    TokenBudgetUnavailableError,
+)
 
 logger = logging.getLogger("edusense.services.token_budget")
 
@@ -64,21 +68,6 @@ if redis.call('TTL', key) < 0 then
 end
 return {1, updated, budget}
 """
-
-
-class TokenBudgetError(Exception):
-    """Base error for token budget service."""
-
-
-class TokenBudgetExceededError(TokenBudgetError):
-    """Raised when daily user token budget is exceeded and Local Ollama fallback is unavailable."""
-
-    def __init__(self, used_tokens: int, daily_budget: int) -> None:
-        self.used_tokens = used_tokens
-        self.daily_budget = daily_budget
-        super().__init__(
-            f"Daily token budget exceeded ({used_tokens}/{daily_budget}) and Local Ollama fallback is unavailable."
-        )
 
 
 @dataclass(frozen=True)
@@ -368,15 +357,26 @@ class TokenBudgetService:
         return settings.app_env == "test" or "PYTEST_CURRENT_TEST" in os.environ
 
     def resolve_daily_budget(self, plan_code: str = "free") -> int:
-        """Resolve daily token budget (pro tier gets 3x base daily budget)."""
-        base = max(1000, int(settings.daily_user_token_budget))
+        """Resolve fallback daily token budget (Free 15,000 / Pro 80,000 per DECISION-PO-02)."""
         if (plan_code or "").strip().lower() == "pro":
-            return base * 3
-        return base
+            return max(1000, int(getattr(settings, "pro_daily_token_budget", 80000)))
+        return max(1000, int(settings.daily_user_token_budget))
+
+    async def _resolve_effective_daily_budget(self, plan_code: str = "free") -> int:
+        """Read live daily token ceiling from cached DB quota_policies, with config fallback."""
+        try:
+            from app.services.plan_entitlements import get_cached_quota_policy
+
+            policy = await get_cached_quota_policy(plan_code, redis_client=self._redis)
+            if policy.token_limit_per_day > 0:
+                return policy.token_limit_per_day
+        except Exception:
+            pass
+        return self.resolve_daily_budget(plan_code)
 
     async def get_daily_usage(self, user_id: uuid.UUID, plan_code: str = "free") -> tuple[int, int]:
         """Return (used_tokens_today, daily_budget) from Redis."""
-        budget = self.resolve_daily_budget(plan_code)
+        budget = await self._resolve_effective_daily_budget(plan_code)
         if self._redis is None:
             if self._is_test_env():
                 return 0, budget
@@ -398,8 +398,15 @@ class TokenBudgetService:
         estimated_tokens: int,
         plan_code: str = "free",
     ) -> TokenBudgetDecision:
-        """Atomically check & reserve daily tokens in Redis (strictly fail-closed when Redis down)."""
-        budget = self.resolve_daily_budget(plan_code)
+        """Atomically check & reserve daily tokens in Redis (fail-closed when Redis down).
+
+        Per docs/pro_99k_pricing_spec.md §2.2:
+        - If daily Cloud token budget is exceeded while Request Limit remains:
+          * OLLAMA_ENABLED=true  -> route to Local Ollama (0 VND) with fallback_reason='budget_exceeded'.
+          * OLLAMA_ENABLED=false -> raise TokenBudgetExceededError (HTTP 429 + Pro upgrade hint for Free).
+        """
+        norm_plan = (plan_code or "free").strip().lower()
+        budget = await self._resolve_effective_daily_budget(norm_plan)
         amount = max(1, int(estimated_tokens))
 
         if self._redis is None:
@@ -438,8 +445,9 @@ class TokenBudgetService:
 
         if settings.ollama_enabled:
             logger.info(
-                "User %s exceeded daily token budget (%d/%d); routing to Local Ollama.",
+                "User %s (%s) exceeded daily cloud token budget (%d/%d); routing to Local Ollama (0 VND).",
                 user_id,
+                norm_plan,
                 used,
                 budget,
             )
@@ -451,7 +459,18 @@ class TokenBudgetService:
                 fallback_reason="budget_exceeded",
             )
 
-        raise TokenBudgetExceededError(used_tokens=used, daily_budget=budget)
+        logger.info(
+            "User %s (%s) exceeded daily cloud token budget (%d/%d) with Ollama disabled; returning HTTP 429.",
+            user_id,
+            norm_plan,
+            used,
+            budget,
+        )
+        raise TokenBudgetExceededError(
+            used_tokens=used,
+            daily_budget=budget,
+            plan_code=norm_plan,
+        )
 
     async def record_daily_tokens(self, *, user_id: uuid.UUID, tokens: int) -> int:
         """Increment Redis daily token usage counter when tokens were not pre-reserved."""

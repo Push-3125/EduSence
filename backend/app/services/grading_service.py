@@ -14,8 +14,10 @@ from __future__ import annotations
 import inspect
 import logging
 import re
+import sys
 import time
 import uuid
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 
@@ -71,6 +73,13 @@ from app.services.retrieval_service import (
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.semantic_grading_helper import evaluate_short_answer_tiers
+from app.services.token_budget_service import (
+    TokenBudgetExceededError,
+    TokenBudgetService,
+    count_tokens,
+    get_feature_token_budget,
+    get_token_budget_service,
+)
 from app.services.weakness_service import WeaknessService, get_weakness_service
 
 logger = logging.getLogger("edusense.services.grading")
@@ -377,6 +386,7 @@ class GradingService:
         retrieval_service: RetrievalService | None = None,
         embedding_adapter: EmbeddingAdapter | None = None,
         weakness_service: WeaknessService | None = None,
+        token_budget_service: TokenBudgetService | None = None,
     ) -> None:
         self.practice_repo = practice_repo
         self.question_repo = question_repo
@@ -391,6 +401,7 @@ class GradingService:
         self.retrieval_service = retrieval_service
         self.embedding_adapter = embedding_adapter
         self.weakness_service = weakness_service
+        self.token_budget_service = token_budget_service
 
     async def _sync_weakness_after_grading(
         self,
@@ -435,7 +446,7 @@ class GradingService:
         user_id: uuid.UUID,
         plan_code: str,
     ) -> None:
-        """Verify quota availability without double-charging before enqueuing Celery grading (Audit #25)."""
+        """Verify quota & token budget availability without double-charging before enqueuing Celery grading (Audit #25)."""
         if hasattr(self.quota_service, "check_quota"):
             status_obj = await self.quota_service.check_quota(
                 user_id=user_id, plan_code=plan_code
@@ -443,6 +454,14 @@ class GradingService:
             if not status_obj.can_proceed:
                 raise QuotaExceededError(
                     f"Daily AI quota of {status_obj.limit} requests reached for user {user_id} ({plan_code} plan)."
+                )
+        if self.token_budget_service is not None and not settings.ollama_enabled:
+            used_tok, budget_tok = await self.token_budget_service.get_daily_usage(
+                user_id=user_id, plan_code=plan_code
+            )
+            if used_tok >= budget_tok:
+                raise TokenBudgetExceededError(
+                    used_tokens=used_tok, daily_budget=budget_tok, plan_code=plan_code
                 )
 
     async def _log_grading_usage(self, **kwargs: Any) -> None:
@@ -750,6 +769,7 @@ class GradingService:
         files: list[AttemptFile] | None = None,
         is_short_answer: bool = False,
         pre_semantic_similarity: float | None = None,
+        attempt_quota_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Grade a single essay or short-answer question using Scoped RAG + Jev + LLM fallback.
 
@@ -943,6 +963,44 @@ class GradingService:
 
         start_time = time.monotonic()
 
+        async def _run_with_attempt_quota(isolated: Any, llm_coro_factory: Any) -> Any:
+            """Charge at most 1 request quota per attempt (P99-03) and enforce §2.2 token budget."""
+            async def _check_tokens_and_call() -> Any:
+                route_to_ollama = False
+                if self.token_budget_service is not None:
+                    g_budget = get_feature_token_budget("grading")
+                    est_tok = (
+                        count_tokens(isolated.system_instruction)
+                        + count_tokens(isolated.user_content)
+                        + g_budget.max_output_tokens
+                    )
+                    decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                        user_id=user_id, estimated_tokens=est_tok, plan_code=plan_code
+                    )
+                    route_to_ollama = decision.route_to_ollama
+                return await llm_coro_factory(route_to_ollama)
+
+            if attempt_quota_state is None:
+                async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+                    return await _check_tokens_and_call()
+
+            reserved_here = False
+            if not attempt_quota_state["reserved"]:
+                await attempt_quota_state["stack"].enter_async_context(
+                    self.quota_service.reserve(user_id=user_id, plan_code=plan_code)
+                )
+                attempt_quota_state["reserved"] = True
+                reserved_here = True
+            try:
+                return await _check_tokens_and_call()
+            except BaseException:
+                if reserved_here:
+                    await attempt_quota_state["stack"].__aexit__(*sys.exc_info())
+                    attempt_quota_state["reserved"] = False
+                else:
+                    await attempt_quota_state["stack"].aclose()
+                raise
+
         try:
             if (
                 jev_result is not None
@@ -978,13 +1036,20 @@ class GradingService:
                     user_query=user_query,
                     retrieved_contexts=all_isolated_contexts,
                 )
-                async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                    fb_output: JevFeedbackOnlyResult = await self.gemini_adapter.agenerate_structured(
+                fb_output: JevFeedbackOnlyResult = await _run_with_attempt_quota(
+                    isolated_prompt,
+                    lambda use_ollama: self.gemini_adapter.agenerate_structured(
                         prompt=isolated_prompt.user_content,
                         response_schema=JevFeedbackOnlyResult,
                         system_instruction=isolated_prompt.system_instruction,
                         temperature=0.2,
-                    )
+                        **(
+                            {"route_to_ollama": True, "fallback_reason": "budget_exceeded"}
+                            if use_ollama
+                            else {}
+                        ),
+                    ),
+                )
                 feedback_msg = fb_output.feedback
                 rationale_msg = fb_output.rationale
                 for idx, item_dict in enumerate(rubric_list):
@@ -1035,15 +1100,20 @@ class GradingService:
                     user_query=user_query,
                     retrieved_contexts=all_isolated_contexts,
                 )
-                async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                    grading_output: EssayGradingResult = (
-                        await self.gemini_adapter.agenerate_structured(
-                            prompt=isolated_prompt.user_content,
-                            response_schema=EssayGradingResult,
-                            system_instruction=isolated_prompt.system_instruction,
-                            temperature=0.2,
-                        )
-                    )
+                grading_output: EssayGradingResult = await _run_with_attempt_quota(
+                    isolated_prompt,
+                    lambda use_ollama: self.gemini_adapter.agenerate_structured(
+                        prompt=isolated_prompt.user_content,
+                        response_schema=EssayGradingResult,
+                        system_instruction=isolated_prompt.system_instruction,
+                        temperature=0.2,
+                        **(
+                            {"route_to_ollama": True, "fallback_reason": "budget_exceeded"}
+                            if use_ollama
+                            else {}
+                        ),
+                    ),
+                )
                 for item in grading_output.rubric_breakdown:
                     item_dict = item.model_dump() if hasattr(item, "model_dump") else dict(item)
                     c_max = float(item_dict.get("max_points") or 0.0)
@@ -1212,6 +1282,7 @@ class GradingService:
 
         results_data: list[dict[str, Any]] = []
         has_pending_essay: bool = False
+        attempt_quota_state: dict[str, Any] = {"reserved": False, "stack": AsyncExitStack()}
 
         # 3. Evaluate each question
         for q in questions:
@@ -1361,6 +1432,7 @@ class GradingService:
                             files=q_files,
                             is_short_answer=True,
                             pre_semantic_similarity=tier_decision.semantic_similarity,
+                            attempt_quota_state=attempt_quota_state,
                         )
                         results_data.append(sa_res)
                     else:
@@ -1405,6 +1477,7 @@ class GradingService:
                         plan_code=plan_code,
                         files=q_files,
                         is_short_answer=False,
+                        attempt_quota_state=attempt_quota_state,
                     )
                     results_data.append(essay_res)
                 else:
@@ -1437,6 +1510,8 @@ class GradingService:
                         "grader_model": "unsupported_type_fallback",
                     }
                 )
+
+        await attempt_quota_state["stack"].aclose()
 
         if has_pending_essay:
             # Audit #25: Pre-flight read-only quota check (no double-charging before Celery worker runs)
@@ -1586,6 +1661,7 @@ class GradingService:
         }
 
         final_results_data: list[dict[str, Any]] = []
+        attempt_quota_state: dict[str, Any] = {"reserved": False, "stack": AsyncExitStack()}
 
         # Retrieve attached attempt files if any (NR-04)
         attempt_files: list[AttemptFile] = []
@@ -1757,6 +1833,7 @@ class GradingService:
                             files=q_files,
                             is_short_answer=True,
                             pre_semantic_similarity=tier_decision.semantic_similarity,
+                            attempt_quota_state=attempt_quota_state,
                         )
                         final_results_data.append(sa_res)
 
@@ -1770,6 +1847,7 @@ class GradingService:
                     plan_code=plan_code,
                     files=q_files,
                     is_short_answer=False,
+                    attempt_quota_state=attempt_quota_state,
                 )
                 final_results_data.append(essay_result)
 
@@ -1787,6 +1865,8 @@ class GradingService:
                         "grader_model": "unsupported_type_fallback",
                     }
                 )
+
+        await attempt_quota_state["stack"].aclose()
 
         raw_total = sum(r["score"] for r in final_results_data if r.get("score") is not None)
         total_score = max(0.0, min(round(raw_total, 2), total_max_score))
@@ -2155,6 +2235,7 @@ async def get_grading_service(
     retrieval_service: Annotated[RetrievalService, Depends(get_retrieval_service)],
     embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
     weakness_service: Annotated[WeaknessService, Depends(get_weakness_service)],
+    token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
 ) -> GradingService:
     """FastAPI dependency yielding a GradingService instance."""
     return GradingService(
@@ -2171,4 +2252,5 @@ async def get_grading_service(
         retrieval_service=retrieval_service,
         embedding_adapter=embedding_adapter,
         weakness_service=weakness_service,
+        token_budget_service=token_budget_service,
     )

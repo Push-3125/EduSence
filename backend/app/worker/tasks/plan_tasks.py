@@ -108,6 +108,9 @@ def generate_study_plan_task(
             usage_repo = AIUsageRepository(session)
             usage_logger = AIUsageLogger(repository=usage_repo)
 
+            from app.clients.redis_client import get_redis_client
+            from app.services.token_budget_service import TokenBudgetService
+
             service = StudyPlanService(
                 study_plan_repo=study_plan_repo,
                 calendar_service=calendar_service,
@@ -115,6 +118,7 @@ def generate_study_plan_task(
                 sanitizer=sanitizer,
                 quota_service=quota_service,
                 usage_logger=usage_logger,
+                token_budget_service=TokenBudgetService(redis_client=get_redis_client()),
             )
 
             # Mark running

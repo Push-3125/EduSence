@@ -261,6 +261,15 @@ class CourseRepository:
         courses = list(result.scalars().all())
         return courses, total
 
+    async def count_active_by_user(self, user_id: uuid.UUID) -> int:
+        """Count active courses owned by the specified user (used for Free plan cap)."""
+        stmt = select(func.count(Course.id)).where(
+            Course.user_id == user_id,
+            Course.status == "active",
+        )
+        result = await self.session.execute(stmt)
+        return int(result.scalar() or 0)
+
     async def list_all_by_user(
         self,
         user_id: uuid.UUID,
