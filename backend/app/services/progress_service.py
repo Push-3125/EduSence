@@ -4,9 +4,8 @@ Adheres strictly to:
 - Invariant 2: Layered architecture (Routers -> Services -> Repositories).
 - Invariant 6: Strict tenant isolation (all operations scoped to authenticated user_id).
 - Business Rules:
-  1. Blended progress percentage from assignments and study plan items.
+  1. Blended progress percentage from study plan items and practice exercises.
   2. Risk status evaluation:
-     - 'overdue': any assignment past due date with status == 'pending'.
      - 'at_risk': progress_percent < 50% and exam within 7 days.
      - 'on_track': default healthy status.
 """
@@ -22,6 +21,7 @@ from fastapi import Depends
 
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
 from app.repositories.exam_repo import Exam, ExamRepository, get_exam_repo
+from app.repositories.notification_repo import NotificationRepository, get_notification_repo
 from app.repositories.progress_repo import (
     ProgressRepository,
     get_progress_repo,
@@ -48,8 +48,6 @@ class CourseProgressDTO:
     course_id: uuid.UUID
     course_name: str
     course_code: str
-    assignments_total: int
-    assignments_completed: int
     study_items_total: int
     study_items_completed: int
     progress_percent: float
@@ -80,12 +78,67 @@ class ProgressService:
         study_plan_repo: StudyPlanRepository,
         exam_repo: ExamRepository,
         question_repo: QuestionRepository | None = None,
+        notification_repo: NotificationRepository | None = None,
     ) -> None:
         self.progress_repo = progress_repo
         self.course_repo = course_repo
         self.study_plan_repo = study_plan_repo
         self.exam_repo = exam_repo
         self.question_repo = question_repo
+        self.notification_repo = notification_repo
+
+    async def _maybe_notify_progress_event(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course: Course,
+        progress_percent: float,
+        risk_status: str,
+        now: datetime,
+    ) -> None:
+        """Emit deduplicated weekly progress alert on at_risk warning or 100% completion."""
+        if self.notification_repo is None:
+            return
+        iso_year, iso_week, _ = now.isocalendar()
+        week_tag = f"{iso_year}-W{iso_week:02d}"
+        if risk_status == "at_risk":
+            dedup_key = f"progress_at_risk:{user_id}:{course.id}:{week_tag}"
+            notif_type = "progress_at_risk"
+            title = f"Cảnh báo tiến độ: {course.name}"
+            content = (
+                f"Môn {course.name} đang ở mức {progress_percent:.0f}% "
+                f"và sắp có kỳ thi trong 7 ngày tới."
+            )
+        elif progress_percent >= 100.0:
+            dedup_key = f"progress_completed:{user_id}:{course.id}:{week_tag}"
+            notif_type = "progress_goal_completed"
+            title = f"Hoàn thành mục tiêu: {course.name}"
+            content = f"Chúc mừng! Bạn đã hoàn thành 100% kế hoạch học tập cho môn {course.name}."
+        else:
+            return
+
+        try:
+            exists = await self.notification_repo.exists_by_dedup_key(
+                user_id=user_id,
+                channel="in_app",
+                deduplication_key=dedup_key,
+            )
+            if exists:
+                return
+            await self.notification_repo.create(
+                user_id=user_id,
+                notification_type=notif_type,
+                category="progress",
+                title=title[:255],
+                content=content,
+                channel="in_app",
+                deduplication_key=dedup_key,
+                target_url=f"/courses/{course.id}",
+                sent_at=now,
+                status="sent",
+            )
+        except Exception:
+            return
 
     @staticmethod
     def _evaluate_course_metrics(
@@ -124,8 +177,6 @@ class ProgressService:
         return {
             "user_id": user_id,
             "course_id": course.id,
-            "assignments_total": 0,
-            "assignments_completed": 0,
             "study_items_total": study_items_total,
             "study_items_completed": study_items_completed,
             "progress_percent": progress_percent,
@@ -170,13 +221,18 @@ class ProgressService:
         )
 
         progress = await self.progress_repo.upsert_course_progress(**metrics)
+        await self._maybe_notify_progress_event(
+            user_id=user_id,
+            course=course,
+            progress_percent=float(progress.progress_percent),
+            risk_status=progress.risk_status,
+            now=now,
+        )
 
         return CourseProgressDTO(
             course_id=course.id,
             course_name=course.name,
             course_code=course.course_code or "",
-            assignments_total=0,
-            assignments_completed=0,
             study_items_total=progress.study_items_total,
             study_items_completed=progress.study_items_completed,
             progress_percent=float(progress.progress_percent),
@@ -241,8 +297,6 @@ class ProgressService:
                 course_id=course.id,
                 course_name=course.name,
                 course_code=course.course_code or "",
-                assignments_total=0,
-                assignments_completed=0,
                 study_items_total=progress_by_course[course.id].study_items_total,
                 study_items_completed=progress_by_course[course.id].study_items_completed,
                 progress_percent=float(progress_by_course[course.id].progress_percent),
@@ -319,6 +373,7 @@ def get_progress_service(
     study_plan_repo: Annotated[StudyPlanRepository, Depends(get_study_plan_repo)],
     exam_repo: Annotated[ExamRepository, Depends(get_exam_repo)],
     question_repo: Annotated[QuestionRepository, Depends(get_question_repo)],
+    notification_repo: Annotated[NotificationRepository, Depends(get_notification_repo)],
 ) -> ProgressService:
     """FastAPI dependency provider for ProgressService."""
     return ProgressService(
@@ -327,6 +382,7 @@ def get_progress_service(
         study_plan_repo=study_plan_repo,
         exam_repo=exam_repo,
         question_repo=question_repo,
+        notification_repo=notification_repo,
     )
 
 

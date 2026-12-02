@@ -16,10 +16,7 @@ import uuid
 from datetime import date
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
-
-from app.core.config import settings
+from app.core.database import create_worker_session_factory
 from app.providers.gemini_adapter import get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger
 from app.repositories.ai_usage_repo import AIUsageRepository
@@ -37,18 +34,8 @@ from app.worker.idempotency import idempotent_task
 
 logger = logging.getLogger("edusense.worker.plan_tasks")
 
-# Worker-dedicated async engine using NullPool to eliminate event-loop cross-contamination in prefork Celery
-_worker_engine = create_async_engine(
-    settings.database_url,
-    poolclass=NullPool,
-    echo=False,
-)
-worker_session_factory = async_sessionmaker(
-    bind=_worker_engine,
-    class_=AsyncSession,
-    autoflush=False,
-    expire_on_commit=False,
-)
+# Worker-dedicated async session factory using NullPool for prefork Celery safety
+worker_session_factory = create_worker_session_factory()
 
 
 def _run_async(coro_fn: Any) -> Any:

@@ -13,25 +13,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends
-from sqlalchemy import (
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    Index,
-    SmallInteger,
-    String,
-    Text,
-    UniqueConstraint,
-    func,
-    select,
-    text,
-)
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.database import Base, get_db
-from app.repositories.user_repo import User
+from app.core.database import get_db
+from app.models.job import BackgroundJob
+from app.models.job import TaskIdempotency as TaskIdempotency
 
 # Mapping between application/task status names and PostgreSQL check constraint values
 STATUS_TO_DB: dict[str, str] = {
@@ -44,138 +31,6 @@ STATUS_TO_API: dict[str, str] = {
     "processing": "running",
     "succeeded": "completed",
 }
-
-
-class BackgroundJob(Base):
-    """Background job model representing background_jobs table."""
-
-    __tablename__ = "background_jobs"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    job_type: Mapped[str] = mapped_column(String(50), nullable=False)
-    status: Mapped[str] = mapped_column(String(20), default="queued", nullable=False)
-    progress: Mapped[int] = mapped_column(SmallInteger, default=0, nullable=False)
-    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    idempotency_key: Mapped[str] = mapped_column(
-        String(255), nullable=False, default=lambda: str(uuid.uuid4())
-    )
-    attempt_count: Mapped[int] = mapped_column(SmallInteger, default=0, nullable=False)
-    max_attempts: Mapped[int] = mapped_column(SmallInteger, default=3, nullable=False)
-    queued_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    started_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    heartbeat_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
-    )
-
-    user: Mapped[User | None] = relationship("User", lazy="select")
-
-    __table_args__ = (
-        UniqueConstraint("idempotency_key", name="uq_background_jobs_idempotency_key"),
-        Index("idx_background_jobs_status_queued", "status", "queued_at"),
-        Index("idx_background_jobs_user_created", "user_id", text("created_at DESC")),
-        CheckConstraint(
-            "status IN ('queued', 'processing', 'succeeded', 'failed', 'cancelled')",
-            name="ck_background_jobs_status",
-        ),
-        CheckConstraint("progress BETWEEN 0 AND 100", name="ck_background_jobs_progress"),
-        CheckConstraint(
-            "attempt_count >= 0 AND max_attempts > 0",
-            name="ck_background_jobs_attempts",
-        ),
-    )
-
-    @property
-    def progress_percent(self) -> int:
-        """Alias property for progress column."""
-        return self.progress
-
-    @progress_percent.setter
-    def progress_percent(self, value: int) -> None:
-        self.progress = value
-
-    @property
-    def result_payload(self) -> dict[str, Any] | None:
-        """Alias property for result column."""
-        return self.result
-
-    @result_payload.setter
-    def result_payload(self, value: dict[str, Any] | None) -> None:
-        self.result = value
-
-
-    @property
-    def completed_at(self) -> datetime | None:
-        """Alias property for finished_at column."""
-        return self.finished_at
-
-    @completed_at.setter
-    def completed_at(self, value: datetime | None) -> None:
-        self.finished_at = value
-
-    @property
-    def api_status(self) -> str:
-        """Normalized status string for API consumers ('running', 'completed', etc.)."""
-        return STATUS_TO_API.get(self.status, self.status)
-
-
-class TaskIdempotency(Base):
-    """PostgreSQL-backed idempotency state tracking for worker tasks (e.g. subscription downgrade)."""
-
-    __tablename__ = "task_idempotency"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    idempotency_key: Mapped[str] = mapped_column(
-        String(255), nullable=False
-    )
-    task_type: Mapped[str] = mapped_column(String(50), nullable=False)
-    state: Mapped[str] = mapped_column(String(20), default="in_progress", nullable=False)
-    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    started_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    finished_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
-    )
-
-    __table_args__ = (
-        UniqueConstraint("idempotency_key", name="uq_task_idempotency_key"),
-        CheckConstraint(
-            "state IN ('in_progress', 'done', 'failed')", name="ck_task_idempotency_state"
-        ),
-    )
 
 
 class JobRepository:
@@ -382,6 +237,105 @@ class JobRepository:
         stmt = select(func.count(BackgroundJob.id))
         res = await self.session.execute(stmt)
         return int(res.scalar() or 0)
+
+    async def get_job_by_id(self, job_id: uuid.UUID) -> BackgroundJob | None:
+        """Fetch any BackgroundJob by UUID (for Admin monitoring/retry)."""
+        stmt = select(BackgroundJob).where(BackgroundJob.id == job_id)
+        res = await self.session.execute(stmt)
+        return res.scalar_one_or_none()
+
+
+_IDEMPOTENCY_STATUS_TO_DB: dict[str, str] = {
+    "PROCESSING": "in_progress",
+    "IN_PROGRESS": "in_progress",
+    "COMPLETED": "done",
+    "DONE": "done",
+    "FAILED": "failed",
+}
+
+_IDEMPOTENCY_DB_TO_STATUS: dict[str, str] = {
+    "in_progress": "PROCESSING",
+    "done": "COMPLETED",
+    "failed": "FAILED",
+}
+
+
+class TaskIdempotencyRepository:
+    """PostgreSQL-backed durable idempotency store (`task_idempotency` table)."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self.session = session
+
+    async def acquire(
+        self,
+        idempotency_key: str,
+        task_type: str,
+        stale_seconds: int = 3600,
+    ) -> bool:
+        """Atomically claim idempotency_key in PostgreSQL; allows retry on FAILED or stale PROCESSING."""
+        stmt = select(TaskIdempotency).where(TaskIdempotency.idempotency_key == idempotency_key)
+        existing = (await self.session.execute(stmt)).scalar_one_or_none()
+        now = datetime.now(UTC)
+
+        if existing is None:
+            record = TaskIdempotency(
+                idempotency_key=idempotency_key,
+                task_type=task_type[:50],
+                state="in_progress",
+                started_at=now,
+                updated_at=now,
+            )
+            self.session.add(record)
+            await self.session.flush()
+            return True
+
+        if existing.state == "done":
+            return False
+
+        if existing.state == "in_progress":
+            updated = existing.updated_at or existing.started_at
+            if updated is not None:
+                if updated.tzinfo is None:
+                    updated = updated.replace(tzinfo=UTC)
+                if (now - updated).total_seconds() < stale_seconds:
+                    return False
+
+        existing.state = "in_progress"
+        existing.started_at = now
+        existing.finished_at = None
+        existing.updated_at = now
+        await self.session.flush()
+        return True
+
+    async def mark_status(
+        self,
+        idempotency_key: str,
+        status: str,
+        result: dict[str, Any] | None = None,
+    ) -> TaskIdempotency | None:
+        """Transition task_idempotency state to PROCESSING, COMPLETED, or FAILED."""
+        db_state = _IDEMPOTENCY_STATUS_TO_DB.get(status.strip().upper(), "failed")
+        stmt = select(TaskIdempotency).where(TaskIdempotency.idempotency_key == idempotency_key)
+        record = (await self.session.execute(stmt)).scalar_one_or_none()
+        if record is None:
+            return None
+        now = datetime.now(UTC)
+        record.state = db_state
+        if result is not None:
+            record.result = result
+        if db_state in ("done", "failed"):
+            record.finished_at = now
+        record.updated_at = now
+        await self.session.flush()
+        return record
+
+    async def get_status(self, idempotency_key: str) -> str | None:
+        """Return canonical status ('PROCESSING', 'COMPLETED', 'FAILED') or None."""
+        stmt = select(TaskIdempotency.state).where(TaskIdempotency.idempotency_key == idempotency_key)
+        raw = (await self.session.execute(stmt)).scalar_one_or_none()
+        if raw is None:
+            return None
+        return _IDEMPOTENCY_DB_TO_STATUS.get(str(raw), str(raw).upper())
 
 
 async def get_job_repo(

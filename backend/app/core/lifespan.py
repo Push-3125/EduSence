@@ -38,11 +38,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             )
         if not settings.sepay_account_number or settings.sepay_account_number.strip() in ("", "0123456789"):
             raise RuntimeError(
-                f"CRITICAL STARTUP ERROR: SEPAY_ACCOUNT_NUMBER must be configured with a real bank account when APP_ENV='{settings.app_env}'."
+                f"CRITICAL STARTUP ERROR: SEPAY_ACCOUNT_NUMBER must be configured with a real bank account when APP_ENV='{settings.app_env}'."  # noqa: E501
             )
         if len(settings.secret_key.strip()) < 32 or settings.secret_key.strip() in weak_keys:
             raise RuntimeError(
-                f"CRITICAL STARTUP ERROR: Insecure or default SECRET_KEY is not permitted when APP_ENV='{settings.app_env}'."
+                f"CRITICAL STARTUP ERROR: Insecure or default SECRET_KEY is not permitted when APP_ENV='{settings.app_env}'."  # noqa: E501
             )
         if settings.allow_insecure_webhook:
             raise RuntimeError(

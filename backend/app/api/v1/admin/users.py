@@ -1,14 +1,22 @@
 """Admin student accounts management API endpoints (US 2.22)."""
 
 import uuid
-from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field, field_validator
-from pydantic_core import PydanticCustomError
 
 from app.core.security import get_current_active_user
+from app.schemas.admin_users import (
+    OverrideStudentPlanRequest,
+    PaginationMeta,
+    StudentDetailData,
+    StudentDetailResponse,
+    StudentListItemData,
+    StudentListResponse,
+    StudentProfileData,
+    StudentSubscriptionData,
+    UpdateStudentStatusRequest,
+)
 from app.services.admin_service import (
     AdminActionError,
     AdminUserNotFoundError,
@@ -41,154 +49,6 @@ async def require_admin(
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
-
-
-class StudentProfileData(BaseModel):
-    """Student profile attributes."""
-
-    id: uuid.UUID | None = None
-    user_id: uuid.UUID
-    full_name: str
-    display_name: str | None = None
-    avatar_url: str | None = None
-    phone_number: str | None = None
-    university: str | None = None
-    major: str | None = None
-    academic_year: int | None = None
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
-
-
-class StudentSubscriptionData(BaseModel):
-    """Student active subscription information."""
-
-    id: uuid.UUID | None = None
-    plan_code: str
-    plan_name: str
-    status: str
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
-    is_active: bool
-    days_remaining: int = 0
-
-
-class StudentListItemData(BaseModel):
-    """Student summary representation for paginated lists."""
-
-    id: uuid.UUID
-    email: str
-    full_name: str
-    display_name: str | None = None
-    avatar_url: str | None = None
-    is_active: bool
-    is_email_verified: bool
-    current_plan_code: str
-    roles: list[str]
-    university: str | None = None
-    major: str | None = None
-    created_at: datetime
-    last_login_at: datetime | None = None
-
-
-class StudentDetailData(BaseModel):
-    """Comprehensive student account details."""
-
-    id: uuid.UUID
-    email: str
-    full_name: str
-    display_name: str | None = None
-    avatar_url: str | None = None
-    is_active: bool
-    is_email_verified: bool
-    current_plan_code: str
-    roles: list[str]
-    created_at: datetime
-    updated_at: datetime
-    last_login_at: datetime | None = None
-    profile: StudentProfileData | None = None
-    subscription: StudentSubscriptionData | None = None
-
-
-class PaginationMeta(BaseModel):
-    """Pagination metadata block."""
-
-    page: int
-    page_size: int
-    total_count: int
-    total_pages: int
-
-
-class StudentListResponse(BaseModel):
-    """Standard envelope for paginated student listing."""
-
-    success: bool = True
-    data: list[StudentListItemData]
-    meta: PaginationMeta
-    message: str = "Student accounts retrieved successfully."
-
-
-class StudentDetailResponse(BaseModel):
-    """Standard envelope for single student account detail."""
-
-    success: bool = True
-    data: StudentDetailData
-    message: str = "Student account details retrieved successfully."
-
-
-class UpdateStudentStatusRequest(BaseModel):
-    """Payload to activate or suspend a student account."""
-
-    is_active: bool
-    reason: str = Field(
-        ...,
-        min_length=1,
-        max_length=500,
-        description="Audit reason for status change (required)",
-    )
-
-    @field_validator("reason")
-    @classmethod
-    def validate_reason(cls, value: str) -> str:
-        """Ensure reason contains meaningful non-whitespace text."""
-        stripped = value.strip()
-        if not stripped:
-            raise PydanticCustomError(
-                "value_error", "Reason cannot be empty or whitespace."
-            )
-        return stripped
-
-
-class OverrideStudentPlanRequest(BaseModel):
-    """Payload to manually override a student's subscription plan."""
-
-    plan_code: str = Field(
-        ...,
-        min_length=1,
-        max_length=20,
-        description="Target subscription plan code (e.g. 'free', 'pro')",
-    )
-    duration_days: int | None = Field(
-        default=None,
-        ge=1,
-        le=3650,
-        description="Duration in days for paid plans (defaults to plan default or 30)",
-    )
-    reason: str = Field(
-        default="",
-        max_length=500,
-        description="Optional audit justification for overriding plan",
-    )
-
-    @field_validator("plan_code")
-    @classmethod
-    def validate_plan_code(cls, value: str) -> str:
-        """Strip and validate plan_code."""
-        stripped = value.strip().lower()
-        if not stripped:
-            raise PydanticCustomError(
-                "value_error", "Plan code cannot be empty or whitespace."
-            )
-        return stripped
 
 
 # ---------------------------------------------------------------------------
@@ -424,3 +284,36 @@ async def override_student_plan(
         data=_dto_to_detail_data(dto),
         message=f"Student subscription plan has been updated to '{payload.plan_code}'.",
     )
+
+
+@router.delete(
+    "/{user_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Delete a student account (Admin only, cascades via FK)",
+)
+async def delete_student_account(
+    user_id: uuid.UUID,
+    request: Request,
+    admin: Annotated[UserDTO, Depends(require_admin)],
+    admin_service: Annotated[AdminUserService, Depends(get_admin_user_service)],
+) -> dict[str, object]:
+    """Permanently delete a student account and record an audit security event."""
+    ip_address = request.client.host if request.client else None
+    user_agent = request.headers.get("user-agent")
+    try:
+        await admin_service.delete_student(
+            admin_user=admin,
+            student_id=user_id,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+    except AdminUserNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AdminActionError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    return {
+        "success": True,
+        "data": {"deleted_user_id": str(user_id)},
+        "message": "Student account deleted successfully.",
+    }

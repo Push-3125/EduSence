@@ -52,7 +52,7 @@ def test_equal_weight_within_same_attempt_no_row_order_bias() -> None:
     """Audit #35: all questions inside the same attempt share identical attempt weight."""
     t1 = datetime(2026, 5, 1, 10, 0, tzinfo=UTC)
     forward = [{"attempt_id": uuid.uuid4(), "graded_at": t1, "preset_type": "midterm", "ratios": [0.0, 0.0, 1.0, 1.0]}]
-    reversed_order = [{"attempt_id": uuid.uuid4(), "graded_at": t1, "preset_type": "midterm", "ratios": [1.0, 1.0, 0.0, 0.0]}]
+    reversed_order = [{"attempt_id": uuid.uuid4(), "graded_at": t1, "preset_type": "midterm", "ratios": [1.0, 1.0, 0.0, 0.0]}]  # noqa: E501
     s_fwd, _, _, _ = evaluate_scope_attempts(forward)
     s_rev, _, _, _ = evaluate_scope_attempts(reversed_order)
     assert s_fwd == pytest.approx(0.5, abs=1e-4)

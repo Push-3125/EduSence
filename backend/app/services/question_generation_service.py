@@ -25,7 +25,6 @@ from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import settings
-from app.core.errors import TokenBudgetUnavailableError
 from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
 from app.providers.gemini_adapter import (
@@ -157,7 +156,7 @@ class GeneratedQuestionItem(BaseModel):
     )
     correct_answer: str = Field(
         default="",
-        description="Correct answer choice for multiple_choice, or concise answer for short_answer, or benchmark model answer for essay",
+        description="Correct answer choice for multiple_choice, or concise answer for short_answer, or benchmark model answer for essay",  # noqa: E501
     )
     explanation: str | None = Field(
         default=None,
@@ -498,10 +497,11 @@ PRESET_CONFIGS: dict[str, dict[str, Any]] = {
         "type_counts": {"multiple_choice": 20, "short_answer": 4, "essay": 1},
         "prompt_guideline": (
             "Yêu cầu cấu trúc đề thi GIỮA KỲ gồm chính xác 25 câu hỏi được phân bổ theo ma trận chuẩn:\n"
-            "- 20 câu trắc nghiệm (multiple_choice): 6 câu Nhận biết (recognition), 6 câu Thông hiểu (comprehension), 5 câu Vận dụng (application), 3 câu Vận dụng cao (advanced_application).\n"
+            "- 20 câu trắc nghiệm (multiple_choice): 6 câu Nhận biết (recognition), 6 câu Thông hiểu (comprehension), 5 câu Vận dụng (application), 3 câu Vận dụng cao (advanced_application).\n"  # noqa: E501
             "- 4 câu hỏi ngắn (short_answer): 1 câu Nhận biết, 1 câu Thông hiểu, 1 câu Vận dụng, 1 câu Vận dụng cao.\n"
             "- 1 câu tự luận (essay): Vận dụng (application).\n"
-            "Mỗi câu multiple_choice phải có 4 lựa chọn rõ ràng. Câu short_answer yêu cầu trả lời ngắn gọn 1-3 câu. Câu essay có lời giải chi tiết và barem điểm."
+            "Mỗi câu multiple_choice phải có 4 lựa chọn rõ ràng. Câu short_answer yêu cầu trả lời ngắn gọn 1-3 "
+            "câu. Câu essay có lời giải chi tiết và barem điểm."
         ),
     },
     "chapter_review": {
@@ -511,7 +511,7 @@ PRESET_CONFIGS: dict[str, dict[str, Any]] = {
         "type_counts": {"multiple_choice": 10, "short_answer": 2, "essay": 0},
         "prompt_guideline": (
             "Yêu cầu cấu trúc bài tập ÔN TẬP THEO CHƯƠNG gồm chính xác 12 câu hỏi:\n"
-            "- 10 câu trắc nghiệm (multiple_choice): 4 câu Nhận biết (recognition), 3 câu Thông hiểu (comprehension), 2 câu Vận dụng (application), 1 câu Vận dụng cao (advanced_application).\n"
+            "- 10 câu trắc nghiệm (multiple_choice): 4 câu Nhận biết (recognition), 3 câu Thông hiểu (comprehension), 2 câu Vận dụng (application), 1 câu Vận dụng cao (advanced_application).\n"  # noqa: E501
             "- 2 câu hỏi ngắn (short_answer): 1 câu Thông hiểu (comprehension), 1 câu Vận dụng (application).\n"
         ),
     },
@@ -522,9 +522,9 @@ PRESET_CONFIGS: dict[str, dict[str, Any]] = {
         "type_counts": {"multiple_choice": 20, "short_answer": 5, "essay": 2},
         "prompt_guideline": (
             "Yêu cầu cấu trúc đề thi CUỐI KỲ gồm chính xác 27 câu hỏi được phân bổ theo ma trận chuẩn:\n"
-            "- 20 câu trắc nghiệm (multiple_choice): 5 câu Nhận biết (recognition), 6 câu Thông hiểu (comprehension), 6 câu Vận dụng (application), 3 câu Vận dụng cao (advanced_application).\n"
+            "- 20 câu trắc nghiệm (multiple_choice): 5 câu Nhận biết (recognition), 6 câu Thông hiểu (comprehension), 6 câu Vận dụng (application), 3 câu Vận dụng cao (advanced_application).\n"  # noqa: E501
             "- 5 câu hỏi ngắn (short_answer): 1 câu Nhận biết, 1 câu Thông hiểu, 2 câu Vận dụng, 1 câu Vận dụng cao.\n"
-            "- 2 câu tự luận (essay): 1 câu Vận dụng (application), 1 câu Vận dụng cao (advanced_application - giải quyết tình huống/bài toán tổng hợp).\n"
+            "- 2 câu tự luận (essay): 1 câu Vận dụng (application), 1 câu Vận dụng cao (advanced_application - giải quyết tình huống/bài toán tổng hợp).\n"  # noqa: E501
         ),
     },
 }
@@ -708,7 +708,8 @@ class QuestionGenerationService:
         )
         # Strip markdown emphasis/code delimiters without touching math '*' operator
         cleaned = re.sub(r"\*\*|__|`|~~", "", cleaned)
-        # Strip non-math punctuation while keeping digits and math operators (+ - * / = < > ^ % ≤ ≥ ≠ ± × ÷ √ π ∑ ∫ ∞ ( ) [ ] { })
+        # Strip non-math punctuation while keeping digits and math operators (+ - * / = < > ^ % ≤ ≥ ≠ ± × ÷ √ π ∑ ∫
+        # ∞ ( ) [ ] { })
         cleaned = re.sub(r"[.,?!;:\"'“”‘’…—–]+", " ", cleaned)
         return re.sub(r"\s+", " ", cleaned).strip().lower()
 
@@ -1045,7 +1046,7 @@ class QuestionGenerationService:
                         "document_name": f"Bản tóm tắt đã sửa — Chương {ch.chapter_index}: {ch.title}",
                         "page_number": getattr(ch, "start_page", None),
                         "content": edited_text,
-                        "formatted": f"[Bản tóm tắt đã chỉnh sửa | Chương {ch.chapter_index}: {ch.title}] {edited_text}",
+                        "formatted": f"[Bản tóm tắt đã chỉnh sửa | Chương {ch.chapter_index}: {ch.title}] {edited_text}",  # noqa: E501
                     }
                 )
             ch_chunks: list[Any] = []
@@ -1414,7 +1415,8 @@ class QuestionGenerationService:
         )
         if not sampled:
             raise QuestionBankFallbackEmptyError(
-                "Hệ thống AI đang quá tải hoặc hết hạn mức, và Ngân hàng câu hỏi của môn học hiện chưa có câu hỏi phù hợp để tổng hợp dự phòng."
+                "Hệ thống AI đang quá tải hoặc hết hạn mức, và Ngân hàng câu hỏi của môn học hiện chưa có câu hỏi"
+                " phù hợp để tổng hợp dự phòng."
             )
 
         bank = await self.question_repo.create_bank(
@@ -1468,12 +1470,13 @@ class QuestionGenerationService:
         ):
             await self._safe_await(course_session.commit())
         try:
-            from app.worker.tasks.question_tasks import consolidate_course_questions_task
+            from app.clients.queue_client import get_queue_client
 
-            consolidate_course_questions_task.delay(
-                str(course_id),
-                str(user_id),
-                run_key=f"{course_id}:{uuid.uuid4().hex}",
+            get_queue_client().dispatch_task(
+                "app.worker.tasks.question.consolidate_course_questions",
+                args=[str(course_id), str(user_id)],
+                kwargs={"run_key": f"{course_id}:{uuid.uuid4().hex}"},
+                queue="default",
             )
             logger.info(
                 "Triggered consolidate_course_questions_task for course %s (count=%s)",
@@ -1515,7 +1518,7 @@ class QuestionGenerationService:
         clean_type = question_type.strip().lower()
         if clean_type not in {"multiple_choice", "short_answer", "essay", "mixed"}:
             raise InvalidQuestionConfigError(
-                f"Invalid question_type '{question_type}'. Must be one of: 'multiple_choice', 'short_answer', 'essay', 'mixed'."
+                f"Invalid question_type '{question_type}'. Must be one of: 'multiple_choice', 'short_answer', 'essay', 'mixed'."  # noqa: E501
             )
 
         clean_diff = difficulty.strip().lower()
@@ -1566,15 +1569,21 @@ class QuestionGenerationService:
             f"You are an expert university professor and examination designer for EduSense. "
             f"Your task is to generate high-quality academic questions based strictly on the provided study material. "
             f"Generate EXACTLY {num_questions} distinct questions with difficulty level '{clean_diff}'. "
-            f"Write all fields (bank_name, description, content, options, correct_answer, explanation) in the SAME language as the study material (use Vietnamese if the document is in Vietnamese). "
+            f"Write all fields (bank_name, description, content, options, correct_answer, explanation) in the "
+            f"SAME language as the study material (use Vietnamese if the document is in Vietnamese). "
             f"Question format requirement: {clean_type}. "
-            f"- If 'multiple_choice': each question must contain exactly 4 distinct, realistic answer options in the 'options' list (do NOT use generic placeholders like 'Option A'), "
-            f"  and 'correct_answer' MUST be the exact full text of the correct option from the 'options' list (not just a single letter 'A'/'B'/'C'/'D'). Provide a thorough pedagogical explanation. "
-            f"- If 'short_answer': 'options' must be null/empty, and 'correct_answer' must provide a concise 1-3 sentence expected answer. "
-            f"- If 'essay': 'options' must be null/empty, and 'correct_answer' must provide a comprehensive model benchmark solution and rubric guidelines. "
-            f"- If 'mixed': provide a balanced combination of multiple_choice, short_answer, and essay questions totaling {num_questions} questions. "
-            f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid trivial recall. "
-            f"Each question MUST test a distinct concept or angle; NEVER repeat or paraphrase the same question within the set.\n\n"
+            f"- If 'multiple_choice': each question must contain exactly 4 distinct, realistic answer options in "
+            f"the 'options' list (do NOT use generic placeholders like 'Option A'), "
+            f"  and 'correct_answer' MUST be the exact full text of the correct option from the 'options' list "
+            f"(not just a single letter 'A'/'B'/'C'/'D'). Provide a thorough pedagogical explanation. "
+            f"- If 'short_answer': 'options' must be null/empty, and 'correct_answer' must provide a concise 1-3 "
+            f"sentence expected answer. "
+            f"- If 'essay': 'options' must be null/empty, and 'correct_answer' must provide a comprehensive model"
+            f" benchmark solution and rubric guidelines. "
+            f"- If 'mixed': provide a balanced combination of multiple_choice, short_answer, and essay questions totaling {num_questions} questions. "  # noqa: E501
+            f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid "
+            f"trivial recall. "
+            f"Each question MUST test a distinct concept or angle; NEVER repeat or paraphrase the same question within the set.\n\n"  # noqa: E501
             f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
@@ -1614,7 +1623,7 @@ class QuestionGenerationService:
                     fb_counts = {
                         "multiple_choice": max(1, num_questions // 2),
                         "short_answer": max(0, (num_questions - max(1, num_questions // 2)) // 2),
-                        "essay": max(0, num_questions - max(1, num_questions // 2) - max(0, (num_questions - max(1, num_questions // 2)) // 2)),
+                        "essay": max(0, num_questions - max(1, num_questions // 2) - max(0, (num_questions - max(1, num_questions // 2)) // 2)),  # noqa: E501
                     }
                 else:
                     fb_counts = {clean_type: num_questions}
@@ -1754,11 +1763,11 @@ class QuestionGenerationService:
         parts: list[str] = []
         if ask_counts["multiple_choice"] > 0:
             parts.append(
-                f"- Chính xác {ask_counts['multiple_choice']} câu trắc nghiệm ('multiple_choice') với 4 lựa chọn rõ ràng."
+                f"- Chính xác {ask_counts['multiple_choice']} câu trắc nghiệm ('multiple_choice') với 4 lựa chọn rõ ràng."  # noqa: E501
             )
         if ask_counts["short_answer"] > 0:
             parts.append(
-                f"- Chính xác {ask_counts['short_answer']} câu hỏi ngắn ('short_answer') kèm 'accepted_synonyms' (2-5 từ đồng nghĩa/viết tắt hợp lệ)."
+                f"- Chính xác {ask_counts['short_answer']} câu hỏi ngắn ('short_answer') kèm 'accepted_synonyms' (2-5 từ đồng nghĩa/viết tắt hợp lệ)."  # noqa: E501
             )
         if ask_counts["essay"] > 0:
             parts.append(
@@ -1784,7 +1793,7 @@ class QuestionGenerationService:
         )
         system_base = (
             f"Bạn là chuyên gia khảo thí của EduSense. Hãy bổ sung chính xác {total_ask} câu hỏi HOÀN TOÀN MỚI "
-            f"(khác hẳn về tình huống/góc độ/khái niệm so với các câu đã có) cho môn '{course_name}', mức độ '{difficulty}':\n"
+            f"(khác hẳn về tình huống/góc độ/khái niệm so với các câu đã có) cho môn '{course_name}', mức độ '{difficulty}':\n"  # noqa: E501
             + "\n".join(parts)
             + (f"\n{avoid_block}\n" if avoid_block else "\n")
             + f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n{AI_JSON_FORMAT_INSTRUCTIONS}"
@@ -1933,7 +1942,7 @@ class QuestionGenerationService:
             raise InvalidQuestionConfigError("Total requested questions must be at least 1.")
         if total_requested > MAX_QUESTIONS_PER_REQUEST:
             raise InvalidQuestionConfigError(
-                f"Tổng số câu hỏi mỗi lượt tạo không được vượt quá {MAX_QUESTIONS_PER_REQUEST} câu (đã yêu cầu {total_requested})."
+                f"Tổng số câu hỏi mỗi lượt tạo không được vượt quá {MAX_QUESTIONS_PER_REQUEST} câu (đã yêu cầu {total_requested})."  # noqa: E501
             )
 
         clean_diff = difficulty.strip().lower()
@@ -2184,8 +2193,8 @@ class QuestionGenerationService:
             reinforce_count = max(0, total_deficit - weak_count)
             weakness_instruction = (
                 f"\nCHẾ ĐỘ ÔN BÙ PHẦN YẾU (70/30):\n"
-                f"- Phân bổ khoảng {weak_count}/{total_deficit} câu (~70%) tập trung trực tiếp vào các chương/mục đang yếu: {', '.join(weak_names)}.\n"
-                f"- Phân bổ khoảng {reinforce_count}/{total_deficit} câu (~30%) để củng cố kiến thức nền tảng liên quan.\n"
+                f"- Phân bổ khoảng {weak_count}/{total_deficit} câu (~70%) tập trung trực tiếp vào các chương/mục đang yếu: {', '.join(weak_names)}.\n"  # noqa: E501
+                f"- Phân bổ khoảng {reinforce_count}/{total_deficit} câu (~30%) để củng cố kiến thức nền tảng liên quan.\n"  # noqa: E501
                 f"- Sắp xếp độ khó nâng dần từ Cơ bản (recognition/comprehension) → Vận dụng (application).\n"
             )
 
@@ -2212,7 +2221,7 @@ class QuestionGenerationService:
                 logger.warning("Failed to fetch existing question stems for prompt avoidance: %s", avoid_exc)
 
         avoid_existing_block = (
-            "\nCÁC CÂU HỎI ĐÃ TỒN TẠI TRONG MÔN (TUYỆT ĐỐI KHÔNG HỎI LẠI CÙNG Ý — hãy tạo câu mới ở góc độ tình huống, tính toán, so sánh hoặc phân tích lỗi):\n"
+            "\nCÁC CÂU HỎI ĐÃ TỒN TẠI TRONG MÔN (TUYỆT ĐỐI KHÔNG HỎI LẠI CÙNG Ý — hãy tạo câu mới ở góc độ tình huống, tính toán, so sánh hoặc phân tích lỗi):\n"  # noqa: E501
             + "\n".join(f"- {line}" for line in db_avoid_contents[:30])
             + "\n"
             if db_avoid_contents
@@ -2226,15 +2235,15 @@ class QuestionGenerationService:
         type_breakdown_parts: list[str] = []
         if req_mc > 0:
             type_breakdown_parts.append(
-                f"- Chính xác {req_mc} câu trắc nghiệm ('multiple_choice') với 4 lựa chọn rõ ràng và 'correct_answer' là nội dung đầy đủ của đáp án đúng."
+                f"- Chính xác {req_mc} câu trắc nghiệm ('multiple_choice') với 4 lựa chọn rõ ràng và 'correct_answer' là nội dung đầy đủ của đáp án đúng."  # noqa: E501
             )
         if req_sa > 0:
             type_breakdown_parts.append(
-                f"- Chính xác {req_sa} câu hỏi ngắn ('short_answer') với options=null, 'correct_answer' ngắn gọn 1-3 câu và BẮT BUỘC điền 'accepted_synonyms' (2-5 cách diễn đạt đồng nghĩa/viết tắt chấp nhận được)."
+                f"- Chính xác {req_sa} câu hỏi ngắn ('short_answer') với options=null, 'correct_answer' ngắn gọn 1-3 câu và BẮT BUỘC điền 'accepted_synonyms' (2-5 cách diễn đạt đồng nghĩa/viết tắt chấp nhận được)."  # noqa: E501
             )
         if req_es > 0:
             type_breakdown_parts.append(
-                f"- Chính xác {req_es} câu tự luận ('essay') với options=null và 'correct_answer' là đáp án mẫu kèm barem điểm."
+                f"- Chính xác {req_es} câu tự luận ('essay') với options=null và 'correct_answer' là đáp án mẫu kèm barem điểm."  # noqa: E501
             )
 
         system_base = (
@@ -2247,11 +2256,11 @@ class QuestionGenerationService:
             + (f"\n{objective_instructions}\n" if objective_instructions else "")
             + avoid_existing_block
             + "\nYêu cầu bắt buộc:\n"
-            + "1. Ghi rõ 'taxonomy_level' ('recognition', 'comprehension', 'application', 'advanced_application') và 'chapter_index' nếu xác định được.\n"
+            + "1. Ghi rõ 'taxonomy_level' ('recognition', 'comprehension', 'application', 'advanced_application') và 'chapter_index' nếu xác định được.\n"  # noqa: E501
             + "2. Viết bằng ngôn ngữ của tài liệu (tiếng Việt nếu tài liệu là tiếng Việt).\n"
-            + "3. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n"
+            + "3. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n"  # noqa: E501
             + "4. Với câu 'short_answer', luôn cung cấp 'accepted_synonyms' gồm các từ đồng nghĩa/viết tắt hợp lệ.\n"
-            + "5. Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, gắn đúng mã CLO vào 'clo_codes' (không tự bịa mã ngoài danh sách).\n"
+            + "5. Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, gắn đúng mã CLO vào 'clo_codes' (không tự bịa mã ngoài danh sách).\n"  # noqa: E501
             + f"\n{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         user_query = (
@@ -2484,7 +2493,8 @@ class QuestionGenerationService:
         await self.question_repo.add_questions(bank.id, unique_questions)
         await self._trigger_consolidation_if_needed(course_id=course_id, user_id=user_id)
 
-        # Audit #18 & #21: compute real confidence via Dense Embedding & pass 0 tokens so usage_logger uses real captured_usage
+        # Audit #18 & #21: compute real confidence via Dense Embedding & pass 0 tokens so usage_logger uses real
+        # captured_usage
         conf_score: float | None = None
         conf_level: str | None = None
         if self.embedding_adapter is not None and unique_questions:
@@ -2555,7 +2565,7 @@ class QuestionGenerationService:
         )
         if not docs:
             raise EmptyDocumentError(
-                f"Môn học '{course.name}' chưa có tài liệu nào ở trạng thái 'embedded'. Vui lòng tải tài liệu lên trước khi tạo đề."
+                f"Môn học '{course.name}' chưa có tài liệu nào ở trạng thái 'embedded'. Vui lòng tải tài liệu lên trước khi tạo đề."  # noqa: E501
             )
 
         doc_titles = {
@@ -2667,17 +2677,17 @@ class QuestionGenerationService:
             f"{preset_info['prompt_guideline']}\n"
             + (f"{objective_instructions}\n" if objective_instructions else "")
             + "Các yêu cầu bắt buộc:\n"
-            + "1. Độ khó và phân loại nhận thức (taxonomy_level) phải được ghi rõ: 'recognition', 'comprehension', 'application', hoặc 'advanced_application'.\n"
+            + "1. Độ khó và phân loại nhận thức (taxonomy_level) phải được ghi rõ: 'recognition', 'comprehension', 'application', hoặc 'advanced_application'.\n"  # noqa: E501
             + "2. Loại câu hỏi (question_type) phải chính xác: 'multiple_choice', 'short_answer', hoặc 'essay'.\n"
             + "3. Viết hoàn toàn bằng TIẾNG VIỆT (trừ các thuật ngữ kỹ thuật/tiếng Anh chuyên ngành).\n"
             + "4. Đảm bảo câu hỏi có tính thực tế, kiểm tra tư duy sâu, không hỏi mẹo hoặc câu hỏi sáo rỗng.\n"
-            + "5. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n"
+            + "5. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n"  # noqa: E501
             + "6. Với câu 'short_answer', BẮT BUỘC điền 'accepted_synonyms' (2-5 từ đồng nghĩa/viết tắt hợp lệ).\n"
             + "7. Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, gắn đúng mã CLO vào 'clo_codes'.\n\n"
             + f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             + f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
-        user_query = f"Hãy tạo {preset_info['title']} cho môn học '{course.name}'{chapter_context} dựa trên tài liệu cung cấp."
+        user_query = f"Hãy tạo {preset_info['title']} cho môn học '{course.name}'{chapter_context} dựa trên tài liệu cung cấp."  # noqa: E501
 
         prompt_contexts = ([clo_context] if clo_context else []) + sampled_chunks
         isolated_prompt = self.sanitizer.build_isolated_prompt(
@@ -3072,7 +3082,7 @@ class QuestionGenerationService:
                         ),
                         options=None,
                         correct_answer=fact,
-                        explanation="Trình bày đầy đủ ý chính, giải thích rõ khái niệm và liên hệ nội dung trong tài liệu.",
+                        explanation="Trình bày đầy đủ ý chính, giải thích rõ khái niệm và liên hệ nội dung trong tài liệu.",  # noqa: E501
                         difficulty=clean_diff,
                     )
                 )
@@ -3180,7 +3190,7 @@ class QuestionGenerationService:
                 or len(getattr(b, "effective_questions", None) or getattr(b, "questions", None) or []) > 0
             )
         ]
-        return [QuestionBankDTO.from_orm(b) for b in valid_banks], min(total, len(valid_banks)) if len(valid_banks) != len(banks) else total
+        return [QuestionBankDTO.from_orm(b) for b in valid_banks], min(total, len(valid_banks)) if len(valid_banks) != len(banks) else total  # noqa: E501
 
     async def delete_bank(
         self,
@@ -3435,6 +3445,36 @@ class QuestionGenerationService:
         if reloaded is None:
             raise QuestionBankNotFoundError(f"Failed to reload question bank {bank.id}.")
         return QuestionBankDTO.from_orm(reloaded)
+
+    async def enqueue_async_generation_job(
+        self,
+        *,
+        user_id: uuid.UUID,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Create a background_jobs record and enqueue question generation via TaskQueueClient."""
+        from app.clients.queue_client import get_queue_client
+        from app.repositories.job_repo import JobRepository
+
+        session = getattr(self.question_repo, "session", None)
+        job_id = uuid.uuid4()
+        if session is not None:
+            job_repo = JobRepository(session)
+            job = await job_repo.create_job(user_id=user_id, job_type="question_generation")
+            job_id = job.id
+            if hasattr(session, "commit"):
+                await session.commit()
+
+        try:
+            get_queue_client().enqueue_question_bank_generation(
+                job_id=str(job_id),
+                user_id=str(user_id),
+                payload=payload,
+            )
+        except Exception as exc:
+            logger.warning("Celery dispatch exception for question generation job %s: %s", job_id, exc)
+
+        return {"job_id": job_id, "status": "queued", "progress": 0}
 
 
 # ---------------------------------------------------------------------------

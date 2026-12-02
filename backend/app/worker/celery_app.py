@@ -4,8 +4,19 @@ import logging
 
 from celery import Celery  # type: ignore
 from celery.schedules import crontab  # type: ignore
+from celery.signals import before_task_publish, task_postrun, task_prerun  # type: ignore
 
 from app.core.config import settings
+from app.core.logging import (
+    CORRELATION_ID_HEADER,
+    configure_structured_logging,
+    correlation_id_ctx,
+    get_correlation_id,
+    set_correlation_id,
+)
+
+if settings.log_format.strip().lower() == "json":
+    configure_structured_logging(service_name="edusense-worker")
 
 logger = logging.getLogger("edusense.celery")
 logger.info(
@@ -36,16 +47,28 @@ celery_app.conf.update(
     broker_connection_retry_on_startup=True,
     task_routes={
         "app.worker.tasks.document.*": {"queue": "documents"},
+        "app.worker.tasks.document_tasks.*": {"queue": "documents"},
         "app.worker.tasks.summary.*": {"queue": "summaries"},
+        "app.worker.tasks.summary_tasks.*": {"queue": "summaries"},
         "app.worker.tasks.email.*": {"queue": "emails"},
+        "app.worker.tasks.email_tasks.*": {"queue": "emails"},
         "app.worker.tasks.reminder_tasks.*": {"queue": "emails"},
         "app.worker.tasks.subscription.*": {"queue": "subscriptions"},
         "app.worker.tasks.downgrade_task.*": {"queue": "subscriptions"},
         "app.worker.tasks.payment_tasks.*": {"queue": "subscriptions"},
+        "app.worker.tasks.ollama.*": {"queue": "ollama"},
+        "app.worker.tasks.ollama_tasks.*": {"queue": "ollama"},
         "app.worker.tasks.practice.*": {"queue": "default"},
         "app.worker.tasks.practice_tasks.*": {"queue": "default"},
+        "app.worker.tasks.question_tasks.*": {"queue": "default"},
+        "app.worker.tasks.plan_tasks.*": {"queue": "default"},
     },
     beat_schedule={
+        "scan-stuck-document-tasks": {
+            "task": "app.worker.tasks.document_tasks.scan_stuck_document_tasks",
+            "schedule": crontab(minute="*/5"),  # R-01 Stuck-Task Requeue Scanner every 5 minutes
+            "kwargs": {"limit": 50},
+        },
         "scan-exam-reminders-daily": {
             "task": "app.worker.tasks.reminder_tasks.scan_upcoming_exam_reminders",
             "schedule": crontab(hour=8, minute=0),  # Run daily at 08:00 UTC
@@ -63,6 +86,31 @@ celery_app.conf.update(
         },
     },
 )
+
+
+@before_task_publish.connect
+def _propagate_correlation_id_on_publish(headers: dict | None = None, **_kwargs: object) -> None:
+    """Attach active X-Correlation-ID to outbound Celery task headers."""
+    if headers is None:
+        return
+    cid = get_correlation_id()
+    if cid and CORRELATION_ID_HEADER not in headers:
+        headers[CORRELATION_ID_HEADER] = cid
+
+
+@task_prerun.connect
+def _restore_correlation_id_on_prerun(task: object = None, **_kwargs: object) -> None:
+    """Restore X-Correlation-ID from Celery request headers into worker logging context."""
+    req = getattr(task, "request", None)
+    req_headers = getattr(req, "headers", None) or {}
+    incoming = req_headers.get(CORRELATION_ID_HEADER) if isinstance(req_headers, dict) else None
+    set_correlation_id(str(incoming) if incoming else None)
+
+
+@task_postrun.connect
+def _clear_correlation_id_on_postrun(**_kwargs: object) -> None:
+    """Clear worker correlation context after task finishes."""
+    correlation_id_ctx.set("")
 
 # Auto-discover tasks in the worker package
 celery_app.autodiscover_tasks(["app.worker", "app.worker.tasks"])

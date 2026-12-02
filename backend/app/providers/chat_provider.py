@@ -200,9 +200,12 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 f"<current_question>\n{query}\n</current_question>\n\n"
                 f"<conversation_history>\n{history_block}\n</conversation_history>\n\n"
                 "QUY TẮC BẮT BUỘC: Hãy đánh giá và trả lời <current_question> DỰA TRÊN <untrusted_student_context>. "
-                "Chỉ dùng <conversation_history> để hiểu đại từ/ý tham chiếu nếu <current_question> liên quan đến mạch hỏi đáp trước. "
-                "Nếu <current_question> hỏi về chủ đề hoàn toàn ngoài phạm vi tài liệu (không có trong <untrusted_student_context>), "
-                "hãy từ chối lịch sự bằng tiếng Việt rằng tài liệu môn học không đề cập đến chủ đề này; TUYỆT ĐỐI không bỏ qua <current_question> để viết tiếp <conversation_history>."
+                "Chỉ dùng <conversation_history> để hiểu đại từ/ý tham chiếu nếu <current_question> liên quan đến"
+                " mạch hỏi đáp trước. "
+                "Nếu <current_question> hỏi về chủ đề hoàn toàn ngoài phạm vi tài liệu (không có trong "
+                "<untrusted_student_context>), "
+                "hãy từ chối lịch sự bằng tiếng Việt rằng tài liệu môn học không đề cập đến chủ đề này; TUYỆT ĐỐI"
+                " không bỏ qua <current_question> để viết tiếp <conversation_history>."
             )
 
         if self.sanitizer is not None:

@@ -81,8 +81,8 @@ const uploadQueue = useUploadQueue();
 const id = computed(() => (typeof route.params.id === 'string' ? route.params.id : undefined));
 
 // BS-03 (QĐ #3): Remove 'exams' tab from CourseDetailPage
-const activeTab = ref<'summary' | 'materials' | 'assignments'>(
-  route.query.tab === 'practice' ? 'assignments' : 'summary',
+const activeTab = ref<'summary' | 'materials' | 'practice'>(
+  route.query.tab === 'practice' ? 'practice' : 'summary',
 );
 const uploadRole = ref<DocumentRole>('lecture');
 const isUploadModalOpen = ref(false);
@@ -102,7 +102,7 @@ const summaryScopeTab = ref<'document_outline' | 'chapter_current' | 'chapter_cl
 
 // Reset state cục bộ khi chuyển sang môn học khác
 watch(id, () => {
-  activeTab.value = route.query.tab === 'practice' ? 'assignments' : 'summary';
+  activeTab.value = route.query.tab === 'practice' ? 'practice' : 'summary';
   isUploadModalOpen.value = false;
   expandedMaterialFolders.value = {};
   selectedBank.value = null;
@@ -621,7 +621,7 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
         :items="[
           { id: 'summary', label: 'Tóm tắt môn học (AI)' },
           { id: 'materials', label: 'Tài liệu học tập', badgeCount: isDocsLoading ? undefined : documents.length },
-          { id: 'assignments', label: 'Bài tập', badgeCount: isBanksLoading ? undefined : totalPracticeBanksCount },
+          { id: 'practice', label: 'Bài tập', badgeCount: isBanksLoading ? undefined : totalPracticeBanksCount },
         ]"
         @change="(tab) => { activeTab = tab as any; }"
       />
@@ -1111,7 +1111,7 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
     </div>
 
     <!-- TAB 3: BÀI TẬP (Mục 3.2 & BS-06: NO direct create button here; 2 allowed entry points only) -->
-    <div v-if="activeTab === 'assignments'" class="space-y-8">
+    <div v-if="activeTab === 'practice'" class="space-y-8">
       <Card class="space-y-5 rounded-2xl">
         <div class="pb-3 border-b border-border">
           <h2 class="text-base font-extrabold text-text-primary flex items-center gap-2">

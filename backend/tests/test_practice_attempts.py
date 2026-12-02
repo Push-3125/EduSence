@@ -760,7 +760,7 @@ async def test_practice_attempt_lifecycle_end_to_end(
             },
             {
                 "question_id": str(essay_q.id),
-                "answer_text": "Dijkstra algorithm iteratively selects vertex with smallest tentative distance and relaxes outgoing edges.",
+                "answer_text": "Dijkstra algorithm iteratively selects vertex with smallest tentative distance and relaxes outgoing edges.",  # noqa: E501
             },
         ]
     }

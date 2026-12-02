@@ -137,7 +137,7 @@ def scan_upcoming_exam_reminders(
                 body_html = (
                     f"<p>Hello,</p>"
                     f"<p>This is a reminder that your exam <strong>{html.escape(exam.title)}</strong> "
-                    f"for course <strong>{html.escape(course.name)}</strong> is scheduled on <strong>{exam_str}</strong>.</p>"
+                    f"for course <strong>{html.escape(course.name)}</strong> is scheduled on <strong>{exam_str}</strong>.</p>"  # noqa: E501
                     f"<p><strong>Location:</strong> {html.escape(location_text)}<br>"
                     f"<strong>Duration:</strong> {html.escape(duration_text)}</p>"
                     f"<p>Good luck with your preparation!</p>"
@@ -184,6 +184,5 @@ def scan_upcoming_exam_reminders(
 
 
 __all__ = [
-    "scan_assignment_deadline_reminders",
     "scan_upcoming_exam_reminders",
 ]

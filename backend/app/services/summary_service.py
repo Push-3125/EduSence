@@ -3,7 +3,8 @@
 Adheres strictly to EduSense Invariants & Audit fixes:
 - YC 1: Inline editing via update_summary (sets is_edited=True).
 - YC 2: Resumable Map-Reduce via BatchSummaryService when large document exceeds single-pass budget (#1).
-- YC 4: Enforces 3 scope modes ('chapter_current', 'chapter_cluster', 'document_outline'); rejects 'full_document' (#40).
+- YC 4: Enforces 3 scope modes ('chapter_current', 'chapter_cluster', 'document_outline'); rejects 'full_document'
+(#40).
 - YC 5: Injects sanitized target-chapter CLOs only (#14).
 - YC 8: Logs real Dense Embedding confidence score (#18).
 - Audit #4/#5: Fail-closed TokenBudgetService check before Cloud LLM call.
@@ -21,6 +22,7 @@ from typing import Annotated, Any, Awaitable, Callable
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.config import settings
 from app.core.prompts import AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
 from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
@@ -350,7 +352,7 @@ class SummaryService:
                 source_texts = fit_contexts_to_token_budget(raw_texts, feature="summary")
             else:
                 # Audit #40: never dump unbounded full doc when chapter table is empty
-                source_texts = raw_texts if (self.batch_summary_service is not None and job_id is not None) else fit_contexts_to_token_budget(raw_texts, feature="summary")
+                source_texts = raw_texts if (self.batch_summary_service is not None and job_id is not None) else fit_contexts_to_token_budget(raw_texts, feature="summary")  # noqa: E501
 
         budget = get_feature_token_budget("summary")
         total_input_tokens = sum(count_tokens(t) for t in source_texts)
@@ -382,7 +384,7 @@ class SummaryService:
             contexts = ([clo_context] if clo_context else []) + packed
             system_base = SUMMARY_SYSTEM_INSTRUCTIONS[clean_type]
             if clean_scope == "document_outline":
-                system_base += "\nChế độ 'document_outline': Tập trung lập dàn ý mục lục tổng quan và các chủ đề chính của tài liệu."
+                system_base += "\nChế độ 'document_outline': Tập trung lập dàn ý mục lục tổng quan và các chủ đề chính của tài liệu."  # noqa: E501
             isolated_prompt = self.sanitizer.build_isolated_prompt(
                 system_base=system_base,
                 user_query=f"Hãy tạo bản tóm tắt mức '{clean_type}' (phạm vi: '{clean_scope}') cho tài liệu này.",
@@ -415,7 +417,11 @@ class SummaryService:
 
             latency_ms = int((time.monotonic() - start_time) * 1000)
             summary_content = response.text if hasattr(response, "text") else str(response)
-            model_name = getattr(response, "model", None) or getattr(self.gemini_adapter, "model", "gemini-text")
+            model_name = str(
+                getattr(response, "model", None)
+                or getattr(self.gemini_adapter, "model", "gemini-text")
+                or "gemini-text"
+            )
 
             # Audit #18: real confidence score via Dense Embedding
             conf_score: float | None = None
@@ -512,22 +518,49 @@ class SummaryService:
                 await commit_res
 
         try:
-            from app.worker.tasks.summary_tasks import generate_summary_task
+            from app.clients.queue_client import get_queue_client
 
-            generate_summary_task.delay(
-                str(job.id),
-                str(document_id),
-                str(user_id),
-                clean_type,
-                plan_code,
-                clean_scope,
-                str(chapter_id) if chapter_id else None,
-                [str(c) for c in (chapter_ids or [])] or None,
+            get_queue_client().dispatch_task(
+                "app.worker.tasks.summary.generate_summary",
+                args=[
+                    str(job.id),
+                    str(document_id),
+                    str(user_id),
+                    clean_type,
+                    plan_code,
+                    clean_scope,
+                    str(chapter_id) if chapter_id else None,
+                    [str(c) for c in (chapter_ids or [])] or None,
+                ],
+                queue="summaries",
             )
         except Exception as exc:
             logger.warning("Celery dispatch exception (e.g. running in eager/test mode): %s", exc)
 
         return JobDTO.from_orm(job)
+
+    async def should_auto_async(
+        self,
+        user_id: uuid.UUID,
+        document_id: uuid.UUID,
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
+    ) -> bool:
+        """Auto-route large documents exceeding AUTO_ASYNC_CHAR_THRESHOLD to background Map-Reduce."""
+        threshold = int(getattr(settings, "auto_async_char_threshold", 15000))
+        if threshold <= 0:
+            return False
+        doc = await self.document_repo.get_by_id_and_user(document_id, user_id)
+        if not doc:
+            return False
+        chunks = await self._load_document_chunks(document_id)
+        if chapter_id is not None:
+            chunks = [c for c in chunks if getattr(c, "chapter_id", None) == chapter_id]
+        elif chapter_ids:
+            allowed = set(chapter_ids)
+            chunks = [c for c in chunks if getattr(c, "chapter_id", None) in allowed]
+        total_chars = sum(len(getattr(c, "content", "") or "") for c in chunks)
+        return total_chars > threshold
 
     async def get_job_status(self, user_id: uuid.UUID, job_id: uuid.UUID) -> JobDTO:
         job = await self.job_repo.get_job(user_id=user_id, job_id=job_id)

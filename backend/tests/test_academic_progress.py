@@ -5,22 +5,20 @@ Validates:
 - Invariant 6 (Strict Tenant Isolation): User A cannot calculate, view, or recalculate User B's course progress.
 - Database Constraints:
   * uq_course_progress_user_course: UNIQUE(user_id, course_id)
-  * ck_course_progress_counts: assignments_total >= 0 AND assignments_completed >= 0
-    AND study_items_total >= 0 AND study_items_completed >= 0
-    AND assignments_completed <= assignments_total
+  * ck_course_progress_counts: study_items_total >= 0 AND study_items_completed >= 0
     AND study_items_completed <= study_items_total
   * ck_course_progress_percent: progress_percent BETWEEN 0 AND 100
   * ck_course_progress_risk: risk_status IN ('on_track', 'at_risk', 'overdue')
 - Progress Calculation:
-  * Course with 0 assignments and 0 study items -> 0% progress and 'on_track'.
-  * Course with completed assignments -> accurate blended percentage.
-  * Course with overdue assignment -> risk_status = 'overdue'.
+  * Course with 0 study items -> 0% progress and 'on_track'.
+  * Course with completed study items -> accurate completion percentage.
+  * Course with overdue study items -> risk_status = 'overdue'.
   * Course with exam within 7 days and low progress (< 50%) -> risk_status = 'at_risk'.
   * Course with exam within 7 days and good progress (>= 50%) -> risk_status = 'on_track'.
   * Overdue status takes precedence over at_risk.
 - Dashboard Aggregation:
   * Overall percentage, counts of on_track, at_risk, overdue.
-  * Upcoming urgent deadlines (pending assignments & exams within 7 days).
+  * Upcoming urgent deadlines (exams & study items within 7 days).
   * Empty dashboard when student has no courses.
 - REST API Endpoints:
   * Authentication (401 on unauthenticated, 403 on inactive).
@@ -364,8 +362,6 @@ class FakeProgressRepository(ProgressRepository):
         self,
         user_id: uuid.UUID,
         course_id: uuid.UUID,
-        assignments_total: int,
-        assignments_completed: int,
         study_items_total: int,
         study_items_completed: int,
         progress_percent: float,
@@ -373,11 +369,8 @@ class FakeProgressRepository(ProgressRepository):
     ) -> CourseProgress:
         # Enforce check constraints matching DB schema
         if (
-            assignments_total < 0
-            or assignments_completed < 0
-            or study_items_total < 0
+            study_items_total < 0
             or study_items_completed < 0
-            or assignments_completed > assignments_total
             or study_items_completed > study_items_total
         ):
             raise ValueError("ck_course_progress_counts constraint violation")
@@ -393,8 +386,6 @@ class FakeProgressRepository(ProgressRepository):
 
         if key in self.progress_store:
             rec = self.progress_store[key]
-            rec.assignments_total = assignments_total
-            rec.assignments_completed = assignments_completed
             rec.study_items_total = study_items_total
             rec.study_items_completed = study_items_completed
             rec.progress_percent = progress_percent
@@ -407,8 +398,6 @@ class FakeProgressRepository(ProgressRepository):
             id=uuid.uuid4(),
             user_id=user_id,
             course_id=course_id,
-            assignments_total=assignments_total,
-            assignments_completed=assignments_completed,
             study_items_total=study_items_total,
             study_items_completed=study_items_completed,
             progress_percent=progress_percent,
@@ -553,15 +542,13 @@ async def test_repository_constraint_enforcement(fake_progress_repo: FakeProgres
     u_id = uuid.uuid4()
     c_id = uuid.uuid4()
 
-    # Completed > total assignments
+    # Completed > total study items
     with pytest.raises(ValueError, match="ck_course_progress_counts"):
         await fake_progress_repo.upsert_course_progress(
             user_id=u_id,
             course_id=c_id,
-            assignments_total=2,
-            assignments_completed=3,
-            study_items_total=0,
-            study_items_completed=0,
+            study_items_total=2,
+            study_items_completed=3,
             progress_percent=50.0,
             risk_status="on_track",
         )
@@ -571,9 +558,7 @@ async def test_repository_constraint_enforcement(fake_progress_repo: FakeProgres
         await fake_progress_repo.upsert_course_progress(
             user_id=u_id,
             course_id=c_id,
-            assignments_total=-1,
-            assignments_completed=0,
-            study_items_total=0,
+            study_items_total=-1,
             study_items_completed=0,
             progress_percent=0.0,
             risk_status="on_track",
@@ -584,10 +569,8 @@ async def test_repository_constraint_enforcement(fake_progress_repo: FakeProgres
         await fake_progress_repo.upsert_course_progress(
             user_id=u_id,
             course_id=c_id,
-            assignments_total=2,
-            assignments_completed=2,
-            study_items_total=0,
-            study_items_completed=0,
+            study_items_total=2,
+            study_items_completed=2,
             progress_percent=105.0,
             risk_status="on_track",
         )
@@ -597,10 +580,8 @@ async def test_repository_constraint_enforcement(fake_progress_repo: FakeProgres
         await fake_progress_repo.upsert_course_progress(
             user_id=u_id,
             course_id=c_id,
-            assignments_total=2,
-            assignments_completed=2,
-            study_items_total=0,
-            study_items_completed=0,
+            study_items_total=2,
+            study_items_completed=2,
             progress_percent=100.0,
             risk_status="failing",
         )
@@ -615,10 +596,8 @@ async def test_repository_upsert_uniqueness(fake_progress_repo: FakeProgressRepo
     p1 = await fake_progress_repo.upsert_course_progress(
         user_id=u_id,
         course_id=c_id,
-        assignments_total=2,
-        assignments_completed=1,
-        study_items_total=0,
-        study_items_completed=0,
+        study_items_total=2,
+        study_items_completed=1,
         progress_percent=50.0,
         risk_status="on_track",
     )
@@ -627,10 +606,8 @@ async def test_repository_upsert_uniqueness(fake_progress_repo: FakeProgressRepo
     p2 = await fake_progress_repo.upsert_course_progress(
         user_id=u_id,
         course_id=c_id,
-        assignments_total=2,
-        assignments_completed=2,
-        study_items_total=0,
-        study_items_completed=0,
+        study_items_total=2,
+        study_items_completed=2,
         progress_percent=100.0,
         risk_status="on_track",
     )
@@ -638,7 +615,7 @@ async def test_repository_upsert_uniqueness(fake_progress_repo: FakeProgressRepo
     all_progress = await fake_progress_repo.list_progress(user_id=u_id)
     assert len(all_progress) == 1
     assert p2.progress_percent == 100.0
-    assert p2.assignments_completed == 2
+    assert p2.study_items_completed == 2
 
 
 # ---------------------------------------------------------------------------
@@ -647,12 +624,12 @@ async def test_repository_upsert_uniqueness(fake_progress_repo: FakeProgressRepo
 
 
 @pytest.mark.asyncio
-async def test_progress_zero_assignments_zero_study_items(
+async def test_progress_zero_study_items(
     progress_service: ProgressService,
     fake_course_repo: FakeCourseRepository,
     student_a: User,
 ) -> None:
-    """Course with 0 assignments and 0 study items should calculate 0% progress and 'on_track'."""
+    """Course with 0 study items should calculate 0% progress and 'on_track'."""
     course = await fake_course_repo.create(
         user_id=student_a.id,
         name="Empty Course 101",
@@ -666,8 +643,6 @@ async def test_progress_zero_assignments_zero_study_items(
     assert dto.course_id == course.id
     assert dto.course_name == "Empty Course 101"
     assert dto.course_code == "EC101"
-    assert dto.assignments_total == 0
-    assert dto.assignments_completed == 0
     assert dto.study_items_total == 0
     assert dto.study_items_completed == 0
     assert dto.progress_percent == 0.0
@@ -730,8 +705,6 @@ async def test_progress_completed_study_items(
         user_id=student_a.id, course_id=course.id
     )
 
-    assert dto.assignments_total == 0
-    assert dto.assignments_completed == 0
     assert dto.study_items_total == 3
     assert dto.study_items_completed == 2
     assert dto.progress_percent == 66.67
@@ -764,10 +737,10 @@ async def test_progress_at_risk_low_progress_and_upcoming_exam(
     await fake_plan_repo.add_items(
         plan_id=plan.id,
         items_data=[
-            {"course_id": course.id, "title": "Topic 1", "scheduled_start": now + timedelta(days=1), "status": "completed"},
-            {"course_id": course.id, "title": "Topic 2", "scheduled_start": now + timedelta(days=2), "status": "pending"},
-            {"course_id": course.id, "title": "Topic 3", "scheduled_start": now + timedelta(days=3), "status": "pending"},
-            {"course_id": course.id, "title": "Topic 4", "scheduled_start": now + timedelta(days=4), "status": "pending"},
+            {"course_id": course.id, "title": "Topic 1", "scheduled_start": now + timedelta(days=1), "status": "completed"},  # noqa: E501
+            {"course_id": course.id, "title": "Topic 2", "scheduled_start": now + timedelta(days=2), "status": "pending"},  # noqa: E501
+            {"course_id": course.id, "title": "Topic 3", "scheduled_start": now + timedelta(days=3), "status": "pending"},  # noqa: E501
+            {"course_id": course.id, "title": "Topic 4", "scheduled_start": now + timedelta(days=4), "status": "pending"},  # noqa: E501
         ],
     )
 
@@ -812,8 +785,8 @@ async def test_progress_on_track_high_progress_with_upcoming_exam(
     await fake_plan_repo.add_items(
         plan_id=plan.id,
         items_data=[
-            {"course_id": course.id, "title": "Logic", "scheduled_start": now + timedelta(days=1), "status": "completed"},
-            {"course_id": course.id, "title": "Graphs", "scheduled_start": now + timedelta(days=2), "status": "pending"},
+            {"course_id": course.id, "title": "Logic", "scheduled_start": now + timedelta(days=1), "status": "completed"},  # noqa: E501
+            {"course_id": course.id, "title": "Graphs", "scheduled_start": now + timedelta(days=2), "status": "pending"},  # noqa: E501
         ],
     )
 
@@ -859,7 +832,7 @@ async def test_dashboard_aggregation_multi_course(
     await fake_plan_repo.add_items(
         plan_id=plan.id,
         items_data=[
-            {"course_id": c1.id, "title": "C1-Item1", "scheduled_start": now + timedelta(days=1), "status": "completed"},
+            {"course_id": c1.id, "title": "C1-Item1", "scheduled_start": now + timedelta(days=1), "status": "completed"},  # noqa: E501
         ],
     )
 
@@ -868,7 +841,7 @@ async def test_dashboard_aggregation_multi_course(
     await fake_plan_repo.add_items(
         plan_id=plan.id,
         items_data=[
-            {"course_id": c2.id, "title": "C2-Item1", "scheduled_start": now + timedelta(days=1), "status": "completed"},
+            {"course_id": c2.id, "title": "C2-Item1", "scheduled_start": now + timedelta(days=1), "status": "completed"},  # noqa: E501
             {"course_id": c2.id, "title": "C2-Item2", "scheduled_start": now + timedelta(days=2), "status": "pending"},
             {"course_id": c2.id, "title": "C2-Item3", "scheduled_start": now + timedelta(days=3), "status": "pending"},
             {"course_id": c2.id, "title": "C2-Item4", "scheduled_start": now + timedelta(days=4), "status": "pending"},

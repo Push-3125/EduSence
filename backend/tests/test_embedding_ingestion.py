@@ -4,7 +4,8 @@ Validates:
 - EduSense Invariant 4: Shared EmbeddingAdapter provider with 768-dim pgvector vectors.
 - EduSense Invariant 6: Strict tenant isolation during vector retrieval.
 - EduSense Invariant 8: Chunks stored with UNIQUE(document_id, chunk_index) and ON CONFLICT DO UPDATE.
-- Database constraint: ck_documents_embedded_complete (status <> 'embedded' OR (total_chunks > 0 AND chunks_processed = total_chunks)).
+- Database constraint: ck_documents_embedded_complete (status <> 'embedded' OR (total_chunks > 0 AND
+chunks_processed = total_chunks)).
 """
 
 import io
@@ -64,7 +65,7 @@ def _create_pdf_bytes(text: str = "EduSense Sample Content", num_pages: int = 1)
         b"%PDF-1.4\n"
         b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
         b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"  # noqa: E501
         b"4 0 obj << /Length " + str(len(stream_content)).encode() + b" >> stream\n"
         + stream_content + b"\nendstream endobj\n"
         b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"

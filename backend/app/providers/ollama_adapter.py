@@ -256,7 +256,7 @@ class OllamaAdapter:
         if not self._use_redis_semaphore:
             return False
         try:
-            redis = get_redis_client()
+            redis: Any = get_redis_client()
             ttl = max(30, int(self._timeout) + 15)
             acquired = await redis.eval(
                 _ACQUIRE_SLOT_LUA,
@@ -278,7 +278,7 @@ class OllamaAdapter:
 
     async def _release_cluster_slot(self) -> None:
         try:
-            redis = get_redis_client()
+            redis: Any = get_redis_client()
             await redis.eval(_RELEASE_SLOT_LUA, 1, _OLLAMA_INFLIGHT_KEY)
         except Exception:
             pass

@@ -1,4 +1,6 @@
-"""Admin user management service handling student listing, details, suspension/activation, and plan overrides (US 2.22)."""
+"""Admin user management service handling student listing, details, suspension/activation, and plan overrides (US
+2.22).
+"""
 
 from __future__ import annotations
 
@@ -6,7 +8,7 @@ import math
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 
@@ -471,6 +473,43 @@ class AdminUserService:
             days_remaining=0,
         )
 
+    async def delete_student(
+        self,
+        *,
+        admin_user: UserDTO | User,
+        student_id: uuid.UUID,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> None:
+        """Delete a student account (cascade via FKs), forbidding self-deletion and logging audit event."""
+        admin_id = admin_user.id
+        if admin_id == student_id:
+            raise AdminActionError("Administrators cannot delete their own account.")
+
+        target = await self.user_repo.get_by_id(student_id)
+        if target is None:
+            raise AdminUserNotFoundError(f"User '{student_id}' not found.")
+
+        deleted = await self.user_repo.delete_user(student_id)
+        if not deleted:
+            raise AdminUserNotFoundError(f"User '{student_id}' not found.")
+
+        await self.audit_repo.log_security_event(
+            event_type="admin_user_deleted",
+            actor_user_id=admin_id,
+            target_user_id=student_id,
+            severity="warning",
+            ip_address=ip_address,
+            user_agent=user_agent,
+            details={
+                "deleted_user_id": str(student_id),
+                "deleted_email": target.email,
+            },
+        )
+        from app.core.auth_cache import invalidate_cached_auth_user
+
+        await invalidate_cached_auth_user(student_id)
+
 
 def get_admin_user_service(
     user_repo: Annotated[UserRepository, Depends(get_user_repo)],
@@ -816,12 +855,14 @@ class AdminSystemService:
         job_repo: JobRepository,
         user_repo: UserRepository,
         ai_usage_repo: AIUsageRepository | None = None,
+        payment_repo: PaymentRepository | None = None,
     ) -> None:
         self.document_repo = document_repo
         self.chunk_repo = chunk_repo
         self.job_repo = job_repo
         self.user_repo = user_repo
         self.ai_usage_repo = ai_usage_repo
+        self.payment_repo = payment_repo
 
     async def get_storage_report(self) -> StorageReportDTO:
         """Fetch system-wide document storage and vector chunk metrics."""
@@ -909,6 +950,73 @@ class AdminSystemService:
             total_jobs=total_jobs,
         )
 
+    async def retry_failed_job(self, job_id: uuid.UUID) -> dict[str, Any]:
+        """Reset a failed BackgroundJob to queued and re-dispatch via TaskQueueClient."""
+        job = await self.job_repo.get_job_by_id(job_id) if hasattr(self.job_repo, "get_job_by_id") else None
+        if job is None:
+            raise AdminActionError(f"Background job '{job_id}' not found.")
+        if job.status not in ("failed", "cancelled"):
+            raise AdminActionError(
+                f"Background job '{job_id}' is in status '{job.status}' and cannot be retried."
+            )
+
+        updated = await self.job_repo.update_job_status(
+            job_id=job.id,
+            status="queued",
+            progress_percent=0,
+            error_message=None,
+        )
+        if updated is None:
+            raise AdminActionError(f"Failed to reset job '{job_id}'.")
+
+        from app.clients.queue_client import get_queue_client
+
+        queue_client = get_queue_client()
+        task_name_map = {
+            "document_summarization": ("app.worker.tasks.summary.generate_summary", "summaries"),
+            "question_generation": ("app.worker.tasks.question_tasks.generate_question_bank_task", "default"),
+            "study_plan_generation": ("app.worker.tasks.plan_tasks.generate_study_plan", "default"),
+        }
+        task_name, queue = task_name_map.get(
+            str(job.job_type),
+            ("app.worker.tasks.document_tasks.scan_stuck_document_tasks", "documents"),
+        )
+        celery_task_id = ""
+        try:
+            celery_task_id = queue_client.dispatch_task(
+                task_name,
+                kwargs={"job_id": str(job.id), "user_id": str(job.user_id) if job.user_id else None},
+                queue=queue,
+            )
+        except Exception:
+            celery_task_id = ""
+
+        return {
+            "job_id": str(job.id),
+            "job_type": job.job_type,
+            "status": "queued",
+            "celery_task_id": celery_task_id,
+        }
+
+    async def get_payments_report(self, days: int = 30) -> dict[str, Any]:
+        """Return SePay revenue and webhook reconciliation metrics for Admin dashboard."""
+        if days < 1 or days > 365:
+            raise AdminActionError("days must be between 1 and 365.")
+        if self.payment_repo is None:
+            return {
+                "days": days,
+                "total_revenue_vnd": 0,
+                "total_transactions": 0,
+                "completed_transactions": 0,
+                "pending_transactions": 0,
+                "needs_review_transactions": 0,
+                "failed_transactions": 0,
+                "refunded_transactions": 0,
+                "by_status": {},
+                "webhook_by_status": {},
+            }
+        return await self.payment_repo.get_admin_payment_reconciliation_stats(days=days)
+
 
 def get_admin_system_service(
     document_repo: Annotated[DocumentRepository, Depends(get_document_repo)],
@@ -916,6 +1024,7 @@ def get_admin_system_service(
     job_repo: Annotated[JobRepository, Depends(get_job_repo)],
     user_repo: Annotated[UserRepository, Depends(get_user_repo)],
     ai_usage_repo: Annotated[AIUsageRepository, Depends(get_ai_usage_repo)],
+    payment_repo: Annotated[PaymentRepository, Depends(get_payment_repo)],
 ) -> AdminSystemService:
     """FastAPI dependency provider for AdminSystemService."""
     return AdminSystemService(
@@ -924,4 +1033,5 @@ def get_admin_system_service(
         job_repo=job_repo,
         user_repo=user_repo,
         ai_usage_repo=ai_usage_repo,
+        payment_repo=payment_repo,
     )

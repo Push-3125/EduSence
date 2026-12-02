@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends
@@ -229,8 +229,8 @@ class WeaknessService:
                     continue
                 if clo_map and clo_uuid not in clo_map:
                     continue
-                key = (None, clo_uuid)
-                att_map = scope_attempts.setdefault(key, {})
+                clo_key: tuple[uuid.UUID | None, uuid.UUID | None] = (None, clo_uuid)
+                att_map = scope_attempts.setdefault(clo_key, {})
                 bucket = att_map.setdefault(
                     attempt_id,
                     {

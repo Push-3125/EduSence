@@ -25,6 +25,7 @@ from fastapi import Depends
 from pydantic import BaseModel, Field
 
 from app.clients.redis_client import get_redis_client
+from app.core.errors import TokenBudgetUnavailableError
 from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
 from app.providers.gemini_adapter import (
@@ -52,7 +53,6 @@ from app.services.quota_service import (
     get_quota_service,
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
-from app.core.errors import TokenBudgetUnavailableError
 from app.services.token_budget_service import (
     TokenBudgetService,
     count_tokens,
@@ -312,7 +312,8 @@ class CourseSummaryService:
             and not confirm_overwrite
         ):
             raise CourseSummaryEditedConflictError(
-                "Bản tóm tắt môn học đã được chỉnh sửa thủ công. Vui lòng xác nhận ghi đè (confirm_overwrite=true) nếu muốn AI tạo lại."
+                "Bản tóm tắt môn học đã được chỉnh sửa thủ công. Vui lòng xác nhận ghi đè "
+                "(confirm_overwrite=true) nếu muốn AI tạo lại."
             )
 
         # 3. Acquire tenant-scoped Redis lock (Audit #38)
@@ -371,7 +372,8 @@ class CourseSummaryService:
             summarized = [ch for ch in selected if (ch.detailed_summary or "").strip()]
             if not summarized:
                 raise NoEmbeddedDocumentsError(
-                    "Chưa có chương nào được tóm tắt trong cụm đã chọn. Vui lòng tóm tắt từng chương trước khi tổng hợp cụm chương."
+                    "Chưa có chương nào được tóm tắt trong cụm đã chọn. Vui lòng tóm tắt từng chương trước khi "
+                    "tổng hợp cụm chương."
                 )
             for ch in summarized:
                 safe_title = sanitize_clo_text(ch.title, self.sanitizer, 160)
@@ -418,7 +420,7 @@ class CourseSummaryService:
                 chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
                 for c in chunks[:8]:
                     if c.content and c.content.strip():
-                        context_blocks.append(f"[Tài liệu: {sanitize_clo_text(doc.title, self.sanitizer, 120)}] {c.content.strip()}")
+                        context_blocks.append(f"[Tài liệu: {sanitize_clo_text(doc.title, self.sanitizer, 120)}] {c.content.strip()}")  # noqa: E501
             if not context_blocks:
                 raise NoEmbeddedDocumentsError(
                     "Không tìm thấy nội dung văn bản trong các tài liệu của môn học."
@@ -453,9 +455,9 @@ class CourseSummaryService:
             "Bạn là chuyên gia sư phạm của hệ thống EduSense (nền tảng tự học dành cho học viên).\n"
             f"{scope_guidance}\n"
             "QUY TẮC BẮT BUỘC:\n"
-            "- Chỉ tóm tắt NỘI DUNG KIẾN THỨC CHUYÊN MÔN; TUYỆT ĐỐI KHÔNG đưa thông tin hành chính (mã môn, tín chỉ, giờ giảng, tỷ lệ điểm).\n"
-            "- Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, hãy bám sát và chỉ dẫn chiếu đúng mã CLO có trong danh sách đó.\n"
-            "- Trả về JSON với: 'overview', 'chapters' (chapter_index >= 1, title, description, key_topics), 'key_concepts' (concept, definition, chapter_index).\n"
+            "- Chỉ tóm tắt NỘI DUNG KIẾN THỨC CHUYÊN MÔN; TUYỆT ĐỐI KHÔNG đưa thông tin hành chính (mã môn, tín chỉ, giờ giảng, tỷ lệ điểm).\n"  # noqa: E501
+            "- Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, hãy bám sát và chỉ dẫn chiếu đúng mã CLO có trong danh sách đó.\n"  # noqa: E501
+            "- Trả về JSON với: 'overview', 'chapters' (chapter_index >= 1, title, description, key_topics), 'key_concepts' (concept, definition, chapter_index).\n"  # noqa: E501
             "- Viết bằng TIẾNG VIỆT chuẩn học thuật.\n\n"
             f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"

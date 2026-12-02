@@ -5,7 +5,6 @@ import json
 import logging
 import re
 import secrets
-import urllib.parse
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -14,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import Depends
 
+from app.clients.payment_client import PaymentClientAuthError, SePayPaymentClient
 from app.core.config import Settings, get_settings
 from app.repositories.payment_repo import (
     PaymentRepository,
@@ -208,56 +208,18 @@ class PaymentService:
         self,
         payment_repo: PaymentRepository,
         settings_obj: Settings | None = None,
+        payment_client: SePayPaymentClient | None = None,
     ) -> None:
         self.payment_repo = payment_repo
         self.settings = settings_obj or get_settings()
+        self.payment_client = payment_client or SePayPaymentClient(self.settings)
 
     def verify_webhook_auth(self, auth_header: str | None) -> None:
-        """Validate SePay webhook API key fail-closed."""
-        configured_key = self.settings.sepay_api_key
-        normalized_env = self.settings.app_env.strip().lower()
-        dev_environments = {"development", "dev", "test", "local"}
-        is_dev_env = normalized_env in dev_environments
-
-        if not configured_key or not configured_key.strip():
-            if is_dev_env and self.settings.allow_insecure_webhook:
-                logger.warning("Bypassing SePay webhook auth in %s environment.", normalized_env)
-                return
-            logger.error(
-                "Fail-closed: SePay webhook rejected because SEPAY_API_KEY is not configured in %s.",
-                normalized_env,
-            )
-            raise PaymentAuthenticationError("Webhook authentication failed: server misconfiguration.")
-
-        if not auth_header or not auth_header.strip():
-            logger.warning("SePay webhook rejected: Missing Authorization header.")
-            raise PaymentAuthenticationError("Missing Authorization header.")
-
-        expected_key = configured_key.strip()
-        expected_bytes = expected_key.encode("ascii", errors="replace")
-
-        # Encode incoming auth_header to ASCII bytes; reject non-ASCII with 401
+        """Validate SePay webhook API key fail-closed via SePayPaymentClient."""
         try:
-            header_bytes = auth_header.strip().encode("ascii")
-        except UnicodeEncodeError:
-            logger.warning("SePay webhook rejected: Non-ASCII characters in Authorization header.")
-            raise PaymentAuthenticationError("Invalid API key credentials.")
-
-        matched = False
-        if secrets.compare_digest(header_bytes, expected_bytes):
-            matched = True
-        elif header_bytes.startswith(b"Apikey "):
-            token_bytes = header_bytes[len(b"Apikey ") :].strip()
-            if secrets.compare_digest(token_bytes, expected_bytes):
-                matched = True
-        elif header_bytes.startswith(b"Bearer "):
-            token_bytes = header_bytes[len(b"Bearer ") :].strip()
-            if secrets.compare_digest(token_bytes, expected_bytes):
-                matched = True
-
-        if not matched:
-            logger.warning("SePay webhook rejected: Invalid API key credentials.")
-            raise PaymentAuthenticationError("Invalid API key credentials.")
+            self.payment_client.verify_webhook_auth(auth_header)
+        except PaymentClientAuthError as exc:
+            raise PaymentAuthenticationError(str(exc)) from exc
 
     def _send_admin_alert_email(
         self,
@@ -359,9 +321,10 @@ class PaymentService:
         )
 
         reference_code = transaction.reference_code or candidate_reference_code
-        quoted_bank = urllib.parse.quote(bank)
-        quoted_des = urllib.parse.quote(reference_code)
-        qr_url = f"https://qr.sepay.vn/img?acc={account}&bank={quoted_bank}&amount={amount_vnd}&des={quoted_des}"
+        qr_url = self.payment_client.build_vietqr_url(
+            amount_vnd=amount_vnd,
+            reference_code=reference_code,
+        )
 
         return PaymentOrderDTO(
             payment_id=transaction.id,
@@ -688,7 +651,8 @@ class PaymentService:
                     )
             elif tx.status in {"failed", "refunded"}:
                 logger.warning(
-                    "Order reference='%s' has status='%s' (not payable); receiving money -> needs_review, outcome='order_not_payable'.",
+                    "Order reference='%s' has status='%s' (not payable); receiving money -> needs_review, "
+                    "outcome='order_not_payable'.",
                     tx.reference_code,
                     tx.status,
                 )
@@ -720,7 +684,7 @@ class PaymentService:
                     processed=False,
                     status="needs_review",
                     outcome="order_not_payable",
-                    message=f"Order '{tx.reference_code}' is in '{tx.status}' state and not payable; routed to admin review.",
+                    message=f"Order '{tx.reference_code}' is in '{tx.status}' state and not payable; routed to admin review.",  # noqa: E501
                 )
 
             # 2.4 Calculate total amount received across all incoming events for this transaction (Rule 2.4)
@@ -750,7 +714,7 @@ class PaymentService:
                         outcome="partial_sum_sufficient",
                         transaction_id=tx.id,
                         user_id=tx.user_id,
-                        error_message=f"Accumulated partial sum {total_received} >= {tx.amount_vnd} requires admin review",
+                        error_message=f"Accumulated partial sum {total_received} >= {tx.amount_vnd} requires admin review",  # noqa: E501
                     )
                     await self._safe_notify_admins(
                         sepay_transaction_id=sepay_transaction_id,
@@ -920,7 +884,8 @@ class PaymentService:
                 )
 
             logger.info(
-                "SePay webhook processed successfully: transaction_id=%s, sepay_transaction_id=%s, reference_code=%s, total_received=%d.",
+                "SePay webhook processed successfully: transaction_id=%s, sepay_transaction_id=%s, "
+                "reference_code=%s, total_received=%d.",
                 tx.id,
                 sepay_transaction_id,
                 tx.reference_code,

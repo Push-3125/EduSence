@@ -32,6 +32,44 @@ export function unwrapBankWithFallback(raw: QuestionBankResponse | PracticeQuest
   return raw as PracticeQuestionBankDTO;
 }
 
+async function pollQuestionBankJob(
+  jobId: string,
+  maxAttempts = 60,
+  intervalMs = 2000
+): Promise<PracticeQuestionBankDTO> {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const job = await requestData<{
+      status: string;
+      result?: { bank_id?: string } | null;
+      error_message?: string | null;
+    }>(`/api/v1/jobs/${jobId}`, { method: 'GET' });
+    if (job.status === 'completed' || job.status === 'succeeded') {
+      const bankId = job.result?.bank_id;
+      if (!bankId) {
+        throw new Error('Background question generation completed without bank_id.');
+      }
+      return getQuestionBank(bankId);
+    }
+    if (job.status === 'failed' || job.status === 'cancelled') {
+      throw new Error(job.error_message || 'Question generation job failed.');
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  throw new Error('Question generation timed out while polling background job.');
+}
+
+async function resolveBankOrPollJob(
+  raw: QuestionBankResponse | PracticeQuestionBankDTO | { data?: { job_id?: string } }
+): Promise<PracticeQuestionBankDTO> {
+  if (raw && typeof raw === 'object' && 'data' in raw && raw.data && 'job_id' in raw.data) {
+    const jobId = (raw.data as { job_id?: string }).job_id;
+    if (jobId) {
+      return pollQuestionBankJob(jobId);
+    }
+  }
+  return unwrapBankWithFallback(raw as QuestionBankResponse | PracticeQuestionBankDTO);
+}
+
 export async function generateQuestionBank(
   payload: GenerateQuestionsRequest
 ): Promise<PracticeQuestionBankDTO> {
@@ -39,7 +77,7 @@ export async function generateQuestionBank(
     method: 'POST',
     body: payload,
   });
-  return unwrapBankWithFallback(raw);
+  return resolveBankOrPollJob(raw);
 }
 
 export async function generateCustomQuestionBank(
@@ -49,7 +87,7 @@ export async function generateCustomQuestionBank(
     method: 'POST',
     body: payload,
   });
-  return unwrapBankWithFallback(raw);
+  return resolveBankOrPollJob(raw);
 }
 
 export async function generateCourseQuestionBank(
@@ -63,7 +101,7 @@ export async function generateCourseQuestionBank(
       body: payload,
     }
   );
-  return unwrapBankWithFallback(raw);
+  return resolveBankOrPollJob(raw);
 }
 
 export async function getCourseQuestionBank(

@@ -14,10 +14,11 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 
+from app.core.config import settings
 from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 
@@ -167,7 +168,7 @@ class RetrievalService:
             raw_results = await self.chunk_repo.search_similar_chunks(
                 user_id=user_id,
                 query_embedding=query_vector,
-                limit=top_k,
+                limit=top_k * 2 if settings.hybrid_bm25_enabled else top_k,
                 min_similarity=min_similarity,
                 course_id=course_id,
                 document_ids=document_ids,
@@ -178,12 +179,53 @@ class RetrievalService:
             logger.error("Similarity search failed for user %s: %s", user_id, exc)
             raise RetrievalError(f"Vector search failed: {exc}") from exc
 
-        # Step 4 & 5: Filter by min_similarity and limit to top_k
-        filtered_chunks: list[RetrievedChunk] = []
-        for chunk, score in raw_results:
+        # Step 3b: Optional Hybrid BM25/ts_rank_cd lexical search fused via Reciprocal Rank Fusion (RRF)
+        lexical_results: list[tuple[Any, float]] = []
+        if settings.hybrid_bm25_enabled and hasattr(self.chunk_repo, "search_lexical_chunks"):
+            try:
+                lexical_results = await self.chunk_repo.search_lexical_chunks(
+                    user_id=user_id,
+                    query_text=cleaned_query,
+                    limit=top_k * 2,
+                    course_id=course_id,
+                    document_ids=document_ids,
+                )
+            except Exception as exc:
+                logger.warning("Hybrid lexical search failed; continuing with vector results: %s", exc)
+
+        # Step 4 & 5: Filter by min_similarity, apply RRF fusion if lexical hits exist, limit to top_k
+        rrf_k = 60.0
+        chunk_map: dict[uuid.UUID, Any] = {}
+        vector_scores: dict[uuid.UUID, float] = {}
+        rrf_scores: dict[uuid.UUID, float] = {}
+
+        for rank_idx, (chunk, score) in enumerate(raw_results, start=1):
             score_float = float(score)
             if score_float < min_similarity:
                 continue
+            chunk_map[chunk.id] = chunk
+            vector_scores[chunk.id] = score_float
+            rrf_scores[chunk.id] = rrf_scores.get(chunk.id, 0.0) + (1.0 / (rrf_k + rank_idx))
+
+        for rank_idx, (chunk, lex_score) in enumerate(lexical_results, start=1):
+            if chunk.id not in chunk_map:
+                # Only admit pure lexical hits when vector search returned fewer than top_k or lex_score > 0
+                if float(lex_score) <= 0.0:
+                    continue
+                chunk_map[chunk.id] = chunk
+                vector_scores[chunk.id] = max(min_similarity, min(0.95, float(lex_score)))
+            rrf_scores[chunk.id] = rrf_scores.get(chunk.id, 0.0) + (1.0 / (rrf_k + rank_idx))
+
+        ordered_ids = (
+            sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)
+            if lexical_results
+            else list(chunk_map.keys())
+        )
+
+        filtered_chunks: list[RetrievedChunk] = []
+        for cid in ordered_ids[:top_k]:
+            chunk = chunk_map[cid]
+            score_float = vector_scores[cid]
 
             # Safely determine document title
             doc_title = "Untitled Document"

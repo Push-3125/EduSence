@@ -1,113 +1,17 @@
 """Document repository and SQLAlchemy model for study documents catalog (US 2.10)."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends
-from sqlalchemy import (
-    BigInteger,
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    Index,
-    Integer,
-    String,
-    Text,
-    UniqueConstraint,
-    func,
-    or_,
-    select,
-    text,
-)
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.database import Base, get_db
-from app.repositories.course_repo import Course
+from app.core.database import get_db
+from app.models.document import Document
 from app.repositories.tag_repo import DocumentTag, Tag
 from app.repositories.user_repo import User, UserProfile
-
-
-class Document(Base):
-    """Document metadata model representing documents table."""
-
-    __tablename__ = "documents"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    course_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("courses.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    title: Mapped[str] = mapped_column(String(255), nullable=False)
-    original_file_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    storage_object_key: Mapped[str] = mapped_column(Text, nullable=False)
-    file_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
-    total_chunks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    chunks_processed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    processing_error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    document_role: Mapped[str] = mapped_column(
-        String(30), default="lecture", server_default="lecture", nullable=False
-    )
-    notebook_source_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    notebook_sync_status: Mapped[str] = mapped_column(
-        String(20), default="PENDING", server_default="PENDING", nullable=False
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
-    )
-
-    user: Mapped["User"] = relationship("User", lazy="select")
-    course: Mapped["Course | None"] = relationship("Course", lazy="select")
-
-    __table_args__ = (
-        UniqueConstraint("id", "user_id", name="uq_documents_id_user"),
-        Index("idx_documents_course_id", "course_id"),
-        Index("idx_documents_user_created", "user_id", text("created_at DESC")),
-        Index("idx_documents_user_status_created", "user_id", "status", text("created_at DESC")),
-        Index("idx_documents_status_updated_at", "status", "updated_at"),
-        CheckConstraint(
-            "status IN ('pending', 'processing', 'embedded', 'failed')",
-            name="ck_documents_status",
-        ),
-        CheckConstraint("file_size_bytes >= 0", name="ck_documents_file_size"),
-        CheckConstraint(
-            "file_type IN ('application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.presentationml.presentation') OR file_type LIKE 'image/%'",
-            name="ck_documents_file_type",
-        ),
-        CheckConstraint("page_count IS NULL OR page_count > 0", name="ck_documents_page_count"),
-        CheckConstraint(
-            "total_chunks >= 0 AND chunks_processed >= 0 AND chunks_processed <= total_chunks",
-            name="ck_documents_chunk_counts",
-        ),
-        CheckConstraint(
-            "status <> 'embedded' OR (total_chunks > 0 AND chunks_processed = total_chunks)",
-            name="ck_documents_embedded_complete",
-        ),
-        CheckConstraint(
-            "document_role IN ('lecture', 'textbook', 'syllabus', 'other')",
-            name="ck_documents_document_role",
-        ),
-        CheckConstraint(
-            "notebook_sync_status IN ('PENDING', 'SYNCED', 'FAILED')",
-            name="ck_documents_notebook_sync_status",
-        ),
-    )
 
 
 class DocumentRepository:
@@ -538,6 +442,106 @@ class DocumentRepository:
             }
             for r in res.all()
         ]
+
+    async def claim_for_processing(
+        self,
+        document_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> Document | None:
+        """Atomically transition a pending document to processing (R-01 anti-race guard)."""
+        stmt = (
+            update(Document)
+            .where(
+                Document.id == document_id,
+                Document.user_id == user_id,
+                Document.status == "pending",
+            )
+            .values(
+                status="processing",
+                processing_error_code=None,
+                updated_at=func.now(),
+            )
+            .returning(Document)
+        )
+        res = await self.session.execute(stmt)
+        await self.session.flush()
+        return res.scalar_one_or_none()
+
+    async def set_total_chunks(
+        self,
+        document_id: uuid.UUID,
+        total_chunks: int,
+    ) -> Document | None:
+        """Set total_chunks and reset chunks_processed=0 before micro-batch embedding (R-01)."""
+        stmt = (
+            update(Document)
+            .where(Document.id == document_id)
+            .values(
+                total_chunks=max(0, int(total_chunks)),
+                chunks_processed=0,
+                updated_at=func.now(),
+            )
+            .returning(Document)
+        )
+        res = await self.session.execute(stmt)
+        await self.session.flush()
+        return res.scalar_one_or_none()
+
+    async def increment_chunks_processed(
+        self,
+        document_id: uuid.UUID,
+        delta: int,
+    ) -> Document | None:
+        """Atomically increment chunks_processed after each persisted embedding micro-batch."""
+        stmt = (
+            update(Document)
+            .where(Document.id == document_id)
+            .values(
+                chunks_processed=Document.chunks_processed + max(0, int(delta)),
+                updated_at=func.now(),
+            )
+            .returning(Document)
+        )
+        res = await self.session.execute(stmt)
+        await self.session.flush()
+        return res.scalar_one_or_none()
+
+    async def list_stuck_processing_documents(
+        self,
+        stale_minutes: int = 15,
+        limit: int = 50,
+    ) -> list[Document]:
+        """List documents stuck in status='processing' beyond stale_minutes."""
+        cutoff = datetime.now(UTC) - timedelta(minutes=max(1, int(stale_minutes)))
+        stmt = (
+            select(Document)
+            .where(
+                Document.status == "processing",
+                Document.updated_at < cutoff,
+            )
+            .order_by(Document.updated_at.asc())
+            .limit(max(1, min(int(limit), 200)))
+        )
+        res = await self.session.execute(stmt)
+        return list(res.scalars().all())
+
+    async def requeue_stuck_document(self, document_id: uuid.UUID) -> Document | None:
+        """Atomically reset a stuck processing document back to pending for re-enqueue."""
+        stmt = (
+            update(Document)
+            .where(
+                Document.id == document_id,
+                Document.status == "processing",
+            )
+            .values(
+                status="pending",
+                updated_at=func.now(),
+            )
+            .returning(Document)
+        )
+        res = await self.session.execute(stmt)
+        await self.session.flush()
+        return res.scalar_one_or_none()
 
 
 def get_document_repo(

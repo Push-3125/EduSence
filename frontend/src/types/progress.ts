@@ -2,8 +2,6 @@ export interface CourseProgressResponseData {
   course_id: string;
   course_name: string;
   course_code: string;
-  assignments_total: number;
-  assignments_completed: number;
   study_items_total: number;
   study_items_completed: number;
   progress_percent: number;

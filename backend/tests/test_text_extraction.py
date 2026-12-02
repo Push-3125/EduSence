@@ -52,7 +52,7 @@ def _create_pdf_bytes(text: str = "EduSense Sample Content", num_pages: int = 1)
         b"%PDF-1.4\n"
         b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
         b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
-        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n"  # noqa: E501
         b"4 0 obj << /Length " + str(len(stream_content)).encode() + b" >> stream\n"
         + stream_content + b"\nendstream endobj\n"
         b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
@@ -541,7 +541,7 @@ def test_chunk_database_check_constraints_enforced() -> None:
         "and matrix decompositions such as Singular Value Decomposition (SVD) and Eigenvalue Decomposition. "
     ) * 15
 
-    service = ChunkingService(default_target_tokens=DEFAULT_TARGET_TOKENS, default_overlap_tokens=DEFAULT_OVERLAP_TOKENS)
+    service = ChunkingService(default_target_tokens=DEFAULT_TARGET_TOKENS, default_overlap_tokens=DEFAULT_OVERLAP_TOKENS)  # noqa: E501
     chunks = service.chunk_text(text, page_number=1)
 
     for chunk in chunks:

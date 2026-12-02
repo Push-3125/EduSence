@@ -20,6 +20,7 @@ import threading
 import unicodedata
 import urllib.parse
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any
@@ -266,7 +267,7 @@ def build_content_disposition(filename: str, fallback_stem: str = "download") ->
     return f"attachment; filename=\"{ascii_filename}\"; filename*=UTF-8''{utf8_encoded}"
 
 
-def _convert_script(expr: str, table: dict[int, str], prefix: str) -> str:
+def _convert_script(expr: str, table: Mapping[int, str | int], prefix: str) -> str:
     """Map simple superscripts/subscripts to Unicode or fall back to readable caret/underscore."""
     stripped = expr.strip()
     if not stripped:
@@ -629,7 +630,8 @@ def _ensure_unicode_pdf_fonts() -> dict[str, str]:
 
         if not regular_path:
             logger.warning(
-                "No Unicode TTF font found for PDF export; falling back to Helvetica (Vietnamese glyphs may be missing)."
+                "No Unicode TTF font found for PDF export; falling back to Helvetica "
+                "(Vietnamese glyphs may be missing)."
             )
             _REGISTERED_PDF_FONTS = {
                 "normal": "Helvetica",
@@ -1418,13 +1420,15 @@ class ExportService:
         pct = round((total_score / max_score) * 100, 1) if max_score > 0 else 0.0
 
         metadata_lines = [
-            f"Tổng điểm: {total_score:.2f} / {max_score:.2f} ({pct}%) | Số câu: {len(ordered_questions)} | Xuất lúc: {exported_at}",
+            f"Tổng điểm: {total_score:.2f} / {max_score:.2f} ({pct}%) | "
+            f"Số câu: {len(ordered_questions)} | Xuất lúc: {exported_at}",
         ]
         if course_name:
             metadata_lines.insert(0, f"Môn học: {course_name}")
-        if getattr(attempt, "graded_at", None):
+        graded_at = getattr(attempt, "graded_at", None)
+        if graded_at is not None:
             metadata_lines.append(
-                f"Chấm xong lúc: {attempt.graded_at.strftime('%d/%m/%Y %H:%M')}"
+                f"Chấm xong lúc: {graded_at.strftime('%d/%m/%Y %H:%M')}"
             )
 
         items: list[_ExportQuestionItem] = []

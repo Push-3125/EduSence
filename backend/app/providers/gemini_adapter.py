@@ -25,7 +25,6 @@ from pydantic import BaseModel, Field
 from pydantic_core import PydanticUndefined
 
 from app.core.config import settings
-from app.core.errors import AllAIProvidersUnavailableError
 from app.providers.circuit_breaker import (
     CircuitBreaker,
     CircuitBreakerOpenError,
@@ -71,37 +70,27 @@ class GeminiResponse(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Domain Exceptions
+# Domain Exceptions (re-exported from app.core.errors for layering isolation)
 # ---------------------------------------------------------------------------
 
-
-class GeminiAdapterError(Exception):
-    """Base exception for all Gemini adapter errors."""
-
-
-class GeminiRateLimitError(GeminiAdapterError):
-    """Raised when Gemini API rate limit or quota is exceeded (HTTP 429)."""
-
-
-class GeminiServiceUnavailableError(GeminiAdapterError):
-    """Raised when Gemini API is temporarily overloaded or unavailable (HTTP 503)."""
-
-
-class GeminiTimeoutError(GeminiAdapterError):
-    """Raised when a request to Gemini API times out."""
-
-
-class GeminiConfigurationError(GeminiAdapterError):
-    """Raised when Gemini adapter is misconfigured."""
-
-
-class GeminiCircuitOpenError(GeminiAdapterError):
-    """Raised when a request is rejected because the circuit breaker is OPEN."""
-
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
-
+from app.core.errors import (  # noqa: E402
+    GeminiAdapterError as GeminiAdapterError,
+)
+from app.core.errors import (
+    GeminiCircuitOpenError as GeminiCircuitOpenError,
+)
+from app.core.errors import (
+    GeminiConfigurationError as GeminiConfigurationError,
+)
+from app.core.errors import (
+    GeminiRateLimitError as GeminiRateLimitError,
+)
+from app.core.errors import (
+    GeminiServiceUnavailableError as GeminiServiceUnavailableError,
+)
+from app.core.errors import (
+    GeminiTimeoutError as GeminiTimeoutError,
+)
 
 # ---------------------------------------------------------------------------
 # Gemini Adapter Implementation
@@ -489,7 +478,8 @@ class GeminiAdapter:
                 if attempt < self.max_retries and self._is_transient_error(mapped_exc):
                     delay = min(self.initial_retry_delay * (2**attempt), self.max_retry_delay)
                     logger.warning(
-                        "Gemini async transient failure for key_id=%s model=%s attempt %d/%d (%s). Retrying in %.2fs...",
+                        "Gemini async transient failure for key_id=%s model=%s attempt %d/%d (%s). Retrying in "
+                        "%.2fs...",
                         entry.key_id,
                         active_model,
                         attempt + 1,

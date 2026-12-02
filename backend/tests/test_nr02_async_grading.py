@@ -5,9 +5,11 @@ Covers:
 2. Essay submission responds with 202 Accepted, status='grading', graded_at=None, Celery task dispatched.
 3. Double submission prevention: attempts in 'grading' or 'graded' status cannot be submitted again (409 Conflict).
 4. Celery background grading:
-   - Successful execution transitions attempt to 'graded', sets total_score, graded_at, rubric_breakdown, and creates in-app notification.
+   - Successful execution transitions attempt to 'graded', sets total_score, graded_at, rubric_breakdown, and
+   creates in-app notification.
    - Bounded retries (max_retries=2, retryable Gemini exceptions).
-   - Fatal failure preserves student answer text, transitions attempt to 'grading_failed', and creates failure notification.
+   - Fatal failure preserves student answer text, transitions attempt to 'grading_failed', and creates failure
+   notification.
 5. Database CHECK constraints:
    - ck_practice_attempts_status allows 'grading' and 'grading_failed'.
    - ck_notifications_category allows 'practice'.
@@ -589,7 +591,7 @@ async def test_nr02_background_grading_completion_and_notification() -> None:
             attempt_id=attempt.id,
             answers=[
                 AnswerSubmissionDTO(question_id=questions[0].id, answer_text="Structural, Data, Control"),
-                AnswerSubmissionDTO(question_id=questions[1].id, answer_text="Dynamic branch prediction với 2-bit counter..."),
+                AnswerSubmissionDTO(question_id=questions[1].id, answer_text="Dynamic branch prediction với 2-bit counter..."),  # noqa: E501
             ],
             force_sync=False,
         )

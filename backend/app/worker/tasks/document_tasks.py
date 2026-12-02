@@ -165,24 +165,19 @@ def ingest_document_task(
 
 async def reembed_null_vectors_async(batch_size: int = 64) -> dict[str, int]:
     """Re-embed all document_chunks and questions whose embedding is NULL after vector migration."""
-    from sqlalchemy import select
-
-    from app.repositories.chunk_repo import DocumentChunk
-    from app.repositories.question_repo import Question
+    from app.repositories.chunk_repo import DocumentChunkRepository
+    from app.repositories.question_repo import QuestionRepository
 
     adapter = get_embedding_adapter()
     chunks_updated = 0
     questions_updated = 0
 
     async with async_session_factory() as session:
+        chunk_repo = DocumentChunkRepository(session)
+        question_repo = QuestionRepository(session)
+
         while True:
-            stmt = (
-                select(DocumentChunk)
-                .where(DocumentChunk.embedding.is_(None))
-                .order_by(DocumentChunk.created_at.asc())
-                .limit(batch_size)
-            )
-            rows = list((await session.execute(stmt)).scalars().all())
+            rows = await chunk_repo.list_chunks_missing_embedding(limit=batch_size)
             if not rows:
                 break
             vectors = await adapter.aembed_passages([r.content for r in rows])
@@ -192,13 +187,7 @@ async def reembed_null_vectors_async(batch_size: int = 64) -> dict[str, int]:
             chunks_updated += len(rows)
 
         while True:
-            q_stmt = (
-                select(Question)
-                .where(Question.question_embedding.is_(None))
-                .order_by(Question.created_at.asc())
-                .limit(batch_size)
-            )
-            q_rows = list((await session.execute(q_stmt)).scalars().all())
+            q_rows = await question_repo.list_questions_missing_embedding(limit=batch_size)
             if not q_rows:
                 break
             q_vectors = await adapter.aembed_passages([q.content for q in q_rows])
@@ -224,6 +213,11 @@ async def reembed_null_vectors_async(batch_size: int = 64) -> dict[str, int]:
     name="app.worker.tasks.document_tasks.reembed_missing_vectors_task",
     queue="documents",
 )
+@idempotent_task(
+    key_param=lambda batch_size=64: f"reembed_missing:{batch_size}",
+    task_name="document.reembed_missing_vectors",
+    ttl_seconds=1800,
+)
 def reembed_missing_vectors_task(batch_size: int = 64) -> dict[str, int]:
     """Celery worker task to re-embed all NULL pgvector rows after vector dimension migration."""
     try:
@@ -234,3 +228,67 @@ def reembed_missing_vectors_task(batch_size: int = 64) -> dict[str, int]:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
     return loop.run_until_complete(reembed_null_vectors_async(batch_size=batch_size))
+
+
+async def _scan_stuck_document_tasks_async(
+    stale_minutes: int | None = None,
+    limit: int = 50,
+) -> dict[str, int]:
+    """Reset documents stuck in processing beyond STUCK_TASK_TIMEOUT_MINUTES and re-enqueue."""
+    from app.clients.queue_client import get_queue_client
+    from app.core.config import settings
+    from app.repositories.document_repo import DocumentRepository
+
+    timeout_mins = int(stale_minutes or settings.stuck_task_timeout_minutes)
+    queue_client = get_queue_client()
+    requeued = 0
+
+    async with async_session_factory() as session:
+        doc_repo = DocumentRepository(session)
+        stuck_docs = await doc_repo.list_stuck_processing_documents(
+            stale_minutes=timeout_mins,
+            limit=limit,
+        )
+        for doc in stuck_docs:
+            reset_doc = await doc_repo.requeue_stuck_document(doc.id)
+            if reset_doc is not None:
+                await session.commit()
+                queue_client.enqueue_document_ingestion(
+                    document_id=str(reset_doc.id),
+                    user_id=str(reset_doc.user_id),
+                )
+                requeued += 1
+
+    if requeued:
+        logger.warning(
+            "Stuck-Task Requeue Scanner recovered %d document(s) stuck > %d min.",
+            requeued,
+            timeout_mins,
+        )
+    return {"scanned": len(stuck_docs), "requeued": requeued}
+
+
+@celery_app.task(
+    name="app.worker.tasks.document_tasks.scan_stuck_document_tasks",
+    queue="documents",
+)
+@idempotent_task(
+    key_param=lambda stale_minutes=None, limit=50: f"stuck_scan:{stale_minutes or 'default'}",
+    task_name="document.scan_stuck_tasks",
+    ttl_seconds=240,
+)
+def scan_stuck_document_tasks(
+    stale_minutes: int | None = None,
+    limit: int = 50,
+) -> dict[str, int]:
+    """Periodic Stuck-Task Requeue Scanner (R-01 / §4.4.1)."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError("Event loop is closed")
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    return loop.run_until_complete(
+        _scan_stuck_document_tasks_async(stale_minutes=stale_minutes, limit=limit)
+    )

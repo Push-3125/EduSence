@@ -13,8 +13,6 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.core.config import settings
 from app.core.database import async_session_factory
 from app.repositories.quota_repo import QuotaPolicyRepository
@@ -185,7 +183,7 @@ async def get_cached_quota_policy(
     plan_code: str | None,
     *,
     redis_client: Any = None,
-    session: AsyncSession | None = None,
+    session: Any = None,
     allow_db_fallback: bool = True,
 ) -> CachedQuotaPolicy:
     """Resolve daily request & token policy: Redis cache -> DB quota_policies -> safe defaults."""
@@ -279,7 +277,7 @@ async def invalidate_quota_policy_cache(
 async def get_all_plan_entitlements(
     *,
     redis_client: Any = None,
-    session: AsyncSession | None = None,
+    session: Any = None,
     allow_db_fallback: bool = True,
 ) -> dict[str, PlanEntitlements]:
     """Read `plan_entitlements` JSON from Redis cache or `system_settings`, with safe defaults."""
@@ -328,7 +326,7 @@ async def get_plan_entitlements(
     plan_code: str | None,
     *,
     redis_client: Any = None,
-    session: AsyncSession | None = None,
+    session: Any = None,
     allow_db_fallback: bool = True,
 ) -> PlanEntitlements:
     """Return effective PlanEntitlements for 'free' or 'pro'."""

@@ -558,6 +558,24 @@ async def get_current_active_user(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Inactive user account.",
         )
+    from app.core.logging import set_log_user_id
+
+    set_log_user_id(str(current_user.id))
+    return current_user
+
+
+async def require_ai_data_consent(
+    current_user: Annotated[Any, Depends(get_current_active_user)],
+) -> Any:
+    """Guard verifying the student has accepted AI document processing consent (§4.3.2.1)."""
+    if not getattr(current_user, "ai_data_consent", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "AI document processing consent is required before sending personal study "
+                "materials through the AI pipeline. Accept consent via POST /api/v1/users/me/ai-consent."
+            ),
+        )
     return current_user
 
 

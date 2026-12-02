@@ -22,9 +22,10 @@ DEFAULT_IDEMPOTENCY_PREFIX: str = "edusense:idempotency"
 
 
 class IdempotencyStatus(str, Enum):
-    """Task idempotency execution statuses."""
+    """Task idempotency execution statuses (canonical 3-state + PENDING)."""
 
     PENDING = "PENDING"
+    PROCESSING = "PROCESSING"
     IN_PROGRESS = "IN_PROGRESS"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
@@ -35,7 +36,7 @@ class IdempotencyError(Exception):
 
 
 def _normalize_status(val: Any) -> str | None:
-    """Normalize raw Redis status value to standard uppercase string."""
+    """Normalize raw Redis/PostgreSQL status value to canonical uppercase string."""
     if val is None:
         return None
     if isinstance(val, bytes):
@@ -43,7 +44,7 @@ def _normalize_status(val: Any) -> str | None:
     val_str = str(val).strip().upper()
     if val_str in ("DONE", "COMPLETED"):
         return IdempotencyStatus.COMPLETED.value
-    if val_str == "IN_PROGRESS":
+    if val_str in ("IN_PROGRESS", "PROCESSING"):
         return IdempotencyStatus.IN_PROGRESS.value
     if val_str == "FAILED":
         return IdempotencyStatus.FAILED.value

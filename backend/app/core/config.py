@@ -75,6 +75,30 @@ class Settings(BaseSettings):
         default=15, alias="PRACTICE_STALE_GRADING_TIMEOUT_MINUTES"
     )
 
+    # Isolated AI Service (Internal REST + Service Token)
+    ai_service_url: str = Field(
+        default="http://ai-service:8001", alias="AI_SERVICE_URL"
+    )
+    internal_ai_service_token: str = Field(
+        default="edusense-internal-dev-token-change-in-prod",
+        alias="INTERNAL_AI_SERVICE_TOKEN",
+    )
+    ai_service_timeout_seconds: float = Field(
+        default=90.0, alias="AI_SERVICE_TIMEOUT_SECONDS"
+    )
+
+    # C4 Level 4 Document Processing & Async Thresholds
+    stuck_task_timeout_minutes: int = Field(
+        default=15, alias="STUCK_TASK_TIMEOUT_MINUTES"
+    )
+    embedding_upsert_batch_size: int = Field(
+        default=16, alias="EMBEDDING_UPSERT_BATCH_SIZE"
+    )
+    auto_async_char_threshold: int = Field(
+        default=15000, alias="AUTO_ASYNC_CHAR_THRESHOLD"
+    )
+    log_format: str = Field(default="json", alias="LOG_FORMAT")
+
     # MinIO Object Storage
     minio_endpoint: str = Field(default="localhost:9000", alias="MINIO_ENDPOINT")
     minio_public_endpoint: str | None = Field(default=None, alias="MINIO_PUBLIC_ENDPOINT")
@@ -314,7 +338,7 @@ class Settings(BaseSettings):
                 )
             if not self.sepay_account_number or self.sepay_account_number.strip() in ("", "0123456789"):
                 raise ValueError(
-                    f"Production security error: SEPAY_ACCOUNT_NUMBER must be configured with a real bank account when APP_ENV='{self.app_env}'."
+                    f"Production security error: SEPAY_ACCOUNT_NUMBER must be configured with a real bank account when APP_ENV='{self.app_env}'."  # noqa: E501
                 )
             if self.allow_insecure_webhook:
                 raise ValueError(

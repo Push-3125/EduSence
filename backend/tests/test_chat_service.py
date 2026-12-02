@@ -4,7 +4,8 @@ Covers:
 - Invariant 2 (Layering): Routers -> Services -> Repositories.
 - Invariant 4: Gemini called exclusively via GeminiAdapter; mock isolation in tests.
 - Invariant 6: Strict Tenant Isolation (User A cannot view, update, delete, or message User B's conversations).
-- Invariant 7: Atomic Quota Reservation before LLM calls (exceeded -> 429, Redis down -> 503 fail-closed, refund on failure).
+- Invariant 7: Atomic Quota Reservation before LLM calls (exceeded -> 429, Redis down -> 503 fail-closed, refund on
+failure).
 - Telemetry: AIUsageLogger tracking tokens, latency, cost, message IDs; no prompts logged.
 - US 2.13: Multi-turn chat history preserved; response labeled is_ai_generated: True with academic disclaimer.
 - API validation & standard response envelopes ({ success: true, data: ..., message: ... }).
@@ -1101,7 +1102,7 @@ async def test_api_send_message_circuit_breaker_open_returns_503(
         headers=headers,
     )
     assert res.status_code == 503
-    assert "circuit breaker" in res.json()["error"]["message"].lower() or "temporarily unavailable" in res.json()["error"]["message"].lower()
+    assert "circuit breaker" in res.json()["error"]["message"].lower() or "temporarily unavailable" in res.json()["error"]["message"].lower()  # noqa: E501
 
 
 @pytest.mark.asyncio

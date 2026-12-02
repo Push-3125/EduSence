@@ -46,12 +46,12 @@ def test_calibrated_e5_semantic_near_duplicate_avoids_false_drops() -> None:
     """Fixes 12->9 bug: distinct same-course questions at 0.89 cosine with low lexical overlap are kept."""
     fn = QuestionGenerationService._is_semantic_near_duplicate
     q1 = QuestionGenerationService._normalize_question_text("Ai chịu trách nhiệm quản lý Product Backlog trong Scrum?")
-    q2 = QuestionGenerationService._normalize_question_text("Độ dài tiêu chuẩn của một vòng lặp Sprint kéo dài bao lâu?")
+    q2 = QuestionGenerationService._normalize_question_text("Độ dài tiêu chuẩn của một vòng lặp Sprint kéo dài bao lâu?")  # noqa: E501
     # Same-course distinct Vietnamese questions often score 0.88-0.90 on E5
     assert fn(0.895, q1, q2, 0.88) is False
 
     # Genuine paraphrase with overlapping terms at 0.90 is caught
-    q1_dup = QuestionGenerationService._normalize_question_text("Trong Scrum ai là người chịu trách nhiệm quản lý Product Backlog?")
+    q1_dup = QuestionGenerationService._normalize_question_text("Trong Scrum ai là người chịu trách nhiệm quản lý Product Backlog?")  # noqa: E501
     assert fn(0.90, q1, q1_dup, 0.88) is True
 
     # Unconditional semantic duplicate >= 0.94 is caught even with lower lexical overlap
@@ -107,8 +107,8 @@ async def test_edited_chapter_bypasses_pool_and_deficit_regen_delivers_exact_12(
         key_topics=["Scrum"],
         key_concepts=[],
     )
-    course = SimpleNamespace(id=course_id, user_id=user_id, name="SPQM", course_code="SE301", has_syllabus=False, syllabus_clos=[])
-    doc = SimpleNamespace(id=doc_id, course_id=course_id, title="Slide 1", original_file_name="s1.pdf", status="embedded")
+    course = SimpleNamespace(id=course_id, user_id=user_id, name="SPQM", course_code="SE301", has_syllabus=False, syllabus_clos=[])  # noqa: E501
+    doc = SimpleNamespace(id=doc_id, course_id=course_id, title="Slide 1", original_file_name="s1.pdf", status="embedded")  # noqa: E501
 
     q_repo = MagicMock()
     q_repo.query_global_pool = AsyncMock(side_effect=AssertionError("Edited chapter MUST bypass global pool!"))
@@ -135,7 +135,7 @@ async def test_edited_chapter_bypasses_pool_and_deficit_regen_delivers_exact_12(
     doc_repo.list_documents = AsyncMock(return_value=([doc], 1))
     chunk_repo = MagicMock()
     chunk_repo.get_text_chunks_by_chapter = AsyncMock(return_value=[])
-    chunk_repo.get_text_chunks_by_document = AsyncMock(return_value=[SimpleNamespace(id=uuid.uuid4(), document_id=doc_id, chunk_index=0, page_number=1, content="Scrum framework overview")])
+    chunk_repo.get_text_chunks_by_document = AsyncMock(return_value=[SimpleNamespace(id=uuid.uuid4(), document_id=doc_id, chunk_index=0, page_number=1, content="Scrum framework overview")])  # noqa: E501
     course_repo = MagicMock()
     course_repo.get_by_id = AsyncMock(return_value=course)
     chapter_repo = MagicMock()
@@ -143,16 +143,16 @@ async def test_edited_chapter_bypasses_pool_and_deficit_regen_delivers_exact_12(
 
     # First AI call returns 9 MCQs (1 duplicated intentionally -> 8 kept) + 2 SAs -> deficit = 2 MCQs
     first_qs = [
-        GeneratedQuestionItem(question_type="multiple_choice", content=f"Câu hỏi trắc nghiệm độc lập số {i} về Scrum?", options=["A", "B", "C", "D"], correct_answer="A")
+        GeneratedQuestionItem(question_type="multiple_choice", content=f"Câu hỏi trắc nghiệm độc lập số {i} về Scrum?", options=["A", "B", "C", "D"], correct_answer="A")  # noqa: E501
         for i in range(1, 9)
     ] + [
-        GeneratedQuestionItem(question_type="multiple_choice", content="Câu hỏi trắc nghiệm độc lập số 1 về Scrum?", options=["A", "B", "C", "D"], correct_answer="A"),
-        GeneratedQuestionItem(question_type="short_answer", content="Vai trò của Product Owner là gì?", correct_answer="Quản lý Product Backlog", accepted_synonyms=["quản lý backlog", "PO quản lý backlog"]),
-        GeneratedQuestionItem(question_type="short_answer", content="Mỗi Sprint thường kéo dài bao lâu?", correct_answer="1 đến 4 tuần", accepted_synonyms=["1-4 tuần", "hai tuần"]),
+        GeneratedQuestionItem(question_type="multiple_choice", content="Câu hỏi trắc nghiệm độc lập số 1 về Scrum?", options=["A", "B", "C", "D"], correct_answer="A"),  # noqa: E501
+        GeneratedQuestionItem(question_type="short_answer", content="Vai trò của Product Owner là gì?", correct_answer="Quản lý Product Backlog", accepted_synonyms=["quản lý backlog", "PO quản lý backlog"]),  # noqa: E501
+        GeneratedQuestionItem(question_type="short_answer", content="Mỗi Sprint thường kéo dài bao lâu?", correct_answer="1 đến 4 tuần", accepted_synonyms=["1-4 tuần", "hai tuần"]),  # noqa: E501
     ]
     regen_qs = [
-        GeneratedQuestionItem(question_type="multiple_choice", content="Câu bổ sung số 9 về Daily Standup?", options=["A", "B", "C", "D"], correct_answer="B"),
-        GeneratedQuestionItem(question_type="multiple_choice", content="Câu bổ sung số 10 về Sprint Retrospective?", options=["A", "B", "C", "D"], correct_answer="C"),
+        GeneratedQuestionItem(question_type="multiple_choice", content="Câu bổ sung số 9 về Daily Standup?", options=["A", "B", "C", "D"], correct_answer="B"),  # noqa: E501
+        GeneratedQuestionItem(question_type="multiple_choice", content="Câu bổ sung số 10 về Sprint Retrospective?", options=["A", "B", "C", "D"], correct_answer="C"),  # noqa: E501
     ]
     gemini = MagicMock()
     gemini.model = "deepseek-chat"
@@ -186,7 +186,7 @@ async def test_edited_chapter_bypasses_pool_and_deficit_regen_delivers_exact_12(
     )
 
     with pytest.raises(InvalidQuestionConfigError):
-        await svc.generate_custom_question_bank(user_id=user_id, course_id=course_id, num_multiple_choice=25, num_short_answer=10)
+        await svc.generate_custom_question_bank(user_id=user_id, course_id=course_id, num_multiple_choice=25, num_short_answer=10)  # noqa: E501
 
     await svc.generate_custom_question_bank(
         user_id=user_id,
@@ -206,7 +206,9 @@ async def test_edited_chapter_bypasses_pool_and_deficit_regen_delivers_exact_12(
 
 @pytest.mark.asyncio
 async def test_midterm_never_locked_and_final_enforces_qd1() -> None:
-    """QĐ #1 (BS-06): midterm opens immediately; final requires 100% chapters summarized + final chapter exercise completed (including pending_regrade)."""
+    """QĐ #1 (BS-06): midterm opens immediately; final requires 100% chapters summarized + final chapter exercise
+    completed (including pending_regrade).
+    """
     user_id = uuid.uuid4()
     course_id = uuid.uuid4()
     midterm_bank_id = uuid.uuid4()
@@ -215,19 +217,19 @@ async def test_midterm_never_locked_and_final_enforces_qd1() -> None:
 
     ch1 = SimpleNamespace(id=uuid.uuid4(), chapter_index=1, title="C1", status="ready", detailed_summary="Tóm tắt C1")
     ch2_pending = SimpleNamespace(id=uuid.uuid4(), chapter_index=2, title="C2", status="pending", detailed_summary="")
-    ch2_ready = SimpleNamespace(id=ch2_pending.id, chapter_index=2, title="C2", status="ready", detailed_summary="Tóm tắt C2")
+    ch2_ready = SimpleNamespace(id=ch2_pending.id, chapter_index=2, title="C2", status="ready", detailed_summary="Tóm tắt C2")  # noqa: E501
 
-    midterm_bank = SimpleNamespace(id=midterm_bank_id, course_id=course_id, name="Bài ôn tập", preset_type="midterm", bank_type="course_preset", questions=[])
-    final_bank = SimpleNamespace(id=final_bank_id, course_id=course_id, name="Bài tập tổng kết", preset_type="final", bank_type="course_preset", questions=[])
-    ch2_bank = SimpleNamespace(id=ch2_bank_id, course_id=course_id, name="BT Chương 2", preset_type="chapter_review", bank_type="chapter", chapter_index=2)
+    midterm_bank = SimpleNamespace(id=midterm_bank_id, course_id=course_id, name="Bài ôn tập", preset_type="midterm", bank_type="course_preset", questions=[])  # noqa: E501
+    final_bank = SimpleNamespace(id=final_bank_id, course_id=course_id, name="Bài tập tổng kết", preset_type="final", bank_type="course_preset", questions=[])  # noqa: E501
+    ch2_bank = SimpleNamespace(id=ch2_bank_id, course_id=course_id, name="BT Chương 2", preset_type="chapter_review", bank_type="chapter", chapter_index=2)  # noqa: E501
 
     q_repo = MagicMock()
-    q_repo.get_bank = AsyncMock(side_effect=lambda user_id, bank_id: midterm_bank if bank_id == midterm_bank_id else final_bank)
+    q_repo.get_bank = AsyncMock(side_effect=lambda user_id, bank_id: midterm_bank if bank_id == midterm_bank_id else final_bank)  # noqa: E501
     q_repo.list_banks = AsyncMock(return_value=([ch2_bank, midterm_bank, final_bank], 3))
 
     p_repo = MagicMock()
     p_repo.list_attempts = AsyncMock(return_value=([], 0))
-    p_repo.create_attempt = AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4(), status="in_progress", started_at=datetime.now(UTC)))
+    p_repo.create_attempt = AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4(), status="in_progress", started_at=datetime.now(UTC)))  # noqa: E501
 
     ch_repo = MagicMock()
     ch_repo.list_by_course = AsyncMock(return_value=[ch1, ch2_pending])

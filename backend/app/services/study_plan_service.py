@@ -91,7 +91,7 @@ class GeneratedPlanItem(BaseModel):
 
     title: str = Field(
         ...,
-        description="Tiêu đề hành động ngắn gọn, rõ ràng của chặng học tập bằng TIẾNG VIỆT (ví dụ: 'Hệ thống hóa kiến thức Chương 1', 'Luyện giải đề thi giữa kỳ')",
+        description="Tiêu đề hành động ngắn gọn, rõ ràng của chặng học tập bằng TIẾNG VIỆT (ví dụ: 'Hệ thống hóa kiến thức Chương 1', 'Luyện giải đề thi giữa kỳ')",  # noqa: E501
     )
     description: str | None = Field(
         default=None,
@@ -117,11 +117,11 @@ class GeneratedPlanOutput(BaseModel):
 
     plan_name: str = Field(
         ...,
-        description="Tên kế hoạch học tập súc tích, mang tính học thuật bằng TIẾNG VIỆT (ví dụ: 'Lộ trình ôn thi môn Tư tưởng Hồ Chí Minh')",
+        description="Tên kế hoạch học tập súc tích, mang tính học thuật bằng TIẾNG VIỆT (ví dụ: 'Lộ trình ôn thi môn Tư tưởng Hồ Chí Minh')",  # noqa: E501
     )
     rationale: str = Field(
         ...,
-        description="Lời giải thích sư phạm chi tiết bằng TIẾNG VIỆT về cách phân bổ thời gian, giải tỏa áp lực và cân bằng giữa lịch học với hạn thi",
+        description="Lời giải thích sư phạm chi tiết bằng TIẾNG VIỆT về cách phân bổ thời gian, giải tỏa áp lực và cân bằng giữa lịch học với hạn thi",  # noqa: E501
     )
     items: list[GeneratedPlanItem] = Field(
         default_factory=list, description="Danh sách các chặng học tập ôn luyện"
@@ -233,16 +233,18 @@ class StudyPlanService:
         )
         await self.job_repo.session.commit()
 
-        from app.worker.tasks.plan_tasks import generate_study_plan_task
+        from app.clients.queue_client import get_queue_client
 
-        generate_study_plan_task.delay(
+        get_queue_client().enqueue_study_plan_generation(
             job_id=str(job.id),
             user_id=str(user_id),
-            name=name,
-            start_date_str=start_date.isoformat(),
-            end_date_str=end_date.isoformat(),
-            target_goals=target_goals,
-            plan_code=plan_code,
+            payload={
+                "name": name,
+                "start_date_str": start_date.isoformat(),
+                "end_date_str": end_date.isoformat(),
+                "target_goals": target_goals,
+                "plan_code": plan_code,
+            },
         )
         return job.id
 
@@ -317,21 +319,22 @@ class StudyPlanService:
         now_vn = now_utc.astimezone(VN_TZ)
 
         system_instruction = (
-            "Bạn là trợ lý cố vấn tự học AI của nền tảng EduSense, phục vụ mọi người muốn học (học sinh, sinh viên, người đi làm, người tự học...). "
+            "Bạn là trợ lý cố vấn tự học AI của nền tảng EduSense, phục vụ mọi người muốn học (học sinh, sinh "
+            "viên, người đi làm, người tự học...). "
             "Trong toàn bộ nội dung, luôn xưng hô nhất quán là 'hệ thống' và gọi người học là 'học viên'. "
             "Nhiệm vụ của bạn là xây dựng một lộ trình tự học và ôn tập thực tế, khoa học và phân bổ thời gian hợp lý. "
             f"Thời điểm hiện tại là {now_vn.strftime('%Y-%m-%d %H:%M')} (giờ Việt Nam UTC+7). "
-            f"Khoảng thời gian học diễn ra từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày). "
-            "QUY TẮC THỜI GIAN BẮT BUỘC: Tuyệt đối KHÔNG xếp bất kỳ chặng học nào có thời điểm bắt đầu ở trong quá khứ (trước thời điểm hiện tại). Nếu xếp cho ngày hôm nay, giờ bắt đầu phải sau giờ hiện tại ít nhất 30 phút; nếu hiện tại đã muộn (sau 21:30), hãy xếp từ ngày kế tiếp (day_offset >= 1).\n"
-            "Hãy phân tích hạn nộp bài tập/đồ án và lịch kiểm tra của học viên để ưu tiên ôn tập trước các mốc quan trọng.\n"
+            f"Khoảng thời gian học diễn ra từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày). "  # noqa: E501
+            "QUY TẮC THỜI GIAN BẮT BUỘC: Tuyệt đối KHÔNG xếp bất kỳ chặng học nào có thời điểm bắt đầu ở trong quá khứ (trước thời điểm hiện tại). Nếu xếp cho ngày hôm nay, giờ bắt đầu phải sau giờ hiện tại ít nhất 30 phút; nếu hiện tại đã muộn (sau 21:30), hãy xếp từ ngày kế tiếp (day_offset >= 1).\n"  # noqa: E501
+            "Hãy phân tích hạn nộp bài tập/đồ án và lịch kiểm tra của học viên để ưu tiên ôn tập trước các mốc quan trọng.\n"  # noqa: E501
             "QUY TẮC BẮT BUỘC VỀ NGÔN NGỮ & TRÌNH BÀY:\n"
-            "TẤT CẢ các trường đầu ra bao gồm 'plan_name', 'rationale', và trong từng chặng ('title', 'description') BẮT BUỘC PHẢI VIẾT HOÀN TOÀN BẰNG TIẾNG VIỆT chuẩn mực, rõ ràng, khuyến khích học viên tự học. Tuyệt đối KHÔNG nhắc đến 'lịch học cố định trên lớp'.\n"
+            "TẤT CẢ các trường đầu ra bao gồm 'plan_name', 'rationale', và trong từng chặng ('title', 'description') BẮT BUỘC PHẢI VIẾT HOÀN TOÀN BẰNG TIẾNG VIỆT chuẩn mực, rõ ràng, khuyến khích học viên tự học. Tuyệt đối KHÔNG nhắc đến 'lịch học cố định trên lớp'.\n"  # noqa: E501
             "Yêu cầu về các chặng học (items) và phần tổng quan (rationale):\n"
             f"1. 'day_offset' phải là số nguyên từ 0 đến {total_days}.\n"
             "2. 'start_time' theo định dạng 24h 'HH:MM' (ví dụ: '09:00', '14:30', '19:00').\n"
             "3. 'duration_minutes' từ 15 đến 240 phút (chuẩn: 45-90 phút).\n"
             "4. 'course_name' lấy đúng tên môn học từ bối cảnh nếu có.\n"
-            "5. 'rationale' BẮT BUỘC trình bày có xuống dòng rõ ràng (dùng Markdown: đoạn mở đầu ngắn, tiếp theo là danh sách các giai đoạn bằng gạch đầu dòng '-', cuối cùng xuống dòng nêu phương pháp học & thời lượng mỗi phiên). Tuyệt đối KHÔNG viết dồn toàn bộ vào 1 đoạn văn dài.\n\n"
+            "5. 'rationale' BẮT BUỘC trình bày có xuống dòng rõ ràng (dùng Markdown: đoạn mở đầu ngắn, tiếp theo là danh sách các giai đoạn bằng gạch đầu dòng '-', cuối cùng xuống dòng nêu phương pháp học & thời lượng mỗi phiên). Tuyệt đối KHÔNG viết dồn toàn bộ vào 1 đoạn văn dài.\n\n"  # noqa: E501
             f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
@@ -339,7 +342,7 @@ class StudyPlanService:
         user_content = (
             f"Tên kế hoạch mong muốn: {clean_name or 'Lộ trình tự học & ôn tập cá nhân'}\n"
             f"Mục tiêu học tập: {clean_goals or 'Ôn tập toàn diện chuẩn bị kiểm tra và hoàn thành môn học'}\n"
-            f"Khoảng thời gian: từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày).\n"
+            f"Khoảng thời gian: từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày).\n"  # noqa: E501
             "Yêu cầu: Hãy xây dựng lộ trình học tập chi tiết bằng TIẾNG VIỆT."
         )
 

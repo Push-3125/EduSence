@@ -12,7 +12,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 from app.core.config import settings
 from app.providers.embedding_adapter import EmbeddingAdapter, cosine_similarity

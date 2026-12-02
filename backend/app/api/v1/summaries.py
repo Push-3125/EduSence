@@ -10,16 +10,23 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, Field
 
-from app.core.security import get_current_active_user
-from app.providers.gemini_adapter import (
+from app.core.errors import (
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiTimeoutError,
+)
+from app.core.security import get_current_active_user
+from app.schemas.summaries import (
+    DeleteSummaryResponse,
+    JobResponse,
+    SummaryCreateRequest,
+    SummaryListResponse,
+    SummaryResponse,
+    SummaryUpdateRequest,
 )
 from app.services.auth_service import UserDTO
 from app.services.summary_service import (
@@ -27,10 +34,8 @@ from app.services.summary_service import (
     EmptyDocumentError,
     InvalidSummaryScopeModeError,
     InvalidSummaryTypeError,
-    JobDTO,
     QuotaExceededError,
     QuotaServiceUnavailableError,
-    SummaryDTO,
     SummaryNotFoundError,
     SummaryService,
     SummaryServiceError,
@@ -43,65 +48,6 @@ router = APIRouter(prefix="/api/v1", tags=["summaries"])
 # ---------------------------------------------------------------------------
 # Schemas & Response Envelopes
 # ---------------------------------------------------------------------------
-
-
-class SummaryCreateRequest(BaseModel):
-    """Optional request body schema for creating a scoped summary (YC 4)."""
-
-    summary_type: str | None = Field(
-        default=None,
-        description="Depth type of summary ('brief', 'general', 'detailed')",
-    )
-    summary_scope_mode: str = Field(
-        default="document_outline",
-        description="Scope mode: 'chapter_current', 'chapter_cluster', or 'document_outline' ('full_document' blocked).",
-    )
-    chapter_id: uuid.UUID | None = Field(
-        default=None,
-        description="Target chapter ID when summary_scope_mode='chapter_current'.",
-    )
-    chapter_ids: list[uuid.UUID] | None = Field(
-        default=None,
-        description="Target chapter IDs when summary_scope_mode='chapter_cluster'.",
-    )
-
-
-class SummaryUpdateRequest(BaseModel):
-    """Payload for inline editing a document summary (YC 1)."""
-
-    content: str = Field(..., min_length=1, description="Edited Markdown summary content")
-
-
-class SummaryResponse(BaseModel):
-    """Standardized API single summary response envelope."""
-
-    success: bool = True
-    data: SummaryDTO
-    message: str = "Summary generated successfully."
-
-
-class SummaryListResponse(BaseModel):
-    """Standardized API list response envelope for summaries."""
-
-    success: bool = True
-    data: list[SummaryDTO]
-    message: str = "Summaries retrieved successfully."
-
-
-class JobResponse(BaseModel):
-    """Standardized API response envelope for background jobs."""
-
-    success: bool = True
-    data: JobDTO
-    message: str = "Summary generation job queued."
-
-
-class DeleteSummaryResponse(BaseModel):
-    """Standardized API response envelope for summary deletion."""
-
-    success: bool = True
-    data: Any | None = None
-    message: str = "Summary deleted successfully."
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +80,15 @@ async def create_document_summary(
     resolved_chapter_ids = body.chapter_ids if body else None
 
     try:
-        if async_mode:
+        effective_async = async_mode
+        if not effective_async and hasattr(summary_service, "should_auto_async"):
+            effective_async = await summary_service.should_auto_async(
+                user_id=current_user.id,
+                document_id=document_id,
+                chapter_id=resolved_chapter_id,
+                chapter_ids=resolved_chapter_ids,
+            )
+        if effective_async:
             job = await summary_service.create_async_summary_job(
                 user_id=current_user.id,
                 document_id=document_id,

@@ -88,10 +88,12 @@ def test_lexical_near_duplicate_guards_short_and_numeric_questions() -> None:
 
     # Long near-duplicate Vietnamese questions differing only trivially MUST be caught
     dup_a = norm(
-        "Trong mô hình trưởng thành năng lực CMMI, mức độ nào tập trung vào việc chuẩn hóa quy trình tổ chức trên toàn hệ thống?"
+        "Trong mô hình trưởng thành năng lực CMMI, mức độ nào tập trung vào việc chuẩn hóa quy trình tổ chức trên"
+        " toàn hệ thống?"
     )
     dup_b = norm(
-        "Trong mô hình trưởng thành năng lực CMMI, mức độ nào tập trung vào việc chuẩn hóa quy trình tổ chức toàn hệ thống?"
+        "Trong mô hình trưởng thành năng lực CMMI, mức độ nào tập trung vào việc chuẩn hóa quy trình tổ chức toàn"
+        " hệ thống?"
     )
     assert near(dup_a, dup_b) is True
 
@@ -108,13 +110,13 @@ async def test_deduplicate_removes_normalized_and_near_duplicates_when_embedding
     batch = [
         {
             "question_type": "multiple_choice",
-            "content": "Câu 1: Trong mô hình CMMI, mức độ nào tập trung chuẩn hóa quy trình trên toàn bộ tổ chức hiện nay?",
+            "content": "Câu 1: Trong mô hình CMMI, mức độ nào tập trung chuẩn hóa quy trình trên toàn bộ tổ chức hiện nay?",  # noqa: E501
             "options": ["Mức 1", "Mức 2", "Mức 3", "Mức 4"],
         },
         {
             # Exact duplicate after normalization (prefix, markdown, punctuation)
             "question_type": "multiple_choice",
-            "content": "Câu 2. Trong mô hình **CMMI**, mức độ nào tập trung chuẩn hóa quy trình trên toàn bộ tổ chức hiện nay!",
+            "content": "Câu 2. Trong mô hình **CMMI**, mức độ nào tập trung chuẩn hóa quy trình trên toàn bộ tổ chức hiện nay!",  # noqa: E501
             "options": ["Mức 1", "Mức 2", "Mức 3", "Mức 4"],
         },
         {
@@ -175,12 +177,12 @@ async def test_deduplicate_blocks_existing_course_db_and_reused_questions() -> N
         {
             # Matches reused question (near-duplicate)
             "question_type": "multiple_choice",
-            "content": "Trong quy trình quản lý chất lượng phần mềm, mục tiêu chính của hoạt động rà soát mã nguồn là gì?",
+            "content": "Trong quy trình quản lý chất lượng phần mềm, mục tiêu chính của hoạt động rà soát mã nguồn là gì?",  # noqa: E501
         },
         {
             # Brand new distinct question
             "question_type": "multiple_choice",
-            "content": "Phân biệt giữa xác minh (Verification) và thẩm định (Validation) trong vòng đời phát triển phần mềm.",
+            "content": "Phân biệt giữa xác minh (Verification) và thẩm định (Validation) trong vòng đời phát triển phần mềm.",  # noqa: E501
         },
     ]
 

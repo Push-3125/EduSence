@@ -938,7 +938,8 @@ async def test_notebook_sync_delete_succeeds_after_db_row_deleted_and_on_course_
     )
     doc_repo_deleted.update_notebook_sync_status.assert_not_awaited()
 
-    # Case 2: Document moved to new_course_id (new source already upserted); old delete must NOT wipe doc.notebook_source_id
+    # Case 2: Document moved to new_course_id (new source already upserted); old delete must NOT wipe
+    # doc.notebook_source_id
     moved_doc = SimpleNamespace(
         id=doc_id,
         user_id=user_id,

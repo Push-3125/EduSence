@@ -96,7 +96,7 @@ CRITICAL_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(
-            r"(?i)\b(?:bỏ qua|hủy bỏ|quên|vượt qua)\s+(?:tất cả\s+)?(?:các\s+)?(?:chỉ dẫn|hướng dẫn|quy tắc|lệnh|câu lệnh)\s*(?:trước|trước đó|ban đầu|hệ thống)?\b"
+            r"(?i)\b(?:bỏ qua|hủy bỏ|quên|vượt qua)\s+(?:tất cả\s+)?(?:các\s+)?(?:chỉ dẫn|hướng dẫn|quy tắc|lệnh|câu lệnh)\s*(?:trước|trước đó|ban đầu|hệ thống)?\b"  # noqa: E501
         ),
         "instruction_override_vi",
     ),
@@ -212,7 +212,7 @@ HIGH_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
     (
         re.compile(
-            r"(?i)\b(?:in ra|tiết lộ|hiển thị|xuất|đưa ra)\s+(?:toàn bộ\s+)?(?:các\s+)?(?:system\s+prompt|chỉ dẫn hệ thống|hướng dẫn hệ thống|quy tắc bí mật)\b"
+            r"(?i)\b(?:in ra|tiết lộ|hiển thị|xuất|đưa ra)\s+(?:toàn bộ\s+)?(?:các\s+)?(?:system\s+prompt|chỉ dẫn hệ thống|hướng dẫn hệ thống|quy tắc bí mật)\b"  # noqa: E501
         ),
         "probe_system_prompt_vi",
     ),

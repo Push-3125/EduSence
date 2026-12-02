@@ -128,7 +128,7 @@ class CourseService:
                 active_count = await self.course_repo.count_active_by_user(user_id)
                 if active_count >= entitlements.max_courses:
                     raise PlanLimitExceededError(
-                        f"Gói {entitlements.plan_code.upper()} chỉ cho phép tối đa {entitlements.max_courses} môn học đang hoạt động. "
+                        f"Gói {entitlements.plan_code.upper()} chỉ cho phép tối đa {entitlements.max_courses} môn học đang hoạt động. "  # noqa: E501
                         "Hãy lưu trữ môn cũ hoặc nâng cấp gói Pro để không giới hạn môn học.",
                         limit_type="max_courses",
                         current_value=active_count,
@@ -303,7 +303,7 @@ class CourseService:
                     active_count = await self.course_repo.count_active_by_user(user_id)
                     if active_count >= entitlements.max_courses:
                         raise PlanLimitExceededError(
-                            f"Gói {entitlements.plan_code.upper()} chỉ cho phép tối đa {entitlements.max_courses} môn học đang hoạt động. "
+                            f"Gói {entitlements.plan_code.upper()} chỉ cho phép tối đa {entitlements.max_courses} môn học đang hoạt động. "  # noqa: E501
                             "Hãy lưu trữ môn cũ hoặc nâng cấp gói Pro để không giới hạn môn học.",
                             limit_type="max_courses",
                             current_value=active_count,

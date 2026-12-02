@@ -1,12 +1,12 @@
 """Comprehensive tests for Celery Beat Schedulers, Reminder Tasks, and Email Service (TASK-M5-08, US 2.19).
 
 Validates:
-- Invariant 8: Every worker task passes through the Idempotency Guard. Avoid duplicate sends on retry or recurring cron runs.
+- Invariant 8: Every worker task passes through the Idempotency Guard. Avoid duplicate sends on retry or recurring
+cron runs.
 - Section 9 & 10: Mock SMTP in tests; NEVER connect to real external SMTP or send real emails.
 - Deduplication:
-  * Assignment deadline reminders deduplicate via PostgreSQL unique constraint/key `assignment:{id}:{date}`.
   * Exam reminders deduplicate via PostgreSQL unique constraint/key `exam:{id}:{date}`.
-- Celery Beat schedule configuration for hourly assignment scanning and daily exam scanning.
+- Celery Beat schedule configuration for daily exam scanning and reminder dispatch.
 """
 
 from __future__ import annotations
@@ -497,12 +497,12 @@ async def test_notification_repo_create_and_exists_by_dedup() -> None:
     user_id = uuid.uuid4()
     notif = await repo.create(
         user_id=user_id,
-        notification_type="deadline_reminder",
-        category="assignments",
+        notification_type="exam_reminder",
+        category="exams",
         title="Reminder",
-        content="Due tomorrow",
+        content="Exam tomorrow",
         channel="email",
-        deduplication_key="assignment:123:2026-10-29",
+        deduplication_key="exam:123:2026-10-29",
         status="sent",
     )
     assert notif.user_id == user_id
@@ -515,6 +515,6 @@ async def test_notification_repo_create_and_exists_by_dedup() -> None:
     mock_result.scalar.return_value = 1
     mock_session.execute.return_value = mock_result
 
-    exists = await repo.exists_by_dedup_key(user_id, "email", "assignment:123:2026-10-29")
+    exists = await repo.exists_by_dedup_key(user_id, "email", "exam:123:2026-10-29")
     assert exists is True
     mock_session.execute.assert_called_once()

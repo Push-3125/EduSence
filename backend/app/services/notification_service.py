@@ -14,7 +14,7 @@ from app.repositories.notification_repo import (
     get_notification_repo,
 )
 
-VALID_CATEGORIES = frozenset({"assignments", "exams", "progress", "study_plans", "ai"})
+VALID_CATEGORIES = frozenset({"exams", "progress", "study_plans", "ai", "payments", "practice"})
 VALID_CHANNELS = frozenset({"in_app", "email"})
 
 

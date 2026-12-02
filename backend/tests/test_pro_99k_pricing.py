@@ -21,7 +21,6 @@ Covers all mandatory test cases in docs/pro_99k_pricing_spec.md §6 + QĐ-99K-02
 from __future__ import annotations
 
 import uuid
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -541,7 +540,7 @@ async def test_sepay_webhook_50k_for_99k_order_goes_needs_review_and_99k_activat
             created_at=datetime.now(UTC),
             subscription=SimpleNamespace(id=uuid.uuid4(), plan_id=plan_id, plan=pro_plan),
         )
-        event = SimpleNamespace(id=uuid.uuid4(), status="pending", outcome=None, locked_at=None, created_at=datetime.now(UTC))
+        event = SimpleNamespace(id=uuid.uuid4(), status="pending", outcome=None, locked_at=None, created_at=datetime.now(UTC))  # noqa: E501
         repo = MagicMock()
         repo.record_webhook_event_if_not_exists = AsyncMock(return_value=event)
         repo.claim_webhook_event = AsyncMock(return_value=event)

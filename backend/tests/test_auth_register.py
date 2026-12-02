@@ -296,7 +296,7 @@ async def test_auth_service_duplicate_email_conflict(auth_service: AuthService) 
         ("short1!", "Password must be at least 8 characters long"),
         ("nouppercase123!", "Password must contain at least one uppercase letter"),
         ("NOLOWERCASE123!", "Password must contain at least one lowercase letter"),
-        ("NoDigitsHere!!-Password must contain at least one numeric digit", "Password must contain at least one numeric digit"),
+        ("NoDigitsHere!!-Password must contain at least one numeric digit", "Password must contain at least one numeric digit"),  # noqa: E501
         ("NoSpecialChar123", "Password must contain at least one special character"),
         ("", "Password must be at least 8 characters long"),
     ],

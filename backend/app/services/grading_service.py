@@ -23,7 +23,6 @@ from typing import Annotated, Any, Literal, cast
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
 from app.core.config import settings
@@ -39,8 +38,7 @@ from app.providers.jev_adapter import (
     get_jev_adapter,
 )
 from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
-from app.repositories.chunk_repo import DocumentChunk
-from app.repositories.document_repo import Document
+from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.notification_repo import (
     NotificationRepository,
     get_notification_repo,
@@ -446,7 +444,9 @@ class GradingService:
         user_id: uuid.UUID,
         plan_code: str,
     ) -> None:
-        """Verify quota & token budget availability without double-charging before enqueuing Celery grading (Audit #25)."""
+        """Verify quota & token budget availability without double-charging before enqueuing Celery grading (Audit
+        #25).
+        """
         if hasattr(self.quota_service, "check_quota"):
             status_obj = await self.quota_service.check_quota(
                 user_id=user_id, plan_code=plan_code
@@ -504,7 +504,7 @@ class GradingService:
                 notification_type="practice_graded",
                 category="practice",
                 title=f"Đã chấm xong bài luyện tập: {bank_name}",
-                content=f"Bài làm của bạn đạt {score_val:.1f}/{max_val:.1f} điểm ({pct:.0f}%). Nhấn để xem chi tiết kết quả.",
+                content=f"Bài làm của bạn đạt {score_val:.1f}/{max_val:.1f} điểm ({pct:.0f}%). Nhấn để xem chi tiết kết quả.",  # noqa: E501
                 target_url=target_url,
                 channel="in_app",
                 deduplication_key=f"practice_graded:{attempt_id}",
@@ -606,14 +606,15 @@ class GradingService:
             if ref_time and (now - ref_time) > timedelta(minutes=timeout_minutes):
                 stale_threshold = now - timedelta(minutes=timeout_minutes)
                 logger.warning(
-                    "Detected stale grading attempt %s (stuck since %s). Auto-marking as grading_failed with conditional update.",
+                    "Detected stale grading attempt %s (stuck since %s). Auto-marking as grading_failed with "
+                    "conditional update.",
                     attempt_id,
                     ref_time,
                 )
                 updated = await self.practice_repo.mark_stale_grading_failed_conditional(
                     attempt_id=attempt.id,
                     stale_threshold=stale_threshold,
-                    error_message="Lượt chấm bài bị quá thời gian chờ (stale grading timeout). Vui lòng thử lại với nút 'Chấm lại'.",
+                    error_message="Lượt chấm bài bị quá thời gian chờ (stale grading timeout). Vui lòng thử lại với nút 'Chấm lại'.",  # noqa: E501
                 )
                 if updated:
                     bank_name = (
@@ -716,16 +717,12 @@ class GradingService:
         if raw_source_chunk_id and session is not None:
             try:
                 source_uuid = uuid.UUID(str(raw_source_chunk_id))
-                stmt = (
-                    select(DocumentChunk, Document.original_file_name)
-                    .join(Document, DocumentChunk.document_id == Document.id)
-                    .where(DocumentChunk.id == source_uuid)
-                    .where(Document.user_id == user_id)
+                chunk_repo = DocumentChunkRepository(session)
+                row = await chunk_repo.get_scoped_chunk_with_document_name(
+                    chunk_id=source_uuid,
+                    user_id=user_id,
+                    course_id=course_id,
                 )
-                if course_id is not None:
-                    stmt = stmt.where(Document.course_id == course_id)
-                res = await session.execute(stmt)
-                row = res.first()
                 if row is not None:
                     dc, doc_name = row
                     chunks_by_id[dc.id] = RetrievedChunk(
@@ -1025,7 +1022,8 @@ class GradingService:
                     "You are an expert university professor writing clear Vietnamese feedback and rationale.\n"
                     f"{security_directive}"
                     "The rubric scores below have been finalized. Do NOT change any score. "
-                    "Write constructive Vietnamese `feedback`, detailed `rationale` (citing relevant chunks if provided), "
+                    "Write constructive Vietnamese `feedback`, detailed `rationale` (citing relevant chunks if "
+                    "provided), "
                     "and concise `criterion_comments` matching each criterion.\n\n"
                     f"Finalized Rubric Scores:\n{jev_summary}\n\n"
                     f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
@@ -1038,16 +1036,22 @@ class GradingService:
                 )
                 fb_output: JevFeedbackOnlyResult = await _run_with_attempt_quota(
                     isolated_prompt,
-                    lambda use_ollama: self.gemini_adapter.agenerate_structured(
-                        prompt=isolated_prompt.user_content,
-                        response_schema=JevFeedbackOnlyResult,
-                        system_instruction=isolated_prompt.system_instruction,
-                        temperature=0.2,
-                        **(
-                            {"route_to_ollama": True, "fallback_reason": "budget_exceeded"}
-                            if use_ollama
-                            else {}
-                        ),
+                    lambda use_ollama: (
+                        self.gemini_adapter.agenerate_structured(
+                            prompt=isolated_prompt.user_content,
+                            response_schema=JevFeedbackOnlyResult,
+                            system_instruction=isolated_prompt.system_instruction,
+                            temperature=0.2,
+                            route_to_ollama=True,
+                            fallback_reason="budget_exceeded",
+                        )
+                        if use_ollama
+                        else self.gemini_adapter.agenerate_structured(
+                            prompt=isolated_prompt.user_content,
+                            response_schema=JevFeedbackOnlyResult,
+                            system_instruction=isolated_prompt.system_instruction,
+                            temperature=0.2,
+                        )
                     ),
                 )
                 feedback_msg = fb_output.feedback
@@ -1071,7 +1075,7 @@ class GradingService:
                         for c in jev_result.criteria_scores
                     )
                     preliminary_clause = (
-                        f"\nPreliminary Jev Rubric Scores (confidence={jev_result.confidence:.2f}, verify and adjust if needed):\n"
+                        f"\nPreliminary Jev Rubric Scores (confidence={jev_result.confidence:.2f}, verify and adjust if needed):\n"  # noqa: E501
                         f"{prelim_lines}\n"
                     )
                 elif jev_result is not None:
@@ -1089,8 +1093,8 @@ class GradingService:
                     "Constraints:\n"
                     f"- Total awarded score must be between 0.0 and {max_score_per_q:.2f}.\n"
                     "- Sum of awarded_points in rubric_breakdown must equal the overall score.\n"
-                    "- If the student's answer is completely wrong, irrelevant, gibberish, or merely repeats the question without answering it, award 0.0 points.\n"
-                    "- Provide clear, constructive feedback, rationale, and rubric comments in Vietnamese to help the student improve.\n"
+                    "- If the student's answer is completely wrong, irrelevant, gibberish, or merely repeats the question without answering it, award 0.0 points.\n"  # noqa: E501
+                    "- Provide clear, constructive feedback, rationale, and rubric comments in Vietnamese to help the student improve.\n"  # noqa: E501
                     "- Provide a detailed rationale explaining why specific points were awarded or deducted.\n\n"
                     f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
                     f"{AI_JSON_FORMAT_INSTRUCTIONS}"
@@ -1102,16 +1106,22 @@ class GradingService:
                 )
                 grading_output: EssayGradingResult = await _run_with_attempt_quota(
                     isolated_prompt,
-                    lambda use_ollama: self.gemini_adapter.agenerate_structured(
-                        prompt=isolated_prompt.user_content,
-                        response_schema=EssayGradingResult,
-                        system_instruction=isolated_prompt.system_instruction,
-                        temperature=0.2,
-                        **(
-                            {"route_to_ollama": True, "fallback_reason": "budget_exceeded"}
-                            if use_ollama
-                            else {}
-                        ),
+                    lambda use_ollama: (
+                        self.gemini_adapter.agenerate_structured(
+                            prompt=isolated_prompt.user_content,
+                            response_schema=EssayGradingResult,
+                            system_instruction=isolated_prompt.system_instruction,
+                            temperature=0.2,
+                            route_to_ollama=True,
+                            fallback_reason="budget_exceeded",
+                        )
+                        if use_ollama
+                        else self.gemini_adapter.agenerate_structured(
+                            prompt=isolated_prompt.user_content,
+                            response_schema=EssayGradingResult,
+                            system_instruction=isolated_prompt.system_instruction,
+                            temperature=0.2,
+                        )
                     ),
                 )
                 for item in grading_output.rubric_breakdown:
@@ -1131,8 +1141,8 @@ class GradingService:
                 "answer_text": student_ans,
                 "score": None,
                 "max_score": max_score_per_q,
-                "feedback": "Hệ thống AI hiện đang tạm quá tải. Câu trả lời của bạn đã được lưu an toàn và đang chờ chấm lại.",
-                "rationale": "Tất cả các tầng AI (Cloud & Local Ollama) đều tạm gián đoạn. Vui lòng bấm 'Chấm lại' sau ít phút.",
+                "feedback": "Hệ thống AI hiện đang tạm quá tải. Câu trả lời của bạn đã được lưu an toàn và đang chờ chấm lại.",  # noqa: E501
+                "rationale": "Tất cả các tầng AI (Cloud & Local Ollama) đều tạm gián đoạn. Vui lòng bấm 'Chấm lại' sau ít phút.",  # noqa: E501
                 "rubric_breakdown": None,
                 "reference_answer": reference_ans,
                 "grader_model": "tier4_degraded_pending_regrade",
@@ -1956,7 +1966,7 @@ class GradingService:
 
         if attempt.status not in ("grading_failed", "failed", "pending_regrade"):
             raise AttemptCannotBeRegradedError(
-                f"Practice attempt {attempt_id} is in status '{attempt.status}' and cannot be regraded. Only failed or pending_regrade attempts can be regraded."
+                f"Practice attempt {attempt_id} is in status '{attempt.status}' and cannot be regraded. Only failed or pending_regrade attempts can be regraded."  # noqa: E501
             )
 
         # Audit #25: Read-only pre-flight quota check (do not double-charge before worker runs)
@@ -2025,35 +2035,22 @@ class GradingService:
         owner_user_id = user_id or (getattr(bank, "user_id", None) if bank else None)
 
         # 1. Try vector retrieval of the exact document chunk from DocumentChunk (Audit #7: tenant-scoped)
-        if session and getattr(q, "question_embedding", None) is not None and owner_user_id is not None:
+        q_embedding = getattr(q, "question_embedding", None)
+        if session and q_embedding is not None and owner_user_id is not None:
             try:
                 doc_id = getattr(bank, "document_id", None) if bank else None
                 course_id = getattr(bank, "course_id", None) if bank else None
 
                 if doc_id or course_id:
-                    stmt = (
-                        select(
-                            Document.original_file_name,
-                            DocumentChunk.page_number,
-                            DocumentChunk.content,
-                        )
-                        .join(Document, DocumentChunk.document_id == Document.id)
-                        .where(
-                            Document.user_id == owner_user_id,
-                            DocumentChunk.embedding.is_not(None),
-                        )
+                    chunk_repo = DocumentChunkRepository(session)
+                    row = await chunk_repo.find_nearest_chunk_for_question(
+                        owner_user_id=owner_user_id,
+                        question_embedding=q_embedding,
+                        doc_id=doc_id,
+                        course_id=course_id,
                     )
-
-                    if doc_id:
-                        stmt = stmt.where(Document.id == doc_id)
-                    else:
-                        stmt = stmt.where(Document.course_id == course_id)
-
-                    stmt = stmt.order_by(DocumentChunk.embedding.cosine_distance(q.question_embedding)).limit(1)
-                    res = await session.execute(stmt)
-                    row = res.first()
                     if row:
-                        source_file = row[0]
+                        source_file = row[0] or ""
                         page_num = row[1]
                         if page_num:
                             is_ppt = source_file.lower().endswith((".pptx", ".ppt"))
@@ -2122,7 +2119,7 @@ class GradingService:
         # 3. Resolve theoretical citation from question explanation
         explanation = (getattr(q, "explanation", None) or "").strip()
         if not explanation:
-            explanation = "Đối chiếu trực tiếp theo nội dung kiến thức được trích xuất từ tài liệu học tập và đáp án chuẩn của bộ câu hỏi."
+            explanation = "Đối chiếu trực tiếp theo nội dung kiến thức được trích xuất từ tài liệu học tập và đáp án chuẩn của bộ câu hỏi."  # noqa: E501
 
         # 4. Construct complete response with document quote
         parts = [f"**Nguồn tài liệu:** {source_display}"]

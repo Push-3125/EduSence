@@ -190,10 +190,10 @@ const getCategoryLabel = (cat?: string | null) => {
         <option value="all">Tất cả danh mục</option>
         <option value="practice">Luyện đề</option>
         <option value="ai">Trợ lý AI</option>
-        <option value="exam">Kiểm tra</option>
-        <option value="study_plan">Lộ trình học</option>
-        <option value="academic">Kết quả học tập</option>
-        <option value="system">Hệ thống</option>
+        <option value="exams">Kiểm tra</option>
+        <option value="study_plans">Lộ trình học</option>
+        <option value="progress">Tiến độ học tập</option>
+        <option value="payments">Thanh toán</option>
       </select>
     </div>
 

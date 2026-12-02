@@ -213,7 +213,7 @@ def validate_file_type(filename: str, raw_content_type: str | None) -> str:
 
     if ext not in ALLOWED_EXTENSIONS:
         raise UnsupportedFileTypeError(
-            f"Unsupported file extension '{ext}'. Allowed formats: PDF (.pdf), Word (.docx), PowerPoint (.pptx), Images (.png, .jpg, .jpeg, .webp)."
+            f"Unsupported file extension '{ext}'. Allowed formats: PDF (.pdf), Word (.docx), PowerPoint (.pptx), Images (.png, .jpg, .jpeg, .webp)."  # noqa: E501
         )
 
     expected_mime = ALLOWED_EXTENSIONS[ext]
@@ -236,7 +236,7 @@ def validate_file_type(filename: str, raw_content_type: str | None) -> str:
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match .pdf file extension.")
         if ext == ".docx" and cleaned_mime != "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match .docx file extension.")
-        if ext == ".pptx" and cleaned_mime != "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+        if ext == ".pptx" and cleaned_mime != "application/vnd.openxmlformats-officedocument.presentationml.presentation":  # noqa: E501
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match .pptx file extension.")
         if ext in (".png", ".jpg", ".jpeg", ".webp") and not cleaned_mime.startswith("image/"):
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match image file extension.")
@@ -469,7 +469,7 @@ class DocumentService:
         if file_size > plan_max_size_mb * 1024 * 1024:
             raise PlanLimitExceededError(
                 f"Gói {entitlements.plan_code.upper()} chỉ hỗ trợ tệp tối đa {plan_max_size_mb} MB "
-                f"(tệp hiện tại {file_size / (1024 * 1024):.1f} MB). Nâng cấp gói Pro để tải tệp tối đa {abs_max_size_mb} MB.",
+                f"(tệp hiện tại {file_size / (1024 * 1024):.1f} MB). Nâng cấp gói Pro để tải tệp tối đa {abs_max_size_mb} MB.",  # noqa: E501
                 limit_type="file_size_mb",
                 current_value=round(file_size / (1024 * 1024), 2),
                 max_value=plan_max_size_mb,
@@ -1123,7 +1123,8 @@ class DocumentService:
         6. If extracted text is empty or chunks is empty: mark status='failed', processing_error_code='EMPTY_DOCUMENT'.
         7. Generate embeddings for all chunks via EmbeddingAdapter.embed_batch(...) / aembed_batch(...).
         8. Save chunks in DB via DocumentChunkRepository.create_chunks(...).
-        9. Update document: status='embedded', total_chunks=len(chunks), chunks_processed=len(chunks), page_count=extracted.total_pages.
+        9. Update document: status='embedded', total_chunks=len(chunks), chunks_processed=len(chunks),
+        page_count=extracted.total_pages.
         10. If any unhandled exception occurs: mark status='failed', processing_error_code=...
 
         Args:
@@ -1142,11 +1143,26 @@ class DocumentService:
         if not document:
             raise DocumentNotFoundError(f"Document '{document_id}' was not found for user '{user_id}'.")
 
-        document = await self.document_repo.update(
-            document,
-            status="processing",
-            processing_error_code=None,
-        )
+        # C4 Level 4 / R-01: Atomic claim when pending to prevent duplicate worker processing
+        has_real_session = getattr(self.document_repo, "session", None) is not None
+        if document.status == "pending" and has_real_session and hasattr(self.document_repo, "claim_for_processing"):
+            claimed = await self.document_repo.claim_for_processing(
+                document_id=document_id,
+                user_id=user_id,
+            )
+            if claimed is None:
+                logger.info(
+                    "Document %s already claimed by another worker; skipping duplicate processing.",
+                    document_id,
+                )
+                return document
+            document = claimed
+        else:
+            document = await self.document_repo.update(
+                document,
+                status="processing",
+                processing_error_code=None,
+            )
 
         try:
             file_bytes = await asyncio.to_thread(
@@ -1180,32 +1196,70 @@ class DocumentService:
                 return document
 
             embedding_adapter = self._get_embedding_adapter()
-            chunk_texts = [c.content for c in chunks]
-            embeddings = await embedding_adapter.aembed_batch(chunk_texts)
 
             if self.chunk_repo is None:
                 raise DocumentServiceError("DocumentChunkRepository is not configured.")
 
-            chunks_data = [
-                {
-                    "chunk_index": c.chunk_index,
-                    "content": c.content,
-                    "page_number": c.page_number,
-                    "token_count": c.token_count,
-                    "embedding": emb,
-                }
-                for c, emb in zip(chunks, embeddings)
-            ]
-            # Remove any previously stored chunks (e.g. from prior longer uploads) before persisting new ones.
-            await self.chunk_repo.delete_chunks_by_document(document.id)
-            await self.chunk_repo.create_chunks(document_id=document.id, chunks_data=chunks_data)
+            total_chunks = len(chunks)
+            has_chunk_session = getattr(self.chunk_repo, "session", None) is not None
+            if has_real_session and hasattr(self.document_repo, "set_total_chunks"):
+                await self.document_repo.set_total_chunks(
+                    document_id=document.id,
+                    total_chunks=total_chunks,
+                )
+            else:
+                document = await self.document_repo.update(
+                    document,
+                    total_chunks=total_chunks,
+                    chunks_processed=0,
+                )
+
+            if not has_chunk_session:
+                await self.chunk_repo.delete_chunks_by_document(document.id)
+
+            batch_size = max(1, int(getattr(settings, "embedding_upsert_batch_size", 16)))
+            processed_count = 0
+            upsert_fn = (
+                getattr(self.chunk_repo, "upsert_chunks", self.chunk_repo.create_chunks)
+                if has_chunk_session
+                else self.chunk_repo.create_chunks
+            )
+
+            for start_idx in range(0, total_chunks, batch_size):
+                batch_chunks = chunks[start_idx : start_idx + batch_size]
+                batch_texts = [c.content for c in batch_chunks]
+                batch_embeddings = await embedding_adapter.aembed_batch(batch_texts)
+                batch_data = [
+                    {
+                        "chunk_index": c.chunk_index,
+                        "content": c.content,
+                        "page_number": c.page_number,
+                        "token_count": c.token_count,
+                        "embedding": emb,
+                    }
+                    for c, emb in zip(batch_chunks, batch_embeddings)
+                ]
+                await upsert_fn(document_id=document.id, chunks_data=batch_data)
+                processed_count += len(batch_data)
+                if has_real_session and hasattr(self.document_repo, "increment_chunks_processed"):
+                    await self.document_repo.increment_chunks_processed(
+                        document_id=document.id,
+                        delta=len(batch_data),
+                    )
+
+            # Prune any trailing stale chunks if re-indexing produced fewer chunks than prior run
+            if has_chunk_session and hasattr(self.chunk_repo, "delete_chunks_above_index"):
+                await self.chunk_repo.delete_chunks_above_index(
+                    document_id=document.id,
+                    max_exclusive_index=total_chunks,
+                )
 
             scan_code = "SCAN_PDF_WARNING" if getattr(extracted, "is_scanned_pdf", False) else None
             document = await self.document_repo.update(
                 document,
                 status="embedded",
-                total_chunks=len(chunks),
-                chunks_processed=len(chunks),
+                total_chunks=total_chunks,
+                chunks_processed=processed_count,
                 page_count=extracted.total_pages,
                 processing_error_code=scan_code,
             )

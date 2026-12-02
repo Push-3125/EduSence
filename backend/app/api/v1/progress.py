@@ -9,13 +9,23 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
 
 from app.core.security import get_current_active_user
+from app.schemas.progress import (
+    CourseProgressListResponse,
+    CourseProgressResponse,
+    CourseProgressResponseData,
+    CourseWeaknessAnalysisData,
+    DashboardProgressResponse,
+    DashboardProgressResponseData,
+    StudyPlanBoostData,
+    StudyPlanBoostResponse,
+    WeaknessListResponse,
+    WeaknessProfileData,
+)
 from app.services.auth_service import UserDTO
 from app.services.progress_service import (
     CourseNotFoundError,
@@ -41,57 +51,6 @@ router = APIRouter(prefix="/api/v1/progress", tags=["progress"])
 # ---------------------------------------------------------------------------
 
 
-class CourseProgressResponseData(BaseModel):
-    """Payload schema for an individual course progress report."""
-
-    course_id: uuid.UUID = Field(..., description="Course UUID")
-    course_name: str = Field(..., description="Course name")
-    course_code: str = Field(..., description="Course code or empty string")
-    assignments_total: int = Field(..., description="Total assignments count")
-    assignments_completed: int = Field(..., description="Completed assignments count")
-    study_items_total: int = Field(..., description="Total study plan items count")
-    study_items_completed: int = Field(..., description="Completed study plan items count")
-    progress_percent: float = Field(..., description="Completion percentage between 0 and 100")
-    risk_status: str = Field(..., description="Risk category: on_track, at_risk, overdue")
-    last_calculated_at: datetime = Field(..., description="Timestamp of calculation")
-
-
-class DashboardProgressResponseData(BaseModel):
-    """Payload schema for aggregated academic progress dashboard."""
-
-    total_courses: int = Field(..., description="Total active courses count")
-    overall_progress_percent: float = Field(..., description="Average completion percentage")
-    on_track_count: int = Field(..., description="Count of courses on track")
-    at_risk_count: int = Field(..., description="Count of courses at risk")
-    overdue_count: int = Field(..., description="Count of courses with overdue items")
-    courses: list[CourseProgressResponseData] = Field(..., description="List of course progress details")
-    upcoming_urgent_deadlines: int = Field(..., description="Count of urgent pending items within 7 days")
-
-
-class CourseProgressResponse(BaseModel):
-    """Standard envelope response for a single course progress."""
-
-    success: bool = True
-    data: CourseProgressResponseData
-    message: str = "Course progress retrieved successfully."
-
-
-class CourseProgressListResponse(BaseModel):
-    """Standard envelope response for listing course progress items."""
-
-    success: bool = True
-    data: list[CourseProgressResponseData]
-    message: str = "Courses progress retrieved successfully."
-
-
-class DashboardProgressResponse(BaseModel):
-    """Standard envelope response for aggregated dashboard analytics."""
-
-    success: bool = True
-    data: DashboardProgressResponseData
-    message: str = "Academic progress dashboard retrieved successfully."
-
-
 # ---------------------------------------------------------------------------
 # Helper serialization functions
 # ---------------------------------------------------------------------------
@@ -102,8 +61,6 @@ def _to_course_progress_data(dto: CourseProgressDTO) -> CourseProgressResponseDa
         course_id=dto.course_id,
         course_name=dto.course_name,
         course_code=dto.course_code,
-        assignments_total=dto.assignments_total,
-        assignments_completed=dto.assignments_completed,
         study_items_total=dto.study_items_total,
         study_items_completed=dto.study_items_completed,
         progress_percent=dto.progress_percent,
@@ -214,50 +171,6 @@ async def recalculate_progress(
 # ---------------------------------------------------------------------------
 # YC 9: Weakness Profiling & Study Plan Boost Endpoints
 # ---------------------------------------------------------------------------
-
-
-class WeaknessProfileData(BaseModel):
-    course_id: uuid.UUID
-    target_type: str
-    chapter_id: uuid.UUID | None = None
-    clo_id: uuid.UUID | None = None
-    topic_name: str
-    weighted_score: float
-    weighted_score_pct: float
-    questions_answered: int
-    is_weak: bool
-    priority_rank: int | None = None
-    last_attempt_at: datetime | None = None
-    summary_url: str
-    practice_url: str
-
-
-class CourseWeaknessAnalysisData(BaseModel):
-    course_id: uuid.UUID
-    course_name: str
-    weak_chapters: list[WeaknessProfileData]
-    weak_clos: list[WeaknessProfileData]
-    all_profiles: list[WeaknessProfileData]
-    recommended_practice_url: str | None = None
-    remediation_summary: str | None = None
-
-
-class WeaknessListResponse(BaseModel):
-    success: bool = True
-    data: list[CourseWeaknessAnalysisData]
-    message: str = "Weakness analysis retrieved successfully."
-
-
-class StudyPlanBoostData(BaseModel):
-    study_plan_id: uuid.UUID | None = None
-    items_added: int
-    added_titles: list[str] = Field(default_factory=list)
-
-
-class StudyPlanBoostResponse(BaseModel):
-    success: bool = True
-    data: StudyPlanBoostData
-    message: str = "Study plan updated with priority weak topics."
 
 
 def _to_weakness_profile_data(dto: WeaknessProfileDTO) -> WeaknessProfileData:

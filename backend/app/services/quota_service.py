@@ -450,7 +450,7 @@ class AIQuotaService:
                     feature_limit,
                 )
                 raise QuotaExceededError(
-                    f"Daily {norm_feature} quota of {feature_limit} requests reached for user {uid} ({plan_code} plan).",
+                    f"Daily {norm_feature} quota of {feature_limit} requests reached for user {uid} ({plan_code} plan).",  # noqa: E501
                     feature=norm_feature,
                 )
             if used == -1:

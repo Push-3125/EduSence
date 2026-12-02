@@ -46,6 +46,34 @@ class TokenBudgetExceededError(TokenBudgetError):
         )
 
 
+class GeminiAdapterError(Exception):
+    """Base exception for all Gemini adapter errors."""
+
+
+class GeminiRateLimitError(GeminiAdapterError):
+    """Raised when Gemini API rate limit or quota is exceeded (HTTP 429)."""
+
+
+class GeminiServiceUnavailableError(GeminiAdapterError):
+    """Raised when Gemini API is temporarily overloaded or unavailable (HTTP 503)."""
+
+
+class GeminiTimeoutError(GeminiAdapterError):
+    """Raised when a request to Gemini API times out."""
+
+
+class GeminiConfigurationError(GeminiAdapterError):
+    """Raised when Gemini adapter is misconfigured."""
+
+
+class GeminiCircuitOpenError(GeminiAdapterError):
+    """Raised when a request is rejected because the circuit breaker is OPEN."""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
 from app.providers.notebooklm_provider import (  # noqa: E402
     NotebookLMNotSyncedError,
     NotebookLMQuotaError,
@@ -60,7 +88,8 @@ DEGRADED_MESSAGE_QUOTA_OR_SERVICE: str = (
     "Trợ lý AI hiện đang quá tải hoặc tạm hết hạn mức xử lý. Bạn vui lòng thử lại sau ít phút nhé."
 )
 DEGRADED_MESSAGE_SESSION_EXPIRED: str = (
-    "Hệ thống trợ lý AI đang được bảo trì kết nối. Bạn có thể tham khảo nội dung tại mục Tóm tắt chương trong lúc chờ đợi."
+    "Hệ thống trợ lý AI đang được bảo trì kết nối. Bạn có thể tham khảo nội dung tại mục Tóm tắt chương trong lúc"
+    " chờ đợi."
 )
 DEGRADED_MESSAGE_SYNC_IN_PROGRESS: str = (
     "Tài liệu của khóa học đang được đồng bộ lên hệ thống dự phòng. Vui lòng thử lại sau giây lát."

@@ -1,7 +1,9 @@
 """Phase 3 tests for Tasks 3.2, 3.3, and 3.4:
 - Task 3.2: User rate limiting (`feature="question_gen"`) dual-key Lua script, refund, and `/subscriptions/quota`.
-- Task 3.3: Auto-enrichment, vector similarity deduplication, and centralized 3-tab question bank (`GET /question-banks/course/{course_id}`).
-- Task 3.4: `short_answer` support, Mode 1 (Custom 4-step), Mode 2 (Preset matrix + post-validation), and Question Bank Fallback.
+- Task 3.3: Auto-enrichment, vector similarity deduplication, and centralized 3-tab question bank (`GET
+/question-banks/course/{course_id}`).
+- Task 3.4: `short_answer` support, Mode 1 (Custom 4-step), Mode 2 (Preset matrix + post-validation), and Question
+Bank Fallback.
 """
 
 from __future__ import annotations
@@ -705,7 +707,9 @@ async def phase3_env() -> AsyncGenerator[dict[str, Any], None]:
 async def test_mode1_custom_4step_syllabus_injection_and_3tab_bank(
     phase3_env: dict[str, Any],
 ) -> None:
-    """Verify Mode 1 generates exact 5 MC + 2 SA + 1 Essay, injects syllabus CLOs, and populates 3-tab endpoint without quota."""
+    """Verify Mode 1 generates exact 5 MC + 2 SA + 1 Essay, injects syllabus CLOs, and populates 3-tab endpoint without
+    quota.
+    """
     client: AsyncClient = phase3_env["client"]
     user = await phase3_env["user_repo"].create_user("mode1@example.com")
     course = phase3_env["course_repo"].add_course(
@@ -867,7 +871,7 @@ async def test_vector_dedup_prevents_duplicate_course_questions(phase3_env: dict
     )
 
     res = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={
             "course_id": str(course.id),
             "num_multiple_choice": 2,
@@ -1110,7 +1114,7 @@ async def test_short_answer_in_document_gen_and_manual_add(
     )
     auth = make_auth_header(user.id)
     res_gen = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={
             "document_id": str(doc.id),
             "num_questions": 1,

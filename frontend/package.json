@@ -1,13 +1,13 @@
 {
-  "name": "react-example",
+  "name": "edusense-frontend",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
     "type-check": "vue-tsc --noEmit",
     "lint": "vue-tsc --noEmit",
     "test": "node scripts/run-tests.mjs"

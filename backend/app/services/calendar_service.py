@@ -1,4 +1,4 @@
-"""Consolidated Academic Calendar Service aggregating class sessions, assignments, and exams (US 2.8)."""
+"""Consolidated Academic Calendar Service aggregating class sessions, study plan items, and exams (US 2.8)."""
 
 import uuid
 from dataclasses import dataclass, field
@@ -109,7 +109,7 @@ class CalendarService:
             from_date: Starting datetime boundary (inclusive).
             to_date: Ending datetime boundary (inclusive).
             course_id: Optional course filter.
-            event_types: Optional list of event types to include ('class_session', 'assignment', 'exam').
+            event_types: Optional list of event types to include ('class_session', 'study_plan_item', 'exam').
 
         Returns:
             CalendarAggregatedDTO with chronologically ordered uniform events.

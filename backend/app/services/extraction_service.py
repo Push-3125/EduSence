@@ -161,10 +161,12 @@ class PDFExtractor:
             try:
                 from app.core.config import settings
 
-                self.max_pages = int(
+                raw_max = (
                     getattr(settings, "max_document_pages", None)
                     or getattr(settings, "max_pdf_pages", MAX_PDF_PAGES)
+                    or MAX_PDF_PAGES
                 )
+                self.max_pages = int(raw_max)
             except Exception:
                 self.max_pages = MAX_PDF_PAGES
         try:
@@ -243,7 +245,7 @@ class PDFExtractor:
             )
         elif is_scanned:
             scan_warning = (
-                f"Tài liệu PDF có {low_text_pages}/{page_count} trang ít hoặc không có lớp văn bản (có thể là bản scan)."
+                f"Tài liệu PDF có {low_text_pages}/{page_count} trang ít hoặc không có lớp văn bản (có thể là bản scan)."  # noqa: E501
             )
 
         if not has_any_text:
@@ -390,11 +392,11 @@ class PptxExtractor:
                     total_uncompressed += info.file_size
                     if total_uncompressed > max_uncompressed_bytes:
                         raise CorruptFileError(
-                            f"PPTX file exceeded safe decompression limit ({total_uncompressed} > {max_uncompressed_bytes} bytes)."
+                            f"PPTX file exceeded safe decompression limit ({total_uncompressed} > {max_uncompressed_bytes} bytes)."  # noqa: E501
                         )
                 if compressed_size > 0 and (total_uncompressed / compressed_size) > max_ratio:
                     raise CorruptFileError(
-                        f"PPTX compression ratio ({total_uncompressed / compressed_size:.1f}) exceeds safe threshold ({max_ratio})."
+                        f"PPTX compression ratio ({total_uncompressed / compressed_size:.1f}) exceeds safe threshold ({max_ratio})."  # noqa: E501
                     )
         except zipfile.BadZipFile as exc:
             raise CorruptFileError(f"Corrupt or invalid PPTX (bad zip package): {exc}") from exc

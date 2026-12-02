@@ -1,17 +1,18 @@
-"""Unit & integration tests for T-H07: Chat history #51+, Dense GroundingChecker, 3-Tier Semantic Grading, Confidence & Tier 4 Degraded."""
+"""Unit & integration tests for T-H07: Chat history #51+, Dense GroundingChecker, 3-Tier Semantic Grading, Confidence &
+Tier 4 Degraded.
+"""
 
 from __future__ import annotations
 
 import uuid
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.core.errors import AllAIProvidersUnavailableError
-from app.providers.chat_provider import PrimaryRAGProvider
 from app.services.chat_service import ChatService
 from app.services.confidence_service import (
     RAG_CAUTION_WARNING,
@@ -19,7 +20,6 @@ from app.services.confidence_service import (
     compute_rag_confidence,
     evaluate_rag_retrieval_gate,
 )
-from app.services.grading_service import AnswerSubmissionDTO, GradingService
 from app.services.grounding_checker import FALLBACK_NO_INFO_TEXT, GroundingChecker
 from app.services.retrieval_service import RetrievalResult, RetrievedChunk
 from app.services.sanitizer import PromptSanitizer

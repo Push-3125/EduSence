@@ -60,6 +60,12 @@ x-common-env: &common-env
   CLOUD_LLM_TIMEOUT_SECONDS: ${CLOUD_LLM_TIMEOUT_SECONDS:-20}
   CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-3}
   CIRCUIT_BREAKER_RECOVERY_SECONDS: ${CIRCUIT_BREAKER_RECOVERY_SECONDS:-180}
+  AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8001}
+  INTERNAL_AI_SERVICE_TOKEN: ${INTERNAL_AI_SERVICE_TOKEN:-edusense-internal-dev-token-change-in-prod}
+  AI_SERVICE_TIMEOUT_SECONDS: ${AI_SERVICE_TIMEOUT_SECONDS:-90}
+  STUCK_TASK_TIMEOUT_MINUTES: ${STUCK_TASK_TIMEOUT_MINUTES:-15}
+  AUTO_ASYNC_CHAR_THRESHOLD: ${AUTO_ASYNC_CHAR_THRESHOLD:-15000}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -73,6 +79,8 @@ services:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks:
+      - internal_net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-edusense_user} -d ${POSTGRES_DB:-edusense_db}"]
       interval: 5s
@@ -87,6 +95,8 @@ services:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
       - redisdata:/data
+    networks:
+      - internal_net
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -106,6 +116,8 @@ services:
       - "9001:9001"
     volumes:
       - miniodata:/data
+    networks:
+      - internal_net
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 5s
@@ -118,6 +130,8 @@ services:
     depends_on:
       minio:
         condition: service_healthy
+    networks:
+      - internal_net
     entrypoint: >
       /bin/sh -c "
       mc alias set local http://minio:9000 ${MINIO_ACCESS_KEY:-minioadmin} ${MINIO_SECRET_KEY:-minioadmin};
@@ -139,6 +153,46 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - internal_net
+  ai-service:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: edusense-ai
+    restart: unless-stopped
+    command: uvicorn app.ai_service.main:app --host 0.0.0.0 --port 8001 --workers ${AI_SERVICE_CONCURRENCY:-2}
+    environment:
+      <<: *common-env
+      APP_NAME: ${APP_NAME:-EduSense AI Service}
+      DEBUG: ${DEBUG:-true}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:-edusense_dev_password}@postgres:5432/${POSTGRES_DB:-edusense_db}
+      REDIS_URL: redis://redis:6379/0
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
+      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-384}
+      FASTEMBED_CACHE_PATH: /app/.fastembed_cache
+    volumes:
+      - fastembed_cache:/app/.fastembed_cache
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Intentionally NO published host ports: accessible only over internal_net
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migration:
+        condition: service_completed_successfully
   backend:
     build:
       context: ./backend
@@ -169,19 +223,14 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/auth/google/callback}
-      SMTP_HOST: ${SMTP_HOST:-localhost}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@edusense.edu.vn}
-      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-EduSense}
-      SMTP_TLS: ${SMTP_TLS:-true}
     volumes:
       - fastembed_cache:/app/.fastembed_cache
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "8000:8000"
+    networks:
+      - internal_net
     depends_on:
       postgres:
         condition: service_healthy
@@ -191,6 +240,8 @@ services:
         condition: service_healthy
       migration:
         condition: service_completed_successfully
+      ai-service:
+        condition: service_healthy
   worker:
     build:
       context: ./backend
@@ -241,6 +292,8 @@ services:
         condition: service_healthy
       migration:
         condition: service_completed_successfully
+    networks:
+      - internal_net
   beat:
     build:
       context: ./backend
@@ -257,6 +310,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    networks:
+      - internal_net
     healthcheck:
       test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/celerybeat-schedule'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p) < 660) else 1)"]
       interval: 30s
@@ -277,6 +332,8 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    networks:
+      - internal_net
   ollama:
     image: ollama/ollama:latest
     container_name: edusense-ollama
@@ -301,6 +358,12 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    networks:
+      - internal_net
+networks:
+  internal_net:
+    name: edusense_internal_net
+    driver: bridge
 volumes:
   pgdata:
     name: edusense_pgdata

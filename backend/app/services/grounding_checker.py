@@ -578,7 +578,7 @@ class GroundingChecker:
         if not is_grounded:
             disclaimer = (
                 f"\n\n> ⚠️ **Lưu ý**: Câu trả lời này có độ xác thực tài liệu thấp "
-                f"({int(grounding_score * 100)}%). Một số thông tin có thể không được bảo đảm hoàn toàn từ tài liệu tham khảo."
+                f"({int(grounding_score * 100)}%). Một số thông tin có thể không được bảo đảm hoàn toàn từ tài liệu tham khảo."  # noqa: E501
             )
             if "⚠️ **Lưu ý**" not in final_text and "⚠️ **Cảnh báo**" not in final_text:
                 final_text = f"{final_text.rstrip()}{disclaimer}"

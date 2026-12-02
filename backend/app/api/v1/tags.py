@@ -4,7 +4,6 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
 
 from app.api.v1.documents import (
     TagCreateRequest,
@@ -14,6 +13,7 @@ from app.api.v1.documents import (
     TagResponse,
 )
 from app.core.security import get_current_active_user
+from app.schemas.tags import TagActionResponse
 from app.services.auth_service import UserDTO
 from app.services.document_service import (
     DocumentService,
@@ -24,13 +24,6 @@ from app.services.document_service import (
 )
 
 router = APIRouter(prefix="/api/v1/tags", tags=["tags"])
-
-
-class TagActionResponse(BaseModel):
-    """Standardized API response envelope for tag mutation operations."""
-
-    success: bool = True
-    message: str
 
 
 @router.get(

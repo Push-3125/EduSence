@@ -1,4 +1,6 @@
-"""Unit tests for Part A & Part B QA fixes (locks, incremental chapters, project lifecycle, bank filtering/dedup, citations, Vietnamese PDF normalization)."""
+"""Unit tests for Part A & Part B QA fixes (locks, incremental chapters, project lifecycle, bank filtering/dedup,
+citations, Vietnamese PDF normalization).
+"""
 
 from __future__ import annotations
 
@@ -165,7 +167,7 @@ async def test_question_bank_filtering_hides_failed_and_zero_count() -> None:
         created_at=now,
         updated_at=now,
     )
-    failed_bank = SimpleNamespace(**{**valid_bank.__dict__, "id": uuid.uuid4(), "status": "FAILED", "question_count": 3})
+    failed_bank = SimpleNamespace(**{**valid_bank.__dict__, "id": uuid.uuid4(), "status": "FAILED", "question_count": 3})  # noqa: E501
     empty_bank = SimpleNamespace(**{**valid_bank.__dict__, "id": uuid.uuid4(), "status": "ACTIVE", "question_count": 0})
 
     q_repo = AsyncMock()
@@ -244,7 +246,9 @@ async def test_in_place_regeneration_and_duplicate_check() -> None:
 
 @pytest.mark.asyncio
 async def test_chunk_exclusion_and_citation_metadata_persistence() -> None:
-    """Excludes already-used chunk_ids and persists document_name/page_number/quote_snippet without bank title fallback."""
+    """Excludes already-used chunk_ids and persists document_name/page_number/quote_snippet without bank title
+    fallback.
+    """
     user_id = uuid.uuid4()
     doc_id = uuid.uuid4()
     c1_id = uuid.uuid4()

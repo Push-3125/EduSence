@@ -8,7 +8,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Awaitable, Callable
 
 from app.providers.embedding_adapter import EmbeddingAdapter
 from app.providers.gemini_adapter import GeminiAdapter
@@ -238,13 +238,13 @@ class BatchSummaryService:
             )
             isolated = self.sanitizer.build_isolated_prompt(
                 system_base=map_system,
-                user_query=f"Tóm tắt phần {batch_idx + 1}/{total_batches} của tài liệu '{safe_title}' (chế độ: {scope_mode}, kiểu: {summary_type}).",
+                user_query=f"Tóm tắt phần {batch_idx + 1}/{total_batches} của tài liệu '{safe_title}' (chế độ: {scope_mode}, kiểu: {summary_type}).",  # noqa: E501
                 retrieved_contexts=contexts,
             )
 
             route_to_ollama = False
             if self.token_budget_service is not None:
-                est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens
+                est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens  # noqa: E501
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                     user_id=user_id, estimated_tokens=est, plan_code=plan_code
                 )
@@ -313,7 +313,7 @@ class BatchSummaryService:
             )
             route_to_ollama = False
             if self.token_budget_service is not None:
-                est = count_tokens(isolated_reduce.system_instruction) + count_tokens(isolated_reduce.user_content) + budget.max_output_tokens
+                est = count_tokens(isolated_reduce.system_instruction) + count_tokens(isolated_reduce.user_content) + budget.max_output_tokens  # noqa: E501
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                     user_id=user_id, estimated_tokens=est, plan_code=plan_code
                 )

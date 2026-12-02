@@ -84,12 +84,6 @@ from app.services.quota_service import (
     QuotaServiceUnavailableError,
     get_quota_service,
 )
-from app.services.token_budget_service import (
-    TokenBudgetService,
-    count_tokens,
-    get_feature_token_budget,
-    get_token_budget_service,
-)
 from app.services.retrieval_service import (
     RetrievalService,
     get_retrieval_service,
@@ -97,6 +91,12 @@ from app.services.retrieval_service import (
 from app.services.sanitizer import (
     PromptSanitizer,
     get_prompt_sanitizer,
+)
+from app.services.token_budget_service import (
+    TokenBudgetService,
+    count_tokens,
+    get_feature_token_budget,
+    get_token_budget_service,
 )
 from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
 

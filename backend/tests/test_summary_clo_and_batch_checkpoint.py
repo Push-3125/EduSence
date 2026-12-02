@@ -1,4 +1,6 @@
-"""Unit tests for T-H08: Method A chapter splitting, inline edit, 3 scope modes, CLO, Map-Reduce checkpoint & pre-upload page cap."""
+"""Unit tests for T-H08: Method A chapter splitting, inline edit, 3 scope modes, CLO, Map-Reduce checkpoint &
+pre-upload page cap.
+"""
 
 from __future__ import annotations
 
@@ -86,8 +88,8 @@ async def test_method_a_upload_creates_pending_chapters_with_zero_summary_tokens
     user_id = uuid.uuid4()
     course_id = uuid.uuid4()
     doc_id = uuid.uuid4()
-    course = SimpleNamespace(id=course_id, user_id=user_id, name="Giải tích 1", has_syllabus=False, syllabus_clos=[], reference_mode="content_driven")
-    doc = SimpleNamespace(id=doc_id, course_id=course_id, user_id=user_id, title="Bài 1: Giới hạn", document_role="lecture", status="embedded")
+    course = SimpleNamespace(id=course_id, user_id=user_id, name="Giải tích 1", has_syllabus=False, syllabus_clos=[], reference_mode="content_driven")  # noqa: E501
+    doc = SimpleNamespace(id=doc_id, course_id=course_id, user_id=user_id, title="Bài 1: Giới hạn", document_role="lecture", status="embedded")  # noqa: E501
     chunks = [
         SimpleNamespace(chunk_index=0, page_number=1, content="Khái niệm giới hạn dãy số và hàm số."),
         SimpleNamespace(chunk_index=1, page_number=2, content="Định lý kẹp và các giới hạn cơ bản."),
@@ -151,7 +153,7 @@ async def test_chapter_inline_edit_and_409_overwrite_guard() -> None:
     course_repo.get_by_id_and_user = AsyncMock(return_value=course)
     chunk_repo = MagicMock()
     chunk_repo.get_text_chunks_by_document = AsyncMock(
-        return_value=[SimpleNamespace(chunk_index=0, page_number=1, content="Nội dung chương về tìm kiếm heuristic A*.")]
+        return_value=[SimpleNamespace(chunk_index=0, page_number=1, content="Nội dung chương về tìm kiếm heuristic A*.")]  # noqa: E501
     )
     gemini = MagicMock()
     gemini.model = "deepseek-chat"
@@ -207,16 +209,16 @@ async def test_chapter_cluster_reuses_edited_summaries_without_raw_pdf_reads_and
     """YC 4 + Audit #38: chapter_cluster uses edited chapter summaries with 0 raw PDF reads; full_document rejected."""
     user_id = uuid.uuid4()
     course_id = uuid.uuid4()
-    ch1 = _FakeChapter(course_id=course_id, user_id=user_id, chapter_index=1, title="Chương 1", detailed_summary="Bản sửa tay Chương 1 về đồ thị.", is_edited=True, status="ready")
-    ch2 = _FakeChapter(course_id=course_id, user_id=user_id, chapter_index=2, title="Chương 2", detailed_summary="Bản sửa tay Chương 2 về cây khung.", is_edited=True, status="ready")
-    course = SimpleNamespace(id=course_id, user_id=user_id, name="Cấu trúc dữ liệu", has_syllabus=False, syllabus_clos=[])
+    ch1 = _FakeChapter(course_id=course_id, user_id=user_id, chapter_index=1, title="Chương 1", detailed_summary="Bản sửa tay Chương 1 về đồ thị.", is_edited=True, status="ready")  # noqa: E501
+    ch2 = _FakeChapter(course_id=course_id, user_id=user_id, chapter_index=2, title="Chương 2", detailed_summary="Bản sửa tay Chương 2 về cây khung.", is_edited=True, status="ready")  # noqa: E501
+    course = SimpleNamespace(id=course_id, user_id=user_id, name="Cấu trúc dữ liệu", has_syllabus=False, syllabus_clos=[])  # noqa: E501
 
     course_repo = MagicMock()
     course_repo.get_by_id = AsyncMock(return_value=course)
     doc_repo = MagicMock()
     doc_repo.list_documents = AsyncMock(return_value=([], 0))
     chunk_repo = MagicMock()
-    chunk_repo.get_text_chunks_by_document = AsyncMock(side_effect=AssertionError("chapter_cluster must NOT read raw PDF chunks!"))
+    chunk_repo.get_text_chunks_by_document = AsyncMock(side_effect=AssertionError("chapter_cluster must NOT read raw PDF chunks!"))  # noqa: E501
     chapter_repo = MagicMock()
     chapter_repo.list_by_course = AsyncMock(return_value=[ch1, ch2])
 
@@ -314,9 +316,9 @@ async def test_batch_checkpoint_commits_and_resumes_from_failed_batch_k() -> Non
     class _FakeCheckpointRepo:
         async def list_by_job(self, jid):
             return [persisted[i] for i in sorted(persisted)]
-        async def upsert_checkpoint(self, *, job_id, batch_index, total_batches, status, partial_result=None, error_message=None, commit=True):
+        async def upsert_checkpoint(self, *, job_id, batch_index, total_batches, status, partial_result=None, error_message=None, commit=True):  # noqa: E501
             commit_calls.append(commit)
-            row = SimpleNamespace(batch_index=batch_index, total_batches=total_batches, status=status, partial_result=partial_result, error_message=error_message)
+            row = SimpleNamespace(batch_index=batch_index, total_batches=total_batches, status=status, partial_result=partial_result, error_message=error_message)  # noqa: E501
             persisted[batch_index] = row
             return row
 
@@ -343,14 +345,14 @@ async def test_batch_checkpoint_commits_and_resumes_from_failed_batch_k() -> Non
     assert len(split_texts_into_token_batches(texts, max_batch_tokens=550)) >= 2
 
     with pytest.raises(RuntimeError, match="Simulated timeout at batch 1"):
-        await svc.summarize_in_batches(job_id=job_id, user_id=user_id, title="Giáo trình lớn", texts=texts, max_batch_tokens=550)
+        await svc.summarize_in_batches(job_id=job_id, user_id=user_id, title="Giáo trình lớn", texts=texts, max_batch_tokens=550)  # noqa: E501
 
     assert persisted[0].status == "completed"
     assert persisted[1].status == "failed"
     assert all(commit_calls)
 
     # Retry: batch 0 must be skipped (resumed_batches == 1)
-    result = await svc.summarize_in_batches(job_id=job_id, user_id=user_id, title="Giáo trình lớn", texts=texts, max_batch_tokens=550)
+    result = await svc.summarize_in_batches(job_id=job_id, user_id=user_id, title="Giáo trình lớn", texts=texts, max_batch_tokens=550)  # noqa: E501
     assert result.resumed_batches == 1
     assert result.completed_batches == result.total_batches
     assert result.content.strip() != ""
@@ -376,7 +378,7 @@ async def test_clo_sanitization_and_quota_error_not_swallowed() -> None:
     doc_repo = MagicMock()
     doc_repo.list_documents = AsyncMock(return_value=([SimpleNamespace(id=uuid.uuid4(), document_role="syllabus")], 1))
     chunk_repo = MagicMock()
-    chunk_repo.get_text_chunks_by_document = AsyncMock(return_value=[SimpleNamespace(content="CLO1: Hiểu cấu trúc dữ liệu cơ bản")])
+    chunk_repo.get_text_chunks_by_document = AsyncMock(return_value=[SimpleNamespace(content="CLO1: Hiểu cấu trúc dữ liệu cơ bản")])  # noqa: E501
 
     class _QuotaFail:
         def reserve(self, **kwargs):

@@ -383,7 +383,8 @@ class FakeStudyPlanRepository(StudyPlanRepository):
                 else (item.scheduled_end.replace(tzinfo=UTC) if item.scheduled_end else None)
             )
 
-            # Condition: scheduled_start <= range_end AND (scheduled_end >= range_start OR scheduled_start >= range_start)
+            # Condition: scheduled_start <= range_end AND (scheduled_end >= range_start OR scheduled_start >=
+            # range_start)
             if i_start <= end_dt and (
                 (i_end is not None and i_end >= start_dt) or i_start >= start_dt
             ):

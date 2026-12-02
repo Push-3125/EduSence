@@ -15,6 +15,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any
@@ -22,6 +23,7 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
+from app.core.errors import TokenBudgetUnavailableError
 from app.providers.gemini_adapter import (
     GeminiAdapter,
     GeminiAdapterError,
@@ -33,7 +35,6 @@ from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.clo_repo import CLORepository, CourseCLO, get_clo_repo
 from app.repositories.course_repo import CourseRepository, get_course_repo
 from app.repositories.document_repo import DocumentRepository, get_document_repo
-from app.core.errors import TokenBudgetUnavailableError
 from app.services.quota_service import AIQuotaService, QuotaError, get_quota_service
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
@@ -130,7 +131,7 @@ def sanitize_clo_text(text: str, sanitizer: PromptSanitizer | None = None, max_l
 
 
 def build_sanitized_clo_context(
-    clos: list[CLODTO | CourseCLO | dict[str, Any]],
+    clos: Sequence[CLODTO | CourseCLO | dict[str, Any]],
     sanitizer: PromptSanitizer | None = None,
 ) -> str:
     """Format CLOs as a sanitized untrusted-context block (never placed raw in system_instruction)."""
@@ -153,8 +154,8 @@ def build_sanitized_clo_context(
 
 
 def filter_valid_clo_codes(
-    candidate_codes: list[str],
-    valid_clos: list[CLODTO | CourseCLO],
+    candidate_codes: Sequence[str],
+    valid_clos: Sequence[CLODTO | CourseCLO],
 ) -> list[str]:
     """Strip any AI-hallucinated CLO codes not present in the course's valid CLOs."""
     canonical = {c.code.strip().upper(): c.code.strip() for c in valid_clos if c.code}
@@ -408,7 +409,7 @@ class CLOService:
             # Fail-closed daily token budget check (Audit #4, #5, #39)
             route_to_ollama = False
             if self.token_budget_service is not None:
-                est_tokens = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens
+                est_tokens = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens  # noqa: E501
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                     user_id=user_id,
                     estimated_tokens=est_tokens,
@@ -501,7 +502,8 @@ class CLOService:
             ]
             system_base = (
                 "Bạn là trợ lý sư phạm EduSense. Hãy ánh xạ mỗi chương học với các mã CLO phù hợp "
-                "chỉ sử dụng đúng các mã CLO có trong danh sách ngữ cảnh. Trả về JSON {mappings: [{chapter_index, clo_codes}]}."
+                "chỉ sử dụng đúng các mã CLO có trong danh sách ngữ cảnh. Trả về JSON {mappings: [{chapter_index,"
+                " clo_codes}]}."
             )
             isolated = self.sanitizer.build_isolated_prompt(
                 system_base=system_base,
@@ -513,7 +515,7 @@ class CLOService:
 
             route_to_ollama = False
             if self.token_budget_service is not None:
-                est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens
+                est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens  # noqa: E501
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                     user_id=user_id, estimated_tokens=est, plan_code=plan_code
                 )

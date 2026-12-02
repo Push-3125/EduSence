@@ -484,7 +484,7 @@ class MockGeminiAdapter:
                 ),
                 GeneratedQuestionItem(
                     question_type="multiple_choice",
-                    content="Which theorem guarantees that a continuous function attains maximum and minimum on [a, b]?",
+                    content="Which theorem guarantees that a continuous function attains maximum and minimum on [a, b]?",  # noqa: E501
                     options=[
                         "Extreme Value Theorem",
                         "Mean Value Theorem",
@@ -492,14 +492,14 @@ class MockGeminiAdapter:
                         "Intermediate Value Theorem",
                     ],
                     correct_answer="Extreme Value Theorem",
-                    explanation="The Extreme Value Theorem ensures maximum and minimum for continuous functions on closed intervals.",
+                    explanation="The Extreme Value Theorem ensures maximum and minimum for continuous functions on closed intervals.",  # noqa: E501
                     difficulty="medium",
                 ),
                 GeneratedQuestionItem(
                     question_type="essay",
                     content="Explain the Fundamental Theorem of Calculus and discuss its two main parts.",
                     options=None,
-                    correct_answer="Part 1 links differentiation to integration via antiderivatives; Part 2 provides evaluation of definite integrals.",
+                    correct_answer="Part 1 links differentiation to integration via antiderivatives; Part 2 provides evaluation of definite integrals.",  # noqa: E501
                     explanation="A comprehensive answer covers statement, proof outline, and practical significance.",
                     difficulty="hard",
                 ),
@@ -712,7 +712,7 @@ async def test_generate_essay_questions(
                     question_type="essay",
                     content="Compare Popper's falsificationism with Kuhn's paradigm shifts.",
                     options=None,
-                    correct_answer="Popper emphasizes deductive refutation while Kuhn analyzes sociological consensus...",
+                    correct_answer="Popper emphasizes deductive refutation while Kuhn analyzes sociological consensus...",  # noqa: E501
                     explanation="Focus on anomalies, crises, and incommensurability.",
                     difficulty="hard",
                 )
@@ -850,7 +850,7 @@ async def test_quota_exhausted_raises_429(
     fake_quota_service.is_exhausted = True
 
     response = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={"document_id": str(doc.id), "num_questions": 5},
         headers=make_auth_header(user.id),
     )
@@ -876,7 +876,7 @@ async def test_redis_failure_raises_503(
     fake_quota_service.is_redis_down = True
 
     response = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={"document_id": str(doc.id), "num_questions": 3},
         headers=make_auth_header(user.id),
     )
@@ -902,7 +902,7 @@ async def test_upstream_gemini_circuit_breaker_and_timeout(
     # 1. Circuit Open -> 503
     mock_gemini_adapter.simulate_circuit_open = True
     res_circuit = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={"document_id": str(doc.id), "num_questions": 2},
         headers=make_auth_header(user.id),
     )
@@ -912,7 +912,7 @@ async def test_upstream_gemini_circuit_breaker_and_timeout(
     # 2. Timeout -> 504
     mock_gemini_adapter.simulate_timeout = True
     res_timeout = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={"document_id": str(doc.id), "num_questions": 2},
         headers=make_auth_header(user.id),
     )
@@ -949,7 +949,7 @@ async def test_api_generate_and_crud_happy_path(
 
     # 1. Generate bank
     res_gen = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={
             "document_id": str(doc.id),
             "num_questions": 3,
@@ -1028,7 +1028,7 @@ async def test_api_validation_errors(
 
     # 1. num_questions out of bounds (0 < 1) -> 422
     res_bound1 = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={"document_id": str(doc.id), "num_questions": 0},
         headers=auth,
     )
@@ -1036,7 +1036,7 @@ async def test_api_validation_errors(
 
     # 2. num_questions out of bounds (25 > 20) -> 422
     res_bound2 = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={"document_id": str(doc.id), "num_questions": 25},
         headers=auth,
     )
@@ -1095,7 +1095,7 @@ async def test_empty_document_raises_400(
     auth = make_auth_header(user.id)
 
     response = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={"document_id": str(doc.id), "num_questions": 5},
         headers=auth,
     )
@@ -1119,7 +1119,7 @@ async def test_api_question_banks_do_not_expose_correct_answer_be06(
 
     # 1. Generate bank -> response questions must not expose correct_answer
     res_gen = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={
             "document_id": str(doc.id),
             "num_questions": 2,

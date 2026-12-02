@@ -7,95 +7,37 @@ And Invariant 8:
 Chunks table has UNIQUE(document_id, chunk_index) with ON CONFLICT DO UPDATE."
 """
 
+import hashlib
 import uuid
-from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
-from pgvector.sqlalchemy import Vector
-from sqlalchemy import (
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    Index,
-    Integer,
-    Text,
-    UniqueConstraint,
-    delete,
-    func,
-    select,
-    update,
-)
-from sqlalchemy.dialects.postgresql import (
-    UUID,
-)
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import (
     insert as pg_insert,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, backref, contains_eager, defer, mapped_column, relationship
+from sqlalchemy.orm import contains_eager, defer
 
-from app.core.config import settings
-from app.core.database import Base, get_db
+from app.core.database import get_db
+from app.models.chunk import DocumentChunk
 from app.repositories.chapter_repo import CourseChapter  # noqa: F401
 from app.repositories.document_repo import Document
 
 
-class DocumentChunk(Base):
-    """DocumentChunk model representing document_chunks table with 768-dim pgvector embeddings."""
+class ChunkIdGenerator:
+    """Deterministic UUIDv5 generator for document chunks (C4 Level 4 / R-01 idempotency)."""
 
-    __tablename__ = "document_chunks"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    document_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("documents.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    chapter_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("course_chapters.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
-    content: Mapped[str] = mapped_column(Text, nullable=False)
-    page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    token_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    embedding: Mapped[list[float] | None] = mapped_column(
-        Vector(settings.embedding_dimension), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
-    )
-
-    # Relationship back to Document
-    document: Mapped["Document"] = relationship(
-        "Document",
-        backref=backref("chunks", cascade="all, delete-orphan", passive_deletes=True),
-        lazy="select",
-    )
-
-    __table_args__ = (
-        UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_index"),
-        Index("idx_document_chunks_document_id", "document_id"),
-        Index("idx_document_chunks_chapter_id", "chapter_id"),
-        CheckConstraint("chunk_index >= 0", name="ck_document_chunks_index"),
-        CheckConstraint("page_number IS NULL OR page_number > 0", name="ck_document_chunks_page"),
-        CheckConstraint("token_count IS NULL OR token_count >= 0", name="ck_document_chunks_tokens"),
-        CheckConstraint("length(btrim(content)) > 0", name="ck_document_chunks_content"),
-        Index(
-            "idx_document_chunks_embedding_hnsw",
-            "embedding",
-            postgresql_using="hnsw",
-            postgresql_with={"m": 16, "ef_construction": 64},
-            postgresql_ops={"embedding": "vector_cosine_ops"},
-        ),
-    )
+    @staticmethod
+    def generate(
+        document_id: uuid.UUID,
+        chunk_index: int,
+        content: str = "",
+        content_hash: str | None = None,
+    ) -> uuid.UUID:
+        digest = content_hash or hashlib.sha256((content or "").encode("utf-8")).hexdigest()[:16]
+        seed = f"edusense:chunk:{document_id}:{chunk_index}:{digest}"
+        return uuid.uuid5(uuid.NAMESPACE_URL, seed)
 
 
 class DocumentChunkRepository:
@@ -131,7 +73,12 @@ class DocumentChunkRepository:
 
         records = [
             {
-                "id": c.get("id") or uuid.uuid4(),
+                "id": c.get("id")
+                or ChunkIdGenerator.generate(
+                    document_id=document_id,
+                    chunk_index=c["chunk_index"],
+                    content=c["content"],
+                ),
                 "document_id": document_id,
                 "chapter_id": c.get("chapter_id"),
                 "chunk_index": c["chunk_index"],
@@ -162,6 +109,28 @@ class DocumentChunkRepository:
         result = await self.session.execute(upsert_stmt)
         await self.session.flush()
         return list(result.scalars().all())
+
+    async def upsert_chunks(
+        self,
+        document_id: uuid.UUID,
+        chunks_data: list[dict[str, Any]],
+    ) -> list[DocumentChunk]:
+        """Idempotent micro-batch UPSERT alias for C4 Level 4 VectorRepository."""
+        return await self.create_chunks(document_id=document_id, chunks_data=chunks_data)
+
+    async def delete_chunks_above_index(
+        self,
+        document_id: uuid.UUID,
+        max_exclusive_index: int,
+    ) -> int:
+        """Remove trailing stale chunks if re-indexing produces fewer chunks than prior runs."""
+        stmt = delete(DocumentChunk).where(
+            DocumentChunk.document_id == document_id,
+            DocumentChunk.chunk_index >= max_exclusive_index,
+        )
+        res = await self.session.execute(stmt)
+        await self.session.flush()
+        return int(getattr(res, "rowcount", 0) or 0)
 
     async def get_chunks_by_document(self, document_id: uuid.UUID) -> list[DocumentChunk]:
         """Fetch all chunks belonging to a document ordered sequentially by chunk_index.
@@ -338,6 +307,50 @@ class DocumentChunkRepository:
         rows = result.all()
         return [(row[0], float(row[1])) for row in rows]
 
+    async def search_lexical_chunks(
+        self,
+        user_id: uuid.UUID,
+        query_text: str,
+        limit: int = 10,
+        course_id: uuid.UUID | None = None,
+        document_id: uuid.UUID | None = None,
+        document_ids: list[uuid.UUID] | None = None,
+        chapter_id: uuid.UUID | None = None,
+        chapter_ids: list[uuid.UUID] | None = None,
+    ) -> list[tuple[DocumentChunk, float]]:
+        """Tenant-scoped PostgreSQL tsvector / ts_rank_cd lexical search for Hybrid BM25+Vector RRF."""
+        cleaned = (query_text or "").strip()
+        if not cleaned:
+            return []
+
+        ts_vec = func.to_tsvector("simple", DocumentChunk.content)
+        ts_query = func.plainto_tsquery("simple", cleaned)
+        rank = func.ts_rank_cd(ts_vec, ts_query).label("lexical_score")
+
+        stmt = (
+            select(DocumentChunk, rank)
+            .join(Document, DocumentChunk.document_id == Document.id)
+            .options(contains_eager(DocumentChunk.document))
+            .where(
+                Document.user_id == user_id,
+                ts_vec.op("@@")(ts_query),
+            )
+        )
+        if course_id is not None:
+            stmt = stmt.where(Document.course_id == course_id)
+        if document_id is not None:
+            stmt = stmt.where(Document.id == document_id)
+        if document_ids is not None:
+            stmt = stmt.where(Document.id.in_(document_ids))
+        if chapter_id is not None:
+            stmt = stmt.where(DocumentChunk.chapter_id == chapter_id)
+        if chapter_ids is not None:
+            stmt = stmt.where(DocumentChunk.chapter_id.in_(chapter_ids))
+
+        stmt = stmt.order_by(rank.desc()).limit(max(1, int(limit)))
+        result = await self.session.execute(stmt)
+        return [(row[0], float(row[1] or 0.0)) for row in result.all()]
+
     async def get_system_chunk_stats(self) -> dict[str, int]:
         """Aggregate total document chunks and total embedded chunks across the system.
 
@@ -358,6 +371,73 @@ class DocumentChunkRepository:
             "total_chunks": int(row.total_chunks or 0),
             "embedded_chunks": int(row.embedded_chunks or 0),
         }
+
+    async def get_scoped_chunk_with_document_name(
+        self,
+        chunk_id: uuid.UUID,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID | None = None,
+    ) -> tuple[DocumentChunk, str | None] | None:
+        """Fetch a single chunk and its document filename strictly scoped by user_id."""
+        stmt = (
+            select(DocumentChunk, Document.original_file_name)
+            .join(Document, DocumentChunk.document_id == Document.id)
+            .where(
+                DocumentChunk.id == chunk_id,
+                Document.user_id == user_id,
+            )
+        )
+        if course_id is not None:
+            stmt = stmt.where(Document.course_id == course_id)
+        res = await self.session.execute(stmt)
+        row = res.first()
+        if row is None:
+            return None
+        return row[0], row[1]
+
+    async def find_nearest_chunk_for_question(
+        self,
+        owner_user_id: uuid.UUID,
+        question_embedding: list[float],
+        doc_id: uuid.UUID | None = None,
+        course_id: uuid.UUID | None = None,
+    ) -> tuple[str | None, int | None, str | None] | None:
+        """Find nearest embedded chunk for a question rationale, strictly tenant-scoped."""
+        stmt = (
+            select(
+                Document.original_file_name,
+                DocumentChunk.page_number,
+                DocumentChunk.content,
+            )
+            .join(Document, DocumentChunk.document_id == Document.id)
+            .where(
+                Document.user_id == owner_user_id,
+                DocumentChunk.embedding.is_not(None),
+            )
+        )
+        if doc_id is not None:
+            stmt = stmt.where(Document.id == doc_id)
+        elif course_id is not None:
+            stmt = stmt.where(Document.course_id == course_id)
+        else:
+            return None
+        stmt = stmt.order_by(DocumentChunk.embedding.cosine_distance(question_embedding)).limit(1)
+        res = await self.session.execute(stmt)
+        row = res.first()
+        if row is None:
+            return None
+        return row[0], row[1], row[2]
+
+    async def list_chunks_missing_embedding(self, limit: int = 64) -> list[DocumentChunk]:
+        """Fetch oldest document chunks whose vector embedding is NULL."""
+        stmt = (
+            select(DocumentChunk)
+            .where(DocumentChunk.embedding.is_(None))
+            .order_by(DocumentChunk.created_at.asc())
+            .limit(limit)
+        )
+        res = await self.session.execute(stmt)
+        return list(res.scalars().all())
 
 
 def get_chunk_repo(

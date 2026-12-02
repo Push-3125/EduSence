@@ -523,7 +523,9 @@ async def env() -> AsyncGenerator[dict[str, Any], None]:
 async def test_mode1_course_prefixed_route_content_driven_and_default_all_embedded_docs(
     env: dict[str, Any],
 ) -> None:
-    """Mode 1 via POST /courses/{course_id}/question-banks/generate-custom defaults to all embedded docs & injects chapter concepts when has_syllabus=False."""
+    """Mode 1 via POST /courses/{course_id}/question-banks/generate-custom defaults to all embedded docs & injects
+    chapter concepts when has_syllabus=False.
+    """
     user = env["user_repo"].add_user("m1@example.com")
     course = env["course_repo"].add_course(user.id, name="Kỹ thuật phần mềm", has_syllabus=False)
     doc_emb = env["doc_repo"].add_doc(user.id, course.id, "Lecture 1", status="embedded")

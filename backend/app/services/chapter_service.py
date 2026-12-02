@@ -13,6 +13,7 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
+from app.core.errors import TokenBudgetUnavailableError
 from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
 from app.providers.gemini_adapter import (
@@ -43,7 +44,6 @@ from app.services.clo_service import (
     sanitize_clo_text,
 )
 from app.services.confidence_service import compute_generation_confidence
-from app.core.errors import TokenBudgetUnavailableError
 from app.services.quota_service import AIQuotaService, QuotaError, get_quota_service
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
@@ -439,7 +439,8 @@ class ChapterService:
 
         if bool(getattr(chapter, "is_edited", False)) and not confirm_overwrite:
             raise ChapterEditedConflictError(
-                "Chương này đã được chỉnh sửa thủ công. Vui lòng xác nhận ghi đè (confirm_overwrite=true) nếu muốn AI tóm tắt lại."
+                "Chương này đã được chỉnh sửa thủ công. Vui lòng xác nhận ghi đè (confirm_overwrite=true) nếu "
+                "muốn AI tóm tắt lại."
             )
 
         if self.chunk_repo is None:
@@ -638,7 +639,9 @@ class ChapterService:
         document: Document,
         chunks: list[DocumentChunk],
     ) -> list[CourseChapter]:
-        """Map a lecture document 1-to-1 to an independent chapter shell in 'pending' status (QĐ #8 Phương án A: 0 summary tokens on upload)."""
+        """Map a lecture document 1-to-1 to an independent chapter shell in 'pending' status (QĐ #8 Phương án A: 0
+        summary tokens on upload).
+        """
         existing_doc_chapters = await self.chapter_repo.list_by_source_document(
             source_document_id=document.id,
             user_id=document.user_id,
@@ -698,7 +701,9 @@ class ChapterService:
         document: Document,
         chunks: list[DocumentChunk],
     ) -> list[CourseChapter]:
-        """Split a consolidated textbook into multiple chapter shells via TOC/headings in 'pending' status (QĐ #8 Phương án A: 0 content-summary tokens on upload)."""
+        """Split a consolidated textbook into multiple chapter shells via TOC/headings in 'pending' status (QĐ #8
+        Phương án A: 0 content-summary tokens on upload).
+        """
         toc_entries = await self._extract_textbook_toc(
             course=course,
             document=document,
@@ -987,7 +992,8 @@ class ChapterService:
                 None,
             )
 
-        # Audit #14: sanitize CLO descriptions and titles; place CLOs inside fenced context, never raw in system_instruction
+        # Audit #14: sanitize CLO descriptions and titles; place CLOs inside fenced context, never raw in
+        # system_instruction
         clo_source = target_clos if target_clos is not None else list(getattr(course, "syllabus_clos", None) or [])
         clo_block = build_sanitized_clo_context(clo_source, self.sanitizer)
         safe_title = sanitize_clo_text(default_title, self.sanitizer, max_length=180)
@@ -1000,10 +1006,10 @@ class ChapterService:
             "1. 'title': Tên chương rõ ràng, chuẩn học thuật.\n"
             "2. 'short_description': Đoạn giới thiệu 3-4 câu khái quát nội dung kiến thức trọng tâm của chương.\n"
             "3. 'detailed_summary': Bản tóm tắt chi tiết, đầy đủ toàn bộ kiến thức cốt lõi của chương bằng Markdown "
-            "(tiêu đề mục, giải thích sâu các khái niệm/nguyên lý, công thức/ví dụ minh họa, đối chiếu mã CLO nếu có trong ngữ cảnh).\n"
+            "(tiêu đề mục, giải thích sâu các khái niệm/nguyên lý, công thức/ví dụ minh họa, đối chiếu mã CLO nếu có trong ngữ cảnh).\n"  # noqa: E501
             "4. 'key_topics': Danh sách 3-8 chủ đề trọng tâm.\n"
             "5. 'key_concepts': Danh sách khái niệm cốt lõi kèm định nghĩa đầy đủ.\n"
-            "TUYỆT ĐỐI KHÔNG nhắc lại thông tin hành chính (mã môn, số tín chỉ, giờ giảng, chuyên cần, nhà xuất bản). Luôn gọi người học là 'học viên'.\n"
+            "TUYỆT ĐỐI KHÔNG nhắc lại thông tin hành chính (mã môn, số tín chỉ, giờ giảng, chuyên cần, nhà xuất bản). Luôn gọi người học là 'học viên'.\n"  # noqa: E501
             "Viết bằng TIẾNG VIỆT chuẩn học thuật.\n\n"
             f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
@@ -1017,7 +1023,7 @@ class ChapterService:
 
         route_to_ollama = False
         if self.token_budget_service is not None:
-            est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens
+            est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens  # noqa: E501
             decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                 user_id=user_id, estimated_tokens=est, plan_code=plan_code
             )

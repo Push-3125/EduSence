@@ -10,23 +10,13 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel
 
 from app.core.security import get_current_active_user
+from app.schemas.usage import UsageSummaryResponse
 from app.services.auth_service import UserDTO
-from app.services.usage_service import (
-    UsageService,
-    UserUsageSummaryDTO,
-    get_usage_service,
-)
+from app.services.usage_service import UsageService, get_usage_service
 
 router = APIRouter(prefix="/api/v1/usage", tags=["usage"])
-
-
-class UsageSummaryResponse(BaseModel):
-    success: bool = True
-    data: UserUsageSummaryDTO
-    message: str = "Usage summary retrieved successfully."
 
 
 @router.get(

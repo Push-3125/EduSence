@@ -15,6 +15,7 @@ import logging
 import uuid
 from typing import Any
 
+from app.clients.redis_client import get_redis_client
 from app.core.database import async_session_factory
 from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import (
@@ -36,7 +37,6 @@ from app.services.batch_summary_service import BatchSummaryService
 from app.services.quota_service import get_quota_service
 from app.services.sanitizer import get_prompt_sanitizer
 from app.services.summary_service import SummaryService
-from app.clients.redis_client import get_redis_client
 from app.services.token_budget_service import TokenBudgetService
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task

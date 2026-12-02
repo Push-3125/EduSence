@@ -1,4 +1,6 @@
-"""Tests for Course NotebookLM features: Course summaries, chapter extraction, preset exam generation, and deduplication."""
+"""Tests for Course NotebookLM features: Course summaries, chapter extraction, preset exam generation, and
+deduplication.
+"""
 
 import uuid
 from datetime import UTC, datetime

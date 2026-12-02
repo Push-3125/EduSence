@@ -417,7 +417,8 @@ class TokenBudgetService:
 
         key = self._daily_budget_key(user_id)
         try:
-            res = await self._redis.eval(
+            redis_client: Any = self._redis
+            res = await redis_client.eval(
                 _RESERVE_TOKENS_LUA,
                 1,
                 key,
@@ -435,6 +436,7 @@ class TokenBudgetService:
 
         if allowed_flag == 1:
             set_reserved_daily_tokens(user_id, amount)
+            await self._maybe_emit_quota_warning(user_id=user_id, used=used, limit=budget)
             return TokenBudgetDecision(
                 allowed=True,
                 used_tokens=used,
@@ -485,6 +487,41 @@ class TokenBudgetService:
         except RedisError:
             logger.warning("Failed to record daily token usage in Redis for user %s", user_id)
             return 0
+
+    async def _maybe_emit_quota_warning(
+        self,
+        *,
+        user_id: uuid.UUID,
+        used: int,
+        limit: int,
+    ) -> None:
+        """Emit deduplicated in-app AI quota warning notification when usage hits >= 80%."""
+        if limit <= 0 or used < int(limit * 0.8):
+            return
+        try:
+            from app.core.database import async_session_factory
+            from app.repositories.notification_repo import NotificationRepository
+            from app.services.notification_service import NotificationService
+
+            if hasattr(self, "notification_service") and self.notification_service is not None:
+                await self.notification_service.notify_ai_quota_warning(
+                    user_id=user_id,
+                    used=used,
+                    limit=limit,
+                )
+                return
+
+            async with async_session_factory() as session:
+                svc = NotificationService(NotificationRepository(session))
+                created = await svc.notify_ai_quota_warning(
+                    user_id=user_id,
+                    used=used,
+                    limit=limit,
+                )
+                if created is not None:
+                    await session.commit()
+        except Exception as exc:
+            logger.debug("Skipping 80%% AI quota warning notification for user %s: %s", user_id, exc)
 
     async def reconcile_actual_tokens(
         self,

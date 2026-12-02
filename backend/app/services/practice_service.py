@@ -9,7 +9,6 @@ Adheres strictly to EduSense Invariants:
 from __future__ import annotations
 
 import logging
-import math
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -163,7 +162,7 @@ def validate_attempt_file_payload(
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_ATTEMPT_EXTENSIONS:
         raise UnsupportedFileTypeError(
-            f"Định dạng tệp '{ext}' không được hỗ trợ. Các định dạng cho phép: PDF (.pdf), Word (.docx), Ảnh (.png, .jpg, .jpeg), Text/Markdown (.txt, .md), và mã nguồn thông dụng."
+            f"Định dạng tệp '{ext}' không được hỗ trợ. Các định dạng cho phép: PDF (.pdf), Word (.docx), Ảnh (.png, .jpg, .jpeg), Text/Markdown (.txt, .md), và mã nguồn thông dụng."  # noqa: E501
         )
 
     expected_mime = ALLOWED_ATTEMPT_EXTENSIONS[ext]
@@ -475,7 +474,8 @@ class PracticeService:
                     }
                     if not (last_ch_bank_ids & completed_bank_ids):
                         raise ExamLockedError(
-                            "Bài tập tổng kết đang bị khóa. Bạn cần hoàn thành bài tập của chương cuối cùng trước khi làm bài."
+                            "Bài tập tổng kết đang bị khóa. Bạn cần hoàn thành bài tập của chương cuối cùng trước"
+                            " khi làm bài."
                         )
 
         raw_effective = getattr(bank, "effective_questions", None)
@@ -776,7 +776,7 @@ class PracticeService:
 
         if attempt.status != "in_progress":
             raise AttemptNotInProgressError(
-                f"Không thể đính kèm tệp vào bài làm có trạng thái '{attempt.status}'. Chỉ cho phép khi bài làm đang 'in_progress'."
+                f"Không thể đính kèm tệp vào bài làm có trạng thái '{attempt.status}'. Chỉ cho phép khi bài làm đang 'in_progress'."  # noqa: E501
             )
 
         # Validate that question belongs to the attempt's bank
@@ -871,7 +871,7 @@ class PracticeService:
 
         if attempt.status != "in_progress":
             raise AttemptNotInProgressError(
-                f"Không thể xóa tệp khỏi bài làm có trạng thái '{attempt.status}'. Chỉ cho phép khi bài làm đang 'in_progress'."
+                f"Không thể xóa tệp khỏi bài làm có trạng thái '{attempt.status}'. Chỉ cho phép khi bài làm đang 'in_progress'."  # noqa: E501
             )
 
         attempt_file = await self.practice_repo.get_attempt_file(
