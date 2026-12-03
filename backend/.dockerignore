@@ -13,7 +13,8 @@ htmlcov/
 .env.*
 !.env.example
 tests/
-scripts/
+scripts/*
+!scripts/run_migrations.py
 swagger.json
 pytest.ini
 mypy.ini

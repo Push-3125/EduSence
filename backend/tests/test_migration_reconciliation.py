@@ -130,3 +130,17 @@ async def test_reconcile_orphaned_768_dim_converts_safely_to_384() -> None:
 
     assert target == CANONICAL_0015
     assert any("TYPE vector(384) USING NULL" in s for s in executed)
+
+
+def test_dockerignore_includes_run_migrations_script() -> None:
+    """Ensure Docker build context does not exclude the migration entrypoint."""
+    lines = [
+        line.strip()
+        for line in (BACKEND_DIR / ".dockerignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert "scripts/" not in lines
+    assert "scripts" not in lines
+    if "scripts/*" in lines:
+        assert "!scripts/run_migrations.py" in lines
+        assert lines.index("!scripts/run_migrations.py") > lines.index("scripts/*")
