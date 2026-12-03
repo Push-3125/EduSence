@@ -131,7 +131,11 @@ def test_public_plans_endpoint_returns_free_50_and_pro_99k_300() -> None:
     app.dependency_overrides[get_subscription_service] = lambda: service
 
     client = TestClient(app)
-    resp = client.get("/api/v1/subscriptions/plans")
+    with (
+        patch.object(settings, "daily_user_token_budget", 15000),
+        patch.object(settings, "pro_daily_token_budget", 80000),
+    ):
+        resp = client.get("/api/v1/subscriptions/plans")
     assert resp.status_code == 200
     body = resp.json()
     assert body["success"] is True
@@ -167,52 +171,56 @@ async def test_token_budget_exceeded_routes_to_ollama_when_enabled_and_429_when_
     free_uid = uuid.uuid4()
     pro_uid = uuid.uuid4()
 
-    # Reserve near cap for both Free (15k) and Pro (80k)
-    dec_free = await svc.check_and_reserve_daily_tokens(
-        user_id=free_uid, estimated_tokens=14000, plan_code="free"
-    )
-    assert dec_free.allowed is True
-    assert dec_free.route_to_ollama is False
-    assert dec_free.daily_budget == 15000
-
-    dec_pro = await svc.check_and_reserve_daily_tokens(
-        user_id=pro_uid, estimated_tokens=79000, plan_code="pro"
-    )
-    assert dec_pro.allowed is True
-    assert dec_pro.route_to_ollama is False
-    assert dec_pro.daily_budget == 80000
-
-    # Branch A (§2.2): OLLAMA_ENABLED=True -> auto-route to Local Ollama (0 VND) while Request Limit remains
-    with patch.object(settings, "ollama_enabled", True):
-        over_free = await svc.check_and_reserve_daily_tokens(
-            user_id=free_uid, estimated_tokens=2000, plan_code="free"
+    with (
+        patch.object(settings, "daily_user_token_budget", 15000),
+        patch.object(settings, "pro_daily_token_budget", 80000),
+    ):
+        # Reserve near cap for both Free (15k) and Pro (80k)
+        dec_free = await svc.check_and_reserve_daily_tokens(
+            user_id=free_uid, estimated_tokens=14000, plan_code="free"
         )
-        assert over_free.allowed is True
-        assert over_free.route_to_ollama is True
-        assert over_free.fallback_reason == "budget_exceeded"
+        assert dec_free.allowed is True
+        assert dec_free.route_to_ollama is False
+        assert dec_free.daily_budget == 15000
 
-        over_pro = await svc.check_and_reserve_daily_tokens(
-            user_id=pro_uid, estimated_tokens=2000, plan_code="pro"
+        dec_pro = await svc.check_and_reserve_daily_tokens(
+            user_id=pro_uid, estimated_tokens=79000, plan_code="pro"
         )
-        assert over_pro.allowed is True
-        assert over_pro.route_to_ollama is True
-        assert over_pro.fallback_reason == "budget_exceeded"
+        assert dec_pro.allowed is True
+        assert dec_pro.route_to_ollama is False
+        assert dec_pro.daily_budget == 80000
 
-    # Branch B (§2.2): OLLAMA_ENABLED=False -> raise TokenBudgetExceededError (HTTP 429)
-    with patch.object(settings, "ollama_enabled", False):
-        with pytest.raises(TokenBudgetExceededError) as exc_free:
-            await svc.check_and_reserve_daily_tokens(
+        # Branch A (§2.2): OLLAMA_ENABLED=True -> auto-route to Local Ollama (0 VND) while Request Limit remains
+        with patch.object(settings, "ollama_enabled", True):
+            over_free = await svc.check_and_reserve_daily_tokens(
                 user_id=free_uid, estimated_tokens=2000, plan_code="free"
             )
-        assert exc_free.value.plan_code == "free"
-        assert exc_free.value.daily_budget == 15000
+            assert over_free.allowed is True
+            assert over_free.route_to_ollama is True
+            assert over_free.fallback_reason == "budget_exceeded"
 
-        with pytest.raises(TokenBudgetExceededError) as exc_pro:
-            await svc.check_and_reserve_daily_tokens(
+            over_pro = await svc.check_and_reserve_daily_tokens(
                 user_id=pro_uid, estimated_tokens=2000, plan_code="pro"
             )
-        assert exc_pro.value.plan_code == "pro"
-        assert exc_pro.value.daily_budget == 80000
+            assert over_pro.allowed is True
+            assert over_pro.route_to_ollama is True
+            assert over_pro.fallback_reason == "budget_exceeded"
+
+        # Branch B (§2.2): OLLAMA_ENABLED=False -> raise TokenBudgetExceededError (HTTP 429)
+        with patch.object(settings, "ollama_enabled", False):
+            with pytest.raises(TokenBudgetExceededError) as exc_free:
+                await svc.check_and_reserve_daily_tokens(
+                    user_id=free_uid, estimated_tokens=2000, plan_code="free"
+                )
+            assert exc_free.value.plan_code == "free"
+            assert exc_free.value.daily_budget == 15000
+
+            with pytest.raises(TokenBudgetExceededError) as exc_pro:
+                await svc.check_and_reserve_daily_tokens(
+                    user_id=pro_uid, estimated_tokens=2000, plan_code="pro"
+                )
+            assert exc_pro.value.plan_code == "pro"
+            assert exc_pro.value.daily_budget == 80000
 
 
 def test_global_error_handlers_return_429_and_403_plan_limit_exceeded() -> None:

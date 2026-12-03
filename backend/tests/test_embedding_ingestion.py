@@ -315,29 +315,29 @@ class FakeDocumentChunkRepository(DocumentChunkRepository):
 
 
 def test_embedding_adapter_init_missing_key_raises_error() -> None:
-    """Verifies that initializing without API key and not in test mode raises EmbeddingConfigurationError."""
+    """Verifies that initializing Gemini provider without API key raises EmbeddingConfigurationError."""
     with patch("app.providers.embedding_adapter.settings.gemini_api_key", None):
         with pytest.raises(EmbeddingConfigurationError) as exc_info:
-            EmbeddingAdapter(api_key=None, test_mode=False)
-        assert "GEMINI_API_KEY" in str(exc_info.value)
+            EmbeddingAdapter(api_key=None, provider="gemini", test_mode=False)
+        assert "Gemini API key" in str(exc_info.value)
 
 
 def test_embedding_adapter_init_with_key() -> None:
-    """Verifies that passing a valid API key initializes the adapter."""
-    adapter = EmbeddingAdapter(api_key="test-api-key", test_mode=False)
+    """Verifies that passing a valid API key initializes the Gemini embedding adapter."""
+    adapter = EmbeddingAdapter(api_key="test-api-key", provider="gemini", dimension=768, test_mode=False)
     assert adapter.dimension == 768
     assert adapter.model == "gemini-embedding-2"
 
 
 def test_embedding_adapter_test_mode_generates_768_dim_vectors() -> None:
-    """Verifies that test mode returns deterministic, unit-normalized 768-dim vectors."""
+    """Verifies that test mode returns deterministic, unit-normalized 384-dim vectors by default."""
     adapter = EmbeddingAdapter(test_mode=True)
     v1 = adapter.embed_text("University Calculus Notes")
     v2 = adapter.embed_text("University Calculus Notes")
     v3 = adapter.embed_text("Modern Operating Systems")
 
-    assert len(v1) == 768
-    assert len(v2) == 768
+    assert len(v1) == 384
+    assert len(v2) == 384
     assert v1 == v2  # Deterministic for same text
     assert v1 != v3  # Distinct for different text
 
@@ -355,7 +355,7 @@ def test_embedding_adapter_embed_text_with_mock_client() -> None:
     )
     mock_client.models.embed_content.return_value = mock_response
 
-    adapter = EmbeddingAdapter(client=mock_client)
+    adapter = EmbeddingAdapter(client=mock_client, dimension=768)
     res = adapter.embed_text("Machine learning fundamentals")
 
     assert len(res) == 768
@@ -377,7 +377,7 @@ def test_embedding_adapter_embed_batch_splits_large_batches() -> None:
     mock_client.models.embed_content.side_effect = _mock_call
 
     # Batch size of 2, with 5 texts -> should call embed_content 3 times
-    adapter = EmbeddingAdapter(client=mock_client, batch_size=2)
+    adapter = EmbeddingAdapter(client=mock_client, dimension=768, batch_size=2)
     texts = ["chunk 1", "chunk 2", "chunk 3", "chunk 4", "chunk 5"]
     embeddings = adapter.embed_batch(texts)
 
@@ -403,7 +403,7 @@ async def test_embedding_adapter_async_aembed_text_and_aembed_batch() -> None:
     mock_aio_models.embed_content = AsyncMock(side_effect=_mock_aio_call)
     mock_client.aio.models = mock_aio_models
 
-    adapter = EmbeddingAdapter(client=mock_client)
+    adapter = EmbeddingAdapter(client=mock_client, dimension=768)
     res = await adapter.aembed_text("Async text embedding")
 
     assert len(res) == 768
@@ -776,7 +776,7 @@ async def test_process_document_ingestion_pdf_success(
     for idx, chunk in enumerate(chunks):
         assert chunk.chunk_index == idx
         assert chunk.document_id == doc.id
-        assert len(chunk.embedding) == 768
+        assert len(chunk.embedding) == 384
         assert chunk.page_number in (1, 2)
 
 
@@ -1076,15 +1076,19 @@ async def test_chunk_repo_search_filters_embedded_documents_only() -> None:
     assert "embedded" in compiled.params.values()
 
 
-def test_get_embedding_adapter_test_mode_respects_debug_and_api_key() -> None:
+def test_get_embedding_adapter_test_mode_respects_debug_and_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify get_embedding_adapter only uses deterministic test_mode when appropriate."""
     from app.providers.embedding_adapter import get_embedding_adapter
 
     try:
+        monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
         get_embedding_adapter.cache_clear()
         with (
             patch("app.providers.embedding_adapter.settings.app_env", "development"),
             patch("app.providers.embedding_adapter.settings.debug", True),
+            patch("app.providers.embedding_adapter.settings.embedding_provider", "gemini"),
             patch("app.providers.embedding_adapter.settings.gemini_api_key", "AIza-fake-key-for-test"),
         ):
             adapter_real = get_embedding_adapter()
@@ -1094,6 +1098,7 @@ def test_get_embedding_adapter_test_mode_respects_debug_and_api_key() -> None:
         with (
             patch("app.providers.embedding_adapter.settings.app_env", "development"),
             patch("app.providers.embedding_adapter.settings.debug", True),
+            patch("app.providers.embedding_adapter.settings.embedding_provider", "gemini"),
             patch("app.providers.embedding_adapter.settings.gemini_api_key", None),
         ):
             adapter_dev_nokey = get_embedding_adapter()

@@ -144,7 +144,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: edusense-migration
-    command: alembic upgrade head
+    command: python scripts/run_migrations.py
     restart: "no"
     environment:
       <<: *common-env
@@ -343,6 +343,37 @@ services:
       - "${OLLAMA_PORT:-11434}:11434"
     volumes:
       - ollamadata:/root/.ollama
+    networks:
+      - internal_net
+  flower:
+    image: mher/flower:latest
+    container_name: edusense-flower
+    profiles: ["testing"]
+    restart: unless-stopped
+    environment:
+      CELERY_BROKER_URL: redis://redis:6379/0
+      FLOWER_PORT: 5555
+    ports:
+      - "${FLOWER_PORT:-5555}:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - internal_net
+  redis-insight:
+    image: redis/redisinsight:latest
+    container_name: edusense-redis-insight
+    profiles: ["testing"]
+    restart: unless-stopped
+    ports:
+      - "${REDIS_INSIGHT_PORT:-5540}:5540"
+    volumes:
+      - redisinsightdata:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - internal_net
   ngrok:
     image: ngrok/ngrok:latest
     container_name: edusense-ngrok
@@ -375,3 +406,5 @@ volumes:
     name: edusense_fastembed_cache
   ollamadata:
     name: edusense_ollamadata
+  redisinsightdata:
+    name: edusense_redisinsightdata

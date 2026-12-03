@@ -40,10 +40,10 @@ async def test_deepseek_adapter_agenerate_text_and_structured() -> None:
         "usage": {"prompt_tokens": 15, "completion_tokens": 12, "total_tokens": 27},
     }
 
-    with patch("app.providers.deepseek_adapter.httpx.AsyncClient") as mock_client_cls:
+    with patch("app.clients.redis_client.get_shared_http_client") as mock_get_client:
         mock_client = AsyncMock()
         mock_client.post = AsyncMock(side_effect=[mock_text_resp, mock_json_resp])
-        mock_client_cls.return_value.__aenter__.return_value = mock_client
+        mock_get_client.return_value = mock_client
 
         text_out = await adapter.agenerate_text("Hello")
         assert text_out.text == "Xin chào từ DeepSeek"
@@ -58,16 +58,16 @@ async def test_deepseek_adapter_agenerate_text_and_structured() -> None:
 @pytest.mark.asyncio
 async def test_gemini_adapter_falls_back_to_deepseek_on_error() -> None:
     """Verify GeminiAdapter falls back to DeepSeek when Gemini raises GeminiAdapterError."""
-    adapter = GeminiAdapter(test_mode=False, api_key="dummy-gemini-key")
     deepseek = DeepSeekAdapter(api_key="test-deepseek-key", model="deepseek-chat")
+    adapter = GeminiAdapter(test_mode=False, api_key="dummy-gemini-key", deepseek_adapter=deepseek)
 
     with (
+        patch("app.providers.gemini_adapter.settings.llm_primary_provider", "gemini"),
         patch.object(
             adapter,
             "_execute_with_retry_async",
             side_effect=GeminiRateLimitError("429 quota exceeded"),
         ),
-        patch.object(adapter, "_get_deepseek_fallback", return_value=deepseek),
         patch.object(
             deepseek,
             "agenerate_text",

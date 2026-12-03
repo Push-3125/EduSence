@@ -202,7 +202,16 @@ class FakeQuotaService(AIQuotaService):
         pass
 
     async def check_quota(self, user_id: uuid.UUID, plan_code: str = "free") -> QuotaStatus:
-        return QuotaStatus(allowed=True, remaining=100, reset_at=datetime.now(UTC), limit=100)
+        return QuotaStatus(
+            user_id=user_id,
+            plan_code=plan_code,
+            limit=100,
+            used=0,
+            remaining=100,
+            reset_at=datetime.now(UTC),
+            is_warning=False,
+            can_proceed=True,
+        )
 
     from contextlib import asynccontextmanager
 

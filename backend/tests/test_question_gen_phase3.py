@@ -52,6 +52,11 @@ from app.services.quota_service import (
     get_quota_service,
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from app.services.token_budget_service import (
+    TokenBudgetDecision,
+    TokenBudgetService,
+    get_token_budget_service,
+)
 
 for r in (question_banks_router, subscriptions_router):
     if not any(getattr(route, "path", "").startswith(r.prefix) for route in app.routes):
@@ -627,7 +632,7 @@ async def test_subscriptions_quota_endpoint_returns_global_and_question_gen() ->
             )
             assert res_free.status_code == 200
             data_free = res_free.json()["data"]
-            assert data_free["limit"] == 10
+            assert data_free["limit"] == 50
             assert data_free["used"] == 1
             assert data_free["question_gen"]["feature"] == "question_gen"
             assert data_free["question_gen"]["limit"] == 5
@@ -640,7 +645,7 @@ async def test_subscriptions_quota_endpoint_returns_global_and_question_gen() ->
             )
             assert res_pro.status_code == 200
             data_pro = res_pro.json()["data"]
-            assert data_pro["limit"] == 150
+            assert data_pro["limit"] == 300
             assert data_pro["question_gen"]["limit"] == 50
     finally:
         app.dependency_overrides.clear()
@@ -673,6 +678,19 @@ async def phase3_env() -> AsyncGenerator[dict[str, Any], None]:
         side_effect=lambda texts: [[float(i + 1) / 100.0] * 768 for i in range(len(texts))]
     )
 
+    token_budget_svc = MagicMock(spec=TokenBudgetService)
+    token_budget_svc.check_and_reserve_daily_tokens = AsyncMock(
+        return_value=TokenBudgetDecision(
+            allowed=True,
+            used_tokens=0,
+            daily_budget=15000,
+            route_to_ollama=False,
+            fallback_reason="none",
+        )
+    )
+    token_budget_svc.record_daily_tokens = AsyncMock(return_value=0)
+    token_budget_svc.reconcile_actual_tokens = AsyncMock(return_value=0)
+
     app.dependency_overrides[get_user_repo] = lambda: user_repo
     app.dependency_overrides[get_course_repo] = lambda: course_repo
     app.dependency_overrides[get_document_repo] = lambda: doc_repo
@@ -681,6 +699,7 @@ async def phase3_env() -> AsyncGenerator[dict[str, Any], None]:
     app.dependency_overrides[get_question_repo] = lambda: question_repo
     app.dependency_overrides[get_ai_usage_logger] = lambda: usage_logger
     app.dependency_overrides[get_quota_service] = lambda: quota_svc
+    app.dependency_overrides[get_token_budget_service] = lambda: token_budget_svc
     app.dependency_overrides[get_gemini_adapter] = lambda: gemini
     app.dependency_overrides[get_embedding_adapter] = lambda: emb
     app.dependency_overrides[get_prompt_sanitizer] = lambda: sanitizer

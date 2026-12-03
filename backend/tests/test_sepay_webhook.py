@@ -597,6 +597,7 @@ async def test_webhook_auth_production_rejects_missing_sepay_key(
         APP_ENV="production",
         SECRET_KEY="super-secure-production-random-key-at-least-32-chars",
         SEPAY_API_KEY="valid-init-key",
+        SEPAY_ACCOUNT_NUMBER="987654321098",
         ALLOW_INSECURE_WEBHOOK=False,
     )
     srv = PaymentService(payment_repo=fake_payment_repo, settings_obj=prod_settings)

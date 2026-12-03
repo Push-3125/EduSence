@@ -143,6 +143,8 @@ async def test_delta_generation_zero_ai_when_pool_is_sufficient() -> None:
     mock_chap.id = chapter_id
     mock_chap.chapter_index = 1
     mock_chap.title = "Tổng quan"
+    mock_chap.is_edited = False
+    mock_chap.detailed_summary = None
     chapter_repo = MagicMock()
     chapter_repo.list_by_course = AsyncMock(return_value=[mock_chap])
 
@@ -246,6 +248,8 @@ async def test_delta_generation_calls_ai_only_for_missing_questions() -> None:
     mock_chap.source_document_id = doc_id
     mock_chap.start_chunk_index = 0
     mock_chap.end_chunk_index = 5
+    mock_chap.is_edited = False
+    mock_chap.detailed_summary = None
     chapter_repo = MagicMock()
     chapter_repo.list_by_course = AsyncMock(return_value=[mock_chap])
 

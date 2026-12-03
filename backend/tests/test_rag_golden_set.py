@@ -1328,7 +1328,8 @@ async def test_end_to_end_rag_chat_flow(
         content=oos_query,
     )
     assert oos_response.message.content == FALLBACK_NO_INFO_TEXT
-    assert quota_service.used == 2
+    # Zero-chunk out-of-scope refusal abstains before reserving LLM quota
+    assert quota_service.used == 1
 
     # Verify telemetry logged for fallback refusal as well
     assert len(usage_logger.logs) == 2

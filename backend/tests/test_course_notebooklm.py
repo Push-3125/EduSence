@@ -231,6 +231,7 @@ async def test_course_summary_reraises_quota_and_rate_limit_and_logs_adapter_mod
     quota_service.reserve.return_value.__aexit__ = AsyncMock(return_value=False)
 
     sanitizer = MagicMock()
+    sanitizer.sanitize_document_context.side_effect = lambda text, **kwargs: text
     isolated = MagicMock()
     isolated.user_content = "Prompt"
     isolated.system_instruction = "System"
@@ -253,18 +254,19 @@ async def test_course_summary_reraises_quota_and_rate_limit_and_logs_adapter_mod
         sanitizer=sanitizer,
     )
 
-    gemini_adapter.agenerate_structured = AsyncMock(side_effect=GeminiRateLimitError("429 upstream"))
-    with pytest.raises(GeminiRateLimitError):
-        await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
+    with patch("app.services.course_summary_service.get_redis_client", return_value=None):
+        gemini_adapter.agenerate_structured = AsyncMock(side_effect=GeminiRateLimitError("429 upstream"))
+        with pytest.raises(GeminiRateLimitError):
+            await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
 
-    gemini_adapter.agenerate_structured = AsyncMock(side_effect=QuotaExceededError("Daily quota reached"))
-    with pytest.raises(QuotaExceededError):
-        await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
+        gemini_adapter.agenerate_structured = AsyncMock(side_effect=QuotaExceededError("Daily quota reached"))
+        with pytest.raises(QuotaExceededError):
+            await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
 
-    gemini_adapter.agenerate_structured = AsyncMock(
-        return_value=GeneratedCourseSummary(overview="Tổng quan chuẩn", chapters=[], key_concepts=[])
-    )
-    dto = await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
+        gemini_adapter.agenerate_structured = AsyncMock(
+            return_value=GeneratedCourseSummary(overview="Tổng quan chuẩn", chapters=[], key_concepts=[])
+        )
+        dto = await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
     assert dto.model_name == "gemini-3.8-flash"
     assert summary_repo.upsert_summary.await_args.kwargs["model_name"] == "gemini-3.8-flash"
     assert usage_logger.log_ai_call.await_args.kwargs["model_name"] == "gemini-3.8-flash"

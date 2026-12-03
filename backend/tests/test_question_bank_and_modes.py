@@ -347,6 +347,20 @@ class _QuestionRepo(QuestionRepository):
         b.questions = [q for q in self.questions.values() if q.question_bank_id == bank_id]
         return b
 
+    async def list_chapter_bank_names(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        chapter_index: int,
+    ) -> list[str]:
+        return [
+            b.name
+            for b in self.banks.values()
+            if b.user_id == user_id
+            and b.course_id == course_id
+            and b.chapter_index == chapter_index
+        ]
+
     async def add_questions(
         self,
         bank_id: uuid.UUID,

@@ -240,6 +240,8 @@ class FakeSummaryRepository(SummaryRepository):
         summary_type: str,
         content: str,
         model_name: str | None = None,
+        is_edited: bool = False,
+        **_kwargs: Any,
     ) -> DocumentSummary:
         now = datetime.now(UTC)
         summary_id = uuid.uuid4()
@@ -250,6 +252,7 @@ class FakeSummaryRepository(SummaryRepository):
             summary_type=summary_type,
             content=content,
             model_name=model_name or "gemini-2.5-flash",
+            is_edited=is_edited,
             created_at=now,
             updated_at=now,
         )
@@ -378,6 +381,7 @@ class FakeGeminiAdapter:
         system_instruction: str | None = None,
         temperature: float = 0.7,
         max_output_tokens: int | None = None,
+        **_kwargs: Any,
     ) -> GeminiResponse:
         self.recorded_calls.append(
             {
@@ -423,6 +427,7 @@ class FakeUsageLogger(AIUsageLogger):
         estimated_cost: float | Any = None,
         provider: str = "google",
         repository: Any = None,
+        **_kwargs: Any,
     ) -> AIUsageLog | None:
         record = {
             "user_id": user_id,
@@ -693,7 +698,8 @@ async def test_async_summary_job_creation_and_polling(
     fake_job_repo: FakeJobRepository = env["fake_job_repo"]
 
     # 1. Trigger async summary job
-    with patch("app.worker.tasks.summary_tasks.generate_summary_task.delay") as mock_delay:
+    mock_queue_client = MagicMock()
+    with patch("app.clients.queue_client.get_queue_client", return_value=mock_queue_client):
         res = await client.post(
             f"/api/v1/documents/{doc_id}/summaries?async_mode=true&summary_type=general",
             headers=headers,
@@ -708,13 +714,20 @@ async def test_async_summary_job_creation_and_polling(
         assert job_data["status"] == "queued"
         assert job_data["progress_percent"] == 0
 
-        # Verify Celery delay dispatch
-        mock_delay.assert_called_once_with(
-            str(job_id),
-            str(doc_id),
-            str(env["user_a"].id),
-            "general",
-            "free",
+        # Verify QueueClient Celery dispatch
+        mock_queue_client.dispatch_task.assert_called_once_with(
+            "app.worker.tasks.summary.generate_summary",
+            args=[
+                str(job_id),
+                str(doc_id),
+                str(env["user_a"].id),
+                "general",
+                "free",
+                "document_outline",
+                None,
+                None,
+            ],
+            queue="summaries",
         )
 
     # 2. Poll job status
@@ -974,11 +987,11 @@ def test_celery_generate_summary_task_execution() -> None:
         assert result["status"] == "completed"
         assert result["summary_id"] == str(mock_summary_dto.id)
 
-        # Verify job status updates: running (20%) then completed (100%)
+        # Verify job status updates: running (10%) then completed (100%)
         assert mock_job_repo.update_job_status.call_count == 2
         calls = mock_job_repo.update_job_status.call_args_list
         assert calls[0].kwargs["status"] == "running"
-        assert calls[0].kwargs["progress_percent"] == 20
+        assert calls[0].kwargs["progress_percent"] == 10
         assert calls[1].kwargs["status"] == "completed"
         assert calls[1].kwargs["progress_percent"] == 100
 

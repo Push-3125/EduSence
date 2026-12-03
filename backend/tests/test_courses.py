@@ -156,6 +156,13 @@ class FakeCourseRepository(CourseRepository):
             return course
         return None
 
+    async def count_active_by_user(self, user_id: uuid.UUID) -> int:
+        return sum(
+            1
+            for c in self.courses.values()
+            if c.user_id == user_id and c.status == "active"
+        )
+
     async def get_by_code_semester_year(
         self,
         user_id: uuid.UUID,
