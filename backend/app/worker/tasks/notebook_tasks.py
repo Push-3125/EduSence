@@ -7,7 +7,9 @@ import logging
 import uuid
 from typing import Any, Literal
 
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
+
+async_session_factory = create_worker_session_factory()
 from app.providers.notebooklm_provider import get_notebooklm_provider
 from app.providers.usage_logger import sanitize_error_message
 from app.repositories.chunk_repo import DocumentChunkRepository

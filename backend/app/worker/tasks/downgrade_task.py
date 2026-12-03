@@ -15,7 +15,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
+
+async_session_factory = create_worker_session_factory()
 from app.repositories.notification_repo import NotificationRepository
 from app.repositories.payment_repo import PaymentRepository
 from app.worker.celery_app import celery_app

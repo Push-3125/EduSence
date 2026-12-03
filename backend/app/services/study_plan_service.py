@@ -231,6 +231,15 @@ class StudyPlanService:
             user_id=user_id,
             job_type="study_plan_generation",
         )
+        plan_payload = {
+            "name": name,
+            "start_date_str": start_date.isoformat(),
+            "end_date_str": end_date.isoformat(),
+            "target_goals": target_goals,
+            "plan_code": plan_code,
+        }
+        if getattr(job, "result", None) is None:
+            job.result = {"_retry_payload": plan_payload}
         await self.job_repo.session.commit()
 
         from app.clients.queue_client import get_queue_client
@@ -238,13 +247,7 @@ class StudyPlanService:
         get_queue_client().enqueue_study_plan_generation(
             job_id=str(job.id),
             user_id=str(user_id),
-            payload={
-                "name": name,
-                "start_date_str": start_date.isoformat(),
-                "end_date_str": end_date.isoformat(),
-                "target_goals": target_goals,
-                "plan_code": plan_code,
-            },
+            payload=plan_payload,
         )
         return job.id
 

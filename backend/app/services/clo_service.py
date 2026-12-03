@@ -49,9 +49,85 @@ logger = logging.getLogger("edusense.services.clo")
 
 _CLO_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\- ]{0,49}$")
 _FALLBACK_CLO_RE = re.compile(
-    r"^\s*(?:(CLO\s*\d+|G\d+|LO\s*\d+))\s*[:.\-–—]?\s*(.{10,400})$",
+    r"^\s*(?:(CLO\s*\d+(?:\.\d+)?|G\d+(?:\.\d+)?|LO\s*\d+(?:\.\d+)?|CĐR\s*\d+(?:\.\d+)?|CDR\s*\d+(?:\.\d+)?))\s*[:.\-–—]?\s*(.{10,400})$",
     re.IGNORECASE,
 )
+_VIETNAMESE_DIACRITIC_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
+    r"ÀÁẠẢÃÂẦẤẬẨẪĂẰẮẶẲẴÈÉẸẺẼÊỀẾỆỂỄÌÍỊỈĨÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
+)
+_CLO_LANG_SUFFIX_RE = re.compile(
+    r"(?:[\s_\-\(\[]+(?:EN|ENG|ENGLISH|VN|VI|VIE|VIETNAMESE)[\)\]]*)$",
+    re.IGNORECASE,
+)
+_CANONICAL_CLO_NUM_RE = re.compile(
+    r"^(?:CLO|LO|CĐR|CDR|G)\s*[-._]?\s*(\d+(?:\.\d+)*)$",
+    re.IGNORECASE,
+)
+
+
+def _has_vietnamese_diacritics(text: str) -> bool:
+    """Return True when text contains Vietnamese diacritical characters."""
+    return bool(_VIETNAMESE_DIACRITIC_RE.search(text or ""))
+
+
+def normalize_vietnamese_clos(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate bilingual (VN + EN) CLO entries and keep Vietnamese-only descriptions.
+
+    Handles common bilingual syllabus patterns:
+    - Same code repeated in VN and EN (e.g. CLO1 VN + CLO1 EN, or CLO1-VN + CLO1-EN)
+    - Paired code aliases (e.g. CLO1 VN + LO1/G1 EN)
+    - Separate English duplicate entries alongside Vietnamese CLOs
+    If every extracted item lacks Vietnamese diacritics (e.g. regex fallback on an
+    English-only document while AI is offline), items are preserved so no data is lost.
+    """
+    deduped: list[dict[str, Any]] = []
+    group_to_idx: dict[str, int] = {}
+
+    for raw in items:
+        if not isinstance(raw, dict):
+            continue
+        raw_code = str(raw.get("code") or "").strip()
+        desc = str(raw.get("description") or "").strip()
+        if not raw_code or not desc:
+            continue
+
+        cleaned_code = _CLO_LANG_SUFFIX_RE.sub("", raw_code).strip()
+        cleaned_code = re.sub(r"\s+", "", cleaned_code).upper()[:50]
+        if not cleaned_code:
+            continue
+
+        num_match = _CANONICAL_CLO_NUM_RE.match(cleaned_code)
+        group_key = f"NUM:{num_match.group(1)}" if num_match else cleaned_code
+        is_vi = _has_vietnamese_diacritics(desc)
+
+        entry = dict(raw)
+        is_cdr = bool(num_match) and cleaned_code.startswith(("CĐR", "CDR"))
+        entry["code"] = f"CLO{num_match.group(1)}" if (num_match and is_cdr) else cleaned_code
+        entry["description"] = desc
+
+        if group_key in group_to_idx:
+            existing_idx = group_to_idx[group_key]
+            existing_vi = _has_vietnamese_diacritics(str(deduped[existing_idx].get("description") or ""))
+            # Prefer Vietnamese over English when both exist for the same CLO code/number
+            if is_vi and not existing_vi:
+                deduped[existing_idx] = entry
+        else:
+            group_to_idx[group_key] = len(deduped)
+            deduped.append(entry)
+
+    # If Vietnamese CLOs are present, drop any remaining English-only duplicate CLOs
+    has_any_vietnamese = any(
+        _has_vietnamese_diacritics(str(item.get("description") or "")) for item in deduped
+    )
+    if has_any_vietnamese:
+        deduped = [
+            item
+            for item in deduped
+            if _has_vietnamese_diacritics(str(item.get("description") or ""))
+        ]
+
+    return deduped
 
 
 class CLOServiceError(Exception):
@@ -394,11 +470,15 @@ class CLOService:
                 "Bạn là chuyên gia phân tích đề cương đại học của hệ thống EduSense.\n"
                 "Nhiệm vụ: Trích xuất danh sách Chuẩn đầu ra môn học (CLO — Course Learning Outcomes) "
                 "từ tài liệu đề cương trong khối ngữ cảnh bên dưới.\n"
-                "Yêu cầu:\n"
+                "Yêu cầu BẮT BUỘC:\n"
                 "- Trả về JSON với trường 'clos': danh sách {code, description}.\n"
-                "- Chuẩn hóa mã code ngắn gọn (ví dụ: CLO1, CLO2, ...).\n"
-                "- Chỉ trích xuất nội dung chuẩn đầu ra học thuật; bỏ qua thông tin hành chính/giảng viên.\n"
-                "- Viết bằng tiếng Việt rõ ràng."
+                "- Chuẩn hóa mã code ngắn gọn, duy nhất (ví dụ: CLO1, CLO2, ...).\n"
+                "- CHỈ xuất duy nhất 1 bản bằng TIẾNG VIỆT cho mỗi CLO.\n"
+                "- Nếu đề cương là song ngữ Việt - Anh (có cả dòng/bảng tiếng Việt và tiếng Anh "
+                "cho cùng một chuẩn đầu ra), TUYỆT ĐỐI KHÔNG tách thành 2 CLO (1 tiếng Anh, "
+                "1 tiếng Việt) và KHÔNG kèm bản dịch tiếng Anh trong mô tả.\n"
+                "- Nếu đề cương gốc chỉ viết bằng tiếng Anh, hãy dịch chính xác toàn bộ mô tả sang tiếng Việt.\n"
+                "- Chỉ trích xuất nội dung chuẩn đầu ra học thuật; bỏ qua thông tin hành chính/giảng viên."
             )
             isolated = self.sanitizer.build_isolated_prompt(
                 system_base=system_base,
@@ -435,11 +515,13 @@ class CLOService:
                         route_to_ollama=route_to_ollama,
                     )
 
-                extracted_items = [
-                    {"code": c.code.strip().upper(), "description": c.description.strip()}
-                    for c in (ai_resp.clos or [])
-                    if c.code.strip() and c.description.strip()
-                ]
+                extracted_items = normalize_vietnamese_clos(
+                    [
+                        {"code": c.code.strip().upper(), "description": c.description.strip()}
+                        for c in (ai_resp.clos or [])
+                        if c.code.strip() and c.description.strip()
+                    ]
+                )
                 await self._log_ai_call(
                     user_id=user_id,
                     feature="clo_extract",
@@ -590,8 +672,7 @@ class CLOService:
 
     @staticmethod
     def _regex_extract_clos(texts: list[str]) -> list[dict[str, str]]:
-        found: list[dict[str, str]] = []
-        seen: set[str] = set()
+        candidates: list[dict[str, str]] = []
         for block in texts:
             for line in block.splitlines():
                 m = _FALLBACK_CLO_RE.match(line.strip())
@@ -599,12 +680,15 @@ class CLOService:
                     continue
                 code = re.sub(r"\s+", "", m.group(1).upper())
                 desc = m.group(2).strip()
-                if code not in seen and len(desc) >= 10:
-                    seen.add(code)
-                    found.append({"code": code, "description": desc})
-                if len(found) >= 15:
-                    return found
-        return found
+                if len(desc) >= 10:
+                    candidates.append({"code": code, "description": desc})
+                if len(candidates) >= 40:
+                    break
+        normalized = normalize_vietnamese_clos(candidates)
+        return [
+            {"code": str(item["code"]), "description": str(item["description"])}
+            for item in normalized[:15]
+        ]
 
     async def _log_ai_call(
         self,
@@ -674,5 +758,6 @@ __all__ = [
     "build_sanitized_clo_context",
     "filter_valid_clo_codes",
     "get_clo_service",
+    "normalize_vietnamese_clos",
     "sanitize_clo_text",
 ]

@@ -10,11 +10,12 @@ Adheres strictly to EduSense Invariants:
 import asyncio
 import logging
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from app.clients.storage_client import get_storage_client
 from app.core.config import settings
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
 from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger
@@ -34,6 +35,8 @@ from app.worker.idempotency import idempotent_task
 from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
 
 logger = logging.getLogger("edusense.worker.documents")
+
+async_session_factory = create_worker_session_factory()
 
 
 @celery_app.task(
@@ -209,12 +212,24 @@ async def reembed_null_vectors_async(batch_size: int = 64) -> dict[str, int]:
     }
 
 
+def _reembed_missing_key(*args: Any, batch_size: int = 64, **_kwargs: Any) -> str:
+    resolved_batch = args[0] if args and isinstance(args[0], int) else batch_size
+    return f"reembed_missing:{resolved_batch}:{datetime.now(UTC).strftime('%Y%m%d%H%M')}"
+
+
+def _stuck_scan_key(*args: Any, stale_minutes: int | None = None, **_kwargs: Any) -> str:
+    resolved_stale = args[0] if args and isinstance(args[0], int) else stale_minutes
+    now = datetime.now(UTC)
+    bucket = f"{now.strftime('%Y%m%d%H')}{now.minute // 5:02d}"
+    return f"stuck_scan:{resolved_stale or 'default'}:{bucket}"
+
+
 @celery_app.task(
     name="app.worker.tasks.document_tasks.reembed_missing_vectors_task",
     queue="documents",
 )
 @idempotent_task(
-    key_param=lambda batch_size=64: f"reembed_missing:{batch_size}",
+    key_param=_reembed_missing_key,
     task_name="document.reembed_missing_vectors",
     ttl_seconds=1800,
 )
@@ -238,6 +253,7 @@ async def _scan_stuck_document_tasks_async(
     from app.clients.queue_client import get_queue_client
     from app.core.config import settings
     from app.repositories.document_repo import DocumentRepository
+    from app.worker.idempotency import get_idempotency_guard
 
     timeout_mins = int(stale_minutes or settings.stuck_task_timeout_minutes)
     queue_client = get_queue_client()
@@ -253,6 +269,16 @@ async def _scan_stuck_document_tasks_async(
             reset_doc = await doc_repo.requeue_stuck_document(doc.id)
             if reset_doc is not None:
                 await session.commit()
+                try:
+                    get_idempotency_guard().release(
+                        str(reset_doc.id), task_name="document_ingestion"
+                    )
+                except Exception as lock_exc:
+                    logger.warning(
+                        "Failed to release document_ingestion lock for stuck doc %s: %s",
+                        reset_doc.id,
+                        lock_exc,
+                    )
                 queue_client.enqueue_document_ingestion(
                     document_id=str(reset_doc.id),
                     user_id=str(reset_doc.user_id),
@@ -273,7 +299,7 @@ async def _scan_stuck_document_tasks_async(
     queue="documents",
 )
 @idempotent_task(
-    key_param=lambda stale_minutes=None, limit=50: f"stuck_scan:{stale_minutes or 'default'}",
+    key_param=_stuck_scan_key,
     task_name="document.scan_stuck_tasks",
     ttl_seconds=240,
 )

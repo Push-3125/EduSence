@@ -67,7 +67,7 @@ class TaskQueueClient:
     ) -> str:
         """Enqueue C4 Level 4 document ingestion & vector embedding pipeline."""
         return self.dispatch_task(
-            "app.worker.tasks.document_tasks.ingest_document_task",
+            "app.worker.tasks.document.ingest_document",
             kwargs={"document_id": str(document_id), "user_id": str(user_id), **kwargs},
             queue="documents",
         )
@@ -82,13 +82,13 @@ class TaskQueueClient:
     ) -> str:
         """Enqueue asynchronous document summarization job."""
         return self.dispatch_task(
-            "app.worker.tasks.summary_tasks.summarize_document_task",
+            "app.worker.tasks.summary.generate_summary",
             kwargs={
                 "job_id": str(job_id),
-                "user_id": str(user_id),
                 "document_id": str(document_id),
+                "user_id": str(user_id),
+                "summary_type": style,
                 "plan_code": plan_code,
-                "style": style,
             },
             queue="summaries",
         )
@@ -119,10 +119,10 @@ class TaskQueueClient:
     ) -> str:
         """Enqueue asynchronous practice attempt grading job."""
         return self.dispatch_task(
-            "app.worker.tasks.practice_tasks.grade_practice_attempt_task",
+            "app.worker.tasks.practice.grade_essay_attempt",
             kwargs={
-                "attempt_id": str(attempt_id),
-                "user_id": str(user_id),
+                "attempt_id_str": str(attempt_id),
+                "user_id_str": str(user_id),
                 "plan_code": plan_code,
             },
             queue=queue,

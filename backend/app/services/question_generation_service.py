@@ -3462,6 +3462,8 @@ class QuestionGenerationService:
             job_repo = JobRepository(session)
             job = await job_repo.create_job(user_id=user_id, job_type="question_generation")
             job_id = job.id
+            if getattr(job, "result", None) is None:
+                job.result = {"_retry_payload": {"payload": payload}}
             if hasattr(session, "commit"):
                 await session.commit()
 

@@ -32,6 +32,13 @@ export function unwrapBankWithFallback(raw: QuestionBankResponse | PracticeQuest
   return raw as PracticeQuestionBankDTO;
 }
 
+export function extractBankIdFromJob(job: {
+  result_payload?: { bank_id?: string } | null;
+  result?: { bank_id?: string } | null;
+}): string | undefined {
+  return job.result_payload?.bank_id ?? job.result?.bank_id;
+}
+
 async function pollQuestionBankJob(
   jobId: string,
   maxAttempts = 60,
@@ -40,11 +47,12 @@ async function pollQuestionBankJob(
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const job = await requestData<{
       status: string;
+      result_payload?: { bank_id?: string } | null;
       result?: { bank_id?: string } | null;
       error_message?: string | null;
     }>(`/api/v1/jobs/${jobId}`, { method: 'GET' });
     if (job.status === 'completed' || job.status === 'succeeded') {
-      const bankId = job.result?.bank_id;
+      const bankId = extractBankIdFromJob(job);
       if (!bankId) {
         throw new Error('Background question generation completed without bank_id.');
       }

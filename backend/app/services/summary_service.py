@@ -510,6 +510,17 @@ class SummaryService:
             user_id=user_id,
             job_type="document_summarization",
         )
+        if getattr(job, "result", None) is None:
+            job.result = {
+                "_retry_payload": {
+                    "document_id": str(document_id),
+                    "summary_type": clean_type,
+                    "plan_code": plan_code,
+                    "summary_scope_mode": clean_scope,
+                    "chapter_id": str(chapter_id) if chapter_id else None,
+                    "chapter_ids": [str(c) for c in (chapter_ids or [])] or None,
+                }
+            }
 
         db_session = getattr(self.job_repo, "session", None)
         if db_session is not None and hasattr(db_session, "commit"):

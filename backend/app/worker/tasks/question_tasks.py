@@ -11,7 +11,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
+
+async_session_factory = create_worker_session_factory()
 from app.providers.embedding_adapter import get_embedding_adapter
 from app.repositories.course_repo import CourseRepository
 from app.repositories.notification_repo import NotificationRepository
@@ -876,6 +878,11 @@ async def _run_generate_question_bank(
                 quota_service=get_quota_service(),
                 sanitizer=get_prompt_sanitizer(),
             )
+            quiz_set_uuid = (
+                uuid.UUID(str(payload["quiz_set_id"]))
+                if payload.get("quiz_set_id")
+                else None
+            )
             if mode == "document":
                 bank = await service.generate_questions_from_document(
                     user_id=user_uuid,
@@ -884,6 +891,7 @@ async def _run_generate_question_bank(
                     question_type=str(payload.get("question_type", "mixed")),
                     difficulty=str(payload.get("difficulty", "medium")),
                     plan_code=str(payload.get("plan_code", "free")),
+                    quiz_set_id=quiz_set_uuid,
                 )
             else:
                 doc_ids = (
@@ -906,6 +914,7 @@ async def _run_generate_question_bank(
                     num_essay=int(payload.get("num_essay", 0)),
                     difficulty=str(payload.get("difficulty", "medium")),
                     plan_code=str(payload.get("plan_code", "free")),
+                    quiz_set_id=quiz_set_uuid,
                 )
 
             result_payload = {

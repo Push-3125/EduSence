@@ -16,7 +16,9 @@ import uuid
 from typing import Any
 
 from app.clients.redis_client import get_redis_client
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
+
+async_session_factory = create_worker_session_factory()
 from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import (
     GeminiCircuitOpenError,

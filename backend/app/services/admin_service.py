@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import uuid
 from dataclasses import dataclass
@@ -30,6 +31,8 @@ from app.repositories.quota_repo import (
 from app.repositories.user_repo import User, UserRepository, get_user_repo
 from app.services.auth_service import UserDTO
 from app.services.quota_service import AIQuotaService, get_quota_service
+
+logger = logging.getLogger(__name__)
 
 
 class AdminServiceError(Exception):
@@ -970,25 +973,86 @@ class AdminSystemService:
             raise AdminActionError(f"Failed to reset job '{job_id}'.")
 
         from app.clients.queue_client import get_queue_client
+        from app.worker.idempotency import get_idempotency_guard
 
         queue_client = get_queue_client()
-        task_name_map = {
-            "document_summarization": ("app.worker.tasks.summary.generate_summary", "summaries"),
-            "question_generation": ("app.worker.tasks.question_tasks.generate_question_bank_task", "default"),
-            "study_plan_generation": ("app.worker.tasks.plan_tasks.generate_study_plan", "default"),
+        idempotency_task_names = {
+            "document_summarization": "document_summarization",
+            "question_generation": "question.generate_bank",
+            "study_plan_generation": "study_plan_generation",
         }
-        task_name, queue = task_name_map.get(
-            str(job.job_type),
-            ("app.worker.tasks.document_tasks.scan_stuck_document_tasks", "documents"),
+        idem_name = idempotency_task_names.get(str(job.job_type))
+        if idem_name:
+            try:
+                get_idempotency_guard().release(str(job.id), task_name=idem_name)
+            except Exception as lock_exc:
+                logger.warning("Failed to release idempotency lock for job %s: %s", job.id, lock_exc)
+
+        raw_result = getattr(job, "result", None)
+        retry_payload = (
+            raw_result.get("_retry_payload")
+            if isinstance(raw_result, dict) and isinstance(raw_result.get("_retry_payload"), dict)
+            else None
         )
+
         celery_task_id = ""
         try:
-            celery_task_id = queue_client.dispatch_task(
-                task_name,
-                kwargs={"job_id": str(job.id), "user_id": str(job.user_id) if job.user_id else None},
-                queue=queue,
-            )
-        except Exception:
+            job_type = str(job.job_type)
+            user_id_str = str(job.user_id) if job.user_id else ""
+            if job_type == "document_summarization" and retry_payload and retry_payload.get("document_id"):
+                celery_task_id = queue_client.dispatch_task(
+                    "app.worker.tasks.summary.generate_summary",
+                    kwargs={
+                        "job_id": str(job.id),
+                        "document_id": str(retry_payload["document_id"]),
+                        "user_id": user_id_str,
+                        "summary_type": str(retry_payload.get("summary_type", "general")),
+                        "plan_code": str(retry_payload.get("plan_code", "free")),
+                        "summary_scope_mode": str(
+                            retry_payload.get("summary_scope_mode", "document_outline")
+                        ),
+                        "chapter_id": retry_payload.get("chapter_id"),
+                        "chapter_ids": retry_payload.get("chapter_ids"),
+                    },
+                    queue="summaries",
+                )
+            elif job_type == "question_generation" and retry_payload and isinstance(retry_payload.get("payload"), dict):
+                celery_task_id = queue_client.enqueue_question_bank_generation(
+                    job_id=str(job.id),
+                    user_id=user_id_str,
+                    payload=retry_payload["payload"],
+                )
+            elif (
+                job_type == "study_plan_generation"
+                and retry_payload
+                and retry_payload.get("start_date_str")
+                and retry_payload.get("end_date_str")
+            ):
+                celery_task_id = queue_client.enqueue_study_plan_generation(
+                    job_id=str(job.id),
+                    user_id=user_id_str,
+                    payload={
+                        "name": retry_payload.get("name"),
+                        "start_date_str": str(retry_payload["start_date_str"]),
+                        "end_date_str": str(retry_payload["end_date_str"]),
+                        "target_goals": retry_payload.get("target_goals"),
+                        "plan_code": str(retry_payload.get("plan_code", "free")),
+                    },
+                )
+            elif job_type not in idempotency_task_names:
+                celery_task_id = queue_client.dispatch_task(
+                    "app.worker.tasks.document_tasks.scan_stuck_document_tasks",
+                    kwargs={"limit": 50},
+                    queue="documents",
+                )
+            else:
+                logger.warning(
+                    "Admin retry for job %s (type=%s) skipped Celery dispatch: missing stored _retry_payload.",
+                    job.id,
+                    job_type,
+                )
+        except Exception as exc:
+            logger.warning("Failed to dispatch retried job %s: %s", job.id, exc)
             celery_task_id = ""
 
         return {

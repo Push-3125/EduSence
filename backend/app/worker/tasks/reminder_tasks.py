@@ -17,7 +17,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
+
+async_session_factory = create_worker_session_factory()
 from app.repositories.exam_repo import ExamRepository
 from app.repositories.notification_repo import NotificationRepository
 from app.services.email_service import get_email_service

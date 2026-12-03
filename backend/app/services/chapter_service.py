@@ -573,12 +573,17 @@ class ChapterService:
                 f"Bạn là chuyên gia phân tích chương trình đào tạo đại học của hệ thống EduSense. "
                 f"Hãy trích xuất danh sách Chuẩn đầu ra (Course Learning Outcomes - CLOs) và chủ đề chính "
                 f"từ đề cương môn học '{course.name}'.\n"
+                f"Quy tắc ngôn ngữ BẮT BUỘC:\n"
+                f"- CHỈ xuất duy nhất 1 bản bằng TIẾNG VIỆT cho mỗi CLO (mã ngắn gọn duy nhất như CLO1, CLO2, ...).\n"
+                f"- Nếu đề cương là song ngữ Việt - Anh, TUYỆT ĐỐI KHÔNG tách thành 2 CLO (1 tiếng Anh, 1 tiếng Việt) "
+                f"và KHÔNG kèm bản dịch tiếng Anh trong phần mô tả.\n"
+                f"- Nếu đề cương gốc chỉ viết bằng tiếng Anh, hãy dịch mô tả CLO sang tiếng Việt.\n"
                 f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
                 f"{AI_JSON_FORMAT_INSTRUCTIONS}"
             )
             isolated = self.sanitizer.build_isolated_prompt(
                 system_base=system_base,
-                user_query="Trích xuất danh sách chuẩn đầu ra (CLOs) từ đề cương môn học.",
+                user_query="Trích xuất danh sách chuẩn đầu ra (CLOs) bằng tiếng Việt từ đề cương môn học.",
                 retrieved_contexts=chunk_texts,
             )
             start_time = time.monotonic()
@@ -588,7 +593,11 @@ class ChapterService:
                     response_schema=ExtractedSyllabusCLOs,
                     system_instruction=isolated.system_instruction,
                 )
-                clos_payload = [item.model_dump() for item in (extracted.clos or [])]
+                from app.services.clo_service import normalize_vietnamese_clos
+
+                clos_payload = normalize_vietnamese_clos(
+                    [item.model_dump() for item in (extracted.clos or [])]
+                )
                 await self._log_usage(
                     user_id=document.user_id,
                     feature="syllabus_extraction",
@@ -947,23 +956,33 @@ class ChapterService:
 
     @staticmethod
     def _fallback_extract_clos(chunk_texts: list[str]) -> list[dict[str, Any]]:
-        """Extract simple bullet/CLO lines as fallback if Gemini is unavailable."""
-        clos: list[dict[str, Any]] = []
-        clo_re = re.compile(r"^\s*(?:CLO\s*\d+|G\d+|\d+\.)\s*[:.\-]?\s*(.+)$", re.IGNORECASE)
+        """Extract simple bullet/CLO lines as fallback if Gemini is unavailable (Vietnamese-deduped)."""
+        from app.services.clo_service import normalize_vietnamese_clos
+
+        candidates: list[dict[str, Any]] = []
+        clo_re = re.compile(
+            r"^\s*(?:(CLO\s*\d+(?:\.\d+)?|G\d+(?:\.\d+)?|LO\s*\d+(?:\.\d+)?|CĐR\s*\d+(?:\.\d+)?|CDR\s*\d+(?:\.\d+)?)|\d+\.)\s*[:.\-–—]?\s*(.+)$",
+            re.IGNORECASE,
+        )
+        seq = 1
         for text_block in chunk_texts:
             for line in text_block.splitlines():
                 match = clo_re.match(line.strip())
-                if match and len(match.group(1).strip()) > 10:
-                    clos.append(
+                if match and len(match.group(2).strip()) > 10:
+                    raw_code = match.group(1)
+                    code = re.sub(r"\s+", "", raw_code.upper()) if raw_code else f"CLO{seq}"
+                    if not raw_code:
+                        seq += 1
+                    candidates.append(
                         {
-                            "code": f"CLO{len(clos) + 1}",
-                            "description": match.group(1).strip()[:400],
+                            "code": code,
+                            "description": match.group(2).strip()[:400],
                             "topics": [],
                         }
                     )
-                if len(clos) >= 12:
-                    return clos
-        return clos
+                if len(candidates) >= 40:
+                    break
+        return normalize_vietnamese_clos(candidates)[:12]
 
     async def _generate_chapter_summary(
         self,

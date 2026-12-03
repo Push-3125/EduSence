@@ -203,6 +203,11 @@ async def generate_question_bank(
                 "num_essay": body.num_essay,
                 "difficulty": body.difficulty,
                 "plan_code": current_user.current_plan_code or "free",
+                "quiz_set_id": (
+                    str(body.quiz_set_id or body.bank_id)
+                    if (body.quiz_set_id or body.bank_id)
+                    else None
+                ),
             }
             job_info = await question_service.enqueue_async_generation_job(
                 user_id=current_user.id,

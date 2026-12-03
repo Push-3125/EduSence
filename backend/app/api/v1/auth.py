@@ -1,5 +1,6 @@
 """Authentication API router: Registration, login, refresh, logout, password reset, and profile endpoints."""
 
+import hashlib
 import ipaddress
 import logging
 import re
@@ -75,12 +76,19 @@ def _dispatch_otp_email(
     intro: str,
     expire_text: str,
 ) -> None:
-    """Dispatch a 6-digit OTP email in the background if SMTP credentials are configured."""
-    if not (otp and settings.smtp_user and settings.smtp_password):
+    """Dispatch a 6-digit OTP email in the background via Celery `emails` queue.
+
+    SMTP credentials live exclusively in the background worker container (§4.2.1),
+    so the API backend always enqueues and lets the worker handle SMTP delivery.
+    """
+    if not otp:
         return
     try:
         from app.services.email_service import get_email_service
 
+        dedup_digest = hashlib.sha256(
+            f"otp:{to_email.strip().lower()}:{subject}:{otp}".encode("utf-8")
+        ).hexdigest()[:24]
         email_svc = get_email_service()
         email_svc.send_email_background(
             to_email=to_email,
@@ -100,6 +108,9 @@ def _dispatch_otp_email(
                 f"<p style='color: #6b7280; font-size: 13px;'>Mã có hiệu lực trong vòng {expire_text}. Nếu bạn không thực hiện yêu cầu này, vui lòng bỏ qua email.</p>"  # noqa: E501
                 "</div>"
             ),
+            notification_type="auth_otp",
+            category="auth",
+            deduplication_key=f"otp:{dedup_digest}",
         )
     except Exception as exc:
         logger.warning("Failed to dispatch OTP email to %s: %s", to_email, exc)
