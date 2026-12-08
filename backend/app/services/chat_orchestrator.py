@@ -39,6 +39,19 @@ from app.services.sanitizer import PromptSanitizer
 
 logger = logging.getLogger("edusense.services.chat_orchestrator")
 
+RAG_OUT_OF_SCOPE_MARKER = "[OUT_OF_SCOPE]"
+
+
+def is_llm_out_of_scope_response(text: str) -> bool:
+    """Return True when the LLM abstains via the out-of-scope marker or fallback refusal text."""
+    cleaned = (text or "").strip().strip("`\"' ")
+    if not cleaned:
+        return False
+    first_line = cleaned.splitlines()[0].strip().strip("`\"' ")
+    if first_line.upper().startswith(RAG_OUT_OF_SCOPE_MARKER):
+        return True
+    return cleaned.rstrip(".!") == FALLBACK_NO_INFO_TEXT.rstrip(".!")
+
 
 @dataclass
 class ChatProviderResult:
@@ -184,9 +197,9 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 "Chỉ dùng <conversation_history> để hiểu đại từ/ý tham chiếu nếu <current_question> liên quan đến"
                 " mạch hỏi đáp trước. "
                 "Nếu <current_question> hỏi về chủ đề hoàn toàn ngoài phạm vi tài liệu (không có trong "
-                "<untrusted_student_context>), "
-                "hãy từ chối lịch sự bằng tiếng Việt rằng tài liệu môn học không đề cập đến chủ đề này; TUYỆT ĐỐI"
-                " không bỏ qua <current_question> để viết tiếp <conversation_history>."
+                f"<untrusted_student_context>), chỉ trả về duy nhất {RAG_OUT_OF_SCOPE_MARKER}; TUYỆT ĐỐI "
+                "không tự trả lời bằng kiến thức ngoài và không bỏ qua <current_question> để viết tiếp "
+                "<conversation_history>."
             )
 
         if self.sanitizer is not None:
@@ -257,6 +270,19 @@ class PrimaryRAGProvider(ChatProviderInterface):
             gen_text_kwargs["route_to_ollama"] = True
             gen_text_kwargs["fallback_reason"] = "budget_exceeded"
         gemini_response = await self.gemini_adapter.agenerate_text(**gen_text_kwargs)
+        if is_llm_out_of_scope_response(gemini_response.text):
+            return ChatProviderResult(
+                raw_text=FALLBACK_NO_INFO_TEXT,
+                provider="primary_rag",
+                model_name=gemini_response.model,
+                prompt_tokens=gemini_response.prompt_tokens,
+                completion_tokens=gemini_response.completion_tokens,
+                total_tokens=gemini_response.total_tokens,
+                retrieved_chunks=[],
+                has_relevant_context=False,
+                retrieval_score=0.0,
+                gate_decision="abstain",
+            )
         return ChatProviderResult(
             raw_text=gemini_response.text,
             provider="primary_rag",

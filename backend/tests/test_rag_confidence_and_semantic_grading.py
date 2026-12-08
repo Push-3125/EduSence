@@ -371,3 +371,141 @@ def test_confidence_classification_caution_always_low() -> None:
     assert res.level == "low"
     gate, avg = evaluate_rag_retrieval_gate([_make_chunk("x", similarity=0.42)])
     assert gate == "caution" and avg == 0.42
+
+
+@pytest.mark.asyncio
+async def test_rag_llm_out_of_scope_marker_abstains_without_citations_while_general_chat_unchanged() -> None:
+    """RAG uses strict RAG_SYSTEM_INSTRUCTION and converts [OUT_OF_SCOPE] into abstain with 0 citations."""
+    from app.core.ai_types import GeminiResponse
+    from app.services.chat_orchestrator import RAG_OUT_OF_SCOPE_MARKER, is_llm_out_of_scope_response
+
+    assert is_llm_out_of_scope_response("[OUT_OF_SCOPE]") is True
+    assert is_llm_out_of_scope_response("`[OUT_OF_SCOPE]`") is True
+    assert is_llm_out_of_scope_response(FALLBACK_NO_INFO_TEXT) is True
+    assert is_llm_out_of_scope_response("Theo tài liệu [1], phần này không phải [OUT_OF_SCOPE].") is False
+
+    user_id = uuid.uuid4()
+    conv_rag_id = uuid.uuid4()
+    conv_gen_id = uuid.uuid4()
+    course_id = uuid.uuid4()
+
+    rag_conv = SimpleNamespace(
+        id=conv_rag_id,
+        user_id=user_id,
+        title="Test RAG",
+        course_id=course_id,
+        conversation_type="rag",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    gen_conv = SimpleNamespace(
+        id=conv_gen_id,
+        user_id=user_id,
+        title="Test General",
+        course_id=None,
+        conversation_type="general",
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+
+    chat_repo = MagicMock()
+    chat_repo.get_conversation = AsyncMock(
+        side_effect=lambda *, user_id, conversation_id: rag_conv if conversation_id == conv_rag_id else gen_conv
+    )
+    chat_repo.get_messages = AsyncMock(return_value=[])
+    chat_repo.add_message = AsyncMock(
+        side_effect=lambda **kw: SimpleNamespace(
+            id=uuid.uuid4(),
+            conversation_id=kw["conversation_id"],
+            role=kw["role"],
+            content=kw["content"],
+            model_name=kw.get("model_name"),
+            prompt_tokens=kw.get("prompt_tokens", 0),
+            completion_tokens=kw.get("completion_tokens", 0),
+            latency_ms=kw.get("latency_ms", 10),
+            created_at=datetime.now(UTC),
+            confidence_score=kw.get("confidence_score"),
+            confidence_level=kw.get("confidence_level"),
+            confidence_breakdown=kw.get("confidence_breakdown"),
+            gate_decision=kw.get("gate_decision"),
+        )
+    )
+
+    quota_service = MagicMock()
+
+    @asynccontextmanager
+    async def _reserve(**_kw: object):
+        yield
+
+    quota_service.reserve = _reserve
+    usage_logger = MagicMock()
+    usage_logger.log_ai_call = AsyncMock()
+
+    unrelated_chunk = _make_chunk("Homework Assignment: Investigate Cost of Quality.", similarity=0.80)
+    retrieval_service = MagicMock()
+    retrieval_service.retrieve_context = AsyncMock(
+        return_value=RetrievalResult(
+            chunks=[unrelated_chunk],
+            query="Công thức diện tích hình vuông là gì?",
+            total_found=1,
+            formatted_context=unrelated_chunk.content,
+            has_relevant_context=True,
+        )
+    )
+
+    llm_adapter = MagicMock()
+    llm_adapter.agenerate_text = AsyncMock(
+        return_value=GeminiResponse(
+            text=RAG_OUT_OF_SCOPE_MARKER,
+            model="deepseek-flash",
+            prompt_tokens=120,
+            completion_tokens=6,
+            total_tokens=126,
+            latency_ms=200,
+        )
+    )
+    llm_adapter.agenerate_chat = AsyncMock(
+        return_value=GeminiResponse(
+            text="Diện tích hình vuông là S = a^2.",
+            model="deepseek-flash",
+            prompt_tokens=60,
+            completion_tokens=20,
+            total_tokens=80,
+            latency_ms=150,
+        )
+    )
+
+    svc = ChatService(
+        chat_repo=chat_repo,
+        gemini_adapter=llm_adapter,
+        quota_service=quota_service,
+        usage_logger=usage_logger,
+        retrieval_service=retrieval_service,
+        sanitizer=PromptSanitizer(),
+        grounding_checker=GroundingChecker(embedding_adapter=_FakeEmbeddingAdapter({})),
+    )
+
+    # 1. RAG session: uses RAG_SYSTEM_INSTRUCTION and abstains cleanly with 0 citations
+    rag_res = await svc.send_message(
+        user_id=user_id,
+        conversation_id=conv_rag_id,
+        content="Công thức diện tích hình vuông là gì?",
+    )
+    rag_sys_prompt = llm_adapter.agenerate_text.call_args.kwargs["system_instruction"]
+    assert RAG_OUT_OF_SCOPE_MARKER in rag_sys_prompt
+    assert rag_res.gate_decision == "abstain"
+    assert rag_res.confidence_level == "low"
+    assert rag_res.confidence_score == 0.0
+    assert rag_res.citations == []
+    assert rag_res.message.content == FALLBACK_NO_INFO_TEXT
+
+    # 2. General session ("Tất cả môn học"): still uses DEFAULT_SYSTEM_INSTRUCTION and answers freely
+    gen_res = await svc.send_message(
+        user_id=user_id,
+        conversation_id=conv_gen_id,
+        content="Công thức diện tích hình vuông là gì?",
+    )
+    gen_sys_prompt = llm_adapter.agenerate_chat.call_args.kwargs["system_instruction"]
+    assert RAG_OUT_OF_SCOPE_MARKER not in gen_sys_prompt
+    assert gen_res.gate_decision is None
+    assert "S = a^2" in gen_res.message.content

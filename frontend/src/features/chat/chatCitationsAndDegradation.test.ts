@@ -9,6 +9,7 @@ import {
 } from '../../api/chat';
 import type { ChatResponseData, CitationItem, MessageData } from '../../types/chat';
 import {
+  buildChatScopePath,
   getConfidenceBadgeMeta,
   getDegradationBannerMeta,
   getProviderBadgeMeta,
@@ -320,5 +321,21 @@ describe('T-M03 Chat Confidence Badges, Caution/Abstain Banners & Tier 4 Degrade
       !chatPageSource.includes("!(m.degraded || m.model_name === 'edusense-degraded')"),
       'CitationChipsSection must NOT be hidden on Tier 4 degraded messages',
     );
+  });
+
+  it('builds chat scope routes and wires course scope switching + conversation sync in ChatPage', () => {
+    assert.equal(buildChatScopePath('all'), '/chat');
+    assert.equal(buildChatScopePath(null), '/chat');
+    assert.equal(buildChatScopePath('course-123'), '/chat?course_id=course-123');
+
+    const chatPageSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/features/chat/ChatPage.vue'),
+      'utf8',
+    );
+    assert.ok(chatPageSource.includes('@change="handleCourseScopeChange"'));
+    assert.ok(chatPageSource.includes(':disabled="isSending"'));
+    assert.ok(chatPageSource.includes('const targetPath = buildChatScopePath(selectedCourseId.value)'));
+    assert.ok(chatPageSource.includes('if (activeConvId.value || route.fullPath !== targetPath)'));
+    assert.ok(chatPageSource.includes('const nextCourseId = conv.course_id || \'all\''));
   });
 });

@@ -41,6 +41,7 @@ import CitationChipsSection from './CitationChipsSection.vue';
 import GracefulDegradationBanner from './GracefulDegradationBanner.vue';
 import ProviderIndicatorBadge from './ProviderIndicatorBadge.vue';
 import {
+  buildChatScopePath,
   getConfidenceBadgeMeta,
   getProviderBadgeMeta,
   getRagGateBannerMeta,
@@ -171,6 +172,20 @@ const stripPreviewMarkdown = (text?: string | null): string => {
 
 const detailCourseId = computed(() => convDetailData.value?.conversation?.course_id ?? null);
 
+watch(
+  () => convDetailData.value?.conversation,
+  (conv) => {
+    if (!conv || conv.id !== activeConvId.value) return;
+    const nextCourseId = conv.course_id || 'all';
+    if (selectedCourseId.value !== nextCourseId) {
+      selectedCourseId.value = nextCourseId;
+      selectedDocIds.value = [];
+      selectedChapter.value = null;
+    }
+  },
+  { immediate: true },
+);
+
 watch([urlConvId, urlCourseId], ([convId, cId]) => {
   if (!convId && !cId) {
     selectedCourseId.value = 'all';
@@ -285,12 +300,21 @@ const handleCreateNewConversation = () => {
   degradationNotice.value = null;
   activeCitationKey.value = null;
   if (urlConvId.value) {
-    const params = new URLSearchParams();
-    if (selectedCourseId.value !== 'all') {
-      params.set('course_id', selectedCourseId.value);
-    }
-    const query = params.toString();
-    void router.push(query ? `/chat?${query}` : '/chat');
+    void router.push(buildChatScopePath(selectedCourseId.value));
+  }
+};
+
+const handleCourseScopeChange = () => {
+  selectedDocIds.value = [];
+  selectedChapter.value = null;
+  degradationNotice.value = null;
+  activeCitationKey.value = null;
+  lastDisclaimer.value = null;
+
+  // Switching scope exits the active conversation so the next message starts a session with the new course_id/type.
+  const targetPath = buildChatScopePath(selectedCourseId.value);
+  if (activeConvId.value || route.fullPath !== targetPath) {
+    void router.push(targetPath);
   }
 };
 
@@ -457,9 +481,10 @@ const getMessageGateBanner = (m: MessageData) =>
       <div class="flex items-center gap-2">
         <select
           v-model="selectedCourseId"
+          :disabled="isSending"
           aria-label="Chọn phạm vi môn học"
-          class="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline text-xs font-bold text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          @change="() => { selectedDocIds = []; selectedChapter = null; }"
+          class="w-full sm:w-auto min-h-[44px] sm:min-h-[38px] px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline text-xs font-bold text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60 disabled:cursor-not-allowed"
+          @change="handleCourseScopeChange"
         >
           <option value="all">Tất cả môn học</option>
           <option v-for="c in courses" :key="c.id" :value="c.id">

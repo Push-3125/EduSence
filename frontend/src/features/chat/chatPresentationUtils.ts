@@ -161,3 +161,11 @@ export function getDegradationBannerMeta(
     summaryCtaPath,
   };
 }
+
+export function buildChatScopePath(courseId?: string | null): string {
+  if (courseId && courseId !== 'all') {
+    const params = new URLSearchParams({ course_id: courseId });
+    return `/chat?${params.toString()}`;
+  }
+  return '/chat';
+}

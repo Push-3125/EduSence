@@ -63,6 +63,7 @@ from app.repositories.notebook_mapping_repo import (
 from app.repositories.notification_repo import NotificationRepository, get_notification_repo
 from app.repositories.user_repo import UserRepository, get_user_repo
 from app.services.chat_orchestrator import (
+    RAG_OUT_OF_SCOPE_MARKER,
     ChatProviderInterface,
     ChatTurn,
     FailoverChatProvider,
@@ -291,6 +292,22 @@ class ChatService:
         "for all learners (students, pupils, working professionals, and self-learners). "
         "Provide clear, accurate, and structured educational explanations. "
         "Help learners understand concepts, structure their thoughts, solve problems, and study effectively.\n\n"
+        f"{EDUSENSE_AUDIENCE_AND_TONE_INSTRUCTION}\n\n"
+        f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
+    )
+
+    RAG_SYSTEM_INSTRUCTION = (
+        "You are EduSense RAG Tutor, a strictly document-grounded academic assistant.\n"
+        "QUY TẮC BẮT BUỘC (TUYỆT ĐỐI TUÂN THỦ):\n"
+        "1. CHỈ trả lời dựa trên thông tin có trong thẻ <untrusted_student_context>. "
+        "TUYỆT ĐỐI KHÔNG tự dùng kiến thức phổ thông, kiến thức ngoài môn học hoặc suy diễn nếu nội dung đó "
+        "không xuất hiện trong <untrusted_student_context>.\n"
+        "2. Khi tài liệu có thông tin trả lời, hãy trình bày rõ ràng, chính xác bằng tiếng Việt "
+        "(kể cả khi tài liệu gốc bằng tiếng Anh) và gắn trích dẫn dạng [1], [2]... khớp với các đoạn nguồn.\n"
+        "3. Nếu câu hỏi của người dùng nằm NGOÀI PHẠM VI hoặc KHÔNG có đủ thông tin trong "
+        "<untrusted_student_context> để trả lời (ví dụ: công thức toán học, địa lý, chủ đề môn khác không có "
+        "trong tài liệu): HÃY DỪNG LẠI NGAY, KHÔNG trả lời bằng kiến thức ngoài, KHÔNG bịa trích dẫn, và CHỈ "
+        f"trả về duy nhất một dòng:\n{RAG_OUT_OF_SCOPE_MARKER}\n\n"
         f"{EDUSENSE_AUDIENCE_AND_TONE_INSTRUCTION}\n\n"
         f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
     )
@@ -734,7 +751,7 @@ class ChatService:
             retrieval_service=self.retrieval_service,
             gemini_adapter=self.gemini_adapter,
             sanitizer=self.sanitizer,
-            default_system_instruction=self.DEFAULT_SYSTEM_INSTRUCTION,
+            default_system_instruction=self.RAG_SYSTEM_INSTRUCTION,
         )
         return FailoverChatProvider(
             primary_provider=primary,
@@ -1111,7 +1128,7 @@ class ChatService:
         provider = self._resolve_rag_provider()
 
         effective_doc_ids = document_ids
-        effective_system_instruction = self.DEFAULT_SYSTEM_INSTRUCTION
+        effective_system_instruction = self.RAG_SYSTEM_INSTRUCTION
         effective_query = clean_content
 
         if chapter_id is not None and conv.course_id is not None:
@@ -1129,7 +1146,7 @@ class ChatService:
                     if not effective_doc_ids and target_chapter.source_document_id is not None:
                         effective_doc_ids = [target_chapter.source_document_id]
                     effective_system_instruction = (
-                        f"{self.DEFAULT_SYSTEM_INSTRUCTION}\n\n"
+                        f"{self.RAG_SYSTEM_INSTRUCTION}\n\n"
                         f"PHẠM VI CHƯƠNG ĐANG HỎI: Học viên đang hỏi riêng về "
                         f"'Chương {target_chapter.chapter_index}: {target_chapter.title}'. "
                         f"Hãy ưu tiên trả lời bám sát nội dung kiến thức của chương này."
@@ -1271,8 +1288,8 @@ class ChatService:
                         role="assistant",
                         content=provider_result.raw_text,
                         model_name=provider_result.model_name,
-                        prompt_tokens=0,
-                        completion_tokens=0,
+                        prompt_tokens=provider_result.prompt_tokens,
+                        completion_tokens=provider_result.completion_tokens,
                         latency_ms=total_latency_ms,
                         confidence_score=abstain_conf.score,
                         confidence_level=abstain_conf.level,
@@ -1283,9 +1300,9 @@ class ChatService:
                         user_id=user_id,
                         feature="rag",
                         model_name=provider_result.model_name,
-                        prompt_tokens=0,
-                        completion_tokens=0,
-                        total_tokens=0,
+                        prompt_tokens=provider_result.prompt_tokens,
+                        completion_tokens=provider_result.completion_tokens,
+                        total_tokens=provider_result.total_tokens,
                         latency_ms=total_latency_ms,
                         request_status="success",
                         conversation_id=conversation_id,
