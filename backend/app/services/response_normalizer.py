@@ -1,8 +1,7 @@
-"""Response Normalizer converting Primary & NotebookLM outputs into unified EduSense format (Task 4.3).
+"""Response Normalizer converting Primary & NotebookLM outputs into unified EduSense format.
 
-Normalizes Markdown text and cross-checks citations against authorized `retrieved_chunks`
-via `GroundingChecker` so both `primary_rag` and `notebooklm_fallback` return identical payloads:
-    { content, citations: [{ chunk_id, document_id, document_title, page_number, excerpt }], provider }
+Moved out of `app/providers/` to preserve clean unidirectional boundaries
+between `Providers` shared package and `Services`.
 """
 
 from __future__ import annotations
@@ -13,25 +12,17 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from app.core.ai_types import (
+    NormalizedCitation as NormalizedCitation,
+)
+from app.core.ai_types import (
+    RetrievedChunk,
+)
 from app.services.grounding_checker import (
     GroundingChecker,
     VerifiedCitation,
     compute_ngram_overlap,
 )
-from app.services.retrieval_service import RetrievedChunk
-
-
-@dataclass(frozen=True)
-class NormalizedCitation:
-    """Standardized citation payload exposed by EduSense Chat API."""
-
-    chunk_id: uuid.UUID
-    document_id: uuid.UUID
-    document_title: str
-    page_number: int | None
-    excerpt: str | None = None
-    relevance_score: float = 0.0
-    citation_order: int = 1
 
 
 @dataclass
@@ -152,9 +143,6 @@ class ResponseNormalizer:
                 grounding_score=0.0,
             )
 
-        # NotebookLM Fallback normalization:
-        # Ground against authorized retrieved_chunks without erasing valid NotebookLM Markdown
-        # when retrieved_chunks are sparse or absent.
         verified: list[VerifiedCitation] = []
         final_content = clean_markdown
         grounding_score = 0.0
@@ -170,7 +158,6 @@ class ResponseNormalizer:
                 final_content = grounding_eval.final_text
 
         if not verified and retrieved_chunks:
-            # Audit #23: Offload synchronous chunk matching off the async event loop
             verified = await asyncio.to_thread(
                 self._fallback_chunk_matching,
                 clean_markdown,

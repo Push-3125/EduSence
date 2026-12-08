@@ -38,12 +38,10 @@ from app.providers.gemini_adapter import (
     GeminiRateLimitError,
     GeminiResponse,
     GeminiTimeoutError,
-    get_gemini_adapter,
 )
 from app.providers.usage_logger import (
     AIUsageLog,
     AIUsageLogger,
-    get_ai_usage_logger,
 )
 from app.repositories.chunk_repo import (
     DocumentChunk,
@@ -578,8 +576,11 @@ async def setup_environment(
     app.dependency_overrides[get_chunk_repo] = lambda: fake_chunk_repo
     app.dependency_overrides[get_summary_repo] = lambda: fake_summary_repo
     app.dependency_overrides[get_job_repo] = lambda: fake_job_repo
-    app.dependency_overrides[get_gemini_adapter] = lambda: fake_gemini
-    app.dependency_overrides[get_ai_usage_logger] = lambda: fake_logger
+    from app.clients.ai_client import get_llm_client
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_llm_client] = lambda: fake_gemini
+    app.dependency_overrides[get_usage_logger] = lambda: fake_logger
     app.dependency_overrides[get_quota_service] = lambda: fake_quota
 
     yield {

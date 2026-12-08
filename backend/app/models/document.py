@@ -56,6 +56,8 @@ class Document(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
     total_chunks: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     chunks_processed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    embedding_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    embedding_dimension: Mapped[int | None] = mapped_column(Integer, nullable=True)
     processing_error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
     document_role: Mapped[str] = mapped_column(
         String(30), default="lecture", server_default="lecture", nullable=False

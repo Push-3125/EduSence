@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
 
 class DocumentChunk(Base):
-    """DocumentChunk model representing document_chunks table with 768-dim pgvector embeddings."""
+    """DocumentChunk model representing document_chunks table with 384-dim pgvector embeddings."""
 
     __tablename__ = "document_chunks"
 

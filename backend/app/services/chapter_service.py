@@ -13,15 +13,17 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
-from app.core.errors import TokenBudgetUnavailableError
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
-from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
-from app.providers.gemini_adapter import (
-    GeminiAdapter,
-    GeminiAdapterError,
-    get_gemini_adapter,
+from app.clients.ai_client import (
+    get_embedding_client,
+    get_llm_client,
 )
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.core.errors import GeminiAdapterError, TokenBudgetUnavailableError
+from app.core.interfaces import (
+    EmbeddingAdapterProtocol,
+    LLMAdapterProtocol,
+    UsageLoggerProtocol,
+)
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.repositories.chapter_repo import (
     ChapterRepository,
     CourseChapter,
@@ -53,6 +55,7 @@ from app.services.token_budget_service import (
     get_feature_token_budget,
     get_token_budget_service,
 )
+from app.services.usage_service import get_usage_logger
 
 logger = logging.getLogger("edusense.services.chapters")
 
@@ -219,11 +222,11 @@ class ChapterService:
         chapter_repo: ChapterRepository,
         chunk_repo: DocumentChunkRepository | None = None,
         summary_repo: CourseSummaryRepository | None = None,
-        gemini_adapter: GeminiAdapter | None = None,
-        usage_logger: AIUsageLogger | None = None,
+        gemini_adapter: LLMAdapterProtocol | None = None,
+        usage_logger: UsageLoggerProtocol | None = None,
         sanitizer: PromptSanitizer | None = None,
         clo_repo: CLORepository | None = None,
-        embedding_adapter: EmbeddingAdapter | None = None,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
         quota_service: AIQuotaService | None = None,
         token_budget_service: TokenBudgetService | None = None,
     ) -> None:
@@ -1213,9 +1216,9 @@ def get_chapter_service(
     chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
     summary_repo: Annotated[CourseSummaryRepository, Depends(get_course_summary_repo)],
     clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
-    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
-    embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
-    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    gemini_adapter: Annotated[LLMAdapterProtocol, Depends(get_llm_client)],
+    embedding_adapter: Annotated[EmbeddingAdapterProtocol, Depends(get_embedding_client)],
+    usage_logger: Annotated[UsageLoggerProtocol, Depends(get_usage_logger)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],

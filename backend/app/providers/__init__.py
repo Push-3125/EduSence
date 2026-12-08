@@ -1,8 +1,11 @@
-"""LLM & Embedding Adapter provider package for EduSense (Invariant 4).
+"""EduSense Providers Shared Package (v1.5.0 — Architecture Design Figure 3, 5, 9).
 
-All Google Gemini generation and embedding operations MUST pass through this package.
-Routers, services, and worker tasks never call the Gemini SDK directly.
+Used EXCLUSIVELY by AI Service and Background Worker:
+- Unified multi-provider LLM & Embedding Adapter (Gemini, DeepSeek, Jev AI, Ollama, NotebookLM, Local Dense E5).
+- Centralized UsageLogger recording tokens & cost of every AI provider call.
 """
+
+__version__ = "1.5.0"
 
 from app.providers.circuit_breaker import (
     CircuitBreaker,
@@ -54,6 +57,7 @@ __all__ = [
     "GeminiResponse",
     "GeminiTimeoutError",
     "ModelPricing",
+    "__version__",
     "calculate_cost",
     "get_ai_usage_logger",
     "get_embedding_adapter",

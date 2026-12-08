@@ -74,13 +74,75 @@ class GeminiCircuitOpenError(GeminiAdapterError):
         self.retry_after = retry_after
 
 
-from app.providers.notebooklm_provider import (  # noqa: E402
-    NotebookLMNotSyncedError,
-    NotebookLMQuotaError,
-    NotebookLMServiceError,
-    NotebookLMSessionExpiredError,
-)
-from app.providers.usage_logger import sanitize_error_message
+class EmbeddingAdapterError(Exception):
+    """Base exception for all embedding adapter errors."""
+
+
+class EmbeddingConfigurationError(EmbeddingAdapterError):
+    """Raised when the embedding provider is misconfigured."""
+
+
+class EmbeddingProviderError(EmbeddingAdapterError):
+    """Raised when generating embeddings fails."""
+
+
+class JevAdapterError(Exception):
+    """Raised when Jev API communication, rate limit, timeout, or parsing fails."""
+
+
+class NotebookLMError(Exception):
+    """Base exception for all NotebookLM provider errors."""
+
+
+class NotebookLMConfigurationError(NotebookLMError):
+    """Raised when NotebookLM fallback is disabled or session encryption config is invalid."""
+
+
+class NotebookLMQuotaError(NotebookLMError):
+    """Raised when NotebookLM upstream rejects a request due to quota/rate limits."""
+
+
+class NotebookLMServiceError(NotebookLMError):
+    """Raised when NotebookLM upstream encounters 5xx, timeout, network, or circuit-open errors."""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class NotebookLMSessionExpiredError(NotebookLMError):
+    """Raised when NotebookLM session/cookies are expired or rejected (401/403)."""
+
+
+class NotebookLMNotSyncedError(NotebookLMError):
+    """Raised when a course has not been synced to an isolated NotebookLM notebook yet."""
+
+    def __init__(self, message: str, course_id: Any = None) -> None:
+        super().__init__(message)
+        self.course_id = course_id
+
+
+class PlanLimitExceededError(Exception):
+    """Raised when a student hits a plan-level limit (file size, page count, active courses)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        limit_type: str,
+        current_value: int | float,
+        max_value: int | float,
+        plan_code: str = "free",
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.limit_type = limit_type
+        self.current_value = current_value
+        self.max_value = max_value
+        self.plan_code = (plan_code or "free").strip().lower()
+
+
+from app.core.ai_types import sanitize_error_message  # noqa: E402
 
 logger = logging.getLogger("edusense.errors")
 
@@ -309,8 +371,6 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "upgrade_url": "/pricing" if exc.plan_code == "free" else None,
             },
         )
-
-    from app.services.plan_entitlements import PlanLimitExceededError
 
     @app.exception_handler(PlanLimitExceededError)
     async def plan_limit_exceeded_handler(

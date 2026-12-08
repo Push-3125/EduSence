@@ -20,6 +20,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from app.core.database import get_db
 from app.models.study_plan import StudyPlan, StudyPlanItem
+from app.models.user import User
 
 
 class StudyPlanRepository:
@@ -241,6 +242,28 @@ class StudyPlanRepository:
         )
         res = await self.session.execute(stmt)
         return list(res.scalars().all())
+
+    async def list_upcoming_items_between(
+        self,
+        start_dt: datetime,
+        end_dt: datetime,
+    ) -> list[tuple[StudyPlanItem, StudyPlan, str]]:
+        """List upcoming study plan deadlines with parent plan and student email for Deadline Scanner."""
+        stmt = (
+            select(StudyPlanItem, StudyPlan, User.email)
+            .join(StudyPlan, StudyPlan.id == StudyPlanItem.study_plan_id)
+            .join(User, User.id == StudyPlan.user_id)
+            .where(
+                StudyPlan.status.in_(("active", "draft")),
+                StudyPlanItem.status.in_(("pending", "accepted", "in_progress")),
+                StudyPlanItem.scheduled_start >= start_dt,
+                StudyPlanItem.scheduled_start <= end_dt,
+                User.is_active.is_(True),
+            )
+            .order_by(StudyPlanItem.scheduled_start.asc())
+        )
+        rows = (await self.session.execute(stmt)).all()
+        return [(row[0], row[1], str(row[2])) for row in rows]
 
     async def get_items_by_course(
         self,

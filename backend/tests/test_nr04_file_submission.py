@@ -38,8 +38,8 @@ from app.clients.storage_client import (
 )
 from app.core.security import create_access_token
 from app.main import app
-from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.providers.gemini_adapter import GeminiAdapter
+from app.providers.usage_logger import AIUsageLogger
 from app.repositories.notification_repo import (
     NotificationRepository,
     get_notification_repo,
@@ -601,9 +601,12 @@ def test_setup() -> dict[str, Any]:
     app.dependency_overrides[get_practice_repo] = lambda: practice_repo
     app.dependency_overrides[get_question_repo] = lambda: question_repo
     app.dependency_overrides[get_storage_client] = lambda: storage_client
-    app.dependency_overrides[get_gemini_adapter] = lambda: gemini_adapter
+    from app.clients.ai_client import get_llm_client
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_llm_client] = lambda: gemini_adapter
     app.dependency_overrides[get_quota_service] = lambda: quota_service
-    app.dependency_overrides[get_ai_usage_logger] = lambda: usage_logger
+    app.dependency_overrides[get_usage_logger] = lambda: usage_logger
     app.dependency_overrides[get_prompt_sanitizer] = lambda: sanitizer
     app.dependency_overrides[get_notification_repo] = lambda: notif_repo
     app.dependency_overrides[get_extraction_service] = lambda: extraction_service

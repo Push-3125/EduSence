@@ -74,6 +74,11 @@ celery_app.conf.update(
             "schedule": crontab(hour=8, minute=0),  # Run daily at 08:00 UTC
             "kwargs": {"days_ahead": 3},
         },
+        "scan-study-plan-deadlines-daily": {
+            "task": "app.worker.tasks.reminder_tasks.scan_upcoming_study_plan_reminders",
+            "schedule": crontab(hour=8, minute=15),  # Deadline Scanner for study plans (§4.2.1)
+            "kwargs": {"days_ahead": 2},
+        },
         "scan-and-downgrade-expired-subscriptions-hourly": {
             "task": "app.worker.tasks.downgrade_task.scan_and_downgrade_expired_subscriptions",
             "schedule": crontab(minute=30),  # Run every hour at minute 30

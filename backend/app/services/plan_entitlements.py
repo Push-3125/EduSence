@@ -15,6 +15,7 @@ from typing import Any
 
 from app.core.config import settings
 from app.core.database import async_session_factory
+from app.core.errors import PlanLimitExceededError as PlanLimitExceededError
 from app.repositories.quota_repo import QuotaPolicyRepository
 
 logger = logging.getLogger("edusense.services.plan_entitlements")
@@ -22,26 +23,6 @@ logger = logging.getLogger("edusense.services.plan_entitlements")
 POLICY_CACHE_TTL_SECONDS: int = 60
 QUOTA_POLICY_CACHE_PREFIX: str = "edusense:policy:quota:"
 ENTITLEMENTS_CACHE_KEY: str = "edusense:policy:entitlements"
-
-
-class PlanLimitExceededError(Exception):
-    """Raised when a student hits a plan-level limit (file size, page count, active courses)."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        limit_type: str,
-        current_value: int | float,
-        max_value: int | float,
-        plan_code: str = "free",
-    ) -> None:
-        super().__init__(message)
-        self.message = message
-        self.limit_type = limit_type
-        self.current_value = current_value
-        self.max_value = max_value
-        self.plan_code = (plan_code or "free").strip().lower()
 
 
 @dataclass(frozen=True)

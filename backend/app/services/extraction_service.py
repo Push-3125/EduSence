@@ -122,9 +122,9 @@ def gemini_ocr_engine(image: Image.Image, mime_type: str = "image/png") -> str:
     image.save(buf, format=fmt)
     img_bytes = buf.getvalue()
 
-    from app.providers.gemini_adapter import get_gemini_adapter
+    from app.clients.ai_client import RemoteLLMAdapter, get_ai_client
 
-    adapter = get_gemini_adapter()
+    adapter = RemoteLLMAdapter(ai_client=get_ai_client())
     return adapter.extract_text_from_image(img_bytes, mime_type=f"image/{fmt.lower()}")
 
 

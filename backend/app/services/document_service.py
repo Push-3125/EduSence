@@ -12,6 +12,11 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, UploadFile
 
+from app.clients.ai_client import (
+    RemoteEmbeddingAdapter,
+    get_ai_client,
+    get_embedding_client,
+)
 from app.clients.storage_client import (
     FileNotFoundStorageError,
     MinIOStorageClient,
@@ -19,10 +24,7 @@ from app.clients.storage_client import (
     get_storage_client,
 )
 from app.core.config import settings
-from app.providers.embedding_adapter import (
-    EmbeddingAdapter,
-    get_embedding_adapter,
-)
+from app.core.interfaces import EmbeddingAdapterProtocol
 from app.repositories.chunk_repo import (
     DocumentChunkRepository,
     get_chunk_repo,
@@ -341,7 +343,7 @@ class DocumentService:
         course_repo: CourseRepository,
         storage_client: MinIOStorageClient,
         chunk_repo: DocumentChunkRepository | None = None,
-        embedding_adapter: EmbeddingAdapter | None = None,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
         extraction_service: ExtractionService | None = None,
         chunking_service: ChunkingService | None = None,
         tag_repo: TagRepository | None = None,
@@ -365,9 +367,9 @@ class DocumentService:
             self.chunking_service = get_chunking_service()
         return self.chunking_service
 
-    def _get_embedding_adapter(self) -> EmbeddingAdapter:
+    def _get_embedding_adapter(self) -> EmbeddingAdapterProtocol:
         if self.embedding_adapter is None:
-            self.embedding_adapter = get_embedding_adapter()
+            self.embedding_adapter = RemoteEmbeddingAdapter(ai_client=get_ai_client())
         return self.embedding_adapter
 
     @staticmethod
@@ -1260,6 +1262,10 @@ class DocumentService:
                 status="embedded",
                 total_chunks=total_chunks,
                 chunks_processed=processed_count,
+                embedding_model=getattr(embedding_adapter, "model", settings.embedding_model),
+                embedding_dimension=int(
+                    getattr(embedding_adapter, "dimension", settings.embedding_dimension)
+                ),
                 page_count=extracted.total_pages,
                 processing_error_code=scan_code,
             )
@@ -1367,7 +1373,7 @@ def get_document_service(
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
     storage_client: Annotated[MinIOStorageClient, Depends(get_storage_client)],
     chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
-    embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
+    embedding_adapter: Annotated[EmbeddingAdapterProtocol, Depends(get_embedding_client)],
     extraction_service: Annotated[ExtractionService, Depends(get_extraction_service)],
     chunking_service: Annotated[ChunkingService, Depends(get_chunking_service)],
     tag_repo: Annotated[TagRepository, Depends(get_tag_repo)],

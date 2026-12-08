@@ -24,20 +24,24 @@ from typing import Annotated, Any, Literal, cast
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.clients.storage_client import MinIOStorageClient, get_storage_client
-from app.core.config import settings
-from app.core.errors import AllAIProvidersUnavailableError
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
-from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
-from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
-from app.providers.jev_adapter import (
-    JevAdapter,
-    JevAdapterError,
-    JevGradingResult,
-    RubricSpec,
-    get_jev_adapter,
+from app.clients.ai_client import (
+    RemoteJevAdapter,
+    get_ai_client,
+    get_embedding_client,
+    get_jev_client,
+    get_llm_client,
 )
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.clients.storage_client import MinIOStorageClient, get_storage_client
+from app.core.ai_types import JevGradingResult, RubricSpec
+from app.core.config import settings
+from app.core.errors import AllAIProvidersUnavailableError, JevAdapterError
+from app.core.interfaces import (
+    EmbeddingAdapterProtocol,
+    JevAdapterProtocol,
+    LLMAdapterProtocol,
+    UsageLoggerProtocol,
+)
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.notification_repo import (
     NotificationRepository,
@@ -78,6 +82,7 @@ from app.services.token_budget_service import (
     get_feature_token_budget,
     get_token_budget_service,
 )
+from app.services.usage_service import get_usage_logger
 from app.services.weakness_service import WeaknessService, get_weakness_service
 
 logger = logging.getLogger("edusense.services.grading")
@@ -373,16 +378,16 @@ class GradingService:
         self,
         practice_repo: PracticeRepository,
         question_repo: QuestionRepository,
-        gemini_adapter: GeminiAdapter,
+        gemini_adapter: LLMAdapterProtocol,
         quota_service: AIQuotaService,
-        usage_logger: AIUsageLogger,
+        usage_logger: UsageLoggerProtocol,
         sanitizer: PromptSanitizer,
         notification_repo: NotificationRepository | None = None,
         storage_client: MinIOStorageClient | None = None,
         extraction_service: ExtractionService | None = None,
-        jev_adapter: JevAdapter | None = None,
+        jev_adapter: JevAdapterProtocol | None = None,
         retrieval_service: RetrievalService | None = None,
-        embedding_adapter: EmbeddingAdapter | None = None,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
         weakness_service: WeaknessService | None = None,
         token_budget_service: TokenBudgetService | None = None,
     ) -> None:
@@ -395,7 +400,9 @@ class GradingService:
         self.notification_repo = notification_repo
         self.storage_client = storage_client or get_storage_client()
         self.extraction_service = extraction_service or get_extraction_service()
-        self.jev_adapter = jev_adapter if jev_adapter is not None else get_jev_adapter()
+        self.jev_adapter: JevAdapterProtocol = (
+            jev_adapter if jev_adapter is not None else RemoteJevAdapter(ai_client=get_ai_client())
+        )
         self.retrieval_service = retrieval_service
         self.embedding_adapter = embedding_adapter
         self.weakness_service = weakness_service
@@ -2221,16 +2228,16 @@ class GradingService:
 async def get_grading_service(
     practice_repo: Annotated[PracticeRepository, Depends(get_practice_repo)],
     question_repo: Annotated[QuestionRepository, Depends(get_question_repo)],
-    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
+    gemini_adapter: Annotated[LLMAdapterProtocol, Depends(get_llm_client)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
-    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    usage_logger: Annotated[UsageLoggerProtocol, Depends(get_usage_logger)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     notification_repo: Annotated[NotificationRepository, Depends(get_notification_repo)],
     storage_client: Annotated[MinIOStorageClient, Depends(get_storage_client)],
     extraction_service: Annotated[ExtractionService, Depends(get_extraction_service)],
-    jev_adapter: Annotated[JevAdapter, Depends(get_jev_adapter)],
+    jev_adapter: Annotated[JevAdapterProtocol, Depends(get_jev_client)],
     retrieval_service: Annotated[RetrievalService, Depends(get_retrieval_service)],
-    embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
+    embedding_adapter: Annotated[EmbeddingAdapterProtocol, Depends(get_embedding_client)],
     weakness_service: Annotated[WeaknessService, Depends(get_weakness_service)],
     token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
 ) -> GradingService:

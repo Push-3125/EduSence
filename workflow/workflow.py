@@ -294,16 +294,29 @@ FORBIDDEN_AI_SDKS = (
 
 
 def check_architecture_boundaries() -> list[str]:
-    """Verify strict layering invariants via AST inspection:
-    1. Invariant 2a: Routers in backend/app/api/ MUST NOT import from app.repositories.
-    2. Invariant 2b: Services and worker tasks MUST NOT import SQLAlchemy query/session primitives.
-    3. Invariant 4a: No module outside backend/app/providers MUST import AI provider SDKs.
-    4. Invariant 4b: Routers in backend/app/api/ MUST NOT import from app.providers.
+    """Verify strict Architecture Design v1.5 boundaries via AST inspection (R-04):
+    1. Routers (`app/api/`) MUST NOT import `app.repositories`, `app.providers`, `app.ai_service`, or `app.worker`.
+    2. API Backend services (`app/services/`) MUST NOT import `app.providers` (must use `app.clients.ai_client`).
+    3. Services and worker tasks MUST NOT import SQLAlchemy query/session primitives.
+    4. Layer 3 peers (`app/clients/` and `app/repositories/`) MUST NOT import each other (Figure 7).
+    5. `Providers` shared package (`app/providers/`) MUST NOT import `app.api`, `app.services`, `app.ai_service`, or `app.worker`.
+    6. `Core` shared package (`app/core/`) MUST NOT import `app.providers`, `app.api`, `app.ai_service`, or `app.worker`.
+    7. No module outside `app/providers/` may import AI provider SDKs.
     """
     violations: list[str] = []
     app_dir = BACKEND_DIR / "app"
     if not app_dir.exists():
         return violations
+
+    def _iter_imported_modules(tree: ast.AST) -> list[tuple[int, str, list[str]]]:
+        found: list[tuple[int, str, list[str]]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    found.append((node.lineno, alias.name, []))
+            elif isinstance(node, ast.ImportFrom):
+                found.append((node.lineno, node.module or "", [a.name for a in node.names]))
+        return found
 
     for py_file in app_dir.rglob("*.py"):
         rel_path = py_file.relative_to(REPO_ROOT).as_posix()
@@ -314,73 +327,82 @@ def check_architecture_boundaries() -> list[str]:
             continue
 
         is_router = "app/api/" in rel_path
-        is_service_or_task = "app/services/" in rel_path or "app/worker/tasks/" in rel_path
+        is_service = "app/services/" in rel_path
+        is_task = "app/worker/tasks/" in rel_path
+        is_client = "app/clients/" in rel_path
+        is_repo = "app/repositories/" in rel_path
         is_provider = "app/providers/" in rel_path
+        is_core = "app/core/" in rel_path
 
-        for node in ast.walk(tree):
-            # Check Invariant 2a & 4b: Routers must not import repositories or providers
+        for lineno, mod, names in _iter_imported_modules(tree):
+            # 1. Routers must not import repositories, providers, ai_service, or worker
             if is_router:
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if "app.repositories" in alias.name or alias.name.startswith("repositories"):
-                            violations.append(
-                                f"{rel_path}:{node.lineno}: Router illegally imports repository "
-                                f"'{alias.name}' (Invariant 2 violation)"
-                            )
-                        if "app.providers" in alias.name or alias.name.startswith("providers"):
-                            violations.append(
-                                f"{rel_path}:{node.lineno}: Router illegally imports provider "
-                                f"'{alias.name}' (Invariant 4 violation)"
-                            )
-                elif isinstance(node, ast.ImportFrom):
-                    mod = node.module or ""
-                    if "app.repositories" in mod or mod.startswith("repositories"):
+                for forbidden, label in (
+                    ("app.repositories", "repository (Invariant 2)"),
+                    ("app.providers", "provider (Invariant 4)"),
+                    ("app.ai_service", "ai_service internals (C4 L2)"),
+                    ("app.worker", "worker internals (C4 L2)"),
+                ):
+                    if mod == forbidden or mod.startswith(f"{forbidden}."):
                         violations.append(
-                            f"{rel_path}:{node.lineno}: Router illegally imports from repository "
-                            f"'{mod}' (Invariant 2 violation)"
-                        )
-                    if "app.providers" in mod or mod.startswith("providers"):
-                        violations.append(
-                            f"{rel_path}:{node.lineno}: Router illegally imports from provider "
-                            f"'{mod}' (Invariant 4 violation)"
+                            f"{rel_path}:{lineno}: Router illegally imports {label}: '{mod}'"
                         )
 
-            # Check Invariant 2b: Services & worker tasks must not directly query DB via SQLAlchemy
-            if is_service_or_task:
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name == "sqlalchemy" or alias.name.startswith("sqlalchemy."):
-                            if not alias.name.startswith("sqlalchemy.exc"):
-                                violations.append(
-                                    f"{rel_path}:{node.lineno}: Service/task illegally imports "
-                                    f"'{alias.name}' (Repository Boundary violation)"
-                                )
-                elif isinstance(node, ast.ImportFrom):
-                    mod = node.module or ""
-                    if mod == "sqlalchemy" or (mod.startswith("sqlalchemy.") and not mod.startswith("sqlalchemy.exc")):
-                        bad = [a.name for a in node.names if a.name in FORBIDDEN_SQLALCHEMY_SYMBOLS or a.name == "*"]
+            # 2. API Backend services must not import app.providers directly (must route via AIRequestClient)
+            if is_service and (mod == "app.providers" or mod.startswith("app.providers.")):
+                violations.append(
+                    f"{rel_path}:{lineno}: Service illegally imports '{mod}' directly; "
+                    f"use app.clients.ai_client / app.core.interfaces instead (C4 L2/L3 R-04)"
+                )
+
+            # 3. Services & worker tasks must not directly query DB via SQLAlchemy primitives
+            if is_service or is_task:
+                if mod == "sqlalchemy" or (mod.startswith("sqlalchemy.") and not mod.startswith("sqlalchemy.exc")):
+                    if not names:
+                        violations.append(
+                            f"{rel_path}:{lineno}: Service/task illegally imports '{mod}' (Repository Boundary)"
+                        )
+                    else:
+                        bad = [n for n in names if n in FORBIDDEN_SQLALCHEMY_SYMBOLS or n == "*"]
                         if bad:
                             violations.append(
-                                f"{rel_path}:{node.lineno}: Service/task illegally imports SQLAlchemy "
-                                f"primitives {bad} from '{mod}' (Repository Boundary violation)"
+                                f"{rel_path}:{lineno}: Service/task illegally imports SQLAlchemy primitives "
+                                f"{bad} from '{mod}' (Repository Boundary)"
                             )
 
-            # Check Invariant 4a: Only providers may import AI SDKs
-            if not is_provider:
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if any(alias.name == sdk or alias.name.startswith(f"{sdk}.") for sdk in FORBIDDEN_AI_SDKS):
-                            violations.append(
-                                f"{rel_path}:{node.lineno}: Module outside 'app/providers' imports AI SDK "
-                                f"'{alias.name}' (Invariant 4 violation)"
-                            )
-                elif isinstance(node, ast.ImportFrom):
-                    mod = node.module or ""
-                    if any(mod == sdk or mod.startswith(f"{sdk}.") for sdk in FORBIDDEN_AI_SDKS):
+            # 4. Layer 3 peer isolation (Figure 7): Clients and Repositories must not import each other
+            if is_client and (mod == "app.repositories" or mod.startswith("app.repositories.")):
+                violations.append(
+                    f"{rel_path}:{lineno}: Client illegally imports repository '{mod}' (Figure 7 peer boundary)"
+                )
+            if is_repo and (mod == "app.clients" or mod.startswith("app.clients.")):
+                violations.append(
+                    f"{rel_path}:{lineno}: Repository illegally imports client '{mod}' (Figure 7 peer boundary)"
+                )
+
+            # 5. Providers shared package purity (Figure 3): no upward imports
+            if is_provider:
+                for forbidden in ("app.api", "app.services", "app.ai_service", "app.worker"):
+                    if mod == forbidden or mod.startswith(f"{forbidden}."):
                         violations.append(
-                            f"{rel_path}:{node.lineno}: Module outside 'app/providers' imports AI SDK "
-                            f"'{mod}' (Invariant 4 violation)"
+                            f"{rel_path}:{lineno}: Providers shared package illegally imports '{mod}' (Figure 3)"
                         )
+
+            # 6. Core shared package purity (Figure 3): no imports from providers/api/ai_service/worker
+            if is_core:
+                for forbidden in ("app.providers", "app.api", "app.ai_service", "app.worker"):
+                    if mod == forbidden or mod.startswith(f"{forbidden}."):
+                        violations.append(
+                            f"{rel_path}:{lineno}: Core shared package illegally imports '{mod}' (Figure 3)"
+                        )
+
+            # 7. Only app/providers may import AI provider SDKs
+            if not is_provider:
+                if any(mod == sdk or mod.startswith(f"{sdk}.") for sdk in FORBIDDEN_AI_SDKS):
+                    violations.append(
+                        f"{rel_path}:{lineno}: Module outside 'app/providers' imports AI SDK "
+                        f"'{mod}' (Invariant 4 violation)"
+                    )
 
     return violations
 

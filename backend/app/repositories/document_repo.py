@@ -299,6 +299,8 @@ class DocumentRepository:
             "status",
             "total_chunks",
             "chunks_processed",
+            "embedding_model",
+            "embedding_dimension",
             "processing_error_code",
             "document_role",
             "notebook_source_id",

@@ -37,12 +37,10 @@ from app.providers.gemini_adapter import (
     GeminiAdapter,
     GeminiCircuitOpenError,
     GeminiResponse,
-    get_gemini_adapter,
 )
 from app.providers.usage_logger import (
     AIUsageLog,
     AIUsageLogger,
-    get_ai_usage_logger,
 )
 from app.repositories.chat_repo import (
     AIConversation,
@@ -514,9 +512,12 @@ async def client(
 
     app.dependency_overrides[get_user_repo] = lambda: fake_user_repo
     app.dependency_overrides[get_chat_repo] = lambda: fake_chat_repo
-    app.dependency_overrides[get_gemini_adapter] = lambda: fake_gemini_adapter
+    from app.clients.ai_client import get_llm_client
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_llm_client] = lambda: fake_gemini_adapter
     app.dependency_overrides[get_quota_service] = lambda: quota_service
-    app.dependency_overrides[get_ai_usage_logger] = lambda: fake_usage_logger
+    app.dependency_overrides[get_usage_logger] = lambda: fake_usage_logger
     app.dependency_overrides[get_chat_service] = lambda: service
 
     transport = ASGITransport(app=app)

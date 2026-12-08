@@ -16,7 +16,6 @@ Implements:
 
 from __future__ import annotations
 
-import contextvars
 import hashlib
 import json
 import logging
@@ -26,15 +25,25 @@ import uuid
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import lru_cache
 from typing import Annotated, Any, Literal
 
-import tiktoken
 from fastapi import Depends
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.clients.redis_client import get_redis_client
+from app.core.ai_types import (
+    consume_reserved_daily_tokens as consume_reserved_daily_tokens,
+)
+from app.core.ai_types import (
+    count_tokens as count_tokens,
+)
+from app.core.ai_types import (
+    set_reserved_daily_tokens as set_reserved_daily_tokens,
+)
+from app.core.ai_types import (
+    truncate_text_to_tokens as truncate_text_to_tokens,
+)
 from app.core.config import settings
 from app.core.errors import (
     TokenBudgetError,
@@ -45,11 +54,6 @@ from app.core.errors import (
 logger = logging.getLogger("edusense.services.token_budget")
 
 TaskComplexity = Literal["light", "standard", "heavy"]
-
-# Tracks pre-reserved daily tokens in the current async task so usage_logger reconciles delta (Audit #5)
-_RESERVED_DAILY_TOKENS: contextvars.ContextVar[tuple[uuid.UUID, int] | None] = (
-    contextvars.ContextVar("edusense_reserved_daily_tokens", default=None)
-)
 
 # Atomic Redis Lua script: check & reserve daily token budget
 _RESERVE_TOKENS_LUA = """
@@ -90,57 +94,7 @@ class TokenBudgetDecision:
     fallback_reason: Literal["none", "budget_exceeded"] = "none"
 
 
-def set_reserved_daily_tokens(user_id: uuid.UUID, estimated_tokens: int) -> None:
-    """Record pre-reserved tokens in the active async context for post-call reconciliation."""
-    if estimated_tokens > 0:
-        _RESERVED_DAILY_TOKENS.set((user_id, int(estimated_tokens)))
-
-
-def consume_reserved_daily_tokens(user_id: uuid.UUID) -> int | None:
-    """Consume and return pre-reserved tokens for user_id, or None if not pre-reserved."""
-    entry = _RESERVED_DAILY_TOKENS.get()
-    if entry is not None and entry[0] == user_id:
-        _RESERVED_DAILY_TOKENS.set(None)
-        return entry[1]
-    return None
-
-
-# ---------------------------------------------------------------------------
-# 1. Exact Tokenizer (`tiktoken`)
-# ---------------------------------------------------------------------------
-
-
-@lru_cache(maxsize=8)
-def _get_encoding(encoding_name: str = "cl100k_base") -> tiktoken.Encoding:
-    return tiktoken.get_encoding(encoding_name)
-
-
-def count_tokens(text: str | None, model: str | None = None) -> int:
-    """Count tokens accurately using tiktoken (replaces `.split()` and char heuristics)."""
-    if not text:
-        return 0
-    try:
-        if model:
-            try:
-                enc = tiktoken.encoding_for_model(model)
-            except KeyError:
-                enc = _get_encoding("cl100k_base")
-        else:
-            enc = _get_encoding("cl100k_base")
-        return len(enc.encode(text, disallowed_special=()))
-    except Exception:
-        return max(1, len(text) // 4)
-
-
-def truncate_text_to_tokens(text: str, max_tokens: int, model: str | None = None) -> str:
-    """Truncate text cleanly at exact token boundary using tiktoken."""
-    if not text or max_tokens <= 0:
-        return ""
-    enc = _get_encoding("cl100k_base")
-    token_ids = enc.encode(text, disallowed_special=())
-    if len(token_ids) <= max_tokens:
-        return text
-    return enc.decode(token_ids[:max_tokens])
+# Token reservation & tiktoken utilities are re-exported from app.core.ai_types above.
 
 
 # ---------------------------------------------------------------------------

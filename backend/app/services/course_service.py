@@ -8,8 +8,8 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 
+from app.core.ai_types import sanitize_error_message
 from app.core.config import settings
-from app.providers.usage_logger import sanitize_error_message
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
 from app.repositories.document_repo import DocumentRepository, get_document_repo

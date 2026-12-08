@@ -34,62 +34,30 @@ from typing import Any, Literal
 
 from google import genai
 from google.genai import types
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.ai_types import cosine_similarity as cosine_similarity
 from app.core.config import settings
+from app.core.database import (
+    KNOWN_LOCAL_EMBEDDING_DIMS as _KNOWN_LOCAL_MODEL_DIMS,
+)
+from app.core.database import (
+    verify_db_vector_dimension as _core_verify_db_vector_dimension,
+)
+from app.core.errors import (
+    EmbeddingAdapterError as EmbeddingAdapterError,
+)
+from app.core.errors import (
+    EmbeddingConfigurationError as EmbeddingConfigurationError,
+)
+from app.core.errors import (
+    EmbeddingProviderError as EmbeddingProviderError,
+)
 
 logger = logging.getLogger("edusense.providers.embedding")
 
 DEFAULT_EMBED_BATCH_SIZE: int = 100
 EmbeddingInputType = Literal["query", "passage"]
-
-# Known curated multilingual model dimensions for startup fail-fast validation before download
-_KNOWN_LOCAL_MODEL_DIMS: dict[str, int] = {
-    "intfloat/multilingual-e5-small": 384,
-    "intfloat/multilingual-e5-base": 768,
-    "intfloat/multilingual-e5-large": 1024,
-    "BAAI/bge-m3": 1024,
-}
-
-
-# ---------------------------------------------------------------------------
-# Domain Exceptions
-# ---------------------------------------------------------------------------
-
-
-class EmbeddingAdapterError(Exception):
-    """Base exception for all embedding adapter errors."""
-
-
-class EmbeddingConfigurationError(EmbeddingAdapterError):
-    """Raised when the embedding provider is misconfigured."""
-
-
-class EmbeddingProviderError(EmbeddingAdapterError):
-    """Raised when generating embeddings fails."""
-
-
-# ---------------------------------------------------------------------------
-# Vector Math Utilities
-# ---------------------------------------------------------------------------
-
-
-def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
-    """Compute cosine similarity between two equal-length float vectors in [-1.0, 1.0]."""
-    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
-        return 0.0
-    dot = 0.0
-    norm_a = 0.0
-    norm_b = 0.0
-    for a, b in zip(vec_a, vec_b, strict=False):
-        dot += a * b
-        norm_a += a * a
-        norm_b += b * b
-    if norm_a <= 0.0 or norm_b <= 0.0:
-        return 0.0
-    sim = dot / (math.sqrt(norm_a) * math.sqrt(norm_b))
-    return round(max(-1.0, min(1.0, float(sim))), 6)
 
 
 def _normalize_for_local_fallback(text_val: str) -> str:
@@ -126,13 +94,8 @@ async def verify_db_vector_dimension(
     engine: AsyncEngine,
     expected_dimension: int | None = None,
 ) -> None:
-    """Verify configured EMBEDDING_DIMENSION matches both the local model and PostgreSQL pgvector columns.
-
-    Raises RuntimeError (fail-fast) on any dimension mismatch.
-    """
+    """Verify configured EMBEDDING_DIMENSION matches both the local model and PostgreSQL pgvector columns."""
     target_dim = int(expected_dimension or settings.embedding_dimension)
-
-    # 1. Verify configured model's actual output dimension matches target_dim
     model_dim = _resolve_expected_model_dimension(
         settings.embedding_provider.strip().lower(),
         settings.embedding_model,
@@ -142,44 +105,7 @@ async def verify_db_vector_dimension(
             f"CRITICAL STARTUP ERROR: Model dimension mismatch for '{settings.embedding_model}': "
             f"model outputs {model_dim}d but EMBEDDING_DIMENSION={target_dim}."
         )
-
-    # 2. Verify PostgreSQL pgvector column dimensions match target_dim
-    query = text(
-        """
-        SELECT c.relname AS table_name,
-               a.attname AS column_name,
-               format_type(a.atttypid, a.atttypmod) AS col_type
-        FROM pg_attribute a
-        JOIN pg_class c ON c.oid = a.attrelid
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public'
-          AND ((c.relname = 'document_chunks' AND a.attname = 'embedding')
-               OR (c.relname = 'questions' AND a.attname = 'question_embedding'))
-          AND a.attnum > 0
-          AND NOT a.attisdropped
-        """
-    )
-    async with engine.connect() as conn:
-        rows = (await conn.execute(query)).fetchall()
-
-    for table_name, column_name, col_type in rows:
-        match = re.search(r"vector\((\d+)\)", str(col_type))
-        if not match:
-            continue
-        db_dim = int(match.group(1))
-        if db_dim != target_dim:
-            raise RuntimeError(
-                f"CRITICAL STARTUP ERROR: Embedding dimension mismatch on {table_name}.{column_name}: "
-                f"DB has vector({db_dim}) but EMBEDDING_DIMENSION={target_dim} "
-                f"(model={settings.embedding_model}). Run Alembic migration and re-embed first."
-            )
-
-    logger.info(
-        "Verified embedding dimensions match EMBEDDING_DIMENSION=%d (provider=%s, model=%s).",
-        target_dim,
-        settings.embedding_provider,
-        settings.embedding_model,
-    )
+    await _core_verify_db_vector_dimension(engine, target_dim, app_settings=settings)
 
 
 # ---------------------------------------------------------------------------

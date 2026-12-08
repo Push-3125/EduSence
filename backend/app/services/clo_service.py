@@ -23,13 +23,9 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
-from app.core.errors import TokenBudgetUnavailableError
-from app.providers.gemini_adapter import (
-    GeminiAdapter,
-    GeminiAdapterError,
-    get_gemini_adapter,
-)
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.clients.ai_client import get_llm_client
+from app.core.errors import GeminiAdapterError, TokenBudgetUnavailableError
+from app.core.interfaces import LLMAdapterProtocol, UsageLoggerProtocol
 from app.repositories.chapter_repo import ChapterRepository, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.clo_repo import CLORepository, CourseCLO, get_clo_repo
@@ -44,6 +40,7 @@ from app.services.token_budget_service import (
     get_feature_token_budget,
     get_token_budget_service,
 )
+from app.services.usage_service import get_usage_logger
 
 logger = logging.getLogger("edusense.services.clo")
 
@@ -255,8 +252,8 @@ class CLOService:
         chapter_repo: ChapterRepository | None = None,
         document_repo: DocumentRepository | None = None,
         chunk_repo: DocumentChunkRepository | None = None,
-        gemini_adapter: GeminiAdapter | None = None,
-        usage_logger: AIUsageLogger | None = None,
+        gemini_adapter: LLMAdapterProtocol | None = None,
+        usage_logger: UsageLoggerProtocol | None = None,
         quota_service: AIQuotaService | None = None,
         token_budget_service: TokenBudgetService | None = None,
         sanitizer: PromptSanitizer | None = None,
@@ -725,8 +722,8 @@ def get_clo_service(
     chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
     document_repo: Annotated[DocumentRepository, Depends(get_document_repo)],
     chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
-    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
-    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    gemini_adapter: Annotated[LLMAdapterProtocol, Depends(get_llm_client)],
+    usage_logger: Annotated[UsageLoggerProtocol, Depends(get_usage_logger)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],

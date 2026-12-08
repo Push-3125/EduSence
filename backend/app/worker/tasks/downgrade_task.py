@@ -9,19 +9,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 from app.core.database import create_worker_session_factory
-
-async_session_factory = create_worker_session_factory()
+from app.repositories.job_repo import TaskIdempotencyRepository
 from app.repositories.notification_repo import NotificationRepository
 from app.repositories.payment_repo import PaymentRepository
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
+
+async_session_factory = create_worker_session_factory()
 
 logger = logging.getLogger("edusense.worker.downgrade")
 
@@ -59,7 +59,7 @@ def _extract_downgrade_scan_key(*args: Any, **kwargs: Any) -> str:
             arg.startswith(("run_", "test_", "job_", "scan_")) or len(arg) > 0
         ):
             return arg
-    return f"downgrade_scan_{uuid.uuid4().hex}"
+    return f"downgrade_scan_{datetime.now(UTC).strftime('%Y%m%d%H')}"
 
 
 @celery_app.task(
@@ -98,6 +98,8 @@ def scan_and_downgrade_expired_subscriptions(
         async with async_session_factory() as session:
             payment_repo = PaymentRepository(session)
             notif_repo = NotificationRepository(session)
+            idemp_repo = TaskIdempotencyRepository(session)
+            use_pg_idempotency = type(session).__module__.startswith("sqlalchemy")
 
             expired_subs = await payment_repo.get_expired_active_subscriptions(limit=limit)
             scanned_count = len(expired_subs)
@@ -107,39 +109,71 @@ def scan_and_downgrade_expired_subscriptions(
             for sub in expired_subs:
                 sub_id = sub.id
                 user_id = sub.user_id
+                pg_key = f"sub_downgrade:{sub_id}"
 
-                success = await payment_repo.batch_downgrade_subscription(
-                    subscription_id=sub_id,
-                    user_id=user_id,
-                )
-                if success:
-                    downgraded_count += 1
-                    processed_ids.append(str(sub_id))
+                if use_pg_idempotency:
+                    pg_acquired = await idemp_repo.acquire(
+                        idempotency_key=pg_key,
+                        task_type="downgrade_subscription",
+                    )
+                    if not pg_acquired:
+                        logger.info(
+                            "PostgreSQL Idempotency Guard skipped already-processed downgrade %s",
+                            sub_id,
+                        )
+                        continue
 
-                    # Create in-app system notification via NotificationRepository
-                    await notif_repo.create(
+                try:
+                    success = await payment_repo.batch_downgrade_subscription(
+                        subscription_id=sub_id,
                         user_id=user_id,
-                        notification_type="system",
-                        category="progress",
-                        title="Gói Pro đã hết hạn",
-                        content="Gói Pro của bạn đã hết hạn. Tài khoản đã được chuyển về gói Miễn phí (Free).",
-                        channel="in_app",
-                        deduplication_key=f"sub_expired:{sub_id}",
-                        target_url="/pricing",
-                        status="sent",
-                        sent_at=datetime.now(UTC),
                     )
-                    await session.commit()
-                    logger.info(
-                        "Auto-downgraded expired subscription %s for user %s to Free plan",
-                        sub_id,
-                        user_id,
-                    )
-                else:
-                    logger.warning(
-                        "Skipped downgrade for subscription %s (already expired or cancelled)",
-                        sub_id,
-                    )
+                    if success:
+                        downgraded_count += 1
+                        processed_ids.append(str(sub_id))
+
+                        # Create in-app system notification via NotificationRepository
+                        await notif_repo.create(
+                            user_id=user_id,
+                            notification_type="system",
+                            category="progress",
+                            title="Gói Pro đã hết hạn",
+                            content="Gói Pro của bạn đã hết hạn. Tài khoản đã được chuyển về gói Miễn phí (Free).",
+                            channel="in_app",
+                            deduplication_key=f"sub_expired:{sub_id}",
+                            target_url="/pricing",
+                            status="sent",
+                            sent_at=datetime.now(UTC),
+                        )
+                        if use_pg_idempotency:
+                            await idemp_repo.mark_status(
+                                idempotency_key=pg_key,
+                                status="COMPLETED",
+                                result={"subscription_id": str(sub_id), "user_id": str(user_id)},
+                            )
+                        await session.commit()
+                        logger.info(
+                            "Auto-downgraded expired subscription %s for user %s to Free plan",
+                            sub_id,
+                            user_id,
+                        )
+                    else:
+                        if use_pg_idempotency:
+                            await idemp_repo.mark_status(
+                                idempotency_key=pg_key,
+                                status="COMPLETED",
+                                result={"subscription_id": str(sub_id), "skipped": True},
+                            )
+                            await session.commit()
+                        logger.warning(
+                            "Skipped downgrade for subscription %s (already expired or cancelled)",
+                            sub_id,
+                        )
+                except Exception:
+                    if use_pg_idempotency:
+                        await idemp_repo.mark_status(idempotency_key=pg_key, status="FAILED")
+                        await session.commit()
+                    raise
 
             return {
                 "scanned": scanned_count,

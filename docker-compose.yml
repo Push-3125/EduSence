@@ -12,13 +12,6 @@ x-common-env: &common-env
   WEBHOOK_EVENT_LOCK_TIMEOUT_SECONDS:
   ADMIN_ALERT_EMAIL:
   PAYMENTS_ENABLED:
-  LLM_PRIMARY_PROVIDER: ${LLM_PRIMARY_PROVIDER:-deepseek}
-  GEMINI_API_KEYS: ${GEMINI_API_KEYS:-}
-  GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash}
-  DEEPSEEK_ENABLED:
-  DEEPSEEK_API_KEY:
-  DEEPSEEK_BASE_URL:
-  DEEPSEEK_MODEL:
   WEB_CONCURRENCY:
   FORWARDED_ALLOW_IPS:
   MAX_PDF_PAGES: ${MAX_PDF_PAGES:-500}
@@ -50,14 +43,6 @@ x-common-env: &common-env
   WEAKNESS_RECOVERY_THRESHOLD: ${WEAKNESS_RECOVERY_THRESHOLD:-0.75}
   WEAKNESS_MIN_QUESTIONS: ${WEAKNESS_MIN_QUESTIONS:-3}
   QUESTION_DEDUP_SIMILARITY_THRESHOLD: ${QUESTION_DEDUP_SIMILARITY_THRESHOLD:-0.88}
-  OLLAMA_ENABLED: ${OLLAMA_ENABLED:-true}
-  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
-  OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-75}
-  OLLAMA_MAX_CONCURRENCY: ${OLLAMA_MAX_CONCURRENCY:-2}
-  OLLAMA_PROMPT_MAX_INPUT_TOKENS: ${OLLAMA_PROMPT_MAX_INPUT_TOKENS:-2000}
-  OLLAMA_SYSTEM_MAX_TOKENS: ${OLLAMA_SYSTEM_MAX_TOKENS:-500}
-  CLOUD_LLM_TIMEOUT_SECONDS: ${CLOUD_LLM_TIMEOUT_SECONDS:-20}
   CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-3}
   CIRCUIT_BREAKER_RECOVERY_SECONDS: ${CIRCUIT_BREAKER_RECOVERY_SECONDS:-180}
   AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8001}
@@ -73,6 +58,29 @@ x-common-env: &common-env
   ENABLE_GEMINI_OCR: ${ENABLE_GEMINI_OCR:-false}
   FREE_DAILY_QUESTION_GEN_LIMIT: ${FREE_DAILY_QUESTION_GEN_LIMIT:-5}
   PRO_DAILY_QUESTION_GEN_LIMIT: ${PRO_DAILY_QUESTION_GEN_LIMIT:-50}
+  NOTEBOOKLM_FALLBACK_ENABLED: ${NOTEBOOKLM_FALLBACK_ENABLED:-true}
+
+# AI Provider credentials and local model settings — injected EXCLUSIVELY into ai-service & worker
+x-ai-provider-env: &ai-provider-env
+  LLM_PRIMARY_PROVIDER: ${LLM_PRIMARY_PROVIDER:-deepseek}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_API_KEYS: ${GEMINI_API_KEYS:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+  GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash}
+  GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
+  GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-384}
+  DEEPSEEK_ENABLED:
+  DEEPSEEK_API_KEY:
+  DEEPSEEK_BASE_URL:
+  DEEPSEEK_MODEL:
+  OLLAMA_ENABLED: ${OLLAMA_ENABLED:-true}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+  OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-75}
+  OLLAMA_MAX_CONCURRENCY: ${OLLAMA_MAX_CONCURRENCY:-2}
+  OLLAMA_PROMPT_MAX_INPUT_TOKENS: ${OLLAMA_PROMPT_MAX_INPUT_TOKENS:-2000}
+  OLLAMA_SYSTEM_MAX_TOKENS: ${OLLAMA_SYSTEM_MAX_TOKENS:-500}
+  CLOUD_LLM_TIMEOUT_SECONDS: ${CLOUD_LLM_TIMEOUT_SECONDS:-20}
   JEV_ENABLED: ${JEV_ENABLED:-false}
   JEV_API_KEY: ${JEV_API_KEY:-}
   JEV_BASE_URL: ${JEV_BASE_URL:-https://jevmodel.org/v1/systemone}
@@ -80,10 +88,10 @@ x-common-env: &common-env
   JEV_RELEVANCE_THRESHOLD: ${JEV_RELEVANCE_THRESHOLD:-0.60}
   JEV_HIGH_CONFIDENCE_THRESHOLD: ${JEV_HIGH_CONFIDENCE_THRESHOLD:-0.85}
   JEV_LOW_CONFIDENCE_THRESHOLD: ${JEV_LOW_CONFIDENCE_THRESHOLD:-0.60}
-  NOTEBOOKLM_FALLBACK_ENABLED: ${NOTEBOOKLM_FALLBACK_ENABLED:-true}
   NOTEBOOKLM_ENCRYPTION_KEY: ${NOTEBOOKLM_ENCRYPTION_KEY:-}
   NOTEBOOKLM_ENCRYPTED_SESSION: ${NOTEBOOKLM_ENCRYPTED_SESSION:-}
   NOTEBOOKLM_CIRCUIT_BREAKER_TIMEOUT_SECONDS: ${NOTEBOOKLM_CIRCUIT_BREAKER_TIMEOUT_SECONDS:-240}
+  FASTEMBED_CACHE_PATH: /app/.fastembed_cache
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -177,20 +185,16 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: ai-service
     container_name: edusense-ai
     restart: unless-stopped
     command: uvicorn app.ai_service.main:app --host 0.0.0.0 --port 8001 --workers ${AI_SERVICE_CONCURRENCY:-2}
     environment:
-      <<: *common-env
+      <<: [*common-env, *ai-provider-env]
       APP_NAME: ${APP_NAME:-EduSense AI Service}
       DEBUG: ${DEBUG:-true}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:-edusense_dev_password}@postgres:5432/${POSTGRES_DB:-edusense_db}
       REDIS_URL: redis://redis:6379/0
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
-      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
-      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-384}
-      FASTEMBED_CACHE_PATH: /app/.fastembed_cache
     volumes:
       - fastembed_cache:/app/.fastembed_cache
     extra_hosts:
@@ -215,6 +219,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: api-backend
     container_name: edusense-backend
     restart: unless-stopped
     environment:
@@ -233,18 +238,9 @@ services:
       MINIO_SECURE: "false"
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
-      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
-      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-384}
-      FASTEMBED_CACHE_PATH: /app/.fastembed_cache
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/auth/google/callback}
-    volumes:
-      - fastembed_cache:/app/.fastembed_cache
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     ports:
       - "8000:8000"
     networks:
@@ -264,13 +260,14 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: worker
     container_name: edusense-worker
     restart: unless-stopped
     command: celery -A app.worker.celery_app worker --loglevel=info -Q default,documents,summaries,emails,subscriptions,ollama -c 2
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      <<: *common-env
+      <<: [*common-env, *ai-provider-env]
       APP_NAME: ${APP_NAME:-EduSense Worker}
       DEBUG: ${DEBUG:-true}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:-edusense_dev_password}@postgres:5432/${POSTGRES_DB:-edusense_db}
@@ -281,11 +278,6 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
       MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
       MINIO_SECURE: "false"
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
-      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
-      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-384}
-      FASTEMBED_CACHE_PATH: /app/.fastembed_cache
       SMTP_HOST: ${SMTP_HOST:-localhost}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -317,6 +309,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: beat
     container_name: edusense-beat
     restart: unless-stopped
     command: celery -A app.worker.celery_app beat --loglevel=info -s /tmp/celerybeat-schedule

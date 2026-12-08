@@ -616,7 +616,7 @@ def test_gemini_ocr_allowed_when_flag_enabled(monkeypatch: pytest.MonkeyPatch) -
     mock_adapter.extract_text_from_image.return_value = "Extracted text via Gemini 3.8 Flash OCR"
 
     with monkeypatch.context() as m:
-        m.setattr("app.providers.gemini_adapter.get_gemini_adapter", lambda: mock_adapter)
+        m.setattr("app.clients.ai_client.RemoteLLMAdapter", lambda **_kw: mock_adapter)
         result = gemini_ocr_engine(img)
         assert result == "Extracted text via Gemini 3.8 Flash OCR"
         mock_adapter.extract_text_from_image.assert_called_once()

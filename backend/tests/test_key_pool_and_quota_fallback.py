@@ -22,15 +22,13 @@ from httpx import ASGITransport, AsyncClient
 from app.api.v1.question_banks import router as question_banks_router
 from app.core.security import create_access_token
 from app.main import app
-from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import (
     GeminiAdapter,
     GeminiRateLimitError,
     GeminiServiceUnavailableError,
-    get_gemini_adapter,
 )
 from app.providers.key_pool import GeminiKeyPoolManager, compute_key_id
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.providers.usage_logger import AIUsageLogger
 from app.repositories.chapter_repo import ChapterRepository, CourseChapter, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunk, DocumentChunkRepository, get_chunk_repo
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
@@ -536,10 +534,13 @@ async def fb_env() -> AsyncGenerator[dict[str, Any], None]:
     app.dependency_overrides[get_chapter_repo] = lambda: chapter_repo
     app.dependency_overrides[get_chunk_repo] = lambda: chunk_repo
     app.dependency_overrides[get_question_repo] = lambda: question_repo
-    app.dependency_overrides[get_ai_usage_logger] = lambda: _UsageLogger()
+    from app.clients.ai_client import get_embedding_client, get_llm_client
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_usage_logger] = lambda: _UsageLogger()
     app.dependency_overrides[get_quota_service] = lambda: quota_svc
-    app.dependency_overrides[get_gemini_adapter] = lambda: gemini
-    app.dependency_overrides[get_embedding_adapter] = lambda: emb
+    app.dependency_overrides[get_llm_client] = lambda: gemini
+    app.dependency_overrides[get_embedding_client] = lambda: emb
     app.dependency_overrides[get_prompt_sanitizer] = lambda: PromptSanitizer()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

@@ -14,8 +14,9 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
+from app.core.ai_types import cosine_similarity
 from app.core.config import settings
-from app.providers.embedding_adapter import EmbeddingAdapter, cosine_similarity
+from app.core.interfaces import EmbeddingAdapterProtocol
 
 logger = logging.getLogger("edusense.services.semantic_grading")
 
@@ -135,7 +136,7 @@ async def evaluate_short_answer_tiers(
     reference_ans: str,
     accepted_synonyms: list[str] | None,
     max_score: float,
-    embedding_adapter: EmbeddingAdapter | None = None,
+    embedding_adapter: EmbeddingAdapterProtocol | None = None,
 ) -> SemanticGradingDecision:
     """Evaluate a non-empty short answer across Tier 1 (synonyms) and Tier 2 (Dense cosine)."""
     student_norm = normalize_short_answer(student_ans)

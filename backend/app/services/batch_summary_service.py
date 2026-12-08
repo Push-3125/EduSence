@@ -10,9 +10,11 @@ import uuid
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-from app.providers.embedding_adapter import EmbeddingAdapter
-from app.providers.gemini_adapter import GeminiAdapter
-from app.providers.usage_logger import AIUsageLogger
+from app.core.interfaces import (
+    EmbeddingAdapterProtocol,
+    LLMAdapterProtocol,
+    UsageLoggerProtocol,
+)
 from app.repositories.batch_checkpoint_repo import BatchCheckpointRepository
 from app.services.confidence_service import ConfidenceReport, compute_generation_confidence
 from app.services.sanitizer import PromptSanitizer
@@ -99,7 +101,7 @@ def _cosine(vec_a: list[float], vec_b: list[float]) -> float:
 
 async def postprocess_markdown_with_dedup(
     markdown: str,
-    embedding_adapter: EmbeddingAdapter | None = None,
+    embedding_adapter: EmbeddingAdapterProtocol | None = None,
     *,
     dedup_threshold: float = 0.90,
 ) -> str:
@@ -165,10 +167,10 @@ class BatchSummaryService:
     def __init__(
         self,
         checkpoint_repo: BatchCheckpointRepository,
-        gemini_adapter: GeminiAdapter,
-        embedding_adapter: EmbeddingAdapter | None = None,
+        gemini_adapter: LLMAdapterProtocol,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
         token_budget_service: TokenBudgetService | None = None,
-        usage_logger: AIUsageLogger | None = None,
+        usage_logger: UsageLoggerProtocol | None = None,
         sanitizer: PromptSanitizer | None = None,
     ) -> None:
         self.checkpoint_repo = checkpoint_repo

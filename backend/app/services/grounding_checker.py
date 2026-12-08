@@ -22,12 +22,15 @@ from typing import Annotated
 
 from fastapi import Depends
 
-from app.core.config import settings
-from app.providers.embedding_adapter import (
-    EmbeddingAdapter,
-    cosine_similarity,
-    get_embedding_adapter,
+from app.clients.ai_client import RemoteEmbeddingAdapter, get_ai_client
+from app.core.ai_types import (
+    FALLBACK_NO_INFO_TEXT as FALLBACK_NO_INFO_TEXT,
 )
+from app.core.ai_types import (
+    cosine_similarity,
+)
+from app.core.config import settings
+from app.core.interfaces import EmbeddingAdapterProtocol
 from app.repositories.citation_repo import (
     CitationRepository,
     get_citation_repo,
@@ -35,9 +38,6 @@ from app.repositories.citation_repo import (
 from app.services.retrieval_service import RetrievedChunk
 
 logger = logging.getLogger("edusense.services.grounding_checker")
-
-# Fallback response when no retrieved chunks are available (US 2.14)
-FALLBACK_NO_INFO_TEXT = "Không tìm thấy thông tin phù hợp trong các tài liệu đã chọn để trả lời câu hỏi này."
 
 
 # ---------------------------------------------------------------------------
@@ -212,16 +212,16 @@ class GroundingChecker:
     def __init__(
         self,
         citation_repo: CitationRepository | None = None,
-        embedding_adapter: EmbeddingAdapter | None = None,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
     ) -> None:
         self.citation_repo = citation_repo
         self._embedding_adapter = embedding_adapter
 
-    def _get_embedding_adapter(self) -> EmbeddingAdapter | None:
+    def _get_embedding_adapter(self) -> EmbeddingAdapterProtocol | None:
         if self._embedding_adapter is not None:
             return self._embedding_adapter
         try:
-            self._embedding_adapter = get_embedding_adapter()
+            self._embedding_adapter = RemoteEmbeddingAdapter(ai_client=get_ai_client())
             return self._embedding_adapter
         except Exception as exc:
             logger.warning("GroundingChecker: EmbeddingAdapter unavailable (%s); using lexical fallback.", exc)

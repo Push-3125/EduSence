@@ -24,33 +24,29 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends
 
+from app.clients.ai_client import (
+    get_llm_client,
+    get_notebooklm_client,
+)
+from app.core.ai_types import (
+    ChatMessage,
+    NormalizedCitation,
+    sanitize_error_message,
+)
 from app.core.config import settings
-from app.core.errors import AllAIProvidersUnavailableError, GlobalChatExceptionHandler
+from app.core.errors import (
+    AllAIProvidersUnavailableError,
+    GlobalChatExceptionHandler,
+    NotebookLMError,
+)
+from app.core.interfaces import (
+    LLMAdapterProtocol,
+    NotebookLMProviderProtocol,
+    UsageLoggerProtocol,
+)
 from app.core.prompts import (
     AI_OUTPUT_FORMAT_INSTRUCTIONS,
     EDUSENSE_AUDIENCE_AND_TONE_INSTRUCTION,
-)
-from app.providers.chat_provider import (
-    ChatProviderInterface,
-    ChatTurn,
-    FailoverChatProvider,
-    PrimaryRAGProvider,
-)
-from app.providers.gemini_adapter import (
-    ChatMessage,
-    GeminiAdapter,
-    get_gemini_adapter,
-)
-from app.providers.notebooklm_provider import (
-    NotebookLMError,
-    NotebookLMFallbackProvider,
-    get_notebooklm_provider,
-)
-from app.providers.response_normalizer import NormalizedCitation, ResponseNormalizer
-from app.providers.usage_logger import (
-    AIUsageLogger,
-    get_ai_usage_logger,
-    sanitize_error_message,
 )
 from app.repositories.audit_repo import AuditRepository, get_audit_repo
 from app.repositories.chat_repo import (
@@ -66,6 +62,12 @@ from app.repositories.notebook_mapping_repo import (
 )
 from app.repositories.notification_repo import NotificationRepository, get_notification_repo
 from app.repositories.user_repo import UserRepository, get_user_repo
+from app.services.chat_orchestrator import (
+    ChatProviderInterface,
+    ChatTurn,
+    FailoverChatProvider,
+    PrimaryRAGProvider,
+)
 from app.services.confidence_service import (
     RAG_CAUTION_WARNING,
     RagGateDecision,
@@ -84,6 +86,7 @@ from app.services.quota_service import (
     QuotaServiceUnavailableError,
     get_quota_service,
 )
+from app.services.response_normalizer import ResponseNormalizer
 from app.services.retrieval_service import (
     RetrievalService,
     get_retrieval_service,
@@ -98,6 +101,7 @@ from app.services.token_budget_service import (
     get_feature_token_budget,
     get_token_budget_service,
 )
+from app.services.usage_service import get_usage_logger
 from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
 
 logger = logging.getLogger("edusense.services.chat")
@@ -294,15 +298,15 @@ class ChatService:
     def __init__(
         self,
         chat_repo: ChatRepository,
-        gemini_adapter: GeminiAdapter,
+        gemini_adapter: LLMAdapterProtocol,
         quota_service: AIQuotaService,
-        usage_logger: AIUsageLogger,
+        usage_logger: UsageLoggerProtocol,
         retrieval_service: RetrievalService | None = None,
         sanitizer: PromptSanitizer | None = None,
         grounding_checker: GroundingChecker | None = None,
         course_repo: CourseRepository | None = None,
         notebook_mapping_repo: NotebookMappingRepository | None = None,
-        notebooklm_provider: NotebookLMFallbackProvider | None = None,
+        notebooklm_provider: NotebookLMProviderProtocol | None = None,
         chat_provider: ChatProviderInterface | None = None,
         response_normalizer: ResponseNormalizer | None = None,
         audit_repo: AuditRepository | None = None,
@@ -1490,9 +1494,9 @@ class ChatService:
 
 def get_chat_service(
     chat_repo: Annotated[ChatRepository, Depends(get_chat_repo)],
-    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
+    gemini_adapter: Annotated[LLMAdapterProtocol, Depends(get_llm_client)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
-    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    usage_logger: Annotated[UsageLoggerProtocol, Depends(get_usage_logger)],
     retrieval_service: Annotated[RetrievalService, Depends(get_retrieval_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     grounding_checker: Annotated[GroundingChecker, Depends(get_grounding_checker)],
@@ -1500,6 +1504,7 @@ def get_chat_service(
     notebook_mapping_repo: Annotated[
         NotebookMappingRepository, Depends(get_notebook_mapping_repo)
     ],
+    notebooklm_provider: Annotated[NotebookLMProviderProtocol, Depends(get_notebooklm_client)],
     audit_repo: Annotated[AuditRepository, Depends(get_audit_repo)],
     notification_repo: Annotated[NotificationRepository, Depends(get_notification_repo)],
     user_repo: Annotated[UserRepository, Depends(get_user_repo)],
@@ -1516,7 +1521,7 @@ def get_chat_service(
         grounding_checker=grounding_checker,
         course_repo=course_repo,
         notebook_mapping_repo=notebook_mapping_repo,
-        notebooklm_provider=get_notebooklm_provider(),
+        notebooklm_provider=notebooklm_provider,
         audit_repo=audit_repo,
         notification_repo=notification_repo,
         user_repo=user_repo,

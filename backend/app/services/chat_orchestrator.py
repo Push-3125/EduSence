@@ -1,11 +1,7 @@
-"""Abstract Chat Provider Interface & Automatic Failover Orchestrator (Task 4.1 & 4.3).
+"""Abstract Chat RAG Pipeline & Automatic NotebookLM Failover Orchestrator.
 
-Defines:
-- `ChatProviderInterface`: Unified async interface for RAG answer generation.
-- `PrimaryRAGProvider`: Primary Vector DB (`RetrievalService`) + `GeminiAdapter` pipeline.
-- `FailoverChatProvider`: Always invokes `PrimaryRAGProvider` first; fails over to
-  `NotebookLMFallbackProvider` ONLY on quota/infrastructure failures (429, 502, 503, Timeout, CircuitOpen)
-  and strictly scoped to the verified 1-1 `notebook_id` mapped to `course_id`.
+Moved out of `app/providers/` so the `Providers` shared package stays 100% pure
+with zero upward imports into `app.services` or `app.repositories`.
 """
 
 from __future__ import annotations
@@ -17,39 +13,31 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from app.core.ai_types import (
+    FALLBACK_NO_INFO_TEXT,
+    ChatTurn,
+    RetrievedChunk,
+)
 from app.core.config import settings
-from app.providers.gemini_adapter import (
-    GeminiAdapter,
+from app.core.errors import (
     GeminiAdapterError,
     GeminiCircuitOpenError,
     GeminiConfigurationError,
     GeminiRateLimitError,
     GeminiServiceUnavailableError,
     GeminiTimeoutError,
-)
-from app.providers.notebooklm_provider import (
-    NotebookLMFallbackProvider,
     NotebookLMNotSyncedError,
 )
+from app.core.interfaces import LLMAdapterProtocol, NotebookLMProviderProtocol
 from app.repositories.notebook_mapping_repo import NotebookMappingRepository
 from app.services.confidence_service import RagGateDecision, evaluate_rag_retrieval_gate
-from app.services.grounding_checker import FALLBACK_NO_INFO_TEXT
 from app.services.retrieval_service import (
     RetrievalService,
-    RetrievedChunk,
     format_context_block,
 )
 from app.services.sanitizer import PromptSanitizer
 
-logger = logging.getLogger("edusense.providers.chat_provider")
-
-
-@dataclass(frozen=True)
-class ChatTurn:
-    """Single historical turn injected into RAG prompt context."""
-
-    role: Literal["user", "assistant"]
-    content: str
+logger = logging.getLogger("edusense.services.chat_orchestrator")
 
 
 @dataclass
@@ -85,14 +73,7 @@ def format_history_context(history: list[ChatTurn], max_chars_per_turn: int = 40
 
 
 def is_primary_failover_error(exc: Exception) -> bool:
-    """Return True ONLY when primary provider failed due to quota or upstream infra errors.
-
-    Matches Task 4.1 failover conditions:
-    - 429 / ResourceExhausted / GeminiRateLimitError
-    - 502 Bad Gateway / 503 Service Unavailable / GeminiServiceUnavailableError
-    - TimeoutError / asyncio.TimeoutError / GeminiTimeoutError
-    - GeminiCircuitOpenError
-    """
+    """Return True ONLY when primary provider failed due to quota or upstream infra errors."""
     if isinstance(
         exc,
         (
@@ -146,12 +127,12 @@ class ChatProviderInterface(ABC):
 
 
 class PrimaryRAGProvider(ChatProviderInterface):
-    """Primary RAG pipeline combining pgvector RetrievalService and GeminiAdapter."""
+    """Primary RAG pipeline combining pgvector RetrievalService and LLMAdapterProtocol."""
 
     def __init__(
         self,
         retrieval_service: RetrievalService,
-        gemini_adapter: GeminiAdapter,
+        gemini_adapter: LLMAdapterProtocol,
         sanitizer: PromptSanitizer | None = None,
         default_system_instruction: str = "",
     ) -> None:
@@ -235,7 +216,7 @@ class PrimaryRAGProvider(ChatProviderInterface):
         pre_retrieved: tuple[bool, list[RetrievedChunk]] | None = None,
         route_to_ollama: bool = False,
     ) -> ChatProviderResult:
-        """Execute vector retrieval + Gemini generation with 3-5 turn context injection."""
+        """Execute vector retrieval + LLM generation with 3-5 turn context injection."""
         if pre_retrieved is not None:
             has_context, chunks = pre_retrieved
         else:
@@ -296,7 +277,7 @@ class FailoverChatProvider(ChatProviderInterface):
     def __init__(
         self,
         primary_provider: PrimaryRAGProvider,
-        fallback_provider: NotebookLMFallbackProvider | None = None,
+        fallback_provider: NotebookLMProviderProtocol | None = None,
         mapping_repo: NotebookMappingRepository | None = None,
     ) -> None:
         self.primary_provider = primary_provider
@@ -348,7 +329,7 @@ class FailoverChatProvider(ChatProviderInterface):
                 raise
 
             logger.warning(
-                "PrimaryRAGProvider failed with %s; failing over to NotebookLMFallbackProvider for course_id=%s.",
+                "PrimaryRAGProvider failed with %s; failing over to NotebookLM fallback for course_id=%s.",
                 type(exc).__name__,
                 course_id,
             )

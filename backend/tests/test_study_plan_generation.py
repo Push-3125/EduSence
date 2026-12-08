@@ -39,11 +39,9 @@ from app.providers.gemini_adapter import (
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiTimeoutError,
-    get_gemini_adapter,
 )
 from app.providers.usage_logger import (
     AIUsageLogger,
-    get_ai_usage_logger,
 )
 from app.repositories.ai_usage_repo import AIUsageLog
 from app.repositories.course_repo import Course, CourseRepository
@@ -543,9 +541,12 @@ async def client(
     app.dependency_overrides[get_user_repo] = lambda: fake_user_repo
     app.dependency_overrides[get_study_plan_repo] = lambda: fake_plan_repo
     app.dependency_overrides[get_calendar_service] = lambda: fake_calendar_service
-    app.dependency_overrides[get_ai_usage_logger] = lambda: fake_usage_logger
+    from app.clients.ai_client import get_llm_client
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_usage_logger] = lambda: fake_usage_logger
     app.dependency_overrides[get_quota_service] = lambda: fake_quota_service
-    app.dependency_overrides[get_gemini_adapter] = lambda: mock_gemini_adapter
+    app.dependency_overrides[get_llm_client] = lambda: mock_gemini_adapter
     app.dependency_overrides[get_prompt_sanitizer] = lambda: sanitizer
     from app.services.token_budget_service import TokenBudgetService, get_token_budget_service
 

@@ -21,15 +21,9 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
+from app.clients.ai_client import get_llm_client
+from app.core.interfaces import LLMAdapterProtocol, UsageLoggerProtocol
 from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
-from app.providers.gemini_adapter import (
-    GeminiAdapter,
-    get_gemini_adapter,
-)
-from app.providers.usage_logger import (
-    AIUsageLogger,
-    get_ai_usage_logger,
-)
 from app.repositories.job_repo import (
     JobRepository,
     get_job_repo,
@@ -59,6 +53,7 @@ from app.services.token_budget_service import (
     get_feature_token_budget,
     get_token_budget_service,
 )
+from app.services.usage_service import get_usage_logger
 
 logger = logging.getLogger("edusense.services.study_plan")
 VN_TZ = timezone(timedelta(hours=7))
@@ -193,10 +188,10 @@ class StudyPlanService:
         self,
         study_plan_repo: StudyPlanRepository,
         calendar_service: CalendarService,
-        gemini_adapter: GeminiAdapter,
+        gemini_adapter: LLMAdapterProtocol,
         sanitizer: PromptSanitizer,
         quota_service: AIQuotaService,
-        usage_logger: AIUsageLogger,
+        usage_logger: UsageLoggerProtocol,
         job_repo: JobRepository | None = None,
         token_budget_service: TokenBudgetService | None = None,
     ) -> None:
@@ -750,10 +745,10 @@ class StudyPlanService:
 def get_study_plan_service(
     study_plan_repo: Annotated[StudyPlanRepository, Depends(get_study_plan_repo)],
     calendar_service: Annotated[CalendarService, Depends(get_calendar_service)],
-    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
+    gemini_adapter: Annotated[LLMAdapterProtocol, Depends(get_llm_client)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
-    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    usage_logger: Annotated[UsageLoggerProtocol, Depends(get_usage_logger)],
     job_repo: Annotated[JobRepository, Depends(get_job_repo)],
     token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
 ) -> StudyPlanService:

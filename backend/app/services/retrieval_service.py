@@ -18,8 +18,10 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 
+from app.clients.ai_client import get_embedding_client
+from app.core.ai_types import RetrievedChunk as RetrievedChunk
 from app.core.config import settings
-from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
+from app.core.interfaces import EmbeddingAdapterProtocol
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 
 logger = logging.getLogger(__name__)
@@ -43,17 +45,7 @@ class EmptyQueryError(RetrievalError):
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class RetrievedChunk:
-    """Decoupled DTO representing a retrieved document chunk with similarity score."""
-
-    chunk_id: uuid.UUID
-    document_id: uuid.UUID
-    document_title: str
-    chunk_index: int
-    page_number: int | None
-    content: str
-    similarity_score: float
+# RetrievedChunk is re-exported from app.core.ai_types above.
 
 
 @dataclass
@@ -99,7 +91,7 @@ class RetrievalService:
     def __init__(
         self,
         chunk_repo: DocumentChunkRepository,
-        embedding_adapter: EmbeddingAdapter,
+        embedding_adapter: EmbeddingAdapterProtocol,
     ) -> None:
         self.chunk_repo = chunk_repo
         self.embedding_adapter = embedding_adapter
@@ -117,7 +109,7 @@ class RetrievalService:
 
         Steps:
         1. Validates query is non-empty.
-        2. Generates query vector via `embedding_adapter.aembed_text(query)` (768 dimensions).
+        2. Generates query vector via `embedding_adapter.aembed_text(query)` (384 dimensions).
         3. Queries `chunk_repo` with strict `user_id` filtering, and optional `document_ids` or `course_id` filters.
         4. Filters results by `similarity >= min_similarity`.
         5. Limits to `top_k`.
@@ -277,7 +269,7 @@ class RetrievalService:
 
 def get_retrieval_service(
     chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
-    embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
+    embedding_adapter: Annotated[EmbeddingAdapterProtocol, Depends(get_embedding_client)],
 ) -> RetrievalService:
     """FastAPI dependency provider for RetrievalService."""
     return RetrievalService(

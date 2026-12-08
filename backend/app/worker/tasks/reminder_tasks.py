@@ -22,6 +22,7 @@ from app.core.database import create_worker_session_factory
 async_session_factory = create_worker_session_factory()
 from app.repositories.exam_repo import ExamRepository
 from app.repositories.notification_repo import NotificationRepository
+from app.repositories.study_plan_repo import StudyPlanRepository
 from app.services.email_service import get_email_service
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
@@ -185,6 +186,120 @@ def scan_upcoming_exam_reminders(
     return _run_async(_execute)
 
 
+def _extract_study_plan_reminder_key(*args: Any, **kwargs: Any) -> str:
+    """Extract or generate deterministic daily idempotency key for study plan deadline scan."""
+    if kwargs.get("run_key"):
+        return str(kwargs["run_key"])
+    for arg in args:
+        if isinstance(arg, str) and arg.startswith(("run_", "test_", "job_")):
+            return arg
+    return f"study_plan_scan_{datetime.now(UTC).strftime('%Y%m%d')}"
+
+
+@celery_app.task(
+    name="app.worker.tasks.reminder_tasks.scan_upcoming_study_plan_reminders",
+    max_retries=3,
+    default_retry_delay=60,
+)
+@idempotent_task(
+    task_name="scan_upcoming_study_plan_reminders",
+    key_param=_extract_study_plan_reminder_key,
+)
+def scan_upcoming_study_plan_reminders(
+    days_ahead: int = 2,
+    run_key: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Scan upcoming study plan item deadlines and send reminder emails (Deadline Scanner §4.2.1)."""
+
+    async def _execute() -> dict[str, Any]:
+        async with async_session_factory() as session:
+            plan_repo = StudyPlanRepository(session)
+            notif_repo = NotificationRepository(session)
+            email_svc = get_email_service()
+
+            now = datetime.now(UTC)
+            max_due = now + timedelta(days=days_ahead)
+
+            records = await plan_repo.list_upcoming_items_between(
+                start_dt=now,
+                end_dt=max_due,
+            )
+            scanned_count = len(records)
+            sent_count = 0
+            skipped_count = 0
+
+            for item, plan, user_email in records:
+                due_dt = (
+                    item.scheduled_start
+                    if item.scheduled_start.tzinfo
+                    else item.scheduled_start.replace(tzinfo=UTC)
+                )
+                dedup_key = f"study_plan_item:{item.id}:{due_dt.date()}"
+                already_sent = await notif_repo.exists_by_dedup_key(
+                    user_id=plan.user_id,
+                    channel="email",
+                    deduplication_key=dedup_key,
+                )
+                if already_sent:
+                    skipped_count += 1
+                    continue
+
+                due_str = due_dt.strftime("%Y-%m-%d %H:%M UTC")
+                subject = f"Study Plan Reminder: {item.title}"
+                body_text = (
+                    f"Hello,\n\n"
+                    f"This is a reminder for your study plan item '{item.title}' "
+                    f"in plan '{plan.name}', scheduled at {due_str}.\n\n"
+                    f"Stay on track!\nEduSense Team"
+                )
+                body_html = (
+                    f"<p>Hello,</p>"
+                    f"<p>Reminder for your study plan item <strong>{html.escape(item.title)}</strong> "
+                    f"in plan <strong>{html.escape(plan.name)}</strong> scheduled at "
+                    f"<strong>{due_str}</strong>.</p>"
+                    f"<p>Stay on track!<br>EduSense Team</p>"
+                )
+
+                email_sent = email_svc.send_email(
+                    to_email=user_email,
+                    subject=subject,
+                    body_text=body_text,
+                    body_html=body_html,
+                )
+                if email_sent:
+                    await notif_repo.create(
+                        user_id=plan.user_id,
+                        notification_type="study_plan_reminder",
+                        category="study_plans",
+                        title=f"Study Plan Reminder: {item.title}",
+                        content=f"Study task '{item.title}' in '{plan.name}' is due at {due_str}.",
+                        channel="email",
+                        deduplication_key=dedup_key,
+                        target_url="/study-plans",
+                        status="sent",
+                        sent_at=datetime.now(UTC),
+                    )
+                    sent_count += 1
+                else:
+                    logger.error(
+                        "Failed to send study plan reminder email to %s for item %s",
+                        user_email,
+                        item.id,
+                    )
+
+            await session.commit()
+            return {
+                "status": "completed",
+                "scanned": scanned_count,
+                "sent": sent_count,
+                "skipped": skipped_count,
+            }
+
+    return _run_async(_execute)
+
+
 __all__ = [
     "scan_upcoming_exam_reminders",
+    "scan_upcoming_study_plan_reminders",
 ]

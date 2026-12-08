@@ -150,7 +150,7 @@ class DocumentChunkRepository:
         return list(result.scalars().all())
 
     async def get_text_chunks_by_document(self, document_id: uuid.UUID) -> list[DocumentChunk]:
-        """Fetch chunks belonging to a document ordered sequentially without loading 768-dim embedding vectors."""
+        """Fetch chunks belonging to a document ordered sequentially without loading embedding vectors."""
         if not hasattr(self, "session"):
             return await self.get_chunks_by_document(document_id)
         stmt = (
@@ -206,7 +206,7 @@ class DocumentChunkRepository:
         user_id: uuid.UUID,
         chapter_id: uuid.UUID,
     ) -> list[DocumentChunk]:
-        """Fetch text chunks assigned to a chapter without loading 768-dim embedding vectors."""
+        """Fetch text chunks assigned to a chapter without loading embedding vectors."""
         if not hasattr(self, "session"):
             return await self.get_chunks_by_chapter(user_id=user_id, chapter_id=chapter_id)
         stmt = (
@@ -258,7 +258,7 @@ class DocumentChunkRepository:
 
         Args:
             user_id: Authenticated student UUID (strict tenant isolation).
-            query_embedding: 768-dimensional query vector.
+            query_embedding: Dense query vector matching configured EMBEDDING_DIMENSION (384-dim).
             limit: Maximum chunks to return.
             min_similarity: Minimum cosine similarity threshold [0.0, 1.0].
             course_id: Optional course filter.

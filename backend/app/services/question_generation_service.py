@@ -24,19 +24,21 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.clients.ai_client import get_embedding_client, get_llm_client
 from app.core.config import settings
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
-from app.providers.embedding_adapter import EmbeddingAdapter, get_embedding_adapter
-from app.providers.gemini_adapter import (
-    GeminiAdapter,
+from app.core.errors import (
     GeminiAdapterError,
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiServiceUnavailableError,
     GeminiTimeoutError,
-    get_gemini_adapter,
 )
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.core.interfaces import (
+    EmbeddingAdapterProtocol,
+    LLMAdapterProtocol,
+    UsageLoggerProtocol,
+)
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.repositories.chapter_repo import ChapterRepository, CourseChapter, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.clo_repo import CLORepository, get_clo_repo
@@ -64,6 +66,7 @@ from app.services.token_budget_service import (
     get_feature_token_budget,
     get_token_budget_service,
 )
+from app.services.usage_service import get_usage_logger
 
 MAX_QUESTIONS_PER_REQUEST: int = 30
 
@@ -543,12 +546,12 @@ class QuestionGenerationService:
         question_repo: QuestionRepository,
         document_repo: DocumentRepository,
         chunk_repo: DocumentChunkRepository,
-        gemini_adapter: GeminiAdapter,
-        usage_logger: AIUsageLogger,
+        gemini_adapter: LLMAdapterProtocol,
+        usage_logger: UsageLoggerProtocol,
         quota_service: AIQuotaService,
         sanitizer: PromptSanitizer,
         course_repo: CourseRepository | None = None,
-        embedding_adapter: EmbeddingAdapter | None = None,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
         chapter_repo: ChapterRepository | None = None,
         clo_repo: CLORepository | None = None,
         token_budget_service: TokenBudgetService | None = None,
@@ -3488,12 +3491,12 @@ def get_question_service(
     question_repo: Annotated[QuestionRepository, Depends(get_question_repo)],
     document_repo: Annotated[DocumentRepository, Depends(get_document_repo)],
     chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
-    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
-    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    gemini_adapter: Annotated[LLMAdapterProtocol, Depends(get_llm_client)],
+    usage_logger: Annotated[UsageLoggerProtocol, Depends(get_usage_logger)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
-    embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
+    embedding_adapter: Annotated[EmbeddingAdapterProtocol, Depends(get_embedding_client)],
     chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
     clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
     token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],

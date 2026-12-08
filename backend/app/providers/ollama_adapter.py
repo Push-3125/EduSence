@@ -18,17 +18,19 @@ import logging
 import re
 import threading
 import weakref
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel
 
 from app.clients.redis_client import get_redis_client, get_shared_http_client
+from app.core.ai_types import (
+    ChatMessage,
+    GeminiResponse,
+    count_tokens,
+    truncate_text_to_tokens,
+)
 from app.core.config import settings
-from app.services.token_budget_service import count_tokens, truncate_text_to_tokens
-
-if TYPE_CHECKING:
-    from app.providers.gemini_adapter import ChatMessage, GeminiResponse
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
