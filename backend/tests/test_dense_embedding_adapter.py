@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from app.core.config import settings
 from app.providers.embedding_adapter import (
     EmbeddingAdapter,
     cosine_similarity,
@@ -36,8 +38,12 @@ def test_cosine_similarity_edges() -> None:
     assert cosine_similarity([1.0], [1.0, 2.0]) == 0.0
 
 
-def test_cold_start_local_model_thread_safe() -> None:
+def test_cold_start_local_model_thread_safe(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     """Audit #23: concurrent threads on cold start must load the ONNX model only once."""
+    monkeypatch.setattr(settings, "fastembed_cache_path", str(tmp_path / "fastembed_cache"))
     load_calls = 0
 
     class FakeModel:

@@ -52,6 +52,7 @@ from app.services.quota_service import (
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
+    consume_reserved_daily_tokens,
     count_tokens,
     fit_contexts_to_token_budget,
     get_feature_token_budget,
@@ -395,29 +396,42 @@ class SummaryService:
                 retrieved_contexts=contexts,
             )
 
-            # Audit #4: fail-closed daily token budget check (never swallow TokenBudgetUnavailableError)
-            route_to_ollama = False
-            if self.token_budget_service is not None:
-                est_tokens = (
-                    count_tokens(isolated_prompt.system_instruction)
-                    + count_tokens(isolated_prompt.user_content)
-                    + budget.max_output_tokens
-                )
-                decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                    user_id=user_id,
-                    estimated_tokens=est_tokens,
-                    plan_code=plan_code,
-                )
-                route_to_ollama = decision.route_to_ollama
-
             start_time = time.monotonic()
             async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                response = await self.gemini_adapter.agenerate_text(
-                    prompt=isolated_prompt.user_content,
-                    system_instruction=isolated_prompt.system_instruction,
-                    max_output_tokens=budget.max_output_tokens,
-                    route_to_ollama=route_to_ollama,
-                )
+                # Audit #4: fail-closed daily token budget check (never swallow TokenBudgetUnavailableError)
+                route_to_ollama = False
+                reserved_est_tokens = 0
+                if self.token_budget_service is not None:
+                    est_tokens = (
+                        count_tokens(isolated_prompt.system_instruction)
+                        + count_tokens(isolated_prompt.user_content)
+                        + budget.max_output_tokens
+                    )
+                    decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                        user_id=user_id,
+                        estimated_tokens=est_tokens,
+                        plan_code=plan_code,
+                    )
+                    route_to_ollama = decision.route_to_ollama
+                    if not route_to_ollama:
+                        reserved_est_tokens = est_tokens
+
+                try:
+                    response = await self.gemini_adapter.agenerate_text(
+                        prompt=isolated_prompt.user_content,
+                        system_instruction=isolated_prompt.system_instruction,
+                        max_output_tokens=budget.max_output_tokens,
+                        route_to_ollama=route_to_ollama,
+                    )
+                except Exception:
+                    if self.token_budget_service is not None and reserved_est_tokens > 0:
+                        consume_reserved_daily_tokens(user_id)
+                        await self.token_budget_service.reconcile_actual_tokens(
+                            user_id=user_id,
+                            estimated_tokens=reserved_est_tokens,
+                            actual_tokens=0,
+                        )
+                    raise
 
             latency_ms = int((time.monotonic() - start_time) * 1000)
             summary_content = response.text if hasattr(response, "text") else str(response)

@@ -577,11 +577,13 @@ async def setup_environment(
     app.dependency_overrides[get_summary_repo] = lambda: fake_summary_repo
     app.dependency_overrides[get_job_repo] = lambda: fake_job_repo
     from app.clients.ai_client import get_llm_client
+    from app.services.token_budget_service import TokenBudgetService, get_token_budget_service
     from app.services.usage_service import get_usage_logger
 
     app.dependency_overrides[get_llm_client] = lambda: fake_gemini
     app.dependency_overrides[get_usage_logger] = lambda: fake_logger
     app.dependency_overrides[get_quota_service] = lambda: fake_quota
+    app.dependency_overrides[get_token_budget_service] = lambda: TokenBudgetService(redis_client=None)
 
     yield {
         "user_a": user_a,
@@ -952,6 +954,62 @@ async def test_quota_and_circuit_breaker_errors(
     )
     assert res_to.status_code == 504
     fake_gemini.simulated_exception = None
+
+
+@pytest.mark.asyncio
+async def test_summary_refunds_reserved_daily_tokens_on_llm_error(
+    client: AsyncClient,
+    setup_environment: dict[str, Any],
+) -> None:
+    """Verify reserved daily cloud tokens are refunded when LLM generation fails."""
+    from app.services.token_budget_service import (
+        TokenBudgetDecision,
+        TokenBudgetService,
+        get_token_budget_service,
+    )
+
+    class RecordingTokenBudgetService(TokenBudgetService):
+        def __init__(self) -> None:
+            super().__init__(redis_client=None)
+            self.reserved: list[int] = []
+            self.reconciled: list[tuple[int, int]] = []
+
+        async def check_and_reserve_daily_tokens(
+            self,
+            *,
+            user_id: uuid.UUID,
+            estimated_tokens: int,
+            plan_code: str = "free",
+        ) -> TokenBudgetDecision:
+            self.reserved.append(estimated_tokens)
+            return TokenBudgetDecision(allowed=True, used_tokens=estimated_tokens, daily_budget=15000)
+
+        async def reconcile_actual_tokens(
+            self,
+            *,
+            user_id: uuid.UUID,
+            estimated_tokens: int,
+            actual_tokens: int,
+        ) -> None:
+            self.reconciled.append((estimated_tokens, actual_tokens))
+
+    env = setup_environment
+    headers = {"Authorization": f"Bearer {env['token_a']}"}
+    doc_id = env["doc_a"].id
+    fake_gemini: FakeGeminiAdapter = env["fake_gemini"]
+    budget_spy = RecordingTokenBudgetService()
+    app.dependency_overrides[get_token_budget_service] = lambda: budget_spy
+
+    fake_gemini.simulated_exception = GeminiTimeoutError("Generation Timeout")
+    res = await client.post(
+        f"/api/v1/documents/{doc_id}/summaries",
+        headers=headers,
+    )
+    fake_gemini.simulated_exception = None
+
+    assert res.status_code == 504
+    assert len(budget_spy.reserved) == 1
+    assert budget_spy.reconciled == [(budget_spy.reserved[0], 0)]
 
 
 def test_celery_generate_summary_task_execution() -> None:

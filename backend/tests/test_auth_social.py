@@ -228,6 +228,22 @@ def fake_repo() -> FakeSocialUserRepository:
     return FakeSocialUserRepository()
 
 
+@pytest.fixture(autouse=True)
+def _configure_google_oauth_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provide deterministic Google OAuth settings when CI runs without .env."""
+    monkeypatch.setattr(
+        settings,
+        "google_client_id",
+        "test-google-client-id.apps.googleusercontent.com",
+    )
+    monkeypatch.setattr(settings, "google_client_secret", "test-google-client-secret")
+    monkeypatch.setattr(
+        settings,
+        "google_redirect_uri",
+        "http://localhost:8000/api/v1/auth/google/callback",
+    )
+
+
 @pytest.fixture
 def auth_service(fake_repo: FakeSocialUserRepository) -> AuthService:
     return AuthService(user_repo=fake_repo)
