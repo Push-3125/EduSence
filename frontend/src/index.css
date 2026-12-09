@@ -113,6 +113,7 @@
 
 @layer base {
   :root {
+    color-scheme: light;
     /* Light Mode — EduSense Design System v2.3 */
     --background: #F9F8FD;
     --page-max-width: 1680px;
@@ -231,6 +232,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     /* Dark Mode — Night-Owl Study Mode v2.3 */
     --background: #0B0A12;
     --surface: #14121F;
