@@ -17,6 +17,7 @@ from app.clients.ai_client import (
     get_embedding_client,
     get_llm_client,
 )
+from app.core.config import settings
 from app.core.errors import GeminiAdapterError, TokenBudgetUnavailableError
 from app.core.interfaces import (
     EmbeddingAdapterProtocol,
@@ -45,8 +46,10 @@ from app.services.clo_service import (
     build_sanitized_clo_context,
     sanitize_clo_text,
 )
-from app.services.confidence_service import compute_generation_confidence
+from app.services.confidence_service import RAG_CAUTION_WARNING, compute_generation_confidence
+from app.services.grounding_checker import GroundingChecker
 from app.services.quota_service import AIQuotaService, QuotaError, get_quota_service
+from app.services.retrieval_service import RetrievedChunk
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
@@ -471,19 +474,24 @@ class ChapterService:
                 target_clos = await self.clo_repo.list_by_course(course_id=course_id, user_id=user_id)
         clo_ids_out = [str(c.id) for c in target_clos]
 
+        prev_status = chapter.status
         await self.chapter_repo.update(chapter, status="generating")
-        generated, status_val, conf_score, conf_level = await self._generate_chapter_summary(
-            course=course,
-            default_title=chapter.title,
-            chunks=chunks,
-            user_id=user_id,
-            plan_code=plan_code,
-            target_clos=target_clos,
-        )
+        try:
+            generated, status_val, conf_score, conf_level = await self._generate_chapter_summary(
+                course=course,
+                default_title=chapter.title,
+                chunks=chunks,
+                user_id=user_id,
+                plan_code=plan_code,
+                target_clos=target_clos,
+            )
+        except ChapterServiceError:
+            await self.chapter_repo.update(chapter, status=prev_status)
+            raise
 
         updated = await self.chapter_repo.update(
             chapter,
-            title=generated.title or chapter.title,
+            title=chapter.title or generated.title,
             short_description=generated.short_description,
             detailed_summary=generated.detailed_summary,
             key_topics=list(generated.key_topics or []),
@@ -493,10 +501,6 @@ class ChapterService:
             clo_ids=clo_ids_out,
             summary_scope_mode="chapter_current",
         )
-        if chapter.source_document_id is not None:
-            await self._sync_course_summary_chapters(
-                course=course, user_id=user_id, source_document_id=chapter.source_document_id
-            )
         return self._to_detail_dto(course, updated)
 
     # -----------------------------------------------------------------------
@@ -1031,6 +1035,7 @@ class ChapterService:
             "(tiêu đề mục, giải thích sâu các khái niệm/nguyên lý, công thức/ví dụ minh họa, đối chiếu mã CLO nếu có trong ngữ cảnh).\n"  # noqa: E501
             "4. 'key_topics': Danh sách 3-8 chủ đề trọng tâm.\n"
             "5. 'key_concepts': Danh sách khái niệm cốt lõi kèm định nghĩa đầy đủ.\n"
+            "CHỈ tóm tắt dựa trên nội dung tài liệu trong <untrusted_student_context>; TUYỆT ĐỐI KHÔNG dùng kiến thức bên ngoài hoặc tự suy diễn nội dung không có trong tài liệu.\n"  # noqa: E501
             "TUYỆT ĐỐI KHÔNG nhắc lại thông tin hành chính (mã môn, số tín chỉ, giờ giảng, chuyên cần, nhà xuất bản). Luôn gọi người học là 'học viên'.\n"  # noqa: E501
             "Viết bằng TIẾNG VIỆT chuẩn học thuật.\n\n"
             f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
@@ -1038,7 +1043,10 @@ class ChapterService:
         )
         isolated = self.sanitizer.build_isolated_prompt(
             system_base=system_base,
-            user_query=f"Tạo tóm tắt chi tiết cho chương '{safe_title}' thuộc môn '{safe_course}'.",
+            user_query=(
+                f"Tạo tóm tắt chi tiết từ tài liệu ngữ cảnh cho chương '{safe_title}' "
+                f"(môn '{safe_course}'), chỉ bám sát nội dung được cung cấp."
+            ),
             retrieved_contexts=contexts,
         )
         budget = get_feature_token_budget("summary")
@@ -1071,6 +1079,7 @@ class ChapterService:
 
             conf_score: float | None = None
             conf_level: str | None = None
+            embedding_ok = False
             if self.embedding_adapter is not None and (generated.detailed_summary or "").strip():
                 conf = await compute_generation_confidence(
                     generated_text=generated.detailed_summary,
@@ -1078,8 +1087,57 @@ class ChapterService:
                     embedding_adapter=self.embedding_adapter,
                     feature="chapter_summary",
                 )
-                conf_score = conf.score
-                conf_level = conf.level
+                if conf.breakdown.get("reason") != "embedding_error":
+                    conf_score = conf.score
+                    conf_level = conf.level
+                    embedding_ok = True
+
+            # Grounding gate before persisting (Invariant 5)
+            grounding_chunks = [
+                RetrievedChunk(
+                    chunk_id=uuid.uuid4(),
+                    document_id=course.id,
+                    document_title=safe_title,
+                    chunk_index=idx,
+                    page_number=None,
+                    content=ctx,
+                    similarity_score=1.0,
+                )
+                for idx, ctx in enumerate(chunk_texts)
+                if ctx and ctx.strip()
+            ]
+            grounding_eval = await GroundingChecker(
+                embedding_adapter=self.embedding_adapter if embedding_ok else None
+            ).verify_and_ground(
+                generated_text=generated.detailed_summary or "",
+                retrieved_chunks=grounding_chunks,
+                min_grounding_threshold=settings.rag_chat_abstain_threshold,
+            )
+            effective_grounding = max(
+                grounding_eval.grounding_score,
+                conf_score if conf_score is not None else 0.0,
+            )
+            if effective_grounding < settings.rag_chat_abstain_threshold:
+                if embedding_ok:
+                    raise ChapterServiceError(
+                        "Nội dung tóm tắt chương không đủ độ bám sát tài liệu gốc "
+                        f"(grounding_score={effective_grounding:.2f}). Vui lòng thử lại."
+                    )
+                detail_text = generated.detailed_summary or ""
+                if RAG_CAUTION_WARNING.strip() not in detail_text:
+                    generated = generated.model_copy(
+                        update={"detailed_summary": f"{detail_text}{RAG_CAUTION_WARNING}"}
+                    )
+                conf_score = effective_grounding
+                conf_level = "low"
+            elif effective_grounding < settings.confidence_medium_threshold:
+                detail_text = generated.detailed_summary or ""
+                if RAG_CAUTION_WARNING.strip() not in detail_text:
+                    generated = generated.model_copy(
+                        update={"detailed_summary": f"{detail_text}{RAG_CAUTION_WARNING}"}
+                    )
+                conf_score = effective_grounding
+                conf_level = "low"
 
             await self._log_usage(
                 user_id=user_id,
@@ -1090,7 +1148,7 @@ class ChapterService:
                 confidence_level=conf_level,
             )
             return generated, "ready", conf_score, conf_level
-        except (QuotaError, TokenBudgetUnavailableError):
+        except (QuotaError, TokenBudgetUnavailableError, ChapterServiceError):
             raise
         except (GeminiAdapterError, Exception) as exc:
             logger.warning("Chapter summary AI generation failed for '%s': %s", default_title, exc)

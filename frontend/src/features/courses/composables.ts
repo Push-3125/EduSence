@@ -236,12 +236,6 @@ export function useSummarizeChapter() {
       void queryClient.invalidateQueries({
         queryKey: ['courses', variables.courseId, 'chapters'],
       });
-      void queryClient.invalidateQueries({
-        queryKey: ['courses', variables.courseId, 'summary'],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ['courses', variables.courseId],
-      });
     },
   });
 }

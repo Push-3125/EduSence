@@ -161,10 +161,8 @@ async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() 
         force_refresh=True,
     )
 
-    upserted_indices = [
-        call.kwargs["chapter_index"] for call in chapter_repo.upsert_chapter.await_args_list
-    ]
-    assert upserted_indices == [1, 2, 3]
+    # When course_chapters already has real chapters, CourseSummaryService must NOT overwrite or add phantom chapters
+    chapter_repo.upsert_chapter.assert_not_awaited()
 
 
 @pytest.mark.asyncio

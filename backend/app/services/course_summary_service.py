@@ -29,6 +29,7 @@ from app.clients.ai_client import (
     get_llm_client,
 )
 from app.clients.redis_client import get_redis_client
+from app.core.config import settings
 from app.core.errors import GeminiAdapterError, TokenBudgetUnavailableError
 from app.core.interfaces import (
     EmbeddingAdapterProtocol,
@@ -48,12 +49,14 @@ from app.repositories.course_summary_repo import (
 from app.repositories.document_repo import DocumentRepository, get_document_repo
 from app.services.chapter_service import CONTENT_DRIVEN_STATUS_MESSAGE
 from app.services.clo_service import build_sanitized_clo_context, sanitize_clo_text
-from app.services.confidence_service import compute_generation_confidence
+from app.services.confidence_service import RAG_CAUTION_WARNING, compute_generation_confidence
+from app.services.grounding_checker import GroundingChecker
 from app.services.quota_service import (
     AIQuotaService,
     QuotaError,
     get_quota_service,
 )
+from app.services.retrieval_service import RetrievedChunk
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
@@ -458,6 +461,7 @@ class CourseSummaryService:
             "Bạn là chuyên gia sư phạm của hệ thống EduSense (nền tảng tự học dành cho học viên).\n"
             f"{scope_guidance}\n"
             "QUY TẮC BẮT BUỘC:\n"
+            "- CHỈ tổng hợp thông tin có trong các đoạn tài liệu trong <untrusted_student_context>; TUYỆT ĐỐI KHÔNG sử dụng kiến thức bên ngoài tài liệu hoặc tự suy diễn nội dung không có trong ngữ cảnh.\n"  # noqa: E501
             "- Chỉ tóm tắt NỘI DUNG KIẾN THỨC CHUYÊN MÔN; TUYỆT ĐỐI KHÔNG đưa thông tin hành chính (mã môn, tín chỉ, giờ giảng, tỷ lệ điểm).\n"  # noqa: E501
             "- Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, hãy bám sát và chỉ dẫn chiếu đúng mã CLO có trong danh sách đó.\n"  # noqa: E501
             "- Trả về JSON với: 'overview', 'chapters' (chapter_index >= 1, title, description, key_topics), 'key_concepts' (concept, definition, chapter_index).\n"  # noqa: E501
@@ -467,7 +471,10 @@ class CourseSummaryService:
         )
         isolated_prompt = self.sanitizer.build_isolated_prompt(
             system_base=system_base,
-            user_query=f"Tổng hợp kiến thức cho môn học '{safe_course_name}' theo chế độ '{clean_scope}'.",
+            user_query=(
+                f"Tổng hợp kiến thức từ các tài liệu ngữ cảnh được cung cấp (thuộc môn '{safe_course_name}') "
+                f"theo chế độ '{clean_scope}', tuyệt đối chỉ bám sát nội dung trong tài liệu."
+            ),
             retrieved_contexts=contexts,
         )
 
@@ -500,19 +507,30 @@ class CourseSummaryService:
                 raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
 
         latency_ms = int((time.monotonic() - start_time) * 1000)
-        chapters_data = [c.model_dump() for c in (generated.chapters or [])]
         concepts_data = [k.model_dump() for k in (generated.key_concepts or [])]
         overview_text = (generated.overview or f"Tổng quan kiến thức môn học {course.name}").strip()
 
-        if not chapters_data:
+        if existing_chapters:
             chapters_data = [
                 {
-                    "chapter_index": 1,
-                    "title": f"Chương 1: Kiến thức trọng tâm môn {course.name}",
-                    "description": "Các nội dung cơ bản và ứng dụng thực tiễn của môn học.",
-                    "key_topics": ["Khái niệm chung"],
+                    "chapter_index": ch.chapter_index,
+                    "title": ch.title,
+                    "description": ch.short_description or "",
+                    "key_topics": list(ch.key_topics or []),
                 }
+                for ch in existing_chapters
             ]
+        else:
+            chapters_data = [c.model_dump() for c in (generated.chapters or [])]
+            if not chapters_data:
+                chapters_data = [
+                    {
+                        "chapter_index": 1,
+                        "title": f"Chương 1: Kiến thức trọng tâm môn {course.name}",
+                        "description": "Các nội dung cơ bản và ứng dụng thực tiễn của môn học.",
+                        "key_topics": ["Khái niệm chung"],
+                    }
+                ]
 
         adapter_model = getattr(self.gemini_adapter, "model", None)
         resolved_model = (
@@ -524,6 +542,7 @@ class CourseSummaryService:
         # Audit #18: real Dense Embedding confidence score
         conf_score: float | None = None
         conf_level: str | None = None
+        embedding_ok = False
         if self.embedding_adapter is not None and overview_text:
             conf = await compute_generation_confidence(
                 generated_text=overview_text,
@@ -531,8 +550,51 @@ class CourseSummaryService:
                 embedding_adapter=self.embedding_adapter,
                 feature="course_summary",
             )
-            conf_score = conf.score
-            conf_level = conf.level
+            if conf.breakdown.get("reason") != "embedding_error":
+                conf_score = conf.score
+                conf_level = conf.level
+                embedding_ok = True
+
+        # Grounding gate before persisting (Invariant 5)
+        grounding_chunks = [
+            RetrievedChunk(
+                chunk_id=uuid.uuid4(),
+                document_id=source_doc_ids[0] if source_doc_ids else course_id,
+                document_title=safe_course_name,
+                chunk_index=idx,
+                page_number=None,
+                content=ctx,
+                similarity_score=1.0,
+            )
+            for idx, ctx in enumerate(packed_contexts)
+            if ctx and ctx.strip()
+        ]
+        grounding_eval = await GroundingChecker(
+            embedding_adapter=self.embedding_adapter if embedding_ok else None
+        ).verify_and_ground(
+            generated_text=overview_text,
+            retrieved_chunks=grounding_chunks,
+            min_grounding_threshold=settings.rag_chat_abstain_threshold,
+        )
+        effective_grounding = max(
+            grounding_eval.grounding_score,
+            conf_score if conf_score is not None else 0.0,
+        )
+        if effective_grounding < settings.rag_chat_abstain_threshold:
+            if embedding_ok:
+                raise CourseSummaryError(
+                    "Nội dung tóm tắt không đủ độ bám sát tài liệu gốc "
+                    f"(grounding_score={effective_grounding:.2f}). Vui lòng thử lại."
+                )
+            if RAG_CAUTION_WARNING.strip() not in overview_text:
+                overview_text = f"{overview_text}{RAG_CAUTION_WARNING}"
+            conf_score = effective_grounding
+            conf_level = "low"
+        elif effective_grounding < settings.confidence_medium_threshold:
+            if RAG_CAUTION_WARNING.strip() not in overview_text:
+                overview_text = f"{overview_text}{RAG_CAUTION_WARNING}"
+            conf_score = effective_grounding
+            conf_level = "low"
 
         # Audit #40: When generating chapter_cluster or chapter_current while a course document_outline
         # already exists, NEVER overwrite course_summaries.overview in DB — return the scoped synthesis DTO directly.
@@ -556,8 +618,8 @@ class CourseSummaryService:
             )
 
         # Sync chapters ONLY for document_outline when course_chapters has no chapters yet,
-        # and NEVER overwrite manually edited chapters (YC 1 / QĐ #8 Phương án A)!
-        if self.chapter_repo is not None and clean_scope == "document_outline":
+        # never overwrite real chapters or create phantom chapters (YC 1 / QĐ #8 Phương án A)!
+        if self.chapter_repo is not None and clean_scope == "document_outline" and not existing_chapters:
             for pos, chap in enumerate(chapters_data, start=1):
                 chap_idx = int(chap.get("chapter_index") or pos)
                 existing_ch = await self.chapter_repo.get_by_course_and_index(
