@@ -109,15 +109,15 @@ describe('Task 6.1 Frontend: Course 1-col chapters, Syllabus banner, ChapterDeta
     );
   });
 
-  it('renders ChapterDetailPage with Focus Reading max-w-[800px], detailed_summary, key_topics, and key_concepts', () => {
+  it('renders ChapterDetailPage with Focus Reading max-w-5xl, detailed_summary, key_topics, and key_concepts', () => {
     const chapterDetailSource = fs.readFileSync(
       path.resolve(process.cwd(), 'src/features/courses/ChapterDetailPage.vue'),
       'utf8'
     );
 
     assert.ok(
-      chapterDetailSource.includes('max-w-[800px]'),
-      'Must apply Focus Reading max-w-[800px]'
+      chapterDetailSource.includes('max-w-5xl'),
+      'Must apply Focus Reading max-w-5xl'
     );
     assert.ok(
       chapterDetailSource.includes('detailed_summary'),

@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
-import uuid
-from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
 
 from app.core.security import get_current_active_user
+from app.schemas.subscriptions import (
+    FeatureQuotaData,
+    PublicPlanData,
+    PublicPlansResponse,
+    QuotaStatusData,
+    QuotaStatusResponse,
+    SubscriptionData,
+    SubscriptionHistoryResponse,
+    SubscriptionResponse,
+)
 from app.services.auth_service import UserDTO
 from app.services.quota_service import (
     AIQuotaService,
@@ -30,72 +37,42 @@ router = APIRouter(prefix="/api/v1/subscriptions", tags=["subscriptions"])
 # ---------------------------------------------------------------------------
 
 
-class SubscriptionData(BaseModel):
-    """Payload representing subscription details and entitlement."""
-
-    id: uuid.UUID | None = None
-    plan_code: str
-    plan_name: str
-    status: str
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
-    is_active: bool
-    days_remaining: int = 0
-
-
-class SubscriptionResponse(BaseModel):
-    """Standardized response envelope for single subscription plan."""
-
-    success: bool = True
-    data: SubscriptionData
-    message: str = "Subscription retrieved successfully."
-
-
-class SubscriptionHistoryResponse(BaseModel):
-    """Standardized response envelope for subscription history listing."""
-
-    success: bool = True
-    data: list[SubscriptionData]
-    message: str = "Subscription history retrieved successfully."
-
-
-class FeatureQuotaData(BaseModel):
-    """Quota usage snapshot for a specific AI feature."""
-
-    feature: str
-    limit: int
-    used: int
-    remaining: int
-    reset_at: datetime
-    is_warning: bool
-    can_proceed: bool
-
-
-class QuotaStatusData(BaseModel):
-    """Combined global and per-feature AI quota status payload."""
-
-    plan_code: str
-    limit: int
-    used: int
-    remaining: int
-    reset_at: datetime
-    is_warning: bool
-    can_proceed: bool
-    question_gen: FeatureQuotaData
-    features: dict[str, FeatureQuotaData]
-
-
-class QuotaStatusResponse(BaseModel):
-    """Standardized response envelope for student AI quota status."""
-
-    success: bool = True
-    data: QuotaStatusData
-    message: str = "AI quota status retrieved successfully."
-
-
 # ---------------------------------------------------------------------------
 # Router Endpoints
 # ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/plans",
+    response_model=PublicPlansResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List public subscription plans with live pricing, quotas, and entitlements",
+)
+async def list_public_plans(
+    service: Annotated[SubscriptionService, Depends(get_subscription_service)],
+) -> PublicPlansResponse:
+    """Public endpoint returning active plans (Free, Pro) directly from DB policies & settings."""
+    plans = await service.list_public_plans()
+    return PublicPlansResponse(
+        data=[
+            PublicPlanData(
+                code=p.code,
+                name=p.name,
+                price_vnd=p.price_vnd,
+                duration_days=p.duration_days,
+                is_active=p.is_active,
+                request_limit_per_day=p.request_limit_per_day,
+                token_limit_per_day=p.token_limit_per_day,
+                question_gen_limit_per_day=p.question_gen_limit_per_day,
+                max_file_mb=p.max_file_mb,
+                max_pages=p.max_pages,
+                max_courses=p.max_courses,
+                features=p.features,
+            )
+            for p in plans
+        ],
+        message="Subscription plans retrieved successfully.",
+    )
 
 
 @router.get(

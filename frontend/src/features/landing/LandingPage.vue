@@ -136,7 +136,7 @@ const toggleTask = (idx: number) => {
       <MockBanner />
 
       <header class="bg-white/95 backdrop-blur-md border-b border-slate-200/80">
-        <div class="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <div class="max-w-[var(--page-max-width)] mx-auto px-4 sm:px-7 lg:px-[4.5rem] h-16 flex items-center justify-between gap-4">
           <RouterLink
             to="/"
             class="flex items-center gap-3 shrink-0 group focus:outline-none"
@@ -292,7 +292,7 @@ const toggleTask = (idx: number) => {
     </div>
 
     <!-- Main Bento + 3D + Editorial Canvas -->
-    <main class="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-12 sm:space-y-16">
+    <main class="max-w-[var(--page-max-width)] mx-auto px-4 sm:px-7 lg:px-[4.5rem] py-6 sm:py-10 space-y-12 sm:space-y-16">
       <!-- HERO BENTO STAGE -->
       <section id="hero-bento" class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div class="lg:col-span-7 rounded-3xl bg-gradient-to-br from-[#6D28D9] via-[#7C3AED] to-[#4C1D95] text-white p-6 sm:p-9 lg:p-10 shadow-sm flex flex-col justify-between relative overflow-hidden">
@@ -949,7 +949,7 @@ const toggleTask = (idx: number) => {
 
     <!-- Minimal Brand Footer -->
     <footer class="bg-white border-t border-slate-200/80 mt-8">
-      <div class="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
+      <div class="max-w-[var(--page-max-width)] mx-auto px-4 sm:px-7 lg:px-[4.5rem] py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
         <div class="flex items-center gap-3">
           <div class="w-8 h-8 bg-[#7C3AED] rounded-xl flex items-center justify-center shadow-2xs">
             <svg class="w-4 h-4 text-white" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

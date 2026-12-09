@@ -205,4 +205,4 @@ class TestDocumentServiceValidationPptx:
     def test_validate_file_type_mismatched_extension_raises_error(self) -> None:
         """Mismatched extension and MIME must raise UnsupportedFileTypeError."""
         with pytest.raises(UnsupportedFileTypeError, match="does not match"):
-            validate_file_type("document.pdf", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+            validate_file_type("document.pdf", "application/vnd.openxmlformats-officedocument.presentationml.presentation")  # noqa: E501

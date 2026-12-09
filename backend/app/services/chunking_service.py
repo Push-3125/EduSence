@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass
 
 from app.services.extraction_service import ExtractedDocument
+from app.services.token_budget_service import prefilter_document_pages
 
 logger = logging.getLogger("edusense.chunking")
 
@@ -191,8 +192,14 @@ class ChunkingService:
         all_chunks: list[ChunkData] = []
         current_index = 0
 
-        for page in extracted.pages:
-            page_text = page.text.strip()
+        raw_page_texts = [p.text for p in extracted.pages]
+        filtered_texts = prefilter_document_pages(raw_page_texts) if len(raw_page_texts) >= 2 else raw_page_texts
+        # Guard against stripping all text on very short documents
+        if not any((t or "").strip() for t in filtered_texts):
+            filtered_texts = raw_page_texts
+
+        for page, filtered_text in zip(extracted.pages, filtered_texts):
+            page_text = (filtered_text or "").strip()
             if not page_text:
                 continue
 

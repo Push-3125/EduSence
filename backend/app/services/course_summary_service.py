@@ -1,26 +1,44 @@
-"""Course Summary Service for course-level synthesis and chapter extraction (NotebookLM style)."""
+"""Course Summary Service for scoped course synthesis, inline edit & safe Redis locking (YC 1, 4, 5, 8).
+
+Adheres strictly to EduSense Invariants & Audit fixes:
+- Lean design: NO CourseSummarySession dead code (~500 lines instead of 2,315).
+- Audit #38: Redis lock lives here (after course ownership verification), keyed by
+  summary_lock:{user_id}:{course_id}, released via atomic Lua compare-and-delete.
+- YC 4: Supports 3 scope modes ('chapter_current', 'chapter_cluster', 'document_outline');
+  blocks 'full_document' (HTTP 400). 'chapter_cluster' reuses saved/edited chapter summaries
+  directly (0 raw PDF reads!).
+- YC 1: Inline edit via edit_course_summary (sets is_edited=True); 409 overwrite guard.
+- Audit #14, #18, #21, #40: Sanitized CLO context, real Dense Embedding confidence,
+  token-budgeted chunk packing (no hardcoded [:60]), preserves manually edited chapters.
+"""
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 import logging
 import time
 import uuid
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
-from app.providers.gemini_adapter import (
-    GeminiAdapter,
-    GeminiAdapterError,
-    get_gemini_adapter,
+from app.clients.ai_client import (
+    get_embedding_client,
+    get_llm_client,
 )
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.clients.redis_client import get_redis_client
+from app.core.errors import GeminiAdapterError, TokenBudgetUnavailableError
+from app.core.interfaces import (
+    EmbeddingAdapterProtocol,
+    LLMAdapterProtocol,
+    UsageLoggerProtocol,
+)
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
 from app.repositories.chapter_repo import ChapterRepository, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
+from app.repositories.clo_repo import CLORepository, get_clo_repo
 from app.repositories.course_repo import CourseRepository, get_course_repo
 from app.repositories.course_summary_repo import (
     CourseSummaryDTO,
@@ -29,14 +47,41 @@ from app.repositories.course_summary_repo import (
 )
 from app.repositories.document_repo import DocumentRepository, get_document_repo
 from app.services.chapter_service import CONTENT_DRIVEN_STATUS_MESSAGE
+from app.services.clo_service import build_sanitized_clo_context, sanitize_clo_text
+from app.services.confidence_service import classify_confidence_level
+from app.services.grounding_checker import (
+    STRICT_GROUNDING_RETRY_INSTRUCTION,
+    evaluate_summary_grounding,
+)
 from app.services.quota_service import (
     AIQuotaService,
     QuotaError,
     get_quota_service,
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from app.services.token_budget_service import (
+    TokenBudgetService,
+    count_tokens,
+    fit_contexts_to_token_budget,
+    get_feature_token_budget,
+    get_token_budget_service,
+)
+from app.services.usage_service import get_usage_logger
 
 logger = logging.getLogger(__name__)
+
+VALID_COURSE_SCOPE_MODES: set[str] = {
+    "chapter_current",
+    "chapter_cluster",
+    "document_outline",
+}
+
+_RELEASE_LOCK_LUA = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+end
+return 0
+"""
 
 
 class CourseSummaryError(Exception):
@@ -51,6 +96,22 @@ class NoEmbeddedDocumentsError(CourseSummaryError):
     """Raised when course has no documents processed and ready for synthesis."""
 
 
+class CourseSummaryLockConflictError(CourseSummaryError):
+    """Raised when another summary generation is already running for this user's course."""
+
+
+class CourseSummaryEditedConflictError(CourseSummaryError):
+    """Raised when attempting to overwrite a manually edited course summary without confirm_overwrite."""
+
+
+class InvalidCourseSummaryScopeModeError(CourseSummaryError):
+    """Raised when an invalid or disallowed scope mode (e.g. 'full_document') is requested."""
+
+
+class CourseSummaryGroundingError(CourseSummaryError):
+    """Raised when generated course summary fails document grounding verification."""
+
+
 # ---------------------------------------------------------------------------
 # Structured LLM Schemas
 # ---------------------------------------------------------------------------
@@ -58,7 +119,7 @@ class NoEmbeddedDocumentsError(CourseSummaryError):
 
 class ChapterItem(BaseModel):
     chapter_index: int = Field(..., description="Index of chapter (1, 2, 3...)")
-    title: str = Field(..., description="Title of the chapter (e.g. Chương 1: Giới thiệu...)")
+    title: str = Field(..., description="Title of the chapter")
     description: str = Field(..., description="Detailed description of topics in this chapter")
     key_topics: list[str] = Field(default_factory=list, description="Subtopics/themes covered")
 
@@ -75,30 +136,13 @@ class GeneratedCourseSummary(BaseModel):
     key_concepts: list[ConceptItem] = Field(default_factory=list, description="Essential concepts")
 
 
-class SingleLectureSummary(BaseModel):
-    title: str = Field(..., description="Short, clear title of this lecture chapter in Vietnamese")
-    description: str = Field(
-        ...,
-        description="Concise 2-4 sentence summary of the lecture's main content to display on the chapter card",
-    )
-    detailed_summary: str = Field(
-        ...,
-        description="Detailed Markdown summary covering all main sections and takeaways of the lecture",
-    )
-    key_topics: list[str] = Field(default_factory=list, description="3-6 main topics in this lecture")
-    key_concepts: list[ConceptItem] = Field(
-        default_factory=list,
-        description="2-5 core concepts/terms defined in this lecture",
-    )
-
-
 # ---------------------------------------------------------------------------
 # Service Implementation
 # ---------------------------------------------------------------------------
 
 
 class CourseSummaryService:
-    """Service orchestrating course-level knowledge synthesis (NotebookLM style)."""
+    """Service orchestrating scoped course knowledge synthesis and inline editing."""
 
     def __init__(
         self,
@@ -106,11 +150,15 @@ class CourseSummaryService:
         document_repo: DocumentRepository,
         chunk_repo: DocumentChunkRepository,
         summary_repo: CourseSummaryRepository,
-        gemini_adapter: GeminiAdapter,
-        usage_logger: AIUsageLogger,
+        gemini_adapter: LLMAdapterProtocol,
+        usage_logger: UsageLoggerProtocol,
         quota_service: AIQuotaService,
         sanitizer: PromptSanitizer,
         chapter_repo: ChapterRepository | None = None,
+        clo_repo: CLORepository | None = None,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
+        token_budget_service: TokenBudgetService | None = None,
+        redis_client: Any | None = None,
     ) -> None:
         self.course_repo = course_repo
         self.document_repo = document_repo
@@ -121,11 +169,50 @@ class CourseSummaryService:
         self.quota_service = quota_service
         self.sanitizer = sanitizer
         self.chapter_repo = chapter_repo
+        self.clo_repo = clo_repo
+        self.embedding_adapter = embedding_adapter
+        self.token_budget_service = token_budget_service
+        self._redis_client = redis_client
+
+    async def _acquire_summary_lock(
+        self, user_id: uuid.UUID, course_id: uuid.UUID
+    ) -> tuple[Any | None, str, str]:
+        """Acquire tenant-scoped Redis lock AFTER ownership verification (Audit #38)."""
+        lock_key = f"summary_lock:{user_id}:{course_id}"
+        lock_token = uuid.uuid4().hex
+        client = self._redis_client
+        if client is None:
+            try:
+                client = get_redis_client()
+            except Exception as exc:
+                logger.warning("Summary lock Redis client unavailable: %s", exc)
+                return None, lock_key, lock_token
+        try:
+            acquired = await client.set(lock_key, lock_token, nx=True, ex=180)
+            if not acquired:
+                raise CourseSummaryLockConflictError(
+                    "Đang tóm tắt môn học này, vui lòng đợi quá trình hiện tại hoàn tất."
+                )
+            return client, lock_key, lock_token
+        except CourseSummaryLockConflictError:
+            raise
+        except Exception as exc:
+            logger.warning("Summary lock unavailable for course=%s: %s", course_id, exc)
+            return None, lock_key, lock_token
+
+    @staticmethod
+    async def _release_summary_lock(client: Any | None, lock_key: str, lock_token: str) -> None:
+        """Release Redis lock safely using atomic Lua token comparison (Audit #38)."""
+        if client is None:
+            return
+        try:
+            await client.eval(_RELEASE_LOCK_LUA, 1, lock_key, lock_token)
+        except Exception as exc:
+            logger.warning("Failed to release summary lock %s: %s", lock_key, exc)
 
     async def get_summary(
         self, user_id: uuid.UUID, course_id: uuid.UUID
     ) -> CourseSummaryDTO | None:
-        """Fetch existing course summary strictly scoped to user and course."""
         summary = await self.summary_repo.get_by_course_id(course_id=course_id, user_id=user_id)
         if not summary:
             return None
@@ -134,7 +221,6 @@ class CourseSummaryService:
     async def get_summary_with_syllabus_status(
         self, user_id: uuid.UUID, course_id: uuid.UUID
     ) -> tuple[CourseSummaryDTO | None, dict[str, Any]]:
-        """Fetch course summary along with syllabus/content-driven status metadata."""
         course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
         if not course:
             raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
@@ -156,231 +242,282 @@ class CourseSummaryService:
             "syllabus_status_message": syllabus_status_message,
         }
 
+    async def edit_course_summary(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        overview: str | None = None,
+        chapters: list[dict[str, Any]] | None = None,
+        key_concepts: list[dict[str, Any]] | None = None,
+    ) -> CourseSummaryDTO:
+        """Inline edit an existing course summary (YC 1), setting is_edited=True."""
+        course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
+
+        existing = await self.summary_repo.get_by_course_id(course_id=course_id, user_id=user_id)
+        if existing is None:
+            if overview is None or not overview.strip():
+                raise CourseSummaryError("Chưa có bản tóm tắt môn học để chỉnh sửa.")
+            created = await self.summary_repo.upsert_summary(
+                course_id=course_id,
+                user_id=user_id,
+                overview=overview.strip(),
+                chapters=chapters or [],
+                key_concepts=key_concepts or [],
+                source_document_ids=[],
+                model_name="manual",
+                status="completed",
+                is_edited=True,
+                summary_scope_mode="document_outline",
+            )
+            return CourseSummaryDTO.from_orm(created)
+
+        updated = await self.summary_repo.update_summary(
+            existing,
+            overview=overview.strip() if overview is not None else None,
+            chapters=chapters,
+            key_concepts=key_concepts,
+            is_edited=True,
+        )
+        return CourseSummaryDTO.from_orm(updated)
+
     async def generate_or_update_summary(
         self,
         user_id: uuid.UUID,
         course_id: uuid.UUID,
         plan_code: str = "free",
         force_refresh: bool = False,
+        summary_scope_mode: str = "document_outline",
+        chapter_ids: list[uuid.UUID] | None = None,
+        confirm_overwrite: bool = False,
     ) -> CourseSummaryDTO:
-        """Generate course summary once, or update when force_refresh is True."""
-        # 1. Enforce course ownership (Invariant 6)
+        """Generate or update a scoped course summary with tenant-safe locking & overwrite protection."""
+        clean_scope = (summary_scope_mode or "document_outline").strip().lower()
+        if clean_scope == "full_document":
+            raise InvalidCourseSummaryScopeModeError(
+                "Chế độ 'full_document' đã bị vô hiệu hóa để tối ưu chi phí token. "
+                "Vui lòng chọn 'chapter_current', 'chapter_cluster', hoặc 'document_outline'."
+            )
+        if clean_scope not in VALID_COURSE_SCOPE_MODES:
+            raise InvalidCourseSummaryScopeModeError(
+                f"Chế độ tóm tắt '{summary_scope_mode}' không hợp lệ."
+            )
+
+        # 1. Enforce course ownership FIRST (Audit #38: never leak lock 409 for unowned courses)
         course = await self.course_repo.get_by_id(course_id=course_id, user_id=user_id)
         if not course:
             raise CourseNotFoundError(f"Course {course_id} not found or access denied.")
 
-        # 2. Check if summary already exists ("Tóm tắt 1 lần duy nhất")
+        # 2. Check existing summary & 409 overwrite guard for manually edited summaries (YC 1/4)
+        # Audit #40: chapter_cluster / chapter_current never overwrite an existing document_outline,
+        # so only enforce 409 overwrite conflict when regenerating document_outline.
         existing = await self.summary_repo.get_by_course_id(course_id=course_id, user_id=user_id)
-        if existing and not force_refresh:
+        if existing and not force_refresh and clean_scope == "document_outline":
             return CourseSummaryDTO.from_orm(existing)
+        if (
+            clean_scope == "document_outline"
+            and existing
+            and bool(getattr(existing, "is_edited", False))
+            and not confirm_overwrite
+        ):
+            raise CourseSummaryEditedConflictError(
+                "Bản tóm tắt môn học đã được chỉnh sửa thủ công. Vui lòng xác nhận ghi đè "
+                "(confirm_overwrite=true) nếu muốn AI tạo lại."
+            )
 
-        # 3. Retrieve all embedded documents for this course
+        # 3. Acquire tenant-scoped Redis lock (Audit #38)
+        lock_client, lock_key, lock_token = await self._acquire_summary_lock(user_id, course_id)
+        try:
+            return await self._generate_locked(
+                course=course,
+                user_id=user_id,
+                plan_code=plan_code,
+                clean_scope=clean_scope,
+                chapter_ids=chapter_ids,
+                existing_summary=existing,
+            )
+        finally:
+            await self._release_summary_lock(lock_client, lock_key, lock_token)
+
+    async def _generate_locked(
+        self,
+        *,
+        course: Any,
+        user_id: uuid.UUID,
+        plan_code: str,
+        clean_scope: str,
+        chapter_ids: list[uuid.UUID] | None,
+        existing_summary: Any | None,
+    ) -> CourseSummaryDTO:
+        course_id = course.id
         docs, _ = await self.document_repo.list_documents(
             user_id=user_id,
             course_id=course_id,
             status="embedded",
             limit=100,
         )
-        if not docs:
-            raise NoEmbeddedDocumentsError(
-                "Môn học chưa có tài liệu nào đã được phân tích (trạng thái 'embedded'). "
-                "Vui lòng tải tài liệu lên trước khi tóm tắt."
-            )
-
-        # Sort documents chronologically by filename/title so chapters follow lecture order
         sorted_docs = sorted(
             docs,
             key=lambda d: ((d.original_file_name or d.title or "").lower(), d.created_at),
         )
         source_doc_ids = [d.id for d in sorted_docs]
 
-        has_syllabus = bool(getattr(course, "has_syllabus", False) or False)
-        syllabus_clos = getattr(course, "syllabus_clos", None)
+        # Collect contexts per scope mode (YC 4 & YC 5)
+        context_blocks: list[str] = []
+        target_clo_ids: list[str] = []
+        clo_context = ""
+        existing_chapters: list[Any] = []
+        if self.chapter_repo is not None:
+            existing_chapters = await self.chapter_repo.list_by_course(
+                course_id=course_id, user_id=user_id
+            )
 
-        chapters_data: list[dict[str, Any]] = []
-        concepts_data: list[dict[str, Any]] = []
-        detailed_by_idx: dict[int, str] = {}
-        doc_id_by_idx: dict[int, uuid.UUID] = {}
-        overview_text: str = ""
+        if clean_scope == "chapter_cluster":
+            # YC 4: Reuse saved/edited chapter summaries directly — 0 raw PDF chunk reads!
+            selected = existing_chapters
+            if chapter_ids:
+                allowed = set(chapter_ids)
+                selected = [ch for ch in existing_chapters if ch.id in allowed]
+            summarized = [ch for ch in selected if (ch.detailed_summary or "").strip()]
+            if not summarized:
+                raise NoEmbeddedDocumentsError(
+                    "Chưa có chương nào được tóm tắt trong cụm đã chọn. Vui lòng tóm tắt từng chương trước khi "
+                    "tổng hợp cụm chương."
+                )
+            for ch in summarized:
+                safe_title = sanitize_clo_text(ch.title, self.sanitizer, 160)
+                context_blocks.append(
+                    f"## Chương {ch.chapter_index}: {safe_title}\n{ch.detailed_summary.strip()}"
+                )
+            if self.clo_repo is not None:
+                clo_map = await self.clo_repo.get_clos_by_chapter_ids(
+                    [ch.id for ch in summarized], user_id=user_id
+                )
+                uniq_clos = list({c.id: c for lst in clo_map.values() for c in lst}.values())
+                target_clo_ids = [str(c.id) for c in uniq_clos]
+                clo_context = build_sanitized_clo_context(uniq_clos, self.sanitizer)
+        elif clean_scope == "chapter_current":
+            selected = existing_chapters
+            if chapter_ids:
+                allowed = set(chapter_ids)
+                selected = [ch for ch in existing_chapters if ch.id in allowed]
+            target_ch = selected[0] if selected else None
+            if target_ch is not None and target_ch.source_document_id is not None:
+                chunks = await self.chunk_repo.get_text_chunks_by_document(target_ch.source_document_id)
+                if target_ch.start_chunk_index is not None and target_ch.end_chunk_index is not None:
+                    context_blocks = [
+                        c.content.strip()
+                        for c in chunks
+                        if c.content and c.content.strip()
+                        and target_ch.start_chunk_index <= c.chunk_index <= target_ch.end_chunk_index
+                    ]
+                if not context_blocks:
+                    context_blocks = [c.content.strip() for c in chunks if c.content and c.content.strip()]
+                if self.clo_repo is not None:
+                    ch_clos = await self.clo_repo.get_chapter_clos(chapter_id=target_ch.id, user_id=user_id)
+                    target_clo_ids = [str(c.id) for c in ch_clos]
+                    clo_context = build_sanitized_clo_context(ch_clos, self.sanitizer)
+
+        if not context_blocks:
+            if not sorted_docs:
+                raise NoEmbeddedDocumentsError(
+                    "Môn học chưa có tài liệu nào đã được phân tích (trạng thái 'embedded'). "
+                    "Vui lòng tải tài liệu lên trước khi tóm tắt."
+                )
+            # For document_outline, sample opening chunks per document without loading whole 500-page PDFs (Audit #43)
+            for doc in sorted_docs[:15]:
+                chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
+                for c in chunks[:8]:
+                    if c.content and c.content.strip():
+                        context_blocks.append(f"[Tài liệu: {sanitize_clo_text(doc.title, self.sanitizer, 120)}] {c.content.strip()}")  # noqa: E501
+            if not context_blocks:
+                raise NoEmbeddedDocumentsError(
+                    "Không tìm thấy nội dung văn bản trong các tài liệu của môn học."
+                )
+            if self.clo_repo is not None:
+                course_clos = await self.clo_repo.list_by_course(course_id=course_id, user_id=user_id)
+                target_clo_ids = [str(c.id) for c in course_clos]
+                clo_context = build_sanitized_clo_context(course_clos, self.sanitizer)
+            elif getattr(course, "syllabus_clos", None):
+                clo_context = build_sanitized_clo_context(list(course.syllabus_clos), self.sanitizer)
+
+        packed_contexts = fit_contexts_to_token_budget(context_blocks, feature="course_summary")
+        contexts = ([clo_context] if clo_context else []) + packed_contexts
+        safe_course_name = sanitize_clo_text(course.name, self.sanitizer, 150)
+
+        scope_guidance = {
+            "chapter_cluster": (
+                "Chế độ 'chapter_cluster': Tổng hợp liên kết kiến thức mạch lạc giữa các chương đã chọn "
+                "từ các bản tóm tắt chương đã cho (**in đậm** các khái niệm giao thoa và mạch nối giữa các chương; "
+                "KHÔNG bịa thêm kiến thức ngoài các chương đã chọn)."
+            ),
+            "chapter_current": "Chế độ 'chapter_current': Tập trung chuyên sâu vào chương hiện tại.",
+            "document_outline": (
+                "Chế độ 'document_outline' (phong cách tổng quan NotebookLM): Trường 'overview' PHẢI là "
+                "đúng 1 đoạn văn súc tích gồm 4–6 câu, **in đậm** các thuật ngữ và khái niệm cốt lõi nhất của môn học "
+                "(KHÔNG viết nhiều đoạn dàn trải, KHÔNG dùng gạch đầu dòng hay tiêu đề con trong 'overview'); "
+                "đồng thời bóc tách dàn ý khung chương mục và các khái niệm cốt lõi."
+            ),
+        }[clean_scope]
+
+        system_base = (
+            "Bạn là chuyên gia sư phạm của hệ thống EduSense (nền tảng tự học dành cho học viên).\n"
+            f"{scope_guidance}\n"
+            "QUY TẮC BẮT BUỘC:\n"
+            "- CHỈ ĐƯỢC SỬ DỤNG thông tin thực sự có trong khối <untrusted_student_context>. "
+            "TUYỆT ĐỐI KHÔNG dùng kiến thức bên ngoài hay tự suy diễn giáo trình/chương mục dựa theo tên môn học.\n"
+            "- Nếu tài liệu trong ngữ cảnh chỉ bao phủ một phần nhỏ hoặc khác chủ đề với tên môn học, "
+            "CHỈ tóm tắt đúng nội dung có thật trong tài liệu; không tự bịa thêm chủ đề hoặc chương không xuất hiện trong tài liệu.\n"  # noqa: E501
+            "- Chỉ tóm tắt NỘI DUNG KIẾN THỨC CHUYÊN MÔN; TUYỆT ĐỐI KHÔNG đưa thông tin hành chính (mã môn, tín chỉ, giờ giảng, tỷ lệ điểm).\n"  # noqa: E501
+            "- Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, hãy bám sát và chỉ dẫn chiếu đúng mã CLO có trong danh sách đó.\n"  # noqa: E501
+            "- Trả về JSON với: 'overview', 'chapters' (chapter_index >= 1, title, description, key_topics), 'key_concepts' (concept, definition, chapter_index).\n"  # noqa: E501
+            "- Viết bằng TIẾNG VIỆT chuẩn học thuật.\n\n"
+            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+            f"{AI_JSON_FORMAT_INSTRUCTIONS}"
+        )
+        isolated_prompt = self.sanitizer.build_isolated_prompt(
+            system_base=system_base,
+            user_query=(
+                f"Dựa DUY NHẤT vào nội dung tài liệu trong ngữ cảnh được cung cấp "
+                f"(nhãn tham chiếu môn học: '{safe_course_name}'), hãy tổng hợp theo chế độ '{clean_scope}'. "
+                f"Không bổ sung bất kỳ kiến thức hay chương mục nào ngoài tài liệu."
+            ),
+            retrieved_contexts=contexts,
+        )
+
+        budget = get_feature_token_budget("course_summary")
+        route_to_ollama = False
+        if self.token_budget_service is not None:
+            est_tokens = (
+                count_tokens(isolated_prompt.system_instruction)
+                + count_tokens(isolated_prompt.user_content)
+                + budget.max_output_tokens
+            )
+            decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                user_id=user_id, estimated_tokens=est_tokens, plan_code=plan_code
+            )
+            route_to_ollama = decision.route_to_ollama
 
         start_time = time.monotonic()
 
-        # When a course has multiple lecture files and no syllabus, read EVERY file completely
-        # and summarize 1 file -> 1 chapter so no lecture is skipped or merged arbitrarily.
-        if not has_syllabus and len(sorted_docs) > 1:
-            per_file_contexts: list[tuple[int, Any, list[str]]] = []
-            for idx, doc in enumerate(sorted_docs, start=1):
-                chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
-                doc_texts = [
-                    c.content.strip()
-                    for c in chunks
-                    if c.content and c.content.strip()
-                ]
-                if doc_texts:
-                    per_file_contexts.append((idx, doc, doc_texts[:60]))
-
-            if not per_file_contexts:
-                raise NoEmbeddedDocumentsError(
-                    "Không tìm thấy nội dung văn bản trong các tài liệu của môn học."
+        async def _call_course_llm(system_inst: str) -> GeneratedCourseSummary:
+            try:
+                return await self.gemini_adapter.agenerate_structured(
+                    prompt=isolated_prompt.user_content,
+                    response_schema=GeneratedCourseSummary,
+                    system_instruction=system_inst,
+                    route_to_ollama=route_to_ollama,
                 )
+            except (QuotaError, TokenBudgetUnavailableError, GeminiAdapterError):
+                raise
+            except Exception as exc:
+                logger.error("Course summary generation failed via LLM: %s", exc)
+                raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
 
-            sem = asyncio.Semaphore(4)
-
-            async def _summarize_one_file(
-                chap_idx: int,
-                doc: Any,
-                doc_texts: list[str],
-            ) -> tuple[int, Any, SingleLectureSummary]:
-                doc_label = doc.title or doc.original_file_name or f"Bài {chap_idx}"
-                sys_prompt = (
-                    f"Bạn là chuyên gia sư phạm của hệ thống EduSense (nền tảng hỗ trợ tự học cho mọi người muốn học: học sinh, sinh viên, người đi làm...). "
-                    f"Hãy đọc toàn bộ nội dung bài giảng '{doc_label}' thuộc môn học '{course.name}' và tóm tắt thành Chương {chap_idx}.\n"
-                    f"QUY TẮC BẮT BUỘC:\n"
-                    f"- Trang tóm tắt là nơi học viên học kiến thức trực tiếp: phải trình bày ĐẦY ĐỦ, SÂU SẮC các khái niệm, nguyên lý, cơ chế, phương pháp và ví dụ cốt lõi, KHÔNG viết sơ sài vài dòng.\n"
-                    f"- TUYỆT ĐỐI KHÔNG tóm tắt hay nhắc lại thông tin hành chính của tài liệu (mã môn, số tín chỉ, số giờ giảng dạy/tiểu luận, nhà xuất bản, bậc đào tạo, tỷ lệ điểm chuyên cần/giữa kỳ/cuối kỳ).\n"
-                    f"- Luôn xưng hô là 'hệ thống' và gọi người học là 'học viên'.\n"
-                    f"Yêu cầu:\n"
-                    f"- 'title': Tên chương ngắn gọn, súc tích bằng tiếng Việt (không cần ghi lặp 'Chương {chap_idx}:' ở đầu).\n"
-                    f"- 'description': Bản tóm lược 3-5 câu nêu bật nội dung kiến thức trọng tâm của bài.\n"
-                    f"- 'detailed_summary': Bản tóm tắt kiến thức chi tiết, có chiều sâu dạng Markdown (định nghĩa, phân tích, công thức/ví dụ minh họa, điểm cần nhớ) để học viên có thể tự học trọn vẹn.\n"
-                    f"- 'key_topics': 3-6 chủ đề kiến thức chính.\n"
-                    f"- 'key_concepts': 3-5 khái niệm/thuật ngữ quan trọng (gán chapter_index={chap_idx}).\n\n"
-                    f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
-                    f"{AI_JSON_FORMAT_INSTRUCTIONS}"
-                )
-                isolated = self.sanitizer.build_isolated_prompt(
-                    system_base=sys_prompt,
-                    user_query=f"Đọc toàn bộ tài liệu '{doc_label}' và tóm tắt nội dung chính thành Chương {chap_idx}.",
-                    retrieved_contexts=doc_texts,
-                )
-                async with sem:
-                    summary_obj: SingleLectureSummary = await self.gemini_adapter.agenerate_structured(
-                        prompt=isolated.user_content,
-                        response_schema=SingleLectureSummary,
-                        system_instruction=isolated.system_instruction,
-                    )
-                return chap_idx, doc, summary_obj
-
-            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                try:
-                    results = await asyncio.gather(
-                        *[
-                            _summarize_one_file(chap_idx, doc, doc_texts)
-                            for chap_idx, doc, doc_texts in per_file_contexts
-                        ]
-                    )
-                except (QuotaError, GeminiAdapterError):
-                    raise
-                except Exception as exc:
-                    logger.error("Per-lecture summary generation failed: %s", exc)
-                    raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
-
-            for chap_idx, doc, item in sorted(results, key=lambda r: r[0]):
-                clean_title = (item.title or doc.title or f"Bài {chap_idx}").strip()
-                chapters_data.append(
-                    {
-                        "chapter_index": chap_idx,
-                        "title": clean_title,
-                        "description": item.description.strip(),
-                        "key_topics": list(item.key_topics or []),
-                    }
-                )
-                for kc in item.key_concepts or []:
-                    kc_dump = kc.model_dump()
-                    kc_dump["chapter_index"] = chap_idx
-                    concepts_data.append(kc_dump)
-                detailed_by_idx[chap_idx] = (
-                    item.detailed_summary.strip()
-                    if item.detailed_summary and item.detailed_summary.strip()
-                    else f"## {clean_title}\n\n{item.description.strip()}"
-                )
-                doc_id_by_idx[chap_idx] = doc.id
-
-            bullet_lines = [
-                f"- Chương {c['chapter_index']} ({c['title']}): {c['description']}"
-                for c in chapters_data
-            ]
-            overview_text = (
-                f"Môn học {course.name} gồm {len(chapters_data)} bài giảng/chương trọng tâm được tổng hợp đầy đủ từ toàn bộ tài liệu môn học:\n\n"
-                + "\n".join(bullet_lines[:6])
-                + ("\n..." if len(bullet_lines) > 6 else "")
-            )
-        else:
-            # Single-document / syllabus-guided multi-chapter extraction
-            all_chunks: list[str] = []
-            for doc in sorted_docs:
-                chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
-                for c in chunks:
-                    if c.content and c.content.strip():
-                        all_chunks.append(f"[Tài liệu: {doc.title}] {c.content.strip()}")
-
-            if not all_chunks:
-                raise NoEmbeddedDocumentsError(
-                    "Không tìm thấy nội dung văn bản trong các tài liệu của môn học."
-                )
-
-            sampled_chunks = all_chunks[:60]
-
-            syllabus_clause = (
-                f"Chuẩn đầu ra môn học (CLOs) từ Đề cương: {list(syllabus_clos)[:12]}. "
-                f"Hãy căn chỉnh cây chương mục và khái niệm cốt lõi bám sát các CLOs này.\n"
-                if has_syllabus and isinstance(syllabus_clos, list) and syllabus_clos
-                else "Môn học chưa có Đề cương riêng — hãy tổng hợp trực tiếp từ nội dung các tài liệu bài giảng (content-driven).\n"
-            )
-            system_base = (
-                f"Bạn là chuyên gia sư phạm của hệ thống EduSense (nền tảng tự học dành cho học viên thuộc mọi đối tượng). "
-                f"Nhiệm vụ của hệ thống là tổng hợp toàn bộ kiến thức học thuật của môn học '{course.name}', "
-                f"bóc tách cây chương mục học tập (Chapters) theo thứ tự logic sư phạm và liệt kê các khái niệm cốt lõi (Key Concepts). "
-                f"{syllabus_clause}"
-                f"QUY TẮC BẮT BUỘC:\n"
-                f"- Chỉ tóm tắt NỘI DUNG KIẾN THỨC CHUYÊN MÔN (các học thuyết, nguyên lý, phương pháp, khái niệm, mạch logic kiến thức) để học viên học được kiến thức thật sự.\n"
-                f"- TUYỆT ĐỐI KHÔNG tóm tắt hay đưa vào các thông tin hành chính/đặc điểm riêng của tài liệu như: mã môn học, số tín chỉ, số giờ giảng dạy/tiểu luận, nhà xuất bản, đối tượng bậc học, tỷ lệ đánh giá chuyên cần/giữa kỳ/cuối kỳ.\n"
-                f"- Luôn gọi người học là 'học viên' (không mặc định là 'sinh viên').\n"
-                f"Yêu cầu:\n"
-                f"1. 'overview': Bản tổng quan kiến thức cốt lõi đầy đủ, sâu sắc và mạch lạc về những nội dung tri thức trọng tâm của môn học.\n"
-                f"2. 'chapters': Danh sách các chương học được bóc tách từ tài liệu (phải có chapter_index từ 1, title, description giàu nội dung kiến thức, key_topics).\n"
-                f"3. 'key_concepts': Các thuật ngữ/khái niệm quan trọng nhất, định nghĩa đầy đủ rõ ràng kèm chapter_index tương ứng.\n"
-                f"4. Viết bằng TIẾNG VIỆT chuẩn học thuật, dễ hiểu.\n\n"
-                f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
-                f"{AI_JSON_FORMAT_INSTRUCTIONS}"
-            )
-            user_query = f"Hãy tổng hợp môn học '{course.name}' và bóc tách các chương học dựa trên các tài liệu được cung cấp."
-
-            isolated_prompt = self.sanitizer.build_isolated_prompt(
-                system_base=system_base,
-                user_query=user_query,
-                retrieved_contexts=sampled_chunks,
-            )
-
-            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                try:
-                    generated: GeneratedCourseSummary = await self.gemini_adapter.agenerate_structured(
-                        prompt=isolated_prompt.user_content,
-                        response_schema=GeneratedCourseSummary,
-                        system_instruction=isolated_prompt.system_instruction,
-                    )
-                except (QuotaError, GeminiAdapterError):
-                    raise
-                except Exception as exc:
-                    logger.error("Course summary generation failed via Gemini: %s", exc)
-                    raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
-
-            chapters_data = [c.model_dump() for c in (generated.chapters or [])]
-            concepts_data = [k.model_dump() for k in (generated.key_concepts or [])]
-            overview_text = generated.overview or f"Tổng quan kiến thức môn học {course.name}"
-
-        latency_ms = int((time.monotonic() - start_time) * 1000)
-
-        # Fallback if AI returned empty chapters
-        if not chapters_data:
-            chapters_data = [
-                {
-                    "chapter_index": 1,
-                    "title": f"Chương 1: Kiến thức trọng tâm môn {course.name}",
-                    "description": "Các nội dung cơ bản và ứng dụng thực tiễn của môn học.",
-                    "key_topics": ["Khái niệm chung", "Ứng dụng"],
-                }
-            ]
+        async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+            generated = await _call_course_llm(isolated_prompt.system_instruction)
 
         adapter_model = getattr(self.gemini_adapter, "model", None)
         resolved_model = (
@@ -389,33 +526,129 @@ class CourseSummaryService:
             else "gemini-structured"
         )
 
-        # 8. Upsert in DB
-        summary = await self.summary_repo.upsert_summary(
-            course_id=course_id,
-            user_id=user_id,
-            overview=overview_text or f"Tổng quan kiến thức môn học {course.name}",
-            chapters=chapters_data,
-            key_concepts=concepts_data,
-            source_document_ids=source_doc_ids,
-            model_name=resolved_model,
-            status="completed",
-        )
+        # Grounding gate BEFORE persistence (Invariant 5): check overview (+ legacy chapters) against source chunks
+        conf_score: float | None = None
+        conf_level: str | None = None
 
-        # 8b. Sync extracted chapters into course_chapters table so ChapterDetailPage works
-        old_ch_indices: set[int] = set()
-        updated_ch_indices: set[int] = set()
-        if self.chapter_repo is not None:
-            if hasattr(self.chapter_repo, "list_by_course"):
-                existing_chapters = await self.chapter_repo.list_by_course(
-                    course_id=course_id,
-                    user_id=user_id,
+        def _build_grounding_payload(gen: GeneratedCourseSummary) -> str:
+            parts = [(gen.overview or "").strip()]
+            if not existing_chapters:
+                for ch in gen.chapters or []:
+                    desc = (ch.description or "").strip()
+                    if desc:
+                        parts.append(desc)
+            return "\n".join(p for p in parts if p)
+
+        if self.embedding_adapter is not None and (generated.overview or "").strip():
+            grounding_eval = await evaluate_summary_grounding(
+                generated_text=_build_grounding_payload(generated),
+                source_texts=packed_contexts,
+                embedding_adapter=self.embedding_adapter,
+            )
+            if not grounding_eval.is_grounded:
+                logger.warning(
+                    "Course summary failed initial grounding (score=%.4f, unsupported=%d); retrying strictly.",
+                    grounding_eval.grounding_score,
+                    len(grounding_eval.unsupported_claims),
                 )
-                if isinstance(existing_chapters, list):
-                    old_ch_indices = {int(ch.chapter_index) for ch in existing_chapters}
+                strict_sys = f"{isolated_prompt.system_instruction}\n\n{STRICT_GROUNDING_RETRY_INSTRUCTION}"
+                retry_generated = await _call_course_llm(strict_sys)
+                retry_eval = await evaluate_summary_grounding(
+                    generated_text=_build_grounding_payload(retry_generated),
+                    source_texts=packed_contexts,
+                    embedding_adapter=self.embedding_adapter,
+                )
+                if retry_eval.grounding_score >= grounding_eval.grounding_score:
+                    generated = retry_generated
+                    grounding_eval = retry_eval
 
+            conf_score = grounding_eval.grounding_score
+            conf_level = classify_confidence_level(grounding_eval.grounding_score)
+            if not grounding_eval.is_grounded:
+                latency_ms = int((time.monotonic() - start_time) * 1000)
+                await self.usage_logger.log_ai_call(
+                    user_id=user_id,
+                    feature="course_summary",
+                    model_name=resolved_model,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    total_tokens=0,
+                    latency_ms=latency_ms,
+                    request_status="failed",
+                    error_message=f"grounding_failed:{conf_score:.4f}",
+                    confidence_score=conf_score,
+                    confidence_level="low",
+                )
+                raise CourseSummaryGroundingError(
+                    "Nội dung AI tạo ra chưa bám sát tài liệu nguồn của môn học nên hệ thống không lưu. "
+                    "Vui lòng kiểm tra lại tài liệu đã tải lên hoặc thử tóm tắt lại."
+                )
+
+        latency_ms = int((time.monotonic() - start_time) * 1000)
+        chapters_data = [c.model_dump() for c in (generated.chapters or [])]
+        concepts_data = [k.model_dump() for k in (generated.key_concepts or [])]
+        overview_text = (generated.overview or f"Tổng quan nội dung tài liệu môn học {course.name}").strip()
+
+        # Preserve real course_chapters structure in document_outline instead of letting AI invent/rename chapters
+        if clean_scope == "document_outline" and existing_chapters:
+            chapters_data = [
+                {
+                    "chapter_index": ch.chapter_index,
+                    "title": getattr(ch, "title", None) or f"Chương {ch.chapter_index}",
+                    "description": getattr(ch, "short_description", None) or "",
+                    "key_topics": list(getattr(ch, "key_topics", None) or []),
+                }
+                for ch in existing_chapters
+            ]
+        elif not chapters_data:
+            fallback_title = (
+                sorted_docs[0].title
+                if sorted_docs and getattr(sorted_docs[0], "title", None)
+                else "Chương 1: Nội dung tài liệu"
+            )
+            chapters_data = [
+                {
+                    "chapter_index": 1,
+                    "title": fallback_title,
+                    "description": "",
+                    "key_topics": [],
+                }
+            ]
+
+        # Audit #40: When generating chapter_cluster or chapter_current while a course document_outline
+        # already exists, NEVER overwrite course_summaries.overview in DB — return the scoped synthesis DTO directly.
+        preserve_existing_outline = (
+            clean_scope != "document_outline" and existing_summary is not None
+        )
+        summary: Any | None = None
+        if not preserve_existing_outline:
+            summary = await self.summary_repo.upsert_summary(
+                course_id=course_id,
+                user_id=user_id,
+                overview=overview_text,
+                chapters=chapters_data,
+                key_concepts=concepts_data,
+                source_document_ids=source_doc_ids,
+                model_name=resolved_model,
+                status="completed",
+                is_edited=False,
+                clo_ids=target_clo_ids,
+                summary_scope_mode=clean_scope,
+            )
+
+        # Sync chapters ONLY for document_outline when course_chapters has no chapters yet,
+        # and NEVER overwrite manually edited chapters (YC 1 / QĐ #8 Phương án A)!
+        if self.chapter_repo is not None and clean_scope == "document_outline" and not existing_chapters:
             for pos, chap in enumerate(chapters_data, start=1):
                 chap_idx = int(chap.get("chapter_index") or pos)
-                updated_ch_indices.add(chap_idx)
+                existing_ch = await self.chapter_repo.get_by_course_and_index(
+                    course_id=course_id, chapter_index=chap_idx, user_id=user_id
+                )
+                if existing_ch is not None and (
+                    bool(getattr(existing_ch, "is_edited", False))
+                    or (existing_ch.status == "ready" and (existing_ch.detailed_summary or "").strip())
+                ):
+                    continue
                 chap_title = str(chap.get("title") or f"Chương {chap_idx}")
                 chap_desc = str(chap.get("description") or "")
                 chap_topics = list(chap.get("key_topics") or [])
@@ -428,36 +661,18 @@ class CourseSummaryService:
                     for c in concepts_data
                     if int(c.get("chapter_index") or 1) == chap_idx
                 ]
-                existing_ch = await self.chapter_repo.get_by_course_and_index(
-                    course_id=course_id,
-                    chapter_index=chap_idx,
-                    user_id=user_id,
-                )
-                detailed_md = (
-                    detailed_by_idx[chap_idx]
-                    if chap_idx in detailed_by_idx
-                    else (
-                        existing_ch.detailed_summary
-                        if existing_ch and existing_ch.detailed_summary and existing_ch.detailed_summary.strip()
-                        else f"## {chap_title}\n\n{chap_desc}"
-                    )
-                )
                 await self.chapter_repo.upsert_chapter(
                     course_id=course_id,
                     user_id=user_id,
                     chapter_index=chap_idx,
                     title=chap_title,
                     source_document_id=(
-                        doc_id_by_idx[chap_idx]
-                        if chap_idx in doc_id_by_idx
-                        else (
-                            existing_ch.source_document_id
-                            if existing_ch and existing_ch.source_document_id
-                            else (source_doc_ids[0] if source_doc_ids else None)
-                        )
+                        existing_ch.source_document_id
+                        if existing_ch and existing_ch.source_document_id
+                        else (source_doc_ids[0] if source_doc_ids else None)
                     ),
                     short_description=chap_desc,
-                    detailed_summary=detailed_md,
+                    detailed_summary=existing_ch.detailed_summary if existing_ch else "",
                     key_topics=chap_topics,
                     key_concepts=chap_concepts,
                     start_page=existing_ch.start_page if existing_ch else None,
@@ -465,10 +680,9 @@ class CourseSummaryService:
                     start_chunk_index=existing_ch.start_chunk_index if existing_ch else None,
                     end_chunk_index=existing_ch.end_chunk_index if existing_ch else None,
                     source_mode=existing_ch.source_mode if existing_ch else "lecture_1to1",
-                    status="ready",
+                    status=existing_ch.status if existing_ch else "pending",
                 )
 
-        # 9. Log AI telemetry
         await self.usage_logger.log_ai_call(
             user_id=user_id,
             feature="course_summary",
@@ -478,9 +692,10 @@ class CourseSummaryService:
             total_tokens=0,
             latency_ms=latency_ms,
             request_status="success",
+            confidence_score=conf_score,
+            confidence_level=conf_level,
         )
 
-        # 10. Commit summary & chapters, then dispatch async post-summary assessment generation
         for repo in (self.summary_repo, self.chapter_repo):
             sess = getattr(repo, "session", None)
             if sess is not None and hasattr(sess, "commit"):
@@ -488,27 +703,26 @@ class CourseSummaryService:
                 if inspect.isawaitable(commit_res):
                     await commit_res
 
-        new_ch_indices = sorted(updated_ch_indices - old_ch_indices)
+        if summary is not None:
+            return CourseSummaryDTO.from_orm(summary)
 
-        try:
-            from app.worker.tasks.question_tasks import generate_course_assessments_task
-
-            generate_course_assessments_task.delay(
-                str(course_id),
-                str(user_id),
-                plan_code=plan_code,
-                run_key=f"{course_id}:{uuid.uuid4().hex}",
-                new_ch_indices=new_ch_indices,
-            )
-            logger.info(
-                "Dispatched generate_course_assessments_task for course=%s user=%s",
-                course_id,
-                user_id,
-            )
-        except Exception as exc:
-            logger.warning("Failed to dispatch generate_course_assessments_task: %s", exc)
-
-        return CourseSummaryDTO.from_orm(summary)
+        now_utc = datetime.now(UTC)
+        return CourseSummaryDTO(
+            id=getattr(existing_summary, "id", uuid.uuid4()),
+            course_id=course_id,
+            user_id=user_id,
+            overview=overview_text,
+            chapters=chapters_data,
+            key_concepts=concepts_data,
+            status="completed",
+            model_name=resolved_model,
+            source_document_ids=[str(doc_id) for doc_id in source_doc_ids],
+            created_at=now_utc,
+            updated_at=now_utc,
+            is_edited=False,
+            clo_ids=list(target_clo_ids),
+            summary_scope_mode=clean_scope,
+        )
 
 
 def get_course_summary_service(
@@ -517,9 +731,12 @@ def get_course_summary_service(
     chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
     summary_repo: Annotated[CourseSummaryRepository, Depends(get_course_summary_repo)],
     chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
-    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
-    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    clo_repo: Annotated[CLORepository, Depends(get_clo_repo)],
+    gemini_adapter: Annotated[LLMAdapterProtocol, Depends(get_llm_client)],
+    embedding_adapter: Annotated[EmbeddingAdapterProtocol, Depends(get_embedding_client)],
+    usage_logger: Annotated[UsageLoggerProtocol, Depends(get_usage_logger)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
+    token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
 ) -> CourseSummaryService:
     """FastAPI dependency provider for CourseSummaryService."""
@@ -533,16 +750,24 @@ def get_course_summary_service(
         quota_service=quota_service,
         sanitizer=sanitizer,
         chapter_repo=chapter_repo,
+        clo_repo=clo_repo,
+        embedding_adapter=embedding_adapter,
+        token_budget_service=token_budget_service,
     )
 
 
 __all__ = [
+    "VALID_COURSE_SCOPE_MODES",
     "ChapterItem",
     "ConceptItem",
     "CourseNotFoundError",
+    "CourseSummaryEditedConflictError",
     "CourseSummaryError",
+    "CourseSummaryGroundingError",
+    "CourseSummaryLockConflictError",
     "CourseSummaryService",
     "GeneratedCourseSummary",
+    "InvalidCourseSummaryScopeModeError",
     "NoEmbeddedDocumentsError",
     "get_course_summary_service",
 ]

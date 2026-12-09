@@ -2,6 +2,10 @@ export type ConversationType = 'general' | 'rag';
 
 export type ChatProvider = 'primary_rag' | 'notebooklm_fallback';
 
+export type ConfidenceLevel = 'high' | 'medium' | 'low';
+
+export type RagGateDecision = 'answer' | 'caution' | 'abstain';
+
 export type ChatDegradationReason =
   | 'quota_or_service_error'
   | 'session_expired'
@@ -72,6 +76,10 @@ export interface MessageData {
   degraded?: boolean;
   reason?: ChatDegradationReason | string | null;
   degraded_message?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: Record<string, unknown> | null;
+  gate_decision?: RagGateDecision | string | null;
 }
 
 export interface ConversationWithMessagesData {
@@ -94,6 +102,10 @@ export interface ChatResponseData {
   degraded?: boolean;
   reason?: ChatDegradationReason | string | null;
   degraded_message?: string | null;
+  confidence_score?: number | null;
+  confidence_level?: ConfidenceLevel | string | null;
+  confidence_breakdown?: Record<string, unknown> | null;
+  gate_decision?: RagGateDecision | string | null;
 }
 
 export interface ChatActionResponse {

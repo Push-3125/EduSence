@@ -8,282 +8,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import Depends
-from sqlalchemy import (
-    CHAR,
-    BigInteger,
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    Index,
-    Integer,
-    String,
-    Text,
-    UniqueConstraint,
-    and_,
-    case,
-    func,
-    or_,
-    select,
-    text,
-    update,
-)
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
+from sqlalchemy.orm import selectinload
 
 from app.core.auth_cache import invalidate_cached_auth_user
-from app.core.database import Base, get_db
+from app.core.database import get_db
+from app.models.payment import PaymentTransaction, PaymentWebhookEvent, Subscription
 from app.repositories.user_repo import Role, SubscriptionPlan, User
 
 logger = logging.getLogger(__name__)
-
-
-class Subscription(Base):
-    """User subscription lifecycle entity representing subscriptions table."""
-
-    __tablename__ = "subscriptions"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    plan_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("subscription_plans.id", ondelete="RESTRICT"),
-        nullable=False,
-    )
-    status: Mapped[str] = mapped_column(
-        String(20), default="pending", nullable=False
-    )
-    starts_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    ends_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    activated_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    cancelled_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
-    )
-
-    # Relationships
-    user: Mapped[User] = relationship("User", foreign_keys=[user_id], lazy="select")
-    plan: Mapped[SubscriptionPlan] = relationship(
-        "SubscriptionPlan", foreign_keys=[plan_id], lazy="selectin"
-    )
-    transactions: Mapped[list[PaymentTransaction]] = relationship(
-        "PaymentTransaction",
-        back_populates="subscription",
-        lazy="select",
-    )
-
-    __table_args__ = (
-        Index(
-            "uq_subscriptions_one_active_per_user",
-            "user_id",
-            unique=True,
-            postgresql_where=text("status = 'active'"),
-        ),
-        Index("idx_subscriptions_status_ends_at", "status", "ends_at"),
-        Index("idx_subscriptions_user_status_ends", "user_id", "status", "ends_at"),
-        Index("idx_subscriptions_plan_id", "plan_id"),
-    )
-
-
-class PaymentTransaction(Base):
-    """Payment transaction model for SePay payment tracking."""
-
-    __tablename__ = "payment_transactions"
-
-    __table_args__ = (
-        UniqueConstraint(
-            "sepay_transaction_id",
-            name="uq_payment_transactions_sepay_id",
-        ),
-        CheckConstraint(
-            "status IN ('pending', 'completed', 'failed', 'refunded', 'needs_review')",
-            name="ck_payment_transactions_status",
-        ),
-        Index("idx_payment_transactions_user_created", "user_id", text("created_at DESC")),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    subscription_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("subscriptions.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    provider: Mapped[str] = mapped_column(
-        String(30), default="sepay", nullable=False
-    )
-    sepay_transaction_id: Mapped[str | None] = mapped_column(
-        String(255), nullable=True
-    )
-    reference_code: Mapped[str | None] = mapped_column(
-        String(255), nullable=True
-    )
-    amount_vnd: Mapped[int] = mapped_column(
-        BigInteger, nullable=False
-    )
-    currency: Mapped[str] = mapped_column(
-        CHAR(3), server_default="VND", default="VND", nullable=False
-    )
-    status: Mapped[str] = mapped_column(
-        String(20), default="pending", nullable=False
-    )
-    provider_payload: Mapped[dict[str, Any] | None] = mapped_column(
-        JSONB, nullable=True
-    )
-    webhook_received_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    paid_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
-    )
-    amount_received_vnd: Mapped[int | None] = mapped_column(
-        BigInteger, nullable=True
-    )
-    amount_overpaid_vnd: Mapped[int] = mapped_column(
-        BigInteger, default=0, nullable=False
-    )
-    review_reason: Mapped[str | None] = mapped_column(
-        String(50), nullable=True
-    )
-    refund_status: Mapped[str | None] = mapped_column(
-        String(30), nullable=True
-    )
-
-    # Relationships
-    user: Mapped[User] = relationship("User", foreign_keys=[user_id], lazy="select")
-    subscription: Mapped[Subscription | None] = relationship(
-        "Subscription",
-        back_populates="transactions",
-        foreign_keys=[subscription_id],
-        lazy="selectin",
-    )
-
-
-class PaymentWebhookEvent(Base):
-    """Payment webhook event ledger model for auditing, idempotency, and recovery."""
-
-    __tablename__ = "payment_webhook_events"
-
-    __table_args__ = (
-        UniqueConstraint(
-            "provider",
-            "sepay_transaction_id",
-            name="uq_payment_webhook_events_provider_sepay_id",
-        ),
-        CheckConstraint(
-            "status IN ('pending', 'processing', 'processed', 'ignored', 'needs_review', 'failed')",
-            name="ck_payment_webhook_events_status",
-        ),
-        Index("ix_payment_webhook_events_status", "status"),
-        Index("ix_payment_webhook_events_reference_code", "reference_code"),
-        Index("ix_payment_webhook_events_transaction_id", "transaction_id"),
-        Index("ix_payment_webhook_events_created_at", text("created_at DESC")),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    provider: Mapped[str] = mapped_column(
-        String(30), default="sepay", nullable=False
-    )
-    sepay_transaction_id: Mapped[str] = mapped_column(
-        String(255), nullable=False
-    )
-    reference_code: Mapped[str | None] = mapped_column(
-        String(255), nullable=True
-    )
-    transfer_amount: Mapped[int] = mapped_column(
-        BigInteger, nullable=False
-    )
-    transfer_type: Mapped[str] = mapped_column(
-        String(20), nullable=False
-    )
-    transaction_date: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    raw_payload: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False
-    )
-    filtered_headers: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, nullable=False
-    )
-    status: Mapped[str] = mapped_column(
-        String(30), default="pending", nullable=False, index=True
-    )
-    outcome: Mapped[str | None] = mapped_column(
-        String(50), nullable=True
-    )
-    transaction_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("payment_transactions.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
-    user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    error_message: Mapped[str | None] = mapped_column(
-        Text, nullable=True
-    )
-    retry_count: Mapped[int] = mapped_column(
-        Integer, default=0, nullable=False
-    )
-    locked_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    processed_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-
-    # Relationships
-    transaction: Mapped[PaymentTransaction | None] = relationship(
-        "PaymentTransaction", foreign_keys=[transaction_id], lazy="select"
-    )
-    user: Mapped[User | None] = relationship(
-        "User", foreign_keys=[user_id], lazy="select"
-    )
 
 
 class PaymentRepository:
@@ -303,6 +39,15 @@ class PaymentRepository:
         stmt = select(SubscriptionPlan).where(SubscriptionPlan.code == code)
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def list_plans(self, *, active_only: bool = True) -> list[SubscriptionPlan]:
+        """List subscription plans ordered by price ascending (Free before Pro)."""
+        stmt = select(SubscriptionPlan)
+        if active_only:
+            stmt = stmt.where(SubscriptionPlan.is_active.is_(True))
+        stmt = stmt.order_by(SubscriptionPlan.price_vnd.asc().nullsfirst(), SubscriptionPlan.code.asc())
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
 
     async def create_payment_order(
         self,
@@ -451,7 +196,9 @@ class PaymentRepository:
         review_reason: str | None = None,
         refund_status: str | None = None,
     ) -> PaymentTransaction:
-        """Atomically mark transaction completed, stack duration on existing active sub, activate sub, and update user plan."""
+        """Atomically mark transaction completed, stack duration on existing active sub, activate sub, and update user
+        plan.
+        """
         stmt = (
             select(PaymentTransaction)
             .options(selectinload(PaymentTransaction.subscription).selectinload(Subscription.plan))
@@ -496,7 +243,8 @@ class PaymentRepository:
         if review_reason is not None:
             transaction.review_reason = review_reason
 
-        # Serialize active subscription changes per user to avoid concurrent uq_subscriptions_one_active_per_user conflicts
+        # Serialize active subscription changes per user to avoid concurrent uq_subscriptions_one_active_per_user
+        # conflicts
         await self.session.execute(
             select(User.id)
             .where(User.id == transaction.user_id)
@@ -852,7 +600,7 @@ class PaymentRepository:
                     title=title,
                     content=content,
                     channel="in_app",
-                    target_url="/admin/payments",
+                    target_url="/admin/stats",
                     status="sent",
                     created_at=now,
                     updated_at=now,
@@ -948,7 +696,6 @@ class PaymentRepository:
         await self.session.refresh(subscription)
         await invalidate_cached_auth_user(user_id)
         return subscription
-
     async def expire_subscription_and_downgrade(
         self, user_id: uuid.UUID, subscription_id: uuid.UUID
     ) -> Subscription | None:
@@ -993,7 +740,6 @@ class PaymentRepository:
         await self.session.refresh(subscription)
         await invalidate_cached_auth_user(user_id)
         return subscription
-
     async def get_expired_active_subscriptions(
         self, limit: int = 100
     ) -> list[Subscription]:
@@ -1072,7 +818,8 @@ class PaymentRepository:
         """Override a user's subscription and current plan code (admin operation).
 
         - Marks any existing active subscription as expired.
-        - If plan.code != 'free', creates a new active subscription with starts_at=now, ends_at=now + timedelta(days=duration).
+        - If plan.code != 'free', creates a new active subscription with starts_at=now, ends_at=now +
+        timedelta(days=duration).
         - Atomically updates User.current_plan_code to plan.code.
         """
         now = datetime.now(UTC)
@@ -1122,6 +869,59 @@ class PaymentRepository:
         await invalidate_cached_auth_user(user_id)
         return sub
 
+    async def get_admin_payment_reconciliation_stats(self, days: int = 30) -> dict[str, Any]:
+        """Aggregate SePay revenue, transaction counts by status, and webhook reconciliation metrics."""
+        clamped_days = max(1, min(int(days), 365))
+        cutoff = datetime.now(UTC) - timedelta(days=clamped_days)
+
+        tx_stmt = (
+            select(
+                PaymentTransaction.status,
+                func.count(PaymentTransaction.id).label("tx_count"),
+                func.coalesce(func.sum(PaymentTransaction.amount_vnd), 0).label("amount_sum"),
+            )
+            .where(PaymentTransaction.created_at >= cutoff)
+            .group_by(PaymentTransaction.status)
+        )
+        tx_rows = (await self.session.execute(tx_stmt)).all()
+
+        by_status: dict[str, int] = {}
+        total_revenue_vnd = 0
+        total_transactions = 0
+        for row in tx_rows:
+            st = str(row.status)
+            cnt = int(row.tx_count or 0)
+            amt = int(row.amount_sum or 0)
+            by_status[st] = cnt
+            total_transactions += cnt
+            if st in ("paid", "completed", "succeeded"):
+                total_revenue_vnd += amt
+
+        wh_stmt = (
+            select(
+                PaymentWebhookEvent.status,
+                func.count(PaymentWebhookEvent.id).label("wh_count"),
+            )
+            .where(PaymentWebhookEvent.created_at >= cutoff)
+            .group_by(PaymentWebhookEvent.status)
+        )
+        wh_rows = (await self.session.execute(wh_stmt)).all()
+        webhook_by_status = {str(r.status): int(r.wh_count or 0) for r in wh_rows}
+
+        return {
+            "days": clamped_days,
+            "total_revenue_vnd": total_revenue_vnd,
+            "total_transactions": total_transactions,
+            "completed_transactions": by_status.get("paid", 0) + by_status.get("completed", 0),
+            "pending_transactions": by_status.get("pending", 0),
+            "needs_review_transactions": (
+                by_status.get("needs_review", 0) + webhook_by_status.get("needs_review", 0)
+            ),
+            "failed_transactions": by_status.get("failed", 0),
+            "refunded_transactions": by_status.get("refunded", 0),
+            "by_status": by_status,
+            "webhook_by_status": webhook_by_status,
+        }
 
 
 def get_payment_repo(

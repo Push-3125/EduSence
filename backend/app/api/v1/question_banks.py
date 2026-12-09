@@ -10,21 +10,51 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any, Literal, NoReturn, Self
+from typing import Annotated, Literal, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field, model_validator
-from pydantic_core import PydanticCustomError
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
-from app.core.security import get_current_active_user
-from app.providers.gemini_adapter import (
+from app.core.errors import (
     GeminiAdapterError,
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiServiceUnavailableError,
     GeminiTimeoutError,
 )
+from app.core.security import get_current_active_user
+from app.schemas.question_banks import (
+    CourseQuestionBankData,
+    CourseQuestionBankResponse,
+    CreateQuestionBankRequest,
+    CreateQuestionRequest,
+    CreateQuizFromBankData,
+    CreateQuizFromBankRequest,
+    CreateQuizFromBankResponse,
+    DeleteResponse,
+    GenerateCourseCustomQuestionsRequest,
+    GenerateCourseQuestionsRequest,
+    GenerateCustomQuestionsRequest,
+    GenerateQuestionsRequest,
+    PersonalQuestionBankListData,
+    PersonalQuestionBankResponse,
+    PracticeGenerateRequest,
+    QuestionBankJobData,
+    QuestionBankJobResponse,
+    QuestionBankListResponse,
+    QuestionBankResponse,
+    QuestionResponse,
+)
+from app.schemas.question_banks import (
+    PracticeGenerateCounts as PracticeGenerateCounts,
+)
 from app.services.auth_service import UserDTO
+from app.services.export_service import (
+    ExportForbiddenError,
+    ExportNotFoundError,
+    ExportService,
+    ExportValidationError,
+    get_export_service,
+)
 from app.services.practice_service import PracticeService, get_practice_service
 from app.services.question_generation_service import (
     CourseNotFoundError,
@@ -32,7 +62,6 @@ from app.services.question_generation_service import (
     DocumentNotFoundError,
     EmptyDocumentError,
     InvalidQuestionConfigError,
-    PersonalQuestionBankItemDTO,
     PracticeQuestionBankDTO,
     PracticeQuestionDTO,
     QuestionBankDTO,
@@ -51,336 +80,6 @@ router = APIRouter(prefix="/api/v1", tags=["question-banks"])
 # ---------------------------------------------------------------------------
 # Request & Response Schemas
 # ---------------------------------------------------------------------------
-
-
-class GenerateQuestionsRequest(BaseModel):
-    """Request payload for automated question generation (legacy document mode or Mode 1 custom)."""
-
-    document_id: uuid.UUID | None = None
-    num_questions: int = Field(
-        default=5, ge=1, le=20, description="Number of questions to generate (1-20) in document mode"
-    )
-    question_type: str = Field(
-        default="multiple_choice",
-        description="Type of questions ('multiple_choice', 'short_answer', 'essay', or 'mixed')",
-    )
-    difficulty: str = Field(
-        default="medium",
-        description="Difficulty level ('easy', 'medium', or 'hard')",
-    )
-    # Mode 1 Custom 4-step fields (used when course_id is provided)
-    course_id: uuid.UUID | None = Field(
-        default=None, description="Target course UUID for Mode 1 custom generation"
-    )
-    document_ids: list[uuid.UUID] | None = Field(
-        default=None, description="Optional embedded document UUIDs (defaults to all in course)"
-    )
-    chapter_ids: list[uuid.UUID] | None = Field(
-        default=None, description="Optional chapter UUIDs to scope generation"
-    )
-    num_multiple_choice: int = Field(
-        default=0, ge=0, le=50, description="Number of multiple-choice questions (0-50)"
-    )
-    num_short_answer: int = Field(
-        default=0, ge=0, le=20, description="Number of short-answer questions (0-20)"
-    )
-    num_essay: int = Field(
-        default=0, ge=0, le=10, description="Number of essay questions (0-10)"
-    )
-    quiz_set_id: uuid.UUID | None = Field(
-        default=None, description="Optional existing question bank / quiz set UUID for in-place regeneration"
-    )
-    bank_id: uuid.UUID | None = Field(
-        default=None, description="Alias for quiz_set_id for in-place regeneration"
-    )
-
-    @model_validator(mode="after")
-    def validate_mode_payload(self) -> Self:
-        if self.course_id is not None:
-            total = self.num_multiple_choice + self.num_short_answer + self.num_essay
-            if total < 1:
-                raise PydanticCustomError(
-                    "value_error",
-                    "Total requested questions (num_multiple_choice + num_short_answer + num_essay) must be at least 1.",
-                )
-        elif self.document_id is None:
-            raise PydanticCustomError(
-                "value_error",
-                "Either 'document_id' or 'course_id' must be provided.",
-            )
-        return self
-
-
-class GenerateCustomQuestionsRequest(BaseModel):
-    """Request payload for Mode 1 (Custom 4-step) course question generation."""
-
-    course_id: uuid.UUID = Field(..., description="Step 1: Target course UUID")
-    document_ids: list[uuid.UUID] | None = Field(
-        default=None,
-        description="Step 2: Optional document UUIDs (if None/empty, uses all embedded docs in course)",
-    )
-    chapter_ids: list[uuid.UUID] | None = Field(
-        default=None,
-        description="Step 3: Optional chapter UUIDs scoped to selected documents",
-    )
-    num_multiple_choice: int = Field(
-        default=0, ge=0, le=50, description="Step 4: Multiple-choice count (0-50)"
-    )
-    num_short_answer: int = Field(
-        default=0, ge=0, le=20, description="Step 4: Short-answer count (0-20)"
-    )
-    num_essay: int = Field(
-        default=0, ge=0, le=10, description="Step 4: Essay count (0-10)"
-    )
-    difficulty: Literal["easy", "medium", "hard"] = Field(
-        default="medium",
-        description="Step 4: Difficulty level ('easy', 'medium', or 'hard')",
-    )
-    quiz_set_id: uuid.UUID | None = Field(
-        default=None, description="Optional existing question bank / quiz set UUID for in-place regeneration"
-    )
-    bank_id: uuid.UUID | None = Field(
-        default=None, description="Alias for quiz_set_id for in-place regeneration"
-    )
-
-    @model_validator(mode="after")
-    def validate_total_questions(self) -> Self:
-        total = self.num_multiple_choice + self.num_short_answer + self.num_essay
-        if total < 1:
-            raise PydanticCustomError(
-                "value_error",
-                "Total requested questions (num_multiple_choice + num_short_answer + num_essay) must be at least 1.",
-            )
-        return self
-
-
-class GenerateCourseCustomQuestionsRequest(BaseModel):
-    """Request payload for Mode 1 (Custom 4-step) course question generation with path course_id."""
-
-    course_id: uuid.UUID | None = Field(
-        default=None, description="Optional course UUID (defaults to path course_id)"
-    )
-    document_ids: list[uuid.UUID] | None = Field(
-        default=None,
-        description="Step 2: Optional document UUIDs (if None/empty, uses all embedded docs in course)",
-    )
-    chapter_ids: list[uuid.UUID] | None = Field(
-        default=None,
-        description="Step 3: Optional chapter UUIDs scoped to selected documents",
-    )
-    num_multiple_choice: int = Field(
-        default=0, ge=0, le=50, description="Step 4: Multiple-choice count (0-50)"
-    )
-    num_short_answer: int = Field(
-        default=0, ge=0, le=20, description="Step 4: Short-answer count (0-20)"
-    )
-    num_essay: int = Field(
-        default=0, ge=0, le=10, description="Step 4: Essay count (0-10)"
-    )
-    difficulty: Literal["easy", "medium", "hard"] = Field(
-        default="medium",
-        description="Step 4: Difficulty level ('easy', 'medium', or 'hard')",
-    )
-    quiz_set_id: uuid.UUID | None = Field(
-        default=None, description="Optional existing question bank / quiz set UUID for in-place regeneration"
-    )
-    bank_id: uuid.UUID | None = Field(
-        default=None, description="Alias for quiz_set_id for in-place regeneration"
-    )
-
-    @model_validator(mode="after")
-    def validate_total_questions(self) -> Self:
-        total = self.num_multiple_choice + self.num_short_answer + self.num_essay
-        if total < 1:
-            raise PydanticCustomError(
-                "value_error",
-                "Total requested questions (num_multiple_choice + num_short_answer + num_essay) must be at least 1.",
-            )
-        return self
-
-
-class GenerateCourseQuestionsRequest(BaseModel):
-    """Request payload for Mode 2 generating question bank for a course using approved presets."""
-
-    preset: str = Field(
-        default="midterm",
-        pattern="^(chapter_review|midterm|final)$",
-        description="Exam preset: 'chapter_review', 'midterm', or 'final'",
-    )
-    chapter_id: uuid.UUID | None = Field(
-        default=None, description="Optional chapter UUID (for chapter_review)"
-    )
-    chapter_index: int | None = Field(
-        default=None, ge=1, description="Optional chapter index (for chapter_review)"
-    )
-    chapter_name: str | None = Field(
-        default=None, description="Optional chapter title (for chapter_review)"
-    )
-    quiz_set_id: uuid.UUID | None = Field(
-        default=None, description="Optional existing question bank / quiz set UUID for in-place regeneration"
-    )
-    bank_id: uuid.UUID | None = Field(
-        default=None, description="Alias for quiz_set_id for in-place regeneration"
-    )
-
-
-class CreateQuestionBankRequest(BaseModel):
-    """Request payload for manually creating an empty question bank."""
-
-    name: str = Field(..., min_length=1, max_length=255, description="Bank title")
-    description: str | None = Field(default=None, description="Optional description")
-    course_id: uuid.UUID | None = Field(default=None, description="Optional linked course UUID")
-    document_id: uuid.UUID | None = Field(default=None, description="Optional linked document UUID")
-
-
-class CreateQuestionRequest(BaseModel):
-    """Request payload for manually adding a question to a bank."""
-
-    question_type: str = Field(
-        ..., description="Question type ('multiple_choice', 'short_answer', or 'essay')"
-    )
-    content: str = Field(..., min_length=1, description="Question text prompt")
-    options: list[str] | None = Field(
-        default=None, description="Array of choices (required for multiple_choice)"
-    )
-    correct_answer: str | None = Field(default=None, description="Correct answer text")
-    explanation: str | None = Field(default=None, description="Pedagogical explanation")
-    difficulty: str = Field(
-        default="medium", description="Difficulty ('easy', 'medium', or 'hard')"
-    )
-    chapter_id: uuid.UUID | None = Field(default=None, description="Optional linked chapter UUID")
-    chapter_index: int | None = Field(default=None, ge=1, description="Optional chapter index")
-    chapter_name: str | None = Field(default=None, description="Optional chapter title")
-    taxonomy_level: str | None = Field(
-        default="comprehension", description="Optional Bloom taxonomy level"
-    )
-
-
-class QuestionBankResponse(BaseModel):
-    """Standardized single question bank response envelope (excludes correct_answer)."""
-
-    success: bool = True
-    data: PracticeQuestionBankDTO
-    is_fallback: bool = False
-    fallback_message: str | None = None
-    message: str = "Question bank retrieved successfully."
-
-
-class QuestionBankListResponse(BaseModel):
-    """Standardized question bank list response envelope (excludes correct_answer)."""
-
-    success: bool = True
-    data: list[PracticeQuestionBankDTO]
-    message: str = "Question banks retrieved successfully."
-    meta: dict[str, Any] | None = None
-
-
-class QuestionResponse(BaseModel):
-    """Standardized single question response envelope (excludes correct_answer)."""
-
-    success: bool = True
-    data: PracticeQuestionDTO
-    message: str = "Question retrieved successfully."
-
-
-class CourseQuestionBankData(BaseModel):
-    """Centralized 3-tab course question bank payload (excludes correct_answer)."""
-
-    course_id: uuid.UUID
-    items: list[PracticeQuestionDTO]
-    total: int
-    counts_by_type: dict[str, int]
-
-
-class CourseQuestionBankResponse(BaseModel):
-    """Standardized centralized course question bank response envelope."""
-
-    success: bool = True
-    data: CourseQuestionBankData
-    message: str = "Course question bank retrieved successfully."
-    meta: dict[str, Any] | None = None
-
-
-class DeleteResponse(BaseModel):
-    """Standardized deletion response envelope."""
-
-    success: bool = True
-    data: Any | None = None
-    message: str = "Resource deleted successfully."
-
-
-class PracticeGenerateCounts(BaseModel):
-    """Question counts per type for POST /api/v1/practice/generate."""
-
-    multiple_choice: int = Field(default=0, ge=0, le=50)
-    short_answer: int = Field(default=0, ge=0, le=20)
-    essay: int = Field(default=0, ge=0, le=10)
-
-
-class PracticeGenerateRequest(BaseModel):
-    """Request payload for POST /api/v1/practice/generate (Global Pool + Delta)."""
-
-    course_id: uuid.UUID
-    chapter_ids: list[uuid.UUID] | None = None
-    counts: PracticeGenerateCounts
-    difficulty: Literal["easy", "medium", "hard"] = "medium"
-
-    @model_validator(mode="after")
-    def validate_total(self) -> Self:
-        total = self.counts.multiple_choice + self.counts.short_answer + self.counts.essay
-        if total < 1:
-            raise PydanticCustomError(
-                "value_error",
-                "Total requested questions must be at least 1.",
-            )
-        return self
-
-
-class PersonalQuestionBankListData(BaseModel):
-    """Data payload for GET /api/v1/question-bank."""
-
-    items: list[PersonalQuestionBankItemDTO]
-    total: int
-    page: int
-    limit: int
-    counts_by_type: dict[str, int] = Field(
-        default_factory=lambda: {
-            "all": 0,
-            "multiple_choice": 0,
-            "short_answer": 0,
-            "essay": 0,
-        }
-    )
-
-
-class PersonalQuestionBankResponse(BaseModel):
-    """Standardized response envelope for GET /api/v1/question-bank."""
-
-    success: bool = True
-    data: PersonalQuestionBankListData
-    message: str = "Personal question bank retrieved successfully."
-
-
-class CreateQuizFromBankRequest(BaseModel):
-    """Request payload for POST /api/v1/question-bank/create-quiz."""
-
-    question_ids: list[uuid.UUID] = Field(..., min_length=1)
-    title: str | None = Field(default=None, max_length=255)
-
-
-class CreateQuizFromBankData(BaseModel):
-    """Response payload containing created QuestionBank and started PracticeAttempt ID."""
-
-    bank: PracticeQuestionBankDTO
-    attempt_id: uuid.UUID
-
-
-class CreateQuizFromBankResponse(BaseModel):
-    """Standardized response envelope for POST /api/v1/question-bank/create-quiz."""
-
-    success: bool = True
-    data: CreateQuizFromBankData
-    message: str = "Practice quiz created successfully from selected questions."
 
 
 # ---------------------------------------------------------------------------
@@ -474,17 +173,53 @@ def _to_course_question_bank_response(
 
 @router.post(
     "/question-banks/generate",
-    response_model=QuestionBankResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Generate question bank from document or custom course configuration using AI",
+    response_model=QuestionBankResponse | QuestionBankJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Generate question bank (async HTTP 202 + job_id by default, or sync via async_mode=false)",
 )
 async def generate_question_bank(
     body: GenerateQuestionsRequest,
+    response: Response,
     current_user: Annotated[UserDTO, Depends(get_current_active_user)],
     question_service: Annotated[QuestionGenerationService, Depends(get_question_service)],
-) -> QuestionBankResponse:
-    """Generate multiple-choice, short-answer, essay, or mixed questions from document or Mode 1 custom config."""
+    async_mode: bool = Query(
+        True,
+        description="Queue generation in Celery worker and return HTTP 202 + job_id",
+    ),
+) -> QuestionBankResponse | QuestionBankJobResponse:
+    """Generate multiple-choice, short-answer, essay, or mixed questions (async 202 + job_id)."""
     try:
+        if async_mode and hasattr(question_service, "enqueue_async_generation_job"):
+            job_payload = {
+                "mode": "custom" if body.course_id is not None else "document",
+                "course_id": str(body.course_id) if body.course_id else None,
+                "document_id": str(body.document_id) if body.document_id else None,
+                "document_ids": [str(d) for d in body.document_ids] if body.document_ids else None,
+                "chapter_ids": [str(c) for c in body.chapter_ids] if body.chapter_ids else None,
+                "num_questions": body.num_questions,
+                "question_type": body.question_type,
+                "num_multiple_choice": body.num_multiple_choice,
+                "num_short_answer": body.num_short_answer,
+                "num_essay": body.num_essay,
+                "difficulty": body.difficulty,
+                "plan_code": current_user.current_plan_code or "free",
+                "quiz_set_id": (
+                    str(body.quiz_set_id or body.bank_id)
+                    if (body.quiz_set_id or body.bank_id)
+                    else None
+                ),
+            }
+            job_info = await question_service.enqueue_async_generation_job(
+                user_id=current_user.id,
+                payload=job_payload,
+            )
+            response.status_code = status.HTTP_202_ACCEPTED
+            return QuestionBankJobResponse(
+                success=True,
+                data=QuestionBankJobData(**job_info),
+                message="Question bank generation job queued.",
+            )
+
         if body.course_id is not None:
             bank = await question_service.generate_custom_question_bank(
                 user_id=current_user.id,
@@ -509,6 +244,7 @@ async def generate_question_bank(
                 plan_code=current_user.current_plan_code or "free",
                 quiz_set_id=body.quiz_set_id or body.bank_id,
             )
+        response.status_code = status.HTTP_201_CREATED
         return _build_bank_response(bank, "Question bank generated successfully.")
     except Exception as exc:
         _raise_generation_http_error(exc)
@@ -538,6 +274,9 @@ async def generate_custom_question_bank(
             difficulty=body.difficulty,
             plan_code=current_user.current_plan_code or "free",
             quiz_set_id=body.quiz_set_id or body.bank_id,
+            mode=body.mode,
+            preset_type=body.preset_type,
+            weak_chapter_ids=body.weak_chapter_ids,
         )
         return _build_bank_response(bank, "Custom question bank generated successfully.")
     except Exception as exc:
@@ -569,6 +308,9 @@ async def generate_course_custom_question_bank(
             difficulty=body.difficulty,
             plan_code=current_user.current_plan_code or "free",
             quiz_set_id=body.quiz_set_id or body.bank_id,
+            mode=body.mode,
+            preset_type=body.preset_type,
+            weak_chapter_ids=body.weak_chapter_ids,
         )
         return _build_bank_response(bank, "Custom question bank generated successfully.")
     except Exception as exc:
@@ -663,14 +405,21 @@ async def list_question_banks(
 
 
 @router.get(
-    "/courses/{course_id}/question-bank",
+    "/courses/{course_id}/question-banks",
     response_model=CourseQuestionBankResponse,
     summary="Get centralized 3-tab question bank for a course (0 AI tokens)",
 )
 @router.get(
+    "/courses/{course_id}/question-bank",
+    response_model=CourseQuestionBankResponse,
+    deprecated=True,
+    include_in_schema=False,
+)
+@router.get(
     "/question-banks/course/{course_id}",
     response_model=CourseQuestionBankResponse,
-    summary="Get centralized 3-tab question bank for a course (0 AI tokens)",
+    deprecated=True,
+    include_in_schema=False,
 )
 async def get_course_question_bank(
     course_id: uuid.UUID,
@@ -863,9 +612,15 @@ async def practice_generate_quiz(
 
 
 @router.get(
-    "/question-bank",
+    "/question-banks/personal",
     response_model=PersonalQuestionBankResponse,
     summary="List authenticated user's personal question bank (created_by == current_user AND visible)",
+)
+@router.get(
+    "/question-bank",
+    response_model=PersonalQuestionBankResponse,
+    deprecated=True,
+    include_in_schema=False,
 )
 async def list_personal_question_bank(
     current_user: Annotated[UserDTO, Depends(get_current_active_user)],
@@ -909,9 +664,15 @@ async def list_personal_question_bank(
 
 
 @router.delete(
-    "/question-bank/{question_id}",
+    "/question-banks/personal/{question_id}",
     response_model=DeleteResponse,
     summary="Soft-hide a question from the creator's personal question bank",
+)
+@router.delete(
+    "/question-bank/{question_id}",
+    response_model=DeleteResponse,
+    deprecated=True,
+    include_in_schema=False,
 )
 async def soft_hide_personal_question(
     question_id: uuid.UUID,
@@ -934,10 +695,17 @@ async def soft_hide_personal_question(
 
 
 @router.post(
-    "/question-bank/create-quiz",
+    "/question-banks/personal/create-quiz",
     response_model=CreateQuizFromBankResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Create a practice quiz and start an attempt from selected personal bank questions (0 AI tokens)",
+)
+@router.post(
+    "/question-bank/create-quiz",
+    response_model=CreateQuizFromBankResponse,
+    status_code=status.HTTP_201_CREATED,
+    deprecated=True,
+    include_in_schema=False,
 )
 async def create_quiz_from_personal_bank(
     body: CreateQuizFromBankRequest,
@@ -970,3 +738,46 @@ async def create_quiz_from_personal_bank(
         ) from exc
     except QuestionBankNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/question-banks/{bank_id}/export",
+    summary="Export a question bank as PDF or DOCX (YC 10)",
+    description=(
+        "Export a student's question bank in PDF or DOCX format with full Vietnamese Unicode, "
+        "math formulas, Markdown tables, and CLO badges. Mode 'with_answers' requires at least "
+        "one completed graded attempt on the bank."
+    ),
+)
+async def export_question_bank(
+    bank_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    export_service: Annotated[ExportService, Depends(get_export_service)],
+    format: Annotated[
+        Literal["pdf", "docx"],
+        Query(description="Output file format ('pdf' or 'docx')"),
+    ] = "pdf",
+    mode: Annotated[
+        Literal["questions_only", "with_answers"],
+        Query(description="Export mode ('questions_only' or 'with_answers')"),
+    ] = "questions_only",
+) -> Response:
+    """Render and download a question bank in PDF or DOCX format."""
+    try:
+        payload = await export_service.export_question_bank(
+            user_id=current_user.id,
+            bank_id=bank_id,
+            fmt=format,
+            mode=mode,
+        )
+        return Response(
+            content=payload.content,
+            media_type=payload.media_type,
+            headers={"Content-Disposition": payload.content_disposition},
+        )
+    except ExportNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ExportForbiddenError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ExportValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

@@ -1,13 +1,22 @@
 """Notifications REST API router for in-app alerts and notifications (US 2.20, Invariant 12)."""
 
 import uuid
-from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import BaseModel, Field
 
 from app.core.security import get_current_active_user
+from app.schemas.notifications import (
+    MarkAllReadData,
+    MarkAllReadResponse,
+    NotificationActionResponse,
+    NotificationData,
+    NotificationListData,
+    NotificationListResponse,
+    NotificationResponse,
+    UnreadCountData,
+    UnreadCountResponse,
+)
 from app.services.auth_service import UserDTO
 from app.services.notification_service import (
     NotificationDTO,
@@ -23,81 +32,6 @@ router = APIRouter(prefix="/api/v1/notifications", tags=["notifications"])
 # ---------------------------------------------------------------------------
 # Presentation Schemas
 # ---------------------------------------------------------------------------
-
-
-class NotificationData(BaseModel):
-    """Data payload representing a single notification."""
-
-    id: uuid.UUID
-    user_id: uuid.UUID
-    notification_type: str
-    category: str
-    title: str
-    content: str
-    channel: str
-    target_url: str | None = None
-    is_read: bool
-    created_at: datetime
-
-
-class NotificationResponse(BaseModel):
-    """Standardized API single notification response envelope."""
-
-    success: bool = True
-    data: NotificationData
-    message: str = "Notification operation successful."
-
-
-class NotificationListData(BaseModel):
-    """Data payload for paginated notification listing."""
-
-    items: list[NotificationData]
-    total: int
-    skip: int
-    limit: int
-
-
-class NotificationListResponse(BaseModel):
-    """Standardized API list response envelope for notifications."""
-
-    success: bool = True
-    data: NotificationListData
-    message: str = "Notifications retrieved successfully."
-
-
-class UnreadCountData(BaseModel):
-    """Data payload representing count of unread notifications."""
-
-    unread_count: int = Field(..., ge=0, description="Total count of unread notifications")
-
-
-class UnreadCountResponse(BaseModel):
-    """Standardized API response envelope for unread notification count badge."""
-
-    success: bool = True
-    data: UnreadCountData
-    message: str = "Unread notifications count retrieved successfully."
-
-
-class MarkAllReadData(BaseModel):
-    """Data payload for bulk mark-all-read action."""
-
-    updated_count: int = Field(..., ge=0, description="Count of notifications marked as read")
-
-
-class MarkAllReadResponse(BaseModel):
-    """Standardized API response envelope for bulk mark-all-as-read action."""
-
-    success: bool = True
-    data: MarkAllReadData
-    message: str = "All notifications marked as read."
-
-
-class NotificationActionResponse(BaseModel):
-    """Standardized API response envelope for simple notification mutations."""
-
-    success: bool = True
-    message: str
 
 
 # ---------------------------------------------------------------------------
@@ -137,8 +71,11 @@ async def list_notifications(
     category: Annotated[
         str | None,
         Query(
-            pattern="^(assignments|exams|progress|study_plans|ai)$",
-            description="Filter by notification category ('assignments', 'exams', 'progress', 'study_plans', 'ai')",
+            pattern="^(exams|progress|study_plans|ai|payments|practice)$",
+            description=(
+                "Filter by notification category "
+                "('exams', 'progress', 'study_plans', 'ai', 'payments', 'practice')"
+            ),
         ),
     ] = None,
     skip: Annotated[

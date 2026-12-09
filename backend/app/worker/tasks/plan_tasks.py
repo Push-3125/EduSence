@@ -16,14 +16,10 @@ import uuid
 from datetime import date
 from typing import Any
 
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-from sqlalchemy.pool import NullPool
-
-from app.core.config import settings
+from app.core.database import create_worker_session_factory
 from app.providers.gemini_adapter import get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger
 from app.repositories.ai_usage_repo import AIUsageRepository
-from app.repositories.assignment_repo import AssignmentRepository
 from app.repositories.course_repo import CourseRepository
 from app.repositories.exam_repo import ExamRepository
 from app.repositories.job_repo import JobRepository
@@ -38,18 +34,8 @@ from app.worker.idempotency import idempotent_task
 
 logger = logging.getLogger("edusense.worker.plan_tasks")
 
-# Worker-dedicated async engine using NullPool to eliminate event-loop cross-contamination in prefork Celery
-_worker_engine = create_async_engine(
-    settings.database_url,
-    poolclass=NullPool,
-    echo=False,
-)
-worker_session_factory = async_sessionmaker(
-    bind=_worker_engine,
-    class_=AsyncSession,
-    autoflush=False,
-    expire_on_commit=False,
-)
+# Worker-dedicated async session factory using NullPool for prefork Celery safety
+worker_session_factory = create_worker_session_factory()
 
 
 def _run_async(coro_fn: Any) -> Any:
@@ -93,13 +79,11 @@ def generate_study_plan_task(
             job_repo = JobRepository(session)
             study_plan_repo = StudyPlanRepository(session)
             course_repo = CourseRepository(session)
-            assignment_repo = AssignmentRepository(session)
             exam_repo = ExamRepository(session)
             schedule_repo = ScheduleRepository(session)
 
             calendar_service = CalendarService(
                 course_repo=course_repo,
-                assignment_repo=assignment_repo,
                 exam_repo=exam_repo,
                 schedule_repo=schedule_repo,
                 study_plan_repo=study_plan_repo,
@@ -111,6 +95,9 @@ def generate_study_plan_task(
             usage_repo = AIUsageRepository(session)
             usage_logger = AIUsageLogger(repository=usage_repo)
 
+            from app.clients.redis_client import get_redis_client
+            from app.services.token_budget_service import TokenBudgetService
+
             service = StudyPlanService(
                 study_plan_repo=study_plan_repo,
                 calendar_service=calendar_service,
@@ -118,6 +105,7 @@ def generate_study_plan_task(
                 sanitizer=sanitizer,
                 quota_service=quota_service,
                 usage_logger=usage_logger,
+                token_budget_service=TokenBudgetService(redis_client=get_redis_client()),
             )
 
             # Mark running

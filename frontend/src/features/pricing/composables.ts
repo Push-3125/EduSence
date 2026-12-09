@@ -4,6 +4,14 @@ import * as paymentsApi from '../../api/payments';
 import * as subscriptionsApi from '../../api/subscriptions';
 import type { CreatePaymentQRRequest } from '../../types/payments';
 
+export function useSubscriptionPlans() {
+  return useQuery({
+    queryKey: ['subscriptions', 'plans'],
+    queryFn: () => subscriptionsApi.getSubscriptionPlans(),
+    staleTime: 60_000,
+  });
+}
+
 export function useCurrentSubscription() {
   return useQuery({
     queryKey: ['subscriptions', 'current'],

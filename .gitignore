@@ -45,6 +45,7 @@ Thumbs.db
 *.swp
 *.tmp
 *.log
+~$*
 
 # Claude Code local overrides
 .claude/settings.local.json

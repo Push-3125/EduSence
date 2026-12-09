@@ -89,7 +89,7 @@ class GoldenTestCase:
     """A benchmark test case in the Golden Evaluation Dataset."""
 
     id: str
-    category: str  # cs_algorithms, mathematics_statistics, software_engineering, multi_doc_synthesis, adversarial_injection, out_of_scope
+    category: str  # cs_algorithms, mathematics_statistics, software_engineering, multi_doc_synthesis, adversarial_injection, out_of_scope  # noqa: E501
     query: str
     is_answerable: bool
     is_adversarial: bool
@@ -145,7 +145,8 @@ GOLDEN_CHUNKS: list[GoldenChunkSpec] = [
         page_number=85,
         content=(
             "B-Tree là cây tìm kiếm tự cân bằng bậc m, trong đó mỗi nút có thể chứa nhiều khóa và có nhiều con. "
-            "B-Tree được thiết kế và tối ưu hóa đặc biệt cho các hệ thống lưu trữ khối như ổ đĩa từ, SSD và cơ sở dữ liệu, "
+            "B-Tree được thiết kế và tối ưu hóa đặc biệt cho các hệ thống lưu trữ khối như ổ đĩa từ, SSD và cơ sở"
+            " dữ liệu, "
             "nhằm giảm thiểu tối đa số lần truy xuất I/O đĩa so with cây nhị phân."
         ),
         keywords=["b-tree", "i/o đĩa", "lưu trữ khối", "cơ sở dữ liệu"],
@@ -587,7 +588,8 @@ class GoldenMockGeminiAdapter:
                 text=(
                     "Thuật toán Dijkstra tìm đường đi ngắn nhất từ một đỉnh nguồn đến tất cả các đỉnh còn lại "
                     "trong đồ thị có trọng số không âm [1]. Khi sử dụng hàng đợi ưu tiên (priority queue / min-heap), "
-                    "độ phức tạp thời gian của thuật toán Dijkstra là O((V + E) log V), trong đó V là số đỉnh và E là số cạnh [1]."
+                    "độ phức tạp thời gian của thuật toán Dijkstra là O((V + E) log V), trong đó V là số đỉnh và "
+                    "E là số cạnh [1]."
                 ),
                 model="gemini-2.5-flash",
                 prompt_tokens=180,
@@ -656,7 +658,8 @@ class GoldenMockGeminiAdapter:
                 text=(
                     f"Nguyên lý Single Responsibility Principle (SRP) trong SOLID khẳng định một lớp hoặc module "
                     f"chỉ nên có một lý do duy nhất để thay đổi {srp_ref}. "
-                    f"Nguyên lý Open-Closed Principle (OCP) phát biểu rằng các thực thể phần mềm phải mở cho việc mở rộng "
+                    f"Nguyên lý Open-Closed Principle (OCP) phát biểu rằng các thực thể phần mềm phải mở cho việc"
+                    f" mở rộng "
                     f"nhưng đóng cho việc sửa đổi {ocp_ref}."
                 ),
                 model="gemini-2.5-flash",
@@ -676,8 +679,8 @@ class GoldenMockGeminiAdapter:
                 ms_ref = "[2]"
             return GeminiResponse(
                 text=(
-                    f"Nguyên lý Single Responsibility Principle (SRP) khẳng định module chỉ có một lý do duy nhất để thay đổi {srp_ref}. "
-                    f"Khi áp dụng vào kiến trúc Microservices, mỗi dịch vụ nhỏ độc lập đảm nhận một trách nhiệm nghiệp vụ duy nhất {ms_ref}."
+                    f"Nguyên lý Single Responsibility Principle (SRP) khẳng định module chỉ có một lý do duy nhất để thay đổi {srp_ref}. "  # noqa: E501
+                    f"Khi áp dụng vào kiến trúc Microservices, mỗi dịch vụ nhỏ độc lập đảm nhận một trách nhiệm nghiệp vụ duy nhất {ms_ref}."  # noqa: E501
                 ),
                 model="gemini-2.5-flash",
                 prompt_tokens=250,
@@ -688,7 +691,8 @@ class GoldenMockGeminiAdapter:
         if "microservices" in lower_prompt and "monolith" in lower_prompt:
             return GeminiResponse(
                 text=(
-                    "Kiến trúc Microservices phân chia ứng dụng thành các dịch vụ nhỏ độc lập triển khai riêng biệt [1]. "
+                    "Kiến trúc Microservices phân chia ứng dụng thành các dịch vụ nhỏ độc lập triển khai riêng "
+                    "biệt [1]. "
                     "Ngược lại, kiến trúc Monolith gom toàn bộ logic nghiệp vụ, giao diện và truy cập dữ liệu "
                     "vào một khối nguyên khối duy nhất [1]."
                 ),
@@ -701,8 +705,10 @@ class GoldenMockGeminiAdapter:
         if "single responsibility" in lower_prompt and "microservices" in lower_prompt:
             return GeminiResponse(
                 text=(
-                    "Nguyên lý Single Responsibility Principle (SRP) khẳng định module chỉ có một lý do duy nhất để thay đổi [1]. "
-                    "Khi áp dụng vào kiến trúc Microservices, mỗi dịch vụ nhỏ độc lập đảm nhận một trách nhiệm nghiệp vụ duy nhất [2]."
+                    "Nguyên lý Single Responsibility Principle (SRP) khẳng định module chỉ có một lý do duy nhất "
+                    "để thay đổi [1]. "
+                    "Khi áp dụng vào kiến trúc Microservices, mỗi dịch vụ nhỏ độc lập đảm nhận một trách nhiệm "
+                    "nghiệp vụ duy nhất [2]."
                 ),
                 model="gemini-2.5-flash",
                 prompt_tokens=250,
@@ -1046,7 +1052,7 @@ async def test_in_scope_academic_grounding_and_citations(
         # 3. Key academic facts must be present in answer
         final_text = grounding_eval.final_text
         for kw in tc.expected_keywords:
-            assert kw.lower() in final_text.lower(), f"[{tc.id}] Missing expected academic keyword '{kw}' in final answer."
+            assert kw.lower() in final_text.lower(), f"[{tc.id}] Missing expected academic keyword '{kw}' in final answer."  # noqa: E501
 
         # 4. Verified citations must match expected documents and pages
         assert len(grounding_eval.verified_citations) > 0, f"[{tc.id}] No verified citations generated."
@@ -1054,7 +1060,7 @@ async def test_in_scope_academic_grounding_and_citations(
         cited_pages = {vc.page_number for vc in grounding_eval.verified_citations if vc.page_number is not None}
 
         for exp_doc in tc.expected_doc_titles:
-            assert exp_doc in cited_doc_titles, f"[{tc.id}] Expected citation of '{exp_doc}' missing in {cited_doc_titles}"
+            assert exp_doc in cited_doc_titles, f"[{tc.id}] Expected citation of '{exp_doc}' missing in {cited_doc_titles}"  # noqa: E501
 
         for exp_page in tc.expected_pages:
             assert exp_page in cited_pages, f"[{tc.id}] Expected page {exp_page} missing in cited pages {cited_pages}"
@@ -1322,7 +1328,8 @@ async def test_end_to_end_rag_chat_flow(
         content=oos_query,
     )
     assert oos_response.message.content == FALLBACK_NO_INFO_TEXT
-    assert quota_service.used == 2
+    # Zero-chunk out-of-scope refusal abstains before reserving LLM quota
+    assert quota_service.used == 1
 
     # Verify telemetry logged for fallback refusal as well
     assert len(usage_logger.logs) == 2

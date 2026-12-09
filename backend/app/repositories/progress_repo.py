@@ -13,106 +13,13 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
-from sqlalchemy import (
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    Index,
-    Integer,
-    Numeric,
-    String,
-    UniqueConstraint,
-    func,
-    select,
-)
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, joinedload, mapped_column, relationship
+from sqlalchemy.orm import joinedload
 
-from app.core.database import Base, get_db
-from app.repositories.course_repo import Course
-from app.repositories.user_repo import User
-
-
-class CourseProgress(Base):
-    """CourseProgress model representing course_progress table."""
-
-    __tablename__ = "course_progress"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    course_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("courses.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    assignments_total: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
-    )
-    assignments_completed: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
-    )
-    study_items_total: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
-    )
-    study_items_completed: Mapped[int] = mapped_column(
-        Integer, default=0, server_default="0", nullable=False
-    )
-    progress_percent: Mapped[float] = mapped_column(
-        Numeric(5, 2), default=0.0, server_default="0", nullable=False
-    )
-    risk_status: Mapped[str] = mapped_column(
-        String(20), default="on_track", server_default="on_track", nullable=False
-    )
-    last_calculated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        default=lambda: datetime.now(UTC),
-        nullable=False,
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        default=lambda: datetime.now(UTC),
-        nullable=False,
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        default=lambda: datetime.now(UTC),
-        onupdate=func.now(),
-        nullable=False,
-    )
-
-    course: Mapped[Course] = relationship("Course", lazy="select")
-    user: Mapped[User] = relationship("User", lazy="select")
-
-    __table_args__ = (
-        UniqueConstraint("user_id", "course_id", name="uq_course_progress_user_course"),
-        Index("idx_course_progress_course_id", "course_id"),
-        CheckConstraint(
-            "assignments_total >= 0 AND assignments_completed >= 0 "
-            "AND study_items_total >= 0 AND study_items_completed >= 0 "
-            "AND assignments_completed <= assignments_total "
-            "AND study_items_completed <= study_items_total",
-            name="ck_course_progress_counts",
-        ),
-        CheckConstraint(
-            "progress_percent BETWEEN 0 AND 100",
-            name="ck_course_progress_percent",
-        ),
-        CheckConstraint(
-            "risk_status IN ('on_track', 'at_risk', 'overdue')",
-            name="ck_course_progress_risk",
-        ),
-    )
+from app.core.database import get_db
+from app.models.progress import CourseProgress
 
 
 class ProgressRepository:
@@ -125,8 +32,6 @@ class ProgressRepository:
         self,
         user_id: uuid.UUID,
         course_id: uuid.UUID,
-        assignments_total: int,
-        assignments_completed: int,
         study_items_total: int,
         study_items_completed: int,
         progress_percent: float,
@@ -137,8 +42,6 @@ class ProgressRepository:
         Args:
             user_id: Owner user UUID.
             course_id: Target course UUID.
-            assignments_total: Total non-archived assignments count.
-            assignments_completed: Completed assignments count.
             study_items_total: Total active study plan items count.
             study_items_completed: Completed study plan items count.
             progress_percent: Blended completion percentage [0.0, 100.0].
@@ -151,8 +54,6 @@ class ProgressRepository:
         insert_stmt = pg_insert(CourseProgress).values(
             user_id=user_id,
             course_id=course_id,
-            assignments_total=assignments_total,
-            assignments_completed=assignments_completed,
             study_items_total=study_items_total,
             study_items_completed=study_items_completed,
             progress_percent=progress_percent,
@@ -164,8 +65,6 @@ class ProgressRepository:
         upsert_stmt = insert_stmt.on_conflict_do_update(
             index_elements=["user_id", "course_id"],
             set_={
-                "assignments_total": insert_stmt.excluded.assignments_total,
-                "assignments_completed": insert_stmt.excluded.assignments_completed,
                 "study_items_total": insert_stmt.excluded.study_items_total,
                 "study_items_completed": insert_stmt.excluded.study_items_completed,
                 "progress_percent": insert_stmt.excluded.progress_percent,
@@ -192,8 +91,6 @@ class ProgressRepository:
                 rec = await self.upsert_course_progress(
                     user_id=row["user_id"],
                     course_id=row["course_id"],
-                    assignments_total=row["assignments_total"],
-                    assignments_completed=row["assignments_completed"],
                     study_items_total=row["study_items_total"],
                     study_items_completed=row["study_items_completed"],
                     progress_percent=row["progress_percent"],
@@ -208,8 +105,6 @@ class ProgressRepository:
                 "id": uuid.uuid4(),
                 "user_id": row["user_id"],
                 "course_id": row["course_id"],
-                "assignments_total": row["assignments_total"],
-                "assignments_completed": row["assignments_completed"],
                 "study_items_total": row["study_items_total"],
                 "study_items_completed": row["study_items_completed"],
                 "progress_percent": row["progress_percent"],
@@ -224,8 +119,6 @@ class ProgressRepository:
         upsert_stmt = insert_stmt.on_conflict_do_update(
             index_elements=["user_id", "course_id"],
             set_={
-                "assignments_total": insert_stmt.excluded.assignments_total,
-                "assignments_completed": insert_stmt.excluded.assignments_completed,
                 "study_items_total": insert_stmt.excluded.study_items_total,
                 "study_items_completed": insert_stmt.excluded.study_items_completed,
                 "progress_percent": insert_stmt.excluded.progress_percent,

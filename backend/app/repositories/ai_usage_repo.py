@@ -17,98 +17,21 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import (
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    Index,
-    Integer,
-    Numeric,
-    String,
-    Text,
-    func,
-    select,
-    text,
-)
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column
 
-from app.core.database import Base, get_db
+from app.core.database import get_db
+from app.models.ai_usage import AIUsageLog
+
+# Ensure referenced FK tables (users, ai_conversations, ai_messages) are registered in Base.metadata
+# inside Celery worker processes that do not import app.main.
+from app.repositories.chat_repo import AIConversation, AIMessage  # noqa: F401
 
 VALID_REQUEST_STATUSES = frozenset({"success", "failed", "timeout", "rejected"})
-
-
-class AIUsageLog(Base):
-    """AIUsageLog model representing ai_usage_logs table for token tracking and telemetry."""
-
-    __tablename__ = "ai_usage_logs"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    conversation_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("ai_conversations.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    message_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("ai_messages.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    feature: Mapped[str] = mapped_column(String(30), nullable=False)
-    provider: Mapped[str] = mapped_column(String(50), nullable=False, default="google")
-    model_name: Mapped[str] = mapped_column(String(100), nullable=False)
-    prompt_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    completion_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    estimated_cost: Mapped[Decimal] = mapped_column(
-        Numeric(12, 6), nullable=False, default=Decimal("0.0")
-    )
-    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    request_status: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="success"
-    )
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-
-    __table_args__ = (
-        Index("idx_ai_usage_logs_user_created", "user_id", text("created_at DESC")),
-        Index("idx_ai_usage_logs_conversation_id", "conversation_id"),
-        Index("idx_ai_usage_logs_message_id", "message_id"),
-        Index("idx_ai_usage_logs_feature_created", "feature", text("created_at DESC")),
-        Index("idx_ai_usage_logs_created_status", text("created_at DESC"), "request_status"),
-        Index("idx_ai_usage_logs_status_created", "request_status", text("created_at DESC")),
-        CheckConstraint(
-            "prompt_tokens >= 0 AND completion_tokens >= 0 AND total_tokens >= 0 "
-            "AND total_tokens = prompt_tokens + completion_tokens",
-            name="ck_ai_usage_logs_tokens",
-        ),
-        CheckConstraint("estimated_cost >= 0", name="ck_ai_usage_logs_cost"),
-        CheckConstraint("latency_ms IS NULL OR latency_ms >= 0", name="ck_ai_usage_logs_latency"),
-        CheckConstraint(
-            "request_status IN ('success', 'failed', 'timeout', 'rejected')",
-            name="ck_ai_usage_logs_status",
-        ),
-    )
-
-    def __repr__(self) -> str:
-        return (
-            f"<AIUsageLog id={self.id} user_id={self.user_id} feature='{self.feature}' "
-            f"model='{self.model_name}' total_tokens={self.total_tokens} status='{self.request_status}'>"
-        )
 
 
 class UsageSummary(BaseModel):
@@ -208,6 +131,11 @@ class AIUsageRepository:
         message_id: uuid.UUID | None = None,
         estimated_cost: Decimal | float = 0.0,
         provider: str = "google",
+        confidence_score: float | None = None,
+        confidence_level: str | None = None,
+        confidence_breakdown: dict[str, Any] | None = None,
+        provider_used: str | None = None,
+        fallback_reason: str | None = None,
     ) -> AIUsageLog:
         """Create and persist an AI usage telemetry log entry.
 
@@ -291,10 +219,21 @@ class AIUsageRepository:
             latency_ms=latency_ms,
             request_status=request_status,
             error_message=error_message,
+            confidence_score=confidence_score,
+            confidence_level=confidence_level,
+            confidence_breakdown=confidence_breakdown,
+            provider_used=(provider_used or provider or "google").strip().lower(),
+            fallback_reason=(fallback_reason or "none").strip().lower(),
         )
 
-        self.session.add(log_entry)
-        await self.session.flush()
+        # Isolate telemetry flush in a SAVEPOINT so a logging error can never poison caller's session
+        if isinstance(self.session, AsyncSession) and self.session.in_transaction():
+            async with self.session.begin_nested():
+                self.session.add(log_entry)
+                await self.session.flush()
+        else:
+            self.session.add(log_entry)
+            await self.session.flush()
         return log_entry
 
     async def get_user_summary(
@@ -349,6 +288,91 @@ class AIUsageRepository:
             total_tokens=int(row.total_tokens or 0),
             total_cost=float(row.total_cost or 0.0),
         )
+
+    async def get_user_usage_breakdown(
+        self,
+        user_id: uuid.UUID,
+        days: int = 30,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Return user-scoped token and estimated cost breakdown by feature and provider (YC 3)."""
+        current_time = now or datetime.now(UTC)
+        start_time = current_time - timedelta(days=max(1, days))
+        today_start = current_time.replace(hour=0, minute=0, second=0, microsecond=0)
+
+        totals = await self.get_user_summary(user_id=user_id, days=max(1, days), now=current_time)
+
+        today_stmt = select(func.coalesce(func.sum(AIUsageLog.total_tokens), 0)).where(
+            AIUsageLog.user_id == user_id,
+            AIUsageLog.created_at >= today_start,
+        )
+        today_tokens = int((await self.session.execute(today_stmt)).scalar() or 0)
+
+        feat_stmt = (
+            select(
+                AIUsageLog.feature.label("feature"),
+                func.count(AIUsageLog.id).label("total_requests"),
+                func.coalesce(func.sum(AIUsageLog.prompt_tokens), 0).label("prompt_tokens"),
+                func.coalesce(func.sum(AIUsageLog.completion_tokens), 0).label("completion_tokens"),
+                func.coalesce(func.sum(AIUsageLog.total_tokens), 0).label("total_tokens"),
+                func.coalesce(func.sum(AIUsageLog.estimated_cost), Decimal("0.0")).label("estimated_cost"),
+            )
+            .where(
+                AIUsageLog.user_id == user_id,
+                AIUsageLog.created_at >= start_time,
+            )
+            .group_by(AIUsageLog.feature)
+            .order_by(func.sum(AIUsageLog.total_tokens).desc())
+        )
+        feat_rows = (await self.session.execute(feat_stmt)).all()
+        by_feature = [
+            {
+                "feature": str(r.feature or "unknown"),
+                "total_requests": int(r.total_requests or 0),
+                "prompt_tokens": int(r.prompt_tokens or 0),
+                "completion_tokens": int(r.completion_tokens or 0),
+                "total_tokens": int(r.total_tokens or 0),
+                "estimated_cost": round(float(r.estimated_cost or 0.0), 6),
+            }
+            for r in feat_rows
+        ]
+
+        prov_col = func.coalesce(AIUsageLog.provider_used, AIUsageLog.provider).label("provider")
+        prov_stmt = (
+            select(
+                prov_col,
+                func.count(AIUsageLog.id).label("total_requests"),
+                func.coalesce(func.sum(AIUsageLog.total_tokens), 0).label("total_tokens"),
+                func.coalesce(func.sum(AIUsageLog.estimated_cost), Decimal("0.0")).label("estimated_cost"),
+            )
+            .where(
+                AIUsageLog.user_id == user_id,
+                AIUsageLog.created_at >= start_time,
+            )
+            .group_by(prov_col)
+            .order_by(func.sum(AIUsageLog.total_tokens).desc())
+        )
+        prov_rows = (await self.session.execute(prov_stmt)).all()
+        by_provider = [
+            {
+                "provider": str(r.provider or "google"),
+                "total_requests": int(r.total_requests or 0),
+                "total_tokens": int(r.total_tokens or 0),
+                "estimated_cost": round(float(r.estimated_cost or 0.0), 6),
+            }
+            for r in prov_rows
+        ]
+
+        return {
+            "total_requests": totals.total_requests,
+            "total_prompt_tokens": totals.total_prompt_tokens,
+            "total_completion_tokens": totals.total_completion_tokens,
+            "total_tokens": totals.total_tokens,
+            "estimated_cost": totals.total_cost,
+            "today_tokens": today_tokens,
+            "by_feature": by_feature,
+            "by_provider": by_provider,
+        }
 
     async def list_user_logs(
         self,

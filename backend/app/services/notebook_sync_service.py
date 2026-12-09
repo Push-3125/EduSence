@@ -11,11 +11,9 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from app.providers.notebooklm_provider import (
-    NotebookLMFallbackProvider,
-    get_notebooklm_provider,
-)
-from app.providers.usage_logger import sanitize_error_message
+from app.clients.ai_client import RemoteNotebookLMClient, get_ai_client
+from app.core.ai_types import sanitize_error_message
+from app.core.interfaces import NotebookLMProviderProtocol
 from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.course_repo import CourseRepository
 from app.repositories.document_repo import Document, DocumentRepository
@@ -40,13 +38,15 @@ class NotebookSyncService:
         document_repo: DocumentRepository,
         chunk_repo: DocumentChunkRepository,
         mapping_repo: NotebookMappingRepository,
-        notebooklm_provider: NotebookLMFallbackProvider | None = None,
+        notebooklm_provider: NotebookLMProviderProtocol | None = None,
     ) -> None:
         self.course_repo = course_repo
         self.document_repo = document_repo
         self.chunk_repo = chunk_repo
         self.mapping_repo = mapping_repo
-        self.notebooklm_provider = notebooklm_provider or get_notebooklm_provider()
+        self.notebooklm_provider: Any = notebooklm_provider or RemoteNotebookLMClient(
+            ai_client=get_ai_client()
+        )
 
     async def _ensure_course_mapping(
         self,

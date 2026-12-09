@@ -1,7 +1,8 @@
 """Comprehensive Unit & Integration Test Suite for EduSense Autonomous Task Orchestrator.
 
 Verifies:
-1. Deterministic state transitions across the full lifecycle (READY -> RUNNING -> REVIEW -> CHANGES_REQUESTED -> APPROVED -> DONE).
+1. Deterministic state transitions across the full lifecycle (READY -> RUNNING -> REVIEW -> CHANGES_REQUESTED ->
+APPROVED -> DONE).
 2. Illegal transition rejection (StateTransitionError).
 3. Idempotent event processing (duplicate event IDs cause no state change or duplicate audit entries).
 4. Retry limits enforcement (fails after max_retries).
@@ -313,7 +314,7 @@ def test_dummy_task_end_to_end_lifecycle(tmp_path, monkeypatch):
             ],
         }
         dummy_backlog.write_text(json.dumps(initial_backlog), encoding="utf-8")
-        dummy_decisions.write_text(json.dumps({"confirmed_decisions": [], "unresolved_questions": []}), encoding="utf-8")
+        dummy_decisions.write_text(json.dumps({"confirmed_decisions": [], "unresolved_questions": []}), encoding="utf-8")  # noqa: E501
 
         fsm = TaskStateMachine(state_file=dummy_state)
         adapter = SimulatedAdapter()

@@ -48,7 +48,6 @@ export function buildLearnerBreadcrumbItems(
   else if (pathname.startsWith('/documents')) currentLabel = 'Kho tài liệu';
   else if (pathname.startsWith('/practice')) currentLabel = 'Luyện thi & Đề';
   else if (pathname.startsWith('/question-bank')) currentLabel = 'Ngân hàng câu hỏi';
-  else if (pathname.startsWith('/assignments')) currentLabel = 'Bài tập';
   else if (pathname.startsWith('/exams')) currentLabel = 'Lịch thi';
   else if (pathname.startsWith('/calendar')) currentLabel = 'Thời khóa biểu';
   else if (pathname.startsWith('/pricing')) currentLabel = 'Nâng cấp gói';

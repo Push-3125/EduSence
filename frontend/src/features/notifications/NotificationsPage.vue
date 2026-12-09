@@ -136,8 +136,7 @@ const handleDelete = (n: NotificationData) => {
 };
 
 const getCategoryLabel = (cat?: string | null) => {
-  if (cat === 'assignments' || cat === 'deadline') return 'Bài tập';
-  if (cat === 'exam') return 'Kiểm tra';
+  if (cat === 'exam' || cat === 'exams') return 'Kiểm tra';
   if (cat === 'practice') return 'Luyện đề';
   if (cat === 'study_plan') return 'Lộ trình';
   if (cat === 'academic') return 'Học tập';
@@ -148,7 +147,7 @@ const getCategoryLabel = (cat?: string | null) => {
 </script>
 
 <template>
-  <div class="space-y-6 max-w-4xl mx-auto">
+  <div class="space-y-6 max-w-6xl mx-auto">
     <!-- Header -->
     <div
       class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-2xs"
@@ -191,11 +190,10 @@ const getCategoryLabel = (cat?: string | null) => {
         <option value="all">Tất cả danh mục</option>
         <option value="practice">Luyện đề</option>
         <option value="ai">Trợ lý AI</option>
-        <option value="assignments">Bài tập &amp; Hạn nộp</option>
-        <option value="exam">Kiểm tra</option>
-        <option value="study_plan">Lộ trình học</option>
-        <option value="academic">Kết quả học tập</option>
-        <option value="system">Hệ thống</option>
+        <option value="exams">Kiểm tra</option>
+        <option value="study_plans">Lộ trình học</option>
+        <option value="progress">Tiến độ học tập</option>
+        <option value="payments">Thanh toán</option>
       </select>
     </div>
 

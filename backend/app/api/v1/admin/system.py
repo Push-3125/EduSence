@@ -12,11 +12,25 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.v1.admin.users import require_admin
+from app.schemas.admin_system import (
+    JobStatusData,
+    JobTaskTypeData,
+    StorageMimeTypeData,
+    StorageStatusData,
+    SystemJobsData,
+    SystemJobsResponse,
+    SystemOverviewData,
+    SystemOverviewResponse,
+    SystemStorageData,
+    SystemStorageResponse,
+    TopStorageUserData,
+    TopStorageUsersResponse,
+)
 from app.services.admin_service import (
+    AdminActionError,
     AdminSystemService,
     get_admin_system_service,
 )
@@ -30,125 +44,9 @@ router = APIRouter(prefix="/api/v1/admin/system", tags=["admin-system"])
 # ---------------------------------------------------------------------------
 
 
-class StorageMimeTypeData(BaseModel):
-    """Storage metrics grouped by MIME type."""
-
-    mime_type: str
-    count: int
-    total_bytes: int
-
-
-class StorageStatusData(BaseModel):
-    """Storage document counts grouped by processing status."""
-
-    status: str
-    count: int
-
-
-class SystemStorageData(BaseModel):
-    """System-wide document storage and vector chunk representation."""
-
-    total_documents: int
-    total_bytes: int
-    average_bytes: float
-    total_chunks: int
-    embedded_chunks: int
-    by_mime_type: list[StorageMimeTypeData]
-    by_status: list[StorageStatusData]
-
-
-class TopStorageUserData(BaseModel):
-    """Top student storage consumer representation."""
-
-    user_id: uuid.UUID
-    email: str
-    full_name: str
-    document_count: int
-    total_bytes: int
-
-
-class JobTaskTypeData(BaseModel):
-    """Background job telemetry grouped by task type."""
-
-    task_type: str
-    count: int
-
-
-class JobStatusData(BaseModel):
-    """Background job telemetry grouped by status."""
-
-    status: str
-    count: int
-
-
-class SystemJobsData(BaseModel):
-    """Background Celery job execution telemetry representation."""
-
-    days: int
-    total_jobs: int
-    completed_jobs: int
-    failed_jobs: int
-    running_jobs: int
-    queued_jobs: int
-    cancelled_jobs: int
-    failure_rate: float
-    worker_status: str
-    by_task_type: list[JobTaskTypeData]
-    by_status: list[JobStatusData]
-
-
-class SystemOverviewData(BaseModel):
-    """Unified system dashboard metrics representation."""
-
-    total_users: int
-    active_users: int
-    total_documents: int
-    total_bytes: int
-    total_chunks: int
-    embedded_chunks: int
-    total_ai_requests: int
-    total_jobs: int
-
-
 # ---------------------------------------------------------------------------
 # Standard Envelopes
 # ---------------------------------------------------------------------------
-
-
-class SystemOverviewResponse(BaseModel):
-    """Standard envelope for system overview dashboard."""
-
-    success: bool = True
-    data: SystemOverviewData
-    meta: dict[str, Any] = Field(default_factory=dict)
-    message: str = "System overview retrieved successfully."
-
-
-class SystemStorageResponse(BaseModel):
-    """Standard envelope for document and vector storage telemetry."""
-
-    success: bool = True
-    data: SystemStorageData
-    meta: dict[str, Any] = Field(default_factory=dict)
-    message: str = "System storage report retrieved successfully."
-
-
-class TopStorageUsersResponse(BaseModel):
-    """Standard envelope for top students by storage volume."""
-
-    success: bool = True
-    data: list[TopStorageUserData]
-    meta: dict[str, Any] = Field(default_factory=dict)
-    message: str = "Top storage users retrieved successfully."
-
-
-class SystemJobsResponse(BaseModel):
-    """Standard envelope for background Celery jobs telemetry."""
-
-    success: bool = True
-    data: SystemJobsData
-    meta: dict[str, Any] = Field(default_factory=dict)
-    message: str = "System jobs telemetry report retrieved successfully."
 
 
 # ---------------------------------------------------------------------------
@@ -298,3 +196,79 @@ async def get_system_jobs(
             "generated_at": datetime.now(UTC).isoformat(),
         },
     )
+
+
+@router.post(
+    "/jobs/{job_id}/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Retry a failed background job (Admin only)",
+)
+async def retry_failed_job(
+    job_id: uuid.UUID,
+    admin: Annotated[UserDTO, Depends(require_admin)],
+    service: Annotated[AdminSystemService, Depends(get_admin_system_service)],
+) -> dict[str, Any]:
+    """Reset a failed background job to queued and re-enqueue it via TaskQueueClient."""
+    _ = admin
+    try:
+        data = await service.retry_failed_job(job_id=job_id)
+    except AdminActionError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {
+        "success": True,
+        "data": data,
+        "message": "Background job queued for retry.",
+    }
+
+
+@router.get(
+    "/payments",
+    status_code=status.HTTP_200_OK,
+    summary="Get SePay revenue and webhook reconciliation metrics (Admin only)",
+)
+async def get_payments_report(
+    admin: Annotated[UserDTO, Depends(require_admin)],
+    service: Annotated[AdminSystemService, Depends(get_admin_system_service)],
+    days: int = Query(30, ge=1, le=365, description="Lookback window in days (1..365)"),
+) -> dict[str, Any]:
+    """Return aggregated SePay revenue, transaction statuses, and needs_review counts."""
+    _ = admin
+    try:
+        report = await service.get_payments_report(days=days)
+    except AdminActionError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {
+        "success": True,
+        "data": report,
+        "meta": {"days": days, "generated_at": datetime.now(UTC).isoformat()},
+        "message": "SePay payment reconciliation report retrieved successfully.",
+    }
+
+
+admin_ops_router = APIRouter(prefix="/api/v1/admin", tags=["admin-system"])
+
+
+@admin_ops_router.post(
+    "/jobs/{job_id}/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Retry a failed background job (canonical /admin/jobs/{id}/retry)",
+)
+async def retry_failed_job_alias(
+    job_id: uuid.UUID,
+    admin: Annotated[UserDTO, Depends(require_admin)],
+    service: Annotated[AdminSystemService, Depends(get_admin_system_service)],
+) -> dict[str, Any]:
+    return await retry_failed_job(job_id=job_id, admin=admin, service=service)
+
+
+@admin_ops_router.get(
+    "/payments",
+    status_code=status.HTTP_200_OK,
+    summary="Get SePay revenue and reconciliation report (canonical /admin/payments)",
+)
+async def get_payments_report_alias(
+    admin: Annotated[UserDTO, Depends(require_admin)],
+    service: Annotated[AdminSystemService, Depends(get_admin_system_service)],
+    days: int = Query(30, ge=1, le=365, description="Lookback window in days (1..365)"),
+) -> dict[str, Any]:
+    return await get_payments_report(admin=admin, service=service, days=days)

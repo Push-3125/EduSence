@@ -322,9 +322,6 @@ async def test_run_course_assessments_incremental_new_chapters_midterm_final_and
     mock_exam_repo.list_by_user.return_value = (existing_exams, len(existing_exams))
     mock_exam_repo.update = AsyncMock()
 
-    mock_assignment_service = MagicMock()
-    mock_assignment_service.generate_course_project_from_content = AsyncMock(return_value=None)
-
     generated_calls: list[dict[str, object]] = []
 
     async def _fake_generate(**kwargs: object) -> SimpleNamespace:
@@ -358,7 +355,6 @@ async def test_run_course_assessments_incremental_new_chapters_midterm_final_and
         patch("app.repositories.document_repo.DocumentRepository", return_value=AsyncMock()),
         patch("app.repositories.chunk_repo.DocumentChunkRepository", return_value=AsyncMock()),
         patch("app.repositories.exam_repo.ExamRepository", return_value=mock_exam_repo),
-        patch("app.repositories.assignment_repo.AssignmentRepository", return_value=AsyncMock()),
         patch("app.repositories.course_summary_repo.CourseSummaryRepository", return_value=AsyncMock()),
         patch("app.worker.tasks.question_tasks.NotificationRepository", return_value=AsyncMock()),
         patch("app.repositories.ai_usage_repo.AIUsageRepository", return_value=AsyncMock()),
@@ -370,12 +366,8 @@ async def test_run_course_assessments_incremental_new_chapters_midterm_final_and
             "app.services.question_generation_service.QuestionGenerationService",
             return_value=mock_question_service,
         ),
-        patch(
-            "app.services.assignment_service.AssignmentService",
-            return_value=mock_assignment_service,
-        ),
     ):
-        # Chapter 2 is new (2 <= 4/2), so ch2, midterm, final, and project should run
+        # Chapter 2 is new (2 <= 4/2), so ch2, midterm, and final should run
         result = await _run_course_assessments(
             str(course_id), str(user_id), "free", new_ch_indices=[2]
         )
@@ -401,13 +393,4 @@ async def test_run_course_assessments_incremental_new_chapters_midterm_final_and
     )
     mt_update_call = mock_exam_repo.update.await_args_list[0]
     assert "21 câu" in mt_update_call.kwargs["notes"]
-
-    # Assignment service called with force_regenerate=True
-    mock_assignment_service.generate_course_project_from_content.assert_awaited_once()
-    assert (
-        mock_assignment_service.generate_course_project_from_content.await_args.kwargs[
-            "force_regenerate"
-        ]
-        is True
-    )
     mock_redis.delete.assert_awaited_once()

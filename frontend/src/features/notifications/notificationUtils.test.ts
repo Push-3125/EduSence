@@ -6,12 +6,31 @@ describe('resolveNotificationTargetUrl', () => {
   it('returns explicit target_url when valid path is present', () => {
     assert.equal(
       resolveNotificationTargetUrl({
-        target_url: '/assignments',
+        target_url: '/courses',
         category: 'system',
         notification_type: 'info',
         title: 'Thông báo chung',
       }),
-      '/assignments',
+      '/courses',
+    );
+  });
+
+  it('normalizes removed /assignments paths to /courses (BS-07)', () => {
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/assignments',
+        category: 'assignments',
+        notification_type: 'deadline_reminder',
+      }),
+      '/courses',
+    );
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/assignments?course_id=123',
+        category: 'assignments',
+        notification_type: 'deadline_reminder',
+      }),
+      '/courses',
     );
   });
 
@@ -23,7 +42,7 @@ describe('resolveNotificationTargetUrl', () => {
         notification_type: 'deadline_reminder',
         title: 'Sắp đến hạn bài tập',
       }),
-      '/assignments',
+      '/courses',
     );
     assert.equal(
       resolveNotificationTargetUrl({
@@ -54,6 +73,41 @@ describe('resolveNotificationTargetUrl', () => {
         title: 'Chào mừng bạn đến với EduSense',
       }),
       '/dashboard',
+    );
+  });
+
+  it('normalizes legacy 404 target_urls and handles plural categories (BS-08)', () => {
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/exams/1234-5678',
+        category: 'exams',
+        notification_type: 'exam_reminder',
+      }),
+      '/exams',
+    );
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/admin/payments',
+        category: 'payments',
+        notification_type: 'payment_review',
+      }),
+      '/admin/stats',
+    );
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: '/practice/bank-1/attempt?attempt_id=att-1',
+        category: 'practice',
+        notification_type: 'practice_graded',
+      }),
+      '/practice/bank-1/attempt?attempt_id=att-1',
+    );
+    assert.equal(
+      resolveNotificationTargetUrl({
+        target_url: null,
+        category: 'ai',
+        notification_type: 'notebooklm_session_expired',
+      }),
+      '/admin/stats',
     );
   });
 });

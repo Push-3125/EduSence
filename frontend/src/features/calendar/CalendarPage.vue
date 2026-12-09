@@ -56,8 +56,6 @@ function getEventColor(ev: CalendarEventResponse): string {
   switch (ev.event_type) {
     case 'class_session':
       return '#7C3AED';
-    case 'assignment':
-      return '#F59E0B';
     case 'exam':
       return '#EF4444';
     case 'study_plan_item':
@@ -70,7 +68,7 @@ function getEventColor(ev: CalendarEventResponse): string {
 const uiStore = useUIStore();
 const viewMode = ref<'table' | 'list'>('table');
 const filterType = ref<
-  'all' | 'class_session' | 'assignment' | 'exam' | 'study_plan_item'
+  'all' | 'class_session' | 'exam' | 'study_plan_item'
 >('all');
 const selectedEvent = ref<CalendarEventResponse | null>(null);
 const selectedDate = ref<Date>(new Date());
@@ -134,8 +132,6 @@ const getEventTypeBadgeMeta = (type: string) => {
   switch (type) {
     case 'class_session':
       return { variant: 'lavender' as const, label: 'Lớp học' };
-    case 'assignment':
-      return { variant: 'warning' as const, label: 'Hạn bài tập' };
     case 'exam':
       return { variant: 'danger' as const, label: 'Lịch thi' };
     case 'study_plan_item':
@@ -295,18 +291,6 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
           type="button"
           :class="[
             'px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
-            filterType === 'assignment'
-              ? 'bg-[#7C3AED] text-white shadow-2xs'
-              : 'bg-[#F3F4F6] text-[#334155] hover:bg-[#E5E7EB]',
-          ]"
-          @click="filterType = 'assignment'"
-        >
-          Bài tập &amp; Hạn
-        </button>
-        <button
-          type="button"
-          :class="[
-            'px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
             filterType === 'exam'
               ? 'bg-[#7C3AED] text-white shadow-2xs'
               : 'bg-[#F3F4F6] text-[#334155] hover:bg-[#E5E7EB]',
@@ -448,11 +432,9 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
                       'group relative p-2 rounded-xl border text-left cursor-pointer transition-all duration-150 hover:shadow-md hover:-translate-y-0.5 min-w-0',
                       ev.event_type === 'exam'
                         ? 'bg-red-50/80 border-red-200 hover:border-red-400'
-                        : ev.event_type === 'assignment'
-                          ? 'bg-amber-50/80 border-amber-200 hover:border-amber-400'
-                          : ev.event_type === 'study_plan_item'
-                            ? 'bg-[#EDE9FE]/60 border-[#DDD6FE] hover:border-[#7C3AED]'
-                            : 'bg-purple-50/60 border-purple-200 hover:border-[#7C3AED]',
+                        : ev.event_type === 'study_plan_item'
+                          ? 'bg-[#EDE9FE]/60 border-[#DDD6FE] hover:border-[#7C3AED]'
+                          : 'bg-purple-50/60 border-purple-200 hover:border-[#7C3AED]',
                     ]"
                     @click="selectedEvent = ev"
                   >
@@ -480,10 +462,6 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
                       <GraduationCap
                         v-if="ev.event_type === 'exam'"
                         class="w-3.5 h-3.5 text-red-600 shrink-0"
-                      />
-                      <AlertCircle
-                        v-else-if="ev.event_type === 'assignment'"
-                        class="w-3.5 h-3.5 text-amber-600 shrink-0"
                       />
                       <Sparkles
                         v-else-if="ev.event_type === 'study_plan_item'"
@@ -517,10 +495,6 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
         <div class="flex flex-wrap items-center gap-4">
           <span class="font-semibold text-[#334155]">Chú thích màu:</span>
           <div class="flex items-center gap-1.5">
-            <span class="w-3 h-3 rounded-md bg-[#F59E0B]" />
-            <span>Hạn bài tập</span>
-          </div>
-          <div class="flex items-center gap-1.5">
             <span class="w-3 h-3 rounded-md bg-[#EF4444]" />
             <span>Lịch kiểm tra</span>
           </div>
@@ -549,11 +523,6 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
             <GraduationCap
               v-if="ev.event_type === 'exam'"
               class="w-7 h-7 text-red-600"
-              :stroke-width="2.2"
-            />
-            <AlertCircle
-              v-else-if="ev.event_type === 'assignment'"
-              class="w-7 h-7 text-amber-600"
               :stroke-width="2.2"
             />
             <Sparkles

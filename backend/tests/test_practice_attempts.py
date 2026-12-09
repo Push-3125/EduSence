@@ -40,12 +40,10 @@ from app.providers.gemini_adapter import (
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiTimeoutError,
-    get_gemini_adapter,
 )
 from app.providers.usage_logger import (
     AIUsageLog,
     AIUsageLogger,
-    get_ai_usage_logger,
 )
 from app.repositories.practice_repo import (
     PracticeAnswerResult,
@@ -429,6 +427,28 @@ class FakeQuotaService(AIQuotaService):
         self.is_exhausted: bool = False
         self.is_redis_down: bool = False
 
+    async def check_quota(
+        self,
+        user_id: uuid.UUID | str,
+        plan_code: str = "free",
+        target_date: Any = None,
+        feature: str | None = None,
+    ) -> QuotaStatus:
+        if self.is_redis_down:
+            raise QuotaServiceUnavailableError("Redis is offline (fail-closed).")
+        uid = uuid.UUID(str(user_id)) if not isinstance(user_id, uuid.UUID) else user_id
+        now = datetime.now(UTC)
+        return QuotaStatus(
+            user_id=uid,
+            plan_code=plan_code,
+            limit=10,
+            used=10 if self.is_exhausted else 1,
+            remaining=0 if self.is_exhausted else 9,
+            reset_at=now + timedelta(days=1),
+            is_warning=False,
+            can_proceed=not self.is_exhausted,
+        )
+
     @asynccontextmanager
     async def reserve(
         self,
@@ -610,9 +630,12 @@ async def client(
     app.dependency_overrides[get_practice_repo] = lambda: fake_practice_repo
     app.dependency_overrides[get_practice_service] = lambda: practice_service
     app.dependency_overrides[get_grading_service] = lambda: grading_service
-    app.dependency_overrides[get_ai_usage_logger] = lambda: fake_usage_logger
+    from app.clients.ai_client import get_llm_client
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_usage_logger] = lambda: fake_usage_logger
     app.dependency_overrides[get_quota_service] = lambda: fake_quota_service
-    app.dependency_overrides[get_gemini_adapter] = lambda: mock_gemini_adapter
+    app.dependency_overrides[get_llm_client] = lambda: mock_gemini_adapter
     app.dependency_overrides[get_prompt_sanitizer] = lambda: sanitizer
 
     transport = ASGITransport(app=app)
@@ -738,7 +761,7 @@ async def test_practice_attempt_lifecycle_end_to_end(
             },
             {
                 "question_id": str(essay_q.id),
-                "answer_text": "Dijkstra algorithm iteratively selects vertex with smallest tentative distance and relaxes outgoing edges.",
+                "answer_text": "Dijkstra algorithm iteratively selects vertex with smallest tentative distance and relaxes outgoing edges.",  # noqa: E501
             },
         ]
     }

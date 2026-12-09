@@ -8,29 +8,8 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-# Import all ORM model modules so Base.metadata includes every table for Alembic autogenerate/check
-import app.repositories.ai_usage_repo
-import app.repositories.assignment_repo
-import app.repositories.audit_repo
-import app.repositories.chat_repo
-import app.repositories.chunk_repo
-import app.repositories.citation_repo
-import app.repositories.course_repo
-import app.repositories.course_summary_repo
-import app.repositories.document_repo
-import app.repositories.exam_repo
-import app.repositories.job_repo
-import app.repositories.notification_repo
-import app.repositories.payment_repo
-import app.repositories.practice_repo
-import app.repositories.progress_repo
-import app.repositories.question_repo
-import app.repositories.quota_repo
-import app.repositories.schedule_repo
-import app.repositories.study_plan_repo
-import app.repositories.summary_repo
-import app.repositories.tag_repo
-import app.repositories.user_repo  # noqa: F401
+# Import all ORM models from app.models so Base.metadata includes every table for Alembic
+import app.models  # noqa: F401
 from app.core.config import settings
 from app.core.database import Base
 

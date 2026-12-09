@@ -12,6 +12,11 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, UploadFile
 
+from app.clients.ai_client import (
+    RemoteEmbeddingAdapter,
+    get_ai_client,
+    get_embedding_client,
+)
 from app.clients.storage_client import (
     FileNotFoundStorageError,
     MinIOStorageClient,
@@ -19,10 +24,7 @@ from app.clients.storage_client import (
     get_storage_client,
 )
 from app.core.config import settings
-from app.providers.embedding_adapter import (
-    EmbeddingAdapter,
-    get_embedding_adapter,
-)
+from app.core.interfaces import EmbeddingAdapterProtocol
 from app.repositories.chunk_repo import (
     DocumentChunkRepository,
     get_chunk_repo,
@@ -55,8 +57,8 @@ from app.services.extraction_service import (
 
 logger = logging.getLogger("edusense.documents")
 
-# Maximum upload file size: 20 MB per DECISION-PROP-03
-MAX_FILE_SIZE_BYTES: int = 20 * 1024 * 1024
+# Maximum upload file size: configurable via settings.max_document_size_mb (default 50 MB, YC 2)
+MAX_FILE_SIZE_BYTES: int = settings.max_document_size_mb * 1024 * 1024
 
 # Permitted MIME types and file extensions
 ALLOWED_EXTENSIONS: dict[str, str] = {
@@ -186,6 +188,8 @@ class DocumentDTO:
     document_role: str = "lecture"
     notebook_source_id: str | None = None
     notebook_sync_status: str = "PENDING"
+    is_scanned_pdf: bool = False
+    scan_warning: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +215,7 @@ def validate_file_type(filename: str, raw_content_type: str | None) -> str:
 
     if ext not in ALLOWED_EXTENSIONS:
         raise UnsupportedFileTypeError(
-            f"Unsupported file extension '{ext}'. Allowed formats: PDF (.pdf), Word (.docx), PowerPoint (.pptx), Images (.png, .jpg, .jpeg, .webp)."
+            f"Unsupported file extension '{ext}'. Allowed formats: PDF (.pdf), Word (.docx), PowerPoint (.pptx), Images (.png, .jpg, .jpeg, .webp)."  # noqa: E501
         )
 
     expected_mime = ALLOWED_EXTENSIONS[ext]
@@ -234,7 +238,7 @@ def validate_file_type(filename: str, raw_content_type: str | None) -> str:
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match .pdf file extension.")
         if ext == ".docx" and cleaned_mime != "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match .docx file extension.")
-        if ext == ".pptx" and cleaned_mime != "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+        if ext == ".pptx" and cleaned_mime != "application/vnd.openxmlformats-officedocument.presentationml.presentation":  # noqa: E501
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match .pptx file extension.")
         if ext in (".png", ".jpg", ".jpeg", ".webp") and not cleaned_mime.startswith("image/"):
             raise UnsupportedFileTypeError(f"MIME type '{cleaned_mime}' does not match image file extension.")
@@ -253,12 +257,52 @@ def detect_document_role(filename: str, title: str | None = None) -> str:
     return "lecture"
 
 
+def _inspect_page_count_before_upload(file_bytes: bytes, canonical_mime: str) -> int | None:
+    """Count pages/slides before uploading to MinIO so >max_document_pages is rejected early (Audit #26)."""
+    import io
+
+    if canonical_mime == "application/pdf":
+        from pypdf import PdfReader
+
+        try:
+            reader = PdfReader(io.BytesIO(file_bytes))
+            if reader.is_encrypted:
+                try:
+                    if reader.decrypt("") == 0:
+                        return None
+                except Exception:
+                    return None
+            return len(reader.pages)
+        except Exception:
+            return None
+    if (
+        canonical_mime
+        == "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    ):
+        try:
+            from pptx import Presentation
+
+            prs = Presentation(io.BytesIO(file_bytes))
+            return len(prs.slides)
+        except Exception:
+            return None
+    return None
+
+
 def _to_dto(
     document: Document,
     download_url: str | None = None,
     tags: list[str] | None = None,
 ) -> DocumentDTO:
     """Map SQLAlchemy Document model to decoupled DocumentDTO."""
+    err_code = document.processing_error_code
+    is_scanned = err_code == "SCAN_PDF_WARNING"
+    scan_warning: str | None = None
+    if is_scanned:
+        scan_warning = (
+            f"Tài liệu PDF có nhiều trang dạng ảnh scan (giới hạn OCR {settings.max_scan_ocr_pages} trang); "
+            "hệ thống đã trích xuất phần văn bản khả dụng."
+        )
     return DocumentDTO(
         id=document.id,
         user_id=document.user_id,
@@ -272,7 +316,7 @@ def _to_dto(
         status=document.status,
         total_chunks=document.total_chunks,
         chunks_processed=document.chunks_processed,
-        processing_error_code=document.processing_error_code,
+        processing_error_code=err_code,
         created_at=document.created_at,
         updated_at=document.updated_at,
         download_url=download_url,
@@ -280,6 +324,8 @@ def _to_dto(
         document_role=getattr(document, "document_role", None) or "lecture",
         notebook_source_id=getattr(document, "notebook_source_id", None),
         notebook_sync_status=getattr(document, "notebook_sync_status", None) or "PENDING",
+        is_scanned_pdf=is_scanned,
+        scan_warning=scan_warning,
     )
 
 
@@ -297,7 +343,7 @@ class DocumentService:
         course_repo: CourseRepository,
         storage_client: MinIOStorageClient,
         chunk_repo: DocumentChunkRepository | None = None,
-        embedding_adapter: EmbeddingAdapter | None = None,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
         extraction_service: ExtractionService | None = None,
         chunking_service: ChunkingService | None = None,
         tag_repo: TagRepository | None = None,
@@ -321,9 +367,9 @@ class DocumentService:
             self.chunking_service = get_chunking_service()
         return self.chunking_service
 
-    def _get_embedding_adapter(self) -> EmbeddingAdapter:
+    def _get_embedding_adapter(self) -> EmbeddingAdapterProtocol:
         if self.embedding_adapter is None:
-            self.embedding_adapter = get_embedding_adapter()
+            self.embedding_adapter = RemoteEmbeddingAdapter(ai_client=get_ai_client())
         return self.embedding_adapter
 
     @staticmethod
@@ -364,6 +410,7 @@ class DocumentService:
         title: str | None = None,
         course_id: uuid.UUID | None = None,
         document_role: str | None = None,
+        plan_code: str = "free",
     ) -> DocumentDTO:
         """Validate, store, and persist a new study document upload.
 
@@ -405,17 +452,56 @@ class DocumentService:
         else:
             raise DocumentValidationError("Invalid file upload payload format.")
 
-        # 2. Validate file size (max 20 MB, > 0 bytes)
+        # 2. Validate file size (plan entitlement cap vs absolute system cap)
+        from app.services.plan_entitlements import (
+            PlanLimitExceededError,
+            get_plan_entitlements,
+        )
+
+        entitlements = await get_plan_entitlements(
+            plan_code, session=getattr(self.document_repo, "session", None)
+        )
+        abs_max_size_mb = int(settings.max_document_size_mb)
+        plan_max_size_mb = min(entitlements.max_file_mb, abs_max_size_mb)
         file_size = len(file_bytes)
-        if file_size > MAX_FILE_SIZE_BYTES:
+        if file_size > abs_max_size_mb * 1024 * 1024:
             raise FileTooLargeError(
-                f"File size ({file_size / (1024 * 1024):.2f} MB) exceeds maximum allowed limit of 20 MB."
+                f"File size ({file_size / (1024 * 1024):.2f} MB) exceeds maximum allowed limit of {abs_max_size_mb} MB."
+            )
+        if file_size > plan_max_size_mb * 1024 * 1024:
+            raise PlanLimitExceededError(
+                f"Gói {entitlements.plan_code.upper()} chỉ hỗ trợ tệp tối đa {plan_max_size_mb} MB "
+                f"(tệp hiện tại {file_size / (1024 * 1024):.1f} MB). Nâng cấp gói Pro để tải tệp tối đa {abs_max_size_mb} MB.",  # noqa: E501
+                limit_type="file_size_mb",
+                current_value=round(file_size / (1024 * 1024), 2),
+                max_value=plan_max_size_mb,
+                plan_code=entitlements.plan_code,
             )
         if file_size == 0:
             raise DocumentValidationError("Uploaded file cannot be empty (0 bytes).")
 
-        # 3. Validate file type (PDF, Word, PNG, JPEG, WEBP)
+        # 3. Validate file type (PDF, Word, PPTX, PNG, JPEG, WEBP)
         canonical_mime = validate_file_type(orig_filename, raw_content_type)
+
+        # 3b. Validate page/slide count BEFORE uploading to MinIO (Audit #26 + P99-04)
+        detected_pages = await asyncio.to_thread(
+            _inspect_page_count_before_upload, file_bytes, canonical_mime
+        )
+        abs_max_pages = int(settings.max_document_pages)
+        plan_max_pages = min(entitlements.max_pages, abs_max_pages)
+        if detected_pages is not None and detected_pages > abs_max_pages:
+            raise DocumentValidationError(
+                f"Tài liệu vượt quá giới hạn tối đa {abs_max_pages} trang (phát hiện {detected_pages} trang)."
+            )
+        if detected_pages is not None and detected_pages > plan_max_pages:
+            raise PlanLimitExceededError(
+                f"Gói {entitlements.plan_code.upper()} chỉ hỗ trợ tài liệu tối đa {plan_max_pages} trang "
+                f"(phát hiện {detected_pages} trang). Nâng cấp gói Pro để tải tài liệu lên tới {abs_max_pages} trang.",
+                limit_type="page_count",
+                current_value=detected_pages,
+                max_value=plan_max_pages,
+                plan_code=entitlements.plan_code,
+            )
 
         # 4. Verify course ownership if course_id provided
         if course_id is not None:
@@ -483,7 +569,7 @@ class DocumentService:
                     storage_object_key=storage_key,
                     file_type=canonical_mime,
                     file_size_bytes=file_size,
-                    page_count=None,
+                    page_count=detected_pages,
                     status="pending",
                     document_role=resolved_role,
                 )
@@ -497,7 +583,7 @@ class DocumentService:
                     storage_object_key=storage_key,
                     file_type=canonical_mime,
                     file_size_bytes=file_size,
-                    page_count=None,
+                    page_count=detected_pages,
                     status="pending",
                 )
                 document.document_role = resolved_role
@@ -1039,7 +1125,8 @@ class DocumentService:
         6. If extracted text is empty or chunks is empty: mark status='failed', processing_error_code='EMPTY_DOCUMENT'.
         7. Generate embeddings for all chunks via EmbeddingAdapter.embed_batch(...) / aembed_batch(...).
         8. Save chunks in DB via DocumentChunkRepository.create_chunks(...).
-        9. Update document: status='embedded', total_chunks=len(chunks), chunks_processed=len(chunks), page_count=extracted.total_pages.
+        9. Update document: status='embedded', total_chunks=len(chunks), chunks_processed=len(chunks),
+        page_count=extracted.total_pages.
         10. If any unhandled exception occurs: mark status='failed', processing_error_code=...
 
         Args:
@@ -1058,11 +1145,26 @@ class DocumentService:
         if not document:
             raise DocumentNotFoundError(f"Document '{document_id}' was not found for user '{user_id}'.")
 
-        document = await self.document_repo.update(
-            document,
-            status="processing",
-            processing_error_code=None,
-        )
+        # C4 Level 4 / R-01: Atomic claim when pending to prevent duplicate worker processing
+        has_real_session = getattr(self.document_repo, "session", None) is not None
+        if document.status == "pending" and has_real_session and hasattr(self.document_repo, "claim_for_processing"):
+            claimed = await self.document_repo.claim_for_processing(
+                document_id=document_id,
+                user_id=user_id,
+            )
+            if claimed is None:
+                logger.info(
+                    "Document %s already claimed by another worker; skipping duplicate processing.",
+                    document_id,
+                )
+                return document
+            document = claimed
+        else:
+            document = await self.document_repo.update(
+                document,
+                status="processing",
+                processing_error_code=None,
+            )
 
         try:
             file_bytes = await asyncio.to_thread(
@@ -1096,33 +1198,76 @@ class DocumentService:
                 return document
 
             embedding_adapter = self._get_embedding_adapter()
-            chunk_texts = [c.content for c in chunks]
-            embeddings = await embedding_adapter.aembed_batch(chunk_texts)
 
             if self.chunk_repo is None:
                 raise DocumentServiceError("DocumentChunkRepository is not configured.")
 
-            chunks_data = [
-                {
-                    "chunk_index": c.chunk_index,
-                    "content": c.content,
-                    "page_number": c.page_number,
-                    "token_count": c.token_count,
-                    "embedding": emb,
-                }
-                for c, emb in zip(chunks, embeddings)
-            ]
-            # Remove any previously stored chunks (e.g. from prior longer uploads) before persisting new ones.
-            await self.chunk_repo.delete_chunks_by_document(document.id)
-            await self.chunk_repo.create_chunks(document_id=document.id, chunks_data=chunks_data)
+            total_chunks = len(chunks)
+            has_chunk_session = getattr(self.chunk_repo, "session", None) is not None
+            if has_real_session and hasattr(self.document_repo, "set_total_chunks"):
+                await self.document_repo.set_total_chunks(
+                    document_id=document.id,
+                    total_chunks=total_chunks,
+                )
+            else:
+                document = await self.document_repo.update(
+                    document,
+                    total_chunks=total_chunks,
+                    chunks_processed=0,
+                )
 
+            if not has_chunk_session:
+                await self.chunk_repo.delete_chunks_by_document(document.id)
+
+            batch_size = max(1, int(getattr(settings, "embedding_upsert_batch_size", 16)))
+            processed_count = 0
+            upsert_fn = (
+                getattr(self.chunk_repo, "upsert_chunks", self.chunk_repo.create_chunks)
+                if has_chunk_session
+                else self.chunk_repo.create_chunks
+            )
+
+            for start_idx in range(0, total_chunks, batch_size):
+                batch_chunks = chunks[start_idx : start_idx + batch_size]
+                batch_texts = [c.content for c in batch_chunks]
+                batch_embeddings = await embedding_adapter.aembed_batch(batch_texts)
+                batch_data = [
+                    {
+                        "chunk_index": c.chunk_index,
+                        "content": c.content,
+                        "page_number": c.page_number,
+                        "token_count": c.token_count,
+                        "embedding": emb,
+                    }
+                    for c, emb in zip(batch_chunks, batch_embeddings)
+                ]
+                await upsert_fn(document_id=document.id, chunks_data=batch_data)
+                processed_count += len(batch_data)
+                if has_real_session and hasattr(self.document_repo, "increment_chunks_processed"):
+                    await self.document_repo.increment_chunks_processed(
+                        document_id=document.id,
+                        delta=len(batch_data),
+                    )
+
+            # Prune any trailing stale chunks if re-indexing produced fewer chunks than prior run
+            if has_chunk_session and hasattr(self.chunk_repo, "delete_chunks_above_index"):
+                await self.chunk_repo.delete_chunks_above_index(
+                    document_id=document.id,
+                    max_exclusive_index=total_chunks,
+                )
+
+            scan_code = "SCAN_PDF_WARNING" if getattr(extracted, "is_scanned_pdf", False) else None
             document = await self.document_repo.update(
                 document,
                 status="embedded",
-                total_chunks=len(chunks),
-                chunks_processed=len(chunks),
+                total_chunks=total_chunks,
+                chunks_processed=processed_count,
+                embedding_model=getattr(embedding_adapter, "model", settings.embedding_model),
+                embedding_dimension=int(
+                    getattr(embedding_adapter, "dimension", settings.embedding_dimension)
+                ),
                 page_count=extracted.total_pages,
-                processing_error_code=None,
+                processing_error_code=scan_code,
             )
             return document
 
@@ -1228,7 +1373,7 @@ def get_document_service(
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
     storage_client: Annotated[MinIOStorageClient, Depends(get_storage_client)],
     chunk_repo: Annotated[DocumentChunkRepository, Depends(get_chunk_repo)],
-    embedding_adapter: Annotated[EmbeddingAdapter, Depends(get_embedding_adapter)],
+    embedding_adapter: Annotated[EmbeddingAdapterProtocol, Depends(get_embedding_client)],
     extraction_service: Annotated[ExtractionService, Depends(get_extraction_service)],
     chunking_service: Annotated[ChunkingService, Depends(get_chunking_service)],
     tag_repo: Annotated[TagRepository, Depends(get_tag_repo)],

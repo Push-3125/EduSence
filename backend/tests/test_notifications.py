@@ -146,7 +146,7 @@ class FakeNotificationRepository(NotificationRepository):
         status: str = "pending",
     ) -> Notification:
         # Validate category and channel constraints
-        valid_cats = {"assignments", "exams", "progress", "study_plans", "ai"}
+        valid_cats = {"exams", "progress", "study_plans", "ai", "payments", "practice"}
         if category not in valid_cats:
             raise IntegrityError(
                 f"Check constraint violation: category '{category}'",
@@ -413,7 +413,7 @@ async def test_notification_repo_sql_methods() -> None:
     notif = await repo.create(
         user_id=user_id,
         notification_type="deadline_reminder",
-        category="assignments",
+        category="progress",
         title="Due Soon",
         content="Finish assignment",
         channel="in_app",
@@ -469,7 +469,7 @@ async def test_service_validation_rules(notif_service: NotificationService) -> N
         await notif_service.create_in_app_notification(
             user_id=user_id,
             notification_type="alert",
-            category="assignments",
+            category="progress",
             title="   ",
             content="Valid Content",
         )
@@ -479,7 +479,7 @@ async def test_service_validation_rules(notif_service: NotificationService) -> N
         await notif_service.create_in_app_notification(
             user_id=user_id,
             notification_type="alert",
-            category="assignments",
+            category="progress",
             title="Valid Title",
             content="   ",
         )
@@ -528,7 +528,7 @@ async def test_service_crud_and_status(notif_service: NotificationService) -> No
     n1 = await notif_service.create_in_app_notification(
         user_id=user_id,
         notification_type="deadline",
-        category="assignments",
+        category="progress",
         title="Assignment 1",
         content="Due in 24 hours",
     )
@@ -597,7 +597,7 @@ async def test_api_list_notifications_pagination_and_filters(
         await fake_notif_repo.create(
             user_id=student_a.id,
             notification_type="assignment_alert",
-            category="assignments",
+            category="progress",
             title=f"Assignment {i}",
             content=f"Content {i}",
         )
@@ -702,7 +702,7 @@ async def test_api_mark_all_read(
         await fake_notif_repo.create(
             user_id=student_a.id,
             notification_type="alert",
-            category="assignments",
+            category="progress",
             title=f"Task {i}",
             content="Task alert",
         )
@@ -733,7 +733,7 @@ async def test_api_delete_notification(
     notif = await fake_notif_repo.create(
         user_id=student_a.id,
         notification_type="alert",
-        category="assignments",
+        category="progress",
         title="To be deleted",
         content="Delete me",
     )

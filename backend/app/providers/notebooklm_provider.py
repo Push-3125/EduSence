@@ -17,53 +17,38 @@ import os
 import tempfile
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
 from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from app.core.ai_types import (
+    NotebookLMAskResult as NotebookLMAskResult,
+)
+from app.core.ai_types import (
+    sanitize_error_message,
+)
 from app.core.config import settings
+from app.core.errors import (
+    NotebookLMConfigurationError as NotebookLMConfigurationError,
+)
+from app.core.errors import (
+    NotebookLMError as NotebookLMError,
+)
+from app.core.errors import (
+    NotebookLMNotSyncedError as NotebookLMNotSyncedError,
+)
+from app.core.errors import (
+    NotebookLMQuotaError as NotebookLMQuotaError,
+)
+from app.core.errors import (
+    NotebookLMServiceError as NotebookLMServiceError,
+)
+from app.core.errors import (
+    NotebookLMSessionExpiredError as NotebookLMSessionExpiredError,
+)
 from app.providers.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError, CircuitState
-from app.providers.usage_logger import sanitize_error_message
 
 logger = logging.getLogger("edusense.providers.notebooklm")
-
-
-# ---------------------------------------------------------------------------
-# Domain Exceptions
-# ---------------------------------------------------------------------------
-
-
-class NotebookLMError(Exception):
-    """Base exception for all NotebookLM provider errors."""
-
-
-class NotebookLMConfigurationError(NotebookLMError):
-    """Raised when NotebookLM fallback is disabled or session encryption config is invalid."""
-
-
-class NotebookLMQuotaError(NotebookLMError):
-    """Raised when NotebookLM upstream rejects a request due to quota/rate limits."""
-
-
-class NotebookLMServiceError(NotebookLMError):
-    """Raised when NotebookLM upstream encounters 5xx, timeout, network, or circuit-open errors."""
-
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
-        super().__init__(message)
-        self.retry_after = retry_after
-
-
-class NotebookLMSessionExpiredError(NotebookLMError):
-    """Raised when NotebookLM session/cookies are expired or rejected (401/403)."""
-
-
-class NotebookLMNotSyncedError(NotebookLMError):
-    """Raised when a course has not been synced to an isolated NotebookLM notebook yet."""
-
-    def __init__(self, message: str, course_id: Any = None) -> None:
-        super().__init__(message)
-        self.course_id = course_id
 
 
 # ---------------------------------------------------------------------------
@@ -159,13 +144,7 @@ def parse_decrypted_session(decrypted_payload: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-@dataclass
-class NotebookLMAskResult:
-    """Structured raw result returned by NotebookLMFallbackProvider."""
-
-    text: str
-    notebook_id: str
-    references: list[dict[str, Any]] = field(default_factory=list)
+# NotebookLMAskResult is imported and re-exported from app.core.ai_types above.
 
 
 # ---------------------------------------------------------------------------

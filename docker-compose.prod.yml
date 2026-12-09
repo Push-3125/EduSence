@@ -1,0 +1,240 @@
+# ==============================================================================
+# EduSense Production Multi-Node Docker Compose (3 Ubuntu 24.04 LTS Servers — Deployment View §4.5 Fig. 14)
+#
+# Usage per Ubuntu server node (matches Architecture Design Figure 14):
+#   Node 1 — Frontend Server (Nginx TLS 443 + static Vue.js 3 Web Client; 2 vCPU / 2 GB RAM):
+#       docker compose -f docker-compose.prod.yml --profile node-frontend up -d --build
+#   Node 2 — Backend Server (API Backend :8000, AI Service :8001 internal, Worker, Beat; 4 vCPU / 8 GB RAM):
+#       docker compose -f docker-compose.prod.yml --profile node-backend up -d --build
+#   Node 3 — Database Server (PostgreSQL 16 + pgvector, Redis 7.4 AOF, MinIO Silo; 4 vCPU / 8 GB RAM):
+#       docker compose -f docker-compose.prod.yml --profile node-data up -d
+# ==============================================================================
+
+x-prod-env: &prod-env
+  APP_ENV: production
+  DEBUG: "false"
+  LOG_FORMAT: json
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required in production}
+  INTERNAL_AI_SERVICE_TOKEN: ${INTERNAL_AI_SERVICE_TOKEN:?INTERNAL_AI_SERVICE_TOKEN is required}
+  DATABASE_URL: ${DATABASE_URL:?DATABASE_URL pointing to Node 3 postgres is required}
+  REDIS_URL: ${REDIS_URL:?REDIS_URL pointing to Node 3 redis is required}
+  AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8001}
+  AI_SERVICE_TIMEOUT_SECONDS: ${AI_SERVICE_TIMEOUT_SECONDS:-90}
+  MINIO_ENDPOINT: ${MINIO_ENDPOINT:?MINIO_ENDPOINT pointing to Node 3 minio is required}
+  MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-}
+  MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
+  MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+  MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
+  MINIO_SECURE: ${MINIO_SECURE:-true}
+  SEPAY_API_KEY: ${SEPAY_API_KEY:?SEPAY_API_KEY is required in production}
+  SEPAY_ACCOUNT_NUMBER: ${SEPAY_ACCOUNT_NUMBER:?SEPAY_ACCOUNT_NUMBER is required}
+  SEPAY_BANK_NAME: ${SEPAY_BANK_NAME:-MBBank}
+  ALLOW_INSECURE_WEBHOOK: "false"
+  PAYMENTS_ENABLED: ${PAYMENTS_ENABLED:-true}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_dense}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+  HYBRID_BM25_ENABLED: ${HYBRID_BM25_ENABLED:-true}
+  STUCK_TASK_TIMEOUT_MINUTES: ${STUCK_TASK_TIMEOUT_MINUTES:-15}
+  AUTO_ASYNC_CHAR_THRESHOLD: ${AUTO_ASYNC_CHAR_THRESHOLD:-15000}
+
+services:
+  # ----------------------------------------------------------------------------
+  # NODE 1 — Frontend Server: Nginx TLS 443 Reverse Proxy & Static Vue.js 3 Build
+  # ----------------------------------------------------------------------------
+  gateway:
+    profiles: ["node-frontend", "node-gateway"]
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+        VITE_USE_MOCK: "false"
+    container_name: edusense-gateway
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./frontend/nginx.tls.conf:/etc/nginx/conf.d/default.conf:ro
+      - ${TLS_CERTS_DIR:-./certs}:/etc/nginx/certs:ro
+    networks:
+      - edusense_net
+
+  # ----------------------------------------------------------------------------
+  # NODE 2 — Backend Server: API Backend (:8000), AI Service (:8001 internal),
+  #          Background Worker (Celery) & Scheduler (Celery Beat)
+  # ----------------------------------------------------------------------------
+  backend:
+    profiles: ["node-backend", "node-gateway"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: api-backend
+    container_name: edusense-backend
+    restart: always
+    environment:
+      <<: *prod-env
+      APP_NAME: EduSense API Gateway
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:?FRONTEND_BASE_URL is required}
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+    expose:
+      - "8000"
+    depends_on:
+      ai-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - edusense_net
+
+  ai-service:
+    profiles: ["node-backend", "node-ai"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: ai-service
+    container_name: edusense-ai
+    restart: always
+    command: uvicorn app.ai_service.main:app --host 0.0.0.0 --port 8001 --workers ${AI_SERVICE_CONCURRENCY:-2}
+    environment:
+      <<: *prod-env
+      APP_NAME: EduSense AI Service
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_API_KEYS: ${GEMINI_API_KEYS:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      JEV_ENABLED: ${JEV_ENABLED:-false}
+      JEV_API_KEY: ${JEV_API_KEY:-}
+      OLLAMA_ENABLED: ${OLLAMA_ENABLED:-true}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      FASTEMBED_CACHE_PATH: /app/.fastembed_cache
+    volumes:
+      - fastembed_cache:/app/.fastembed_cache
+    expose:
+      - "8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - edusense_net
+
+  worker:
+    profiles: ["node-backend", "node-ai"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: worker
+    container_name: edusense-worker
+    restart: always
+    command: celery -A app.worker.celery_app worker --loglevel=info -Q default,documents,summaries,emails,subscriptions,ollama -c ${CELERY_CONCURRENCY:-4}
+    environment:
+      <<: *prod-env
+      APP_NAME: EduSense Worker
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_API_KEYS: ${GEMINI_API_KEYS:-}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      JEV_ENABLED: ${JEV_ENABLED:-false}
+      JEV_API_KEY: ${JEV_API_KEY:-}
+      OLLAMA_ENABLED: ${OLLAMA_ENABLED:-true}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      FASTEMBED_CACHE_PATH: /app/.fastembed_cache
+      SMTP_HOST: ${SMTP_HOST:?SMTP_HOST is required on worker node}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@edusense.edu.vn}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-EduSense}
+      SMTP_TLS: ${SMTP_TLS:-true}
+    volumes:
+      - fastembed_cache:/app/.fastembed_cache
+    networks:
+      - edusense_net
+
+  beat:
+    profiles: ["node-backend", "node-ai"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: beat
+    container_name: edusense-beat
+    restart: always
+    command: celery -A app.worker.celery_app beat --loglevel=info -s /tmp/celerybeat-schedule
+    environment:
+      <<: *prod-env
+      APP_NAME: EduSense Beat
+    networks:
+      - edusense_net
+
+  # ----------------------------------------------------------------------------
+  # NODE 3 — PostgreSQL (pgvector), Redis (AOF Persistence) & Private MinIO
+  # ----------------------------------------------------------------------------
+  postgres:
+    profiles: ["node-data"]
+    image: pgvector/pgvector:pg16
+    container_name: edusense-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-edusense_db}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-edusense_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - edusense_net
+
+  redis:
+    profiles: ["node-data"]
+    image: redis:7.4-alpine
+    container_name: edusense-redis
+    restart: always
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - edusense_net
+
+  minio:
+    profiles: ["node-data"]
+    image: pgsty/silo:latest
+    container_name: edusense-minio
+    restart: always
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+    volumes:
+      - miniodata:/data
+    networks:
+      - edusense_net
+
+networks:
+  edusense_net:
+    name: edusense_prod_net
+    driver: bridge
+
+volumes:
+  pgdata:
+    name: edusense_prod_pgdata
+  redisdata:
+    name: edusense_prod_redisdata
+  miniodata:
+    name: edusense_prod_miniodata
+  fastembed_cache:
+    name: edusense_prod_fastembed_cache

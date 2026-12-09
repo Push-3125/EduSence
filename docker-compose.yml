@@ -12,13 +12,86 @@ x-common-env: &common-env
   WEBHOOK_EVENT_LOCK_TIMEOUT_SECONDS:
   ADMIN_ALERT_EMAIL:
   PAYMENTS_ENABLED:
+  WEB_CONCURRENCY:
+  FORWARDED_ALLOW_IPS:
+  MAX_PDF_PAGES: ${MAX_PDF_PAGES:-500}
+  MAX_DOCUMENT_SIZE_MB: ${MAX_DOCUMENT_SIZE_MB:-50}
+  MAX_DOCUMENT_PAGES: ${MAX_DOCUMENT_PAGES:-500}
+  MAX_SCAN_OCR_PAGES: ${MAX_SCAN_OCR_PAGES:-30}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_dense}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+  HYBRID_BM25_ENABLED: ${HYBRID_BM25_ENABLED:-true}
+  DAILY_USER_TOKEN_BUDGET: ${DAILY_USER_TOKEN_BUDGET:-15000}
+  PRO_DAILY_TOKEN_BUDGET: ${PRO_DAILY_TOKEN_BUDGET:-80000}
+  MAX_INPUT_TOKENS_SUMMARY: ${MAX_INPUT_TOKENS_SUMMARY:-6000}
+  MAX_INPUT_TOKENS_QUESTION_GEN: ${MAX_INPUT_TOKENS_QUESTION_GEN:-4000}
+  MAX_INPUT_TOKENS_GRADING: ${MAX_INPUT_TOKENS_GRADING:-3000}
+  MAX_INPUT_TOKENS_CHAT: ${MAX_INPUT_TOKENS_CHAT:-4000}
+  MAX_INPUT_TOKENS_CLO_EXTRACT: ${MAX_INPUT_TOKENS_CLO_EXTRACT:-4000}
+  MAX_OUTPUT_TOKENS_SUMMARY: ${MAX_OUTPUT_TOKENS_SUMMARY:-2500}
+  MAX_OUTPUT_TOKENS_QUESTION_GEN: ${MAX_OUTPUT_TOKENS_QUESTION_GEN:-3000}
+  MAX_OUTPUT_TOKENS_GRADING: ${MAX_OUTPUT_TOKENS_GRADING:-1500}
+  MAX_OUTPUT_TOKENS_CHAT: ${MAX_OUTPUT_TOKENS_CHAT:-2000}
+  MAX_OUTPUT_TOKENS_CLO_EXTRACT: ${MAX_OUTPUT_TOKENS_CLO_EXTRACT:-1500}
+  CONFIDENCE_HIGH_THRESHOLD: ${CONFIDENCE_HIGH_THRESHOLD:-0.75}
+  CONFIDENCE_MEDIUM_THRESHOLD: ${CONFIDENCE_MEDIUM_THRESHOLD:-0.50}
+  RAG_CHAT_ABSTAIN_THRESHOLD: ${RAG_CHAT_ABSTAIN_THRESHOLD:-0.35}
+  GRADING_SEMANTIC_HIGH_THRESHOLD: ${GRADING_SEMANTIC_HIGH_THRESHOLD:-0.82}
+  GRADING_SEMANTIC_LOW_THRESHOLD: ${GRADING_SEMANTIC_LOW_THRESHOLD:-0.45}
+  WEAKNESS_SCORE_THRESHOLD: ${WEAKNESS_SCORE_THRESHOLD:-0.60}
+  WEAKNESS_RECOVERY_THRESHOLD: ${WEAKNESS_RECOVERY_THRESHOLD:-0.75}
+  WEAKNESS_MIN_QUESTIONS: ${WEAKNESS_MIN_QUESTIONS:-3}
+  QUESTION_DEDUP_SIMILARITY_THRESHOLD: ${QUESTION_DEDUP_SIMILARITY_THRESHOLD:-0.88}
+  CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-3}
+  CIRCUIT_BREAKER_RECOVERY_SECONDS: ${CIRCUIT_BREAKER_RECOVERY_SECONDS:-180}
+  AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8001}
+  INTERNAL_AI_SERVICE_TOKEN: ${INTERNAL_AI_SERVICE_TOKEN:-edusense-internal-dev-token-change-in-prod}
+  AI_SERVICE_TIMEOUT_SECONDS: ${AI_SERVICE_TIMEOUT_SECONDS:-90}
+  STUCK_TASK_TIMEOUT_MINUTES: ${STUCK_TASK_TIMEOUT_MINUTES:-15}
+  AUTO_ASYNC_CHAR_THRESHOLD: ${AUTO_ASYNC_CHAR_THRESHOLD:-15000}
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+  PASSWORD_RESET_TOKEN_EXPIRE_HOURS: ${PASSWORD_RESET_TOKEN_EXPIRE_HOURS:-1}
+  PRACTICE_STALE_GRADING_TIMEOUT_MINUTES: ${PRACTICE_STALE_GRADING_TIMEOUT_MINUTES:-15}
+  ENABLE_GEMINI_OCR: ${ENABLE_GEMINI_OCR:-false}
+  FREE_DAILY_QUESTION_GEN_LIMIT: ${FREE_DAILY_QUESTION_GEN_LIMIT:-5}
+  PRO_DAILY_QUESTION_GEN_LIMIT: ${PRO_DAILY_QUESTION_GEN_LIMIT:-50}
+  NOTEBOOKLM_FALLBACK_ENABLED: ${NOTEBOOKLM_FALLBACK_ENABLED:-true}
+
+# AI Provider credentials and local model settings — injected EXCLUSIVELY into ai-service & worker
+x-ai-provider-env: &ai-provider-env
+  LLM_PRIMARY_PROVIDER: ${LLM_PRIMARY_PROVIDER:-deepseek}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_API_KEYS: ${GEMINI_API_KEYS:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+  GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash}
+  GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
+  GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-384}
   DEEPSEEK_ENABLED:
   DEEPSEEK_API_KEY:
   DEEPSEEK_BASE_URL:
   DEEPSEEK_MODEL:
-  WEB_CONCURRENCY:
-  FORWARDED_ALLOW_IPS:
-  MAX_PDF_PAGES: ${MAX_PDF_PAGES:-200}
+  OLLAMA_ENABLED: ${OLLAMA_ENABLED:-true}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+  OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-75}
+  OLLAMA_MAX_CONCURRENCY: ${OLLAMA_MAX_CONCURRENCY:-2}
+  OLLAMA_PROMPT_MAX_INPUT_TOKENS: ${OLLAMA_PROMPT_MAX_INPUT_TOKENS:-2000}
+  OLLAMA_SYSTEM_MAX_TOKENS: ${OLLAMA_SYSTEM_MAX_TOKENS:-500}
+  CLOUD_LLM_TIMEOUT_SECONDS: ${CLOUD_LLM_TIMEOUT_SECONDS:-20}
+  JEV_ENABLED: ${JEV_ENABLED:-false}
+  JEV_API_KEY: ${JEV_API_KEY:-}
+  JEV_BASE_URL: ${JEV_BASE_URL:-https://jevmodel.org/v1/systemone}
+  JEV_TIMEOUT_SECONDS: ${JEV_TIMEOUT_SECONDS:-15.0}
+  JEV_RELEVANCE_THRESHOLD: ${JEV_RELEVANCE_THRESHOLD:-0.60}
+  JEV_HIGH_CONFIDENCE_THRESHOLD: ${JEV_HIGH_CONFIDENCE_THRESHOLD:-0.85}
+  JEV_LOW_CONFIDENCE_THRESHOLD: ${JEV_LOW_CONFIDENCE_THRESHOLD:-0.60}
+  NOTEBOOKLM_ENCRYPTION_KEY: ${NOTEBOOKLM_ENCRYPTION_KEY:-}
+  NOTEBOOKLM_ENCRYPTED_SESSION: ${NOTEBOOKLM_ENCRYPTED_SESSION:-}
+  NOTEBOOKLM_CIRCUIT_BREAKER_TIMEOUT_SECONDS: ${NOTEBOOKLM_CIRCUIT_BREAKER_TIMEOUT_SECONDS:-240}
+  FASTEMBED_CACHE_PATH: /app/.fastembed_cache
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -32,6 +105,8 @@ services:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks:
+      - internal_net
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-edusense_user} -d ${POSTGRES_DB:-edusense_db}"]
       interval: 5s
@@ -46,6 +121,8 @@ services:
       - "${REDIS_PORT:-6379}:6379"
     volumes:
       - redisdata:/data
+    networks:
+      - internal_net
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -65,6 +142,8 @@ services:
       - "9001:9001"
     volumes:
       - miniodata:/data
+    networks:
+      - internal_net
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 5s
@@ -77,6 +156,8 @@ services:
     depends_on:
       minio:
         condition: service_healthy
+    networks:
+      - internal_net
     entrypoint: >
       /bin/sh -c "
       mc alias set local http://minio:9000 ${MINIO_ACCESS_KEY:-minioadmin} ${MINIO_SECRET_KEY:-minioadmin};
@@ -89,7 +170,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: edusense-migration
-    command: alembic upgrade head
+    command: python scripts/run_migrations.py
     restart: "no"
     environment:
       <<: *common-env
@@ -98,10 +179,47 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - internal_net
+  ai-service:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: ai-service
+    container_name: edusense-ai
+    restart: unless-stopped
+    command: uvicorn app.ai_service.main:app --host 0.0.0.0 --port 8001 --workers ${AI_SERVICE_CONCURRENCY:-2}
+    environment:
+      <<: [*common-env, *ai-provider-env]
+      APP_NAME: ${APP_NAME:-EduSense AI Service}
+      DEBUG: ${DEBUG:-true}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:-edusense_dev_password}@postgres:5432/${POSTGRES_DB:-edusense_db}
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - fastembed_cache:/app/.fastembed_cache
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Intentionally NO published host ports: accessible only over internal_net
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migration:
+        condition: service_completed_successfully
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: api-backend
     container_name: edusense-backend
     restart: unless-stopped
     environment:
@@ -120,22 +238,13 @@ services:
       MINIO_SECURE: "false"
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:3000}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
-      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
-      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-768}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8000/api/v1/auth/google/callback}
-      SMTP_HOST: ${SMTP_HOST:-localhost}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@edusense.edu.vn}
-      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-EduSense}
-      SMTP_TLS: ${SMTP_TLS:-true}
     ports:
       - "8000:8000"
+    networks:
+      - internal_net
     depends_on:
       postgres:
         condition: service_healthy
@@ -145,15 +254,20 @@ services:
         condition: service_healthy
       migration:
         condition: service_completed_successfully
+      ai-service:
+        condition: service_healthy
   worker:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: worker
     container_name: edusense-worker
     restart: unless-stopped
-    command: celery -A app.worker.celery_app worker --loglevel=info -Q default,documents,summaries,emails,subscriptions -c 2
+    command: celery -A app.worker.celery_app worker --loglevel=info -Q default,documents,summaries,emails,subscriptions,ollama -c 2
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
-      <<: *common-env
+      <<: [*common-env, *ai-provider-env]
       APP_NAME: ${APP_NAME:-EduSense Worker}
       DEBUG: ${DEBUG:-true}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:-edusense_dev_password}@postgres:5432/${POSTGRES_DB:-edusense_db}
@@ -164,10 +278,6 @@ services:
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin}
       MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
       MINIO_SECURE: "false"
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
-      GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
-      GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-768}
       SMTP_HOST: ${SMTP_HOST:-localhost}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -175,6 +285,9 @@ services:
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@edusense.edu.vn}
       SMTP_FROM_NAME: ${SMTP_FROM_NAME:-EduSense}
       SMTP_TLS: ${SMTP_TLS:-true}
+      SMTP_TIMEOUT: ${SMTP_TIMEOUT:-10}
+    volumes:
+      - fastembed_cache:/app/.fastembed_cache
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME"]
       interval: 20s
@@ -190,10 +303,13 @@ services:
         condition: service_healthy
       migration:
         condition: service_completed_successfully
+    networks:
+      - internal_net
   beat:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      target: beat
     container_name: edusense-beat
     restart: unless-stopped
     command: celery -A app.worker.celery_app beat --loglevel=info -s /tmp/celerybeat-schedule
@@ -206,6 +322,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    networks:
+      - internal_net
     healthcheck:
       test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/celerybeat-schedule'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p) < 660) else 1)"]
       interval: 30s
@@ -226,6 +344,48 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    networks:
+      - internal_net
+  ollama:
+    image: ollama/ollama:latest
+    container_name: edusense-ollama
+    profiles: ["ollama"]
+    restart: unless-stopped
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollamadata:/root/.ollama
+    networks:
+      - internal_net
+  flower:
+    image: mher/flower:latest
+    container_name: edusense-flower
+    profiles: ["testing"]
+    restart: unless-stopped
+    environment:
+      CELERY_BROKER_URL: redis://redis:6379/0
+      FLOWER_PORT: 5555
+    ports:
+      - "${FLOWER_PORT:-5555}:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - internal_net
+  redis-insight:
+    image: redis/redisinsight:latest
+    container_name: edusense-redis-insight
+    profiles: ["testing"]
+    restart: unless-stopped
+    ports:
+      - "${REDIS_INSIGHT_PORT:-5540}:5540"
+    volumes:
+      - redisinsightdata:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - internal_net
   ngrok:
     image: ngrok/ngrok:latest
     container_name: edusense-ngrok
@@ -241,6 +401,12 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    networks:
+      - internal_net
+networks:
+  internal_net:
+    name: edusense_internal_net
+    driver: bridge
 volumes:
   pgdata:
     name: edusense_pgdata
@@ -248,3 +414,9 @@ volumes:
     name: edusense_redisdata
   miniodata:
     name: edusense_miniodata
+  fastembed_cache:
+    name: edusense_fastembed_cache
+  ollamadata:
+    name: edusense_ollamadata
+  redisinsightdata:
+    name: edusense_redisinsightdata

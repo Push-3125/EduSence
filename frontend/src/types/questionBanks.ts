@@ -103,6 +103,9 @@ export interface GenerateCustomQuestionsRequest {
   num_short_answer: number;
   num_essay: number;
   difficulty: DifficultyLevel;
+  mode?: 'weakness_70_30' | string | null;
+  weak_chapter_ids?: string[] | null;
+  preset_type?: 'chapter_review' | null;
   quiz_set_id?: string | null;
 }
 
@@ -154,6 +157,7 @@ export interface PracticeQuestionDTO {
   taxonomy_level?: string | null;
   chapter_index?: number | null;
   chapter_name?: string | null;
+  clo_ids?: string[];
   explanation?: string | null;
   document_name?: string | null;
   page_number?: number | string | null;

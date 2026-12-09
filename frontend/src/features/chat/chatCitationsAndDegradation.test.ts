@@ -9,8 +9,11 @@ import {
 } from '../../api/chat';
 import type { ChatResponseData, CitationItem, MessageData } from '../../types/chat';
 import {
+  buildChatScopePath,
+  getConfidenceBadgeMeta,
   getDegradationBannerMeta,
   getProviderBadgeMeta,
+  getRagGateBannerMeta,
 } from './chatPresentationUtils';
 
 const SAMPLE_CITATIONS: CitationItem[] = [
@@ -234,5 +237,105 @@ describe('Task 6.1 Graceful Degradation UI States', () => {
     assert.equal(meta.showSummaryCta, false);
     assert.equal(meta.title, 'Đang đồng bộ tài liệu học phần');
     assert.ok(meta.containerClassName.includes('bg-info-container'));
+  });
+});
+
+describe('T-M03 Chat Confidence Badges, Caution/Abstain Banners & Tier 4 Degraded Rendering', () => {
+  it('preserves confidence_score, confidence_level, and gate_decision through normalization', () => {
+    const normalized = normalizeChatResponse({
+      message: {
+        id: 'msg-conf',
+        conversation_id: 'conv-1',
+        role: 'assistant',
+        content: 'Nội dung có căn cứ từ giáo trình.',
+        model_name: 'gemini-2.5-flash',
+        created_at: '2026-11-30T03:00:00Z',
+        citations: SAMPLE_CITATIONS,
+      },
+      provider: 'primary_rag',
+      citations: SAMPLE_CITATIONS,
+      degraded: false,
+      confidence_score: 0.84,
+      confidence_level: 'high',
+      gate_decision: 'answer',
+    });
+
+    assert.equal(normalized.confidence_score, 0.84);
+    assert.equal(normalized.confidence_level, 'high');
+    assert.equal(normalized.gate_decision, 'answer');
+    assert.equal(normalized.message?.confidence_score, 0.84);
+    assert.equal(normalized.message?.confidence_level, 'high');
+    assert.equal(normalized.message?.gate_decision, 'answer');
+  });
+
+  it('maps high, medium, low confidence levels and forces low on caution/abstain gates', () => {
+    const high = getConfidenceBadgeMeta('high', 0.88, 'answer');
+    assert.equal(high?.level, 'high');
+    assert.equal(high?.scoreLabel, '88%');
+    assert.ok(high?.className.includes('bg-success-container'));
+
+    const medium = getConfidenceBadgeMeta('medium', 0.62, 'answer');
+    assert.equal(medium?.level, 'medium');
+    assert.equal(medium?.scoreLabel, '62%');
+    assert.ok(medium?.className.includes('bg-warning-container'));
+
+    const caution = getConfidenceBadgeMeta('medium', 0.44, 'caution');
+    assert.equal(caution?.level, 'low');
+    assert.equal(caution?.label, 'Độ tin cậy thấp');
+    assert.ok(caution?.className.includes('bg-error-container'));
+
+    const abstain = getConfidenceBadgeMeta('low', 0.21, 'abstain');
+    assert.equal(abstain?.level, 'low');
+    assert.equal(abstain?.label, 'Không đủ căn cứ tài liệu');
+    assert.ok(abstain?.className.includes('bg-error-container'));
+
+    assert.equal(getConfidenceBadgeMeta(null, null, 'answer'), null);
+  });
+
+  it('returns prominent red alert banner for caution and abstain, and suppresses duplicate on degraded', () => {
+    const cautionBanner = getRagGateBannerMeta('caution', false);
+    assert.equal(cautionBanner?.gateDecision, 'caution');
+    assert.ok(cautionBanner?.containerClassName.includes('bg-error-container'));
+
+    const abstainBanner = getRagGateBannerMeta('abstain', false);
+    assert.equal(abstainBanner?.gateDecision, 'abstain');
+    assert.ok(abstainBanner?.containerClassName.includes('bg-error-container'));
+
+    assert.equal(getRagGateBannerMeta('answer', false), null);
+    assert.equal(getRagGateBannerMeta('caution', true), null);
+  });
+
+  it('verifies ChatPage renders Tier 4 degraded via FormattedMessage and preserves CitationChipsSection (Audit #31)', () => {
+    const chatPageSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/features/chat/ChatPage.vue'),
+      'utf8',
+    );
+    assert.ok(chatPageSource.includes('getMessageConfidenceBadge(m)'));
+    assert.ok(chatPageSource.includes('getMessageGateBanner(m)'));
+    assert.ok(chatPageSource.includes('role="alert"'));
+    assert.ok(
+      chatPageSource.includes('<FormattedMessage :content="m.content" :is-user="false" />'),
+      'Degraded messages must render Markdown via FormattedMessage instead of plain <p>',
+    );
+    assert.ok(
+      !chatPageSource.includes("!(m.degraded || m.model_name === 'edusense-degraded')"),
+      'CitationChipsSection must NOT be hidden on Tier 4 degraded messages',
+    );
+  });
+
+  it('builds chat scope routes and wires course scope switching + conversation sync in ChatPage', () => {
+    assert.equal(buildChatScopePath('all'), '/chat');
+    assert.equal(buildChatScopePath(null), '/chat');
+    assert.equal(buildChatScopePath('course-123'), '/chat?course_id=course-123');
+
+    const chatPageSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/features/chat/ChatPage.vue'),
+      'utf8',
+    );
+    assert.ok(chatPageSource.includes('@change="handleCourseScopeChange"'));
+    assert.ok(chatPageSource.includes(':disabled="isSending"'));
+    assert.ok(chatPageSource.includes('const targetPath = buildChatScopePath(selectedCourseId.value)'));
+    assert.ok(chatPageSource.includes('if (activeConvId.value || route.fullPath !== targetPath)'));
+    assert.ok(chatPageSource.includes('const nextCourseId = conv.course_id || \'all\''));
   });
 });

@@ -17,6 +17,98 @@ export interface DegradationBannerMeta {
   summaryCtaPath: string;
 }
 
+export interface ConfidenceBadgeMeta {
+  level: 'high' | 'medium' | 'low';
+  label: string;
+  scoreLabel: string | null;
+  className: string;
+}
+
+export interface RagGateBannerMeta {
+  gateDecision: 'caution' | 'abstain';
+  title: string;
+  description: string;
+  containerClassName: string;
+}
+
+export function getConfidenceBadgeMeta(
+  confidenceLevel?: string | null,
+  confidenceScore?: number | null,
+  gateDecision?: string | null,
+): ConfidenceBadgeMeta | null {
+  const hasScore = typeof confidenceScore === 'number' && Number.isFinite(confidenceScore);
+  const normalizedLevel =
+    gateDecision === 'abstain' || gateDecision === 'caution'
+      ? 'low'
+      : confidenceLevel === 'high' || confidenceLevel === 'medium' || confidenceLevel === 'low'
+        ? confidenceLevel
+        : hasScore
+          ? confidenceScore >= 0.75
+            ? 'high'
+            : confidenceScore >= 0.5
+              ? 'medium'
+              : 'low'
+          : null;
+
+  if (!normalizedLevel) return null;
+
+  const scoreLabel = hasScore
+    ? `${Math.round(Math.max(0, Math.min(1, confidenceScore)) * 100)}%`
+    : null;
+
+  if (normalizedLevel === 'high') {
+    return {
+      level: 'high',
+      label: 'Độ tin cậy cao',
+      scoreLabel,
+      className: 'bg-success-container text-on-success-container border border-success-border',
+    };
+  }
+  if (normalizedLevel === 'medium') {
+    return {
+      level: 'medium',
+      label: 'Độ tin cậy trung bình',
+      scoreLabel,
+      className: 'bg-warning-container text-on-warning-container border border-warning-border',
+    };
+  }
+  return {
+    level: 'low',
+    label: gateDecision === 'abstain' ? 'Không đủ căn cứ tài liệu' : 'Độ tin cậy thấp',
+    scoreLabel,
+    className: 'bg-error-container text-on-error-container border border-error-border',
+  };
+}
+
+export function getRagGateBannerMeta(
+  gateDecision?: string | null,
+  isDegraded = false,
+): RagGateBannerMeta | null {
+  if (isDegraded) return null;
+
+  if (gateDecision === 'caution') {
+    return {
+      gateDecision: 'caution',
+      title: 'Cảnh báo độ tin cậy thấp — Cần đối chiếu tài liệu gốc',
+      description:
+        'Độ liên quan với tài liệu môn học còn thấp. Hãy đối chiếu kỹ các đoạn trích dẫn bên dưới trước khi sử dụng.',
+      containerClassName: 'bg-error-container text-on-error-container border border-error-border',
+    };
+  }
+
+  if (gateDecision === 'abstain') {
+    return {
+      gateDecision: 'abstain',
+      title: 'Chưa đủ căn cứ trong tài liệu để trả lời',
+      description:
+        'Câu hỏi chưa khớp rõ với tài liệu đã chọn. Bạn có thể mở rộng phạm vi tài liệu hoặc hỏi cụ thể hơn theo nội dung môn học.',
+      containerClassName: 'bg-error-container text-on-error-container border border-error-border',
+    };
+  }
+
+  return null;
+}
+
 export function getProviderBadgeMeta(
   provider?: string | null,
   modelName?: string | null,
@@ -68,4 +160,12 @@ export function getDegradationBannerMeta(
     showSummaryCta,
     summaryCtaPath,
   };
+}
+
+export function buildChatScopePath(courseId?: string | null): string {
+  if (courseId && courseId !== 'all') {
+    const params = new URLSearchParams({ course_id: courseId });
+    return `/chat?${params.toString()}`;
+  }
+  return '/chat';
 }

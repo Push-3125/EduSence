@@ -4,9 +4,8 @@ Adheres strictly to:
 - Invariant 2: Layered architecture (Routers -> Services -> Repositories).
 - Invariant 6: Strict tenant isolation (all operations scoped to authenticated user_id).
 - Business Rules:
-  1. Blended progress percentage from assignments and study plan items.
+  1. Blended progress percentage from study plan items and practice exercises.
   2. Risk status evaluation:
-     - 'overdue': any assignment past due date with status == 'pending'.
      - 'at_risk': progress_percent < 50% and exam within 7 days.
      - 'on_track': default healthy status.
 """
@@ -20,13 +19,9 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 
-from app.repositories.assignment_repo import (
-    Assignment,
-    AssignmentRepository,
-    get_assignment_repo,
-)
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
 from app.repositories.exam_repo import Exam, ExamRepository, get_exam_repo
+from app.repositories.notification_repo import NotificationRepository, get_notification_repo
 from app.repositories.progress_repo import (
     ProgressRepository,
     get_progress_repo,
@@ -53,8 +48,6 @@ class CourseProgressDTO:
     course_id: uuid.UUID
     course_name: str
     course_code: str
-    assignments_total: int
-    assignments_completed: int
     study_items_total: int
     study_items_completed: int
     progress_percent: float
@@ -82,23 +75,75 @@ class ProgressService:
         self,
         progress_repo: ProgressRepository,
         course_repo: CourseRepository,
-        assignment_repo: AssignmentRepository,
         study_plan_repo: StudyPlanRepository,
         exam_repo: ExamRepository,
         question_repo: QuestionRepository | None = None,
+        notification_repo: NotificationRepository | None = None,
     ) -> None:
         self.progress_repo = progress_repo
         self.course_repo = course_repo
-        self.assignment_repo = assignment_repo
         self.study_plan_repo = study_plan_repo
         self.exam_repo = exam_repo
         self.question_repo = question_repo
+        self.notification_repo = notification_repo
+
+    async def _maybe_notify_progress_event(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course: Course,
+        progress_percent: float,
+        risk_status: str,
+        now: datetime,
+    ) -> None:
+        """Emit deduplicated weekly progress alert on at_risk warning or 100% completion."""
+        if self.notification_repo is None:
+            return
+        iso_year, iso_week, _ = now.isocalendar()
+        week_tag = f"{iso_year}-W{iso_week:02d}"
+        if risk_status == "at_risk":
+            dedup_key = f"progress_at_risk:{user_id}:{course.id}:{week_tag}"
+            notif_type = "progress_at_risk"
+            title = f"Cảnh báo tiến độ: {course.name}"
+            content = (
+                f"Môn {course.name} đang ở mức {progress_percent:.0f}% "
+                f"và sắp có kỳ thi trong 7 ngày tới."
+            )
+        elif progress_percent >= 100.0:
+            dedup_key = f"progress_completed:{user_id}:{course.id}:{week_tag}"
+            notif_type = "progress_goal_completed"
+            title = f"Hoàn thành mục tiêu: {course.name}"
+            content = f"Chúc mừng! Bạn đã hoàn thành 100% kế hoạch học tập cho môn {course.name}."
+        else:
+            return
+
+        try:
+            exists = await self.notification_repo.exists_by_dedup_key(
+                user_id=user_id,
+                channel="in_app",
+                deduplication_key=dedup_key,
+            )
+            if exists:
+                return
+            await self.notification_repo.create(
+                user_id=user_id,
+                notification_type=notif_type,
+                category="progress",
+                title=title[:255],
+                content=content,
+                channel="in_app",
+                deduplication_key=dedup_key,
+                target_url=f"/courses/{course.id}",
+                sent_at=now,
+                status="sent",
+            )
+        except Exception:
+            return
 
     @staticmethod
     def _evaluate_course_metrics(
         user_id: uuid.UUID,
         course: Course,
-        assignments: list[Assignment],
         study_counts: tuple[int, int],
         exams: list[Exam],
         now: datetime,
@@ -106,25 +151,16 @@ class ProgressService:
         practice_counts: tuple[int, int] = (0, 0),
     ) -> dict[str, Any]:
         """Compute blended completion percentage and risk classification for a course."""
-        assignments_total = len(assignments)
-        assignments_completed = sum(1 for a in assignments if a.status == "completed")
         study_items_total, study_items_completed = study_counts
         practice_total, practice_completed = practice_counts
 
-        total_tasks = assignments_total + study_items_total + practice_total
-        completed_tasks = assignments_completed + study_items_completed + practice_completed
+        total_tasks = study_items_total + practice_total
+        completed_tasks = study_items_completed + practice_completed
         if total_tasks > 0:
             raw_percent = (completed_tasks / total_tasks) * 100.0
             progress_percent = round(min(100.0, max(0.0, raw_percent)), 2)
         else:
             progress_percent = 0.0
-
-        has_overdue_assignment = any(
-            a.due_at is not None
-            and (a.due_at if a.due_at.tzinfo else a.due_at.replace(tzinfo=UTC)) < now
-            and a.status == "pending"
-            for a in assignments
-        )
 
         has_exam_within_7_days = any(
             now
@@ -133,9 +169,7 @@ class ProgressService:
             for e in exams
         )
 
-        if has_overdue_assignment:
-            risk_status = "overdue"
-        elif progress_percent < 50.0 and has_exam_within_7_days:
+        if progress_percent < 50.0 and has_exam_within_7_days:
             risk_status = "at_risk"
         else:
             risk_status = "on_track"
@@ -143,8 +177,6 @@ class ProgressService:
         return {
             "user_id": user_id,
             "course_id": course.id,
-            "assignments_total": assignments_total,
-            "assignments_completed": assignments_completed,
             "study_items_total": study_items_total,
             "study_items_completed": study_items_completed,
             "progress_percent": progress_percent,
@@ -154,21 +186,7 @@ class ProgressService:
     async def calculate_course_progress(
         self, user_id: uuid.UUID, course_id: uuid.UUID
     ) -> CourseProgressDTO:
-        """Calculate and persist progress for a single course owned by user.
-
-        Steps:
-        1. Verifies course ownership.
-        2. Gathers actual assignments count (total, completed) via AssignmentRepository.
-        3. Gathers study plan items count (total, completed) for this course via StudyPlanRepository.
-        4. Checks upcoming exams via ExamRepository.
-        5. Calculates progress_percent: blended percentage clamped [0.0, 100.0].
-        6. Evaluates risk_status:
-           - 'overdue': any assignment past due date with status == 'pending'.
-           - 'at_risk': progress_percent < 50% and exam date is within 7 days.
-           - 'on_track': healthy status.
-        7. Saves via upsert_course_progress.
-        8. Returns CourseProgressDTO.
-        """
+        """Calculate and persist progress for a single course owned by user."""
         course = await self.course_repo.get_by_id_and_user(
             course_id=course_id, user_id=user_id
         )
@@ -178,9 +196,6 @@ class ProgressService:
         now = datetime.now(UTC)
         seven_days_later = now + timedelta(days=7)
 
-        assignments = await self.assignment_repo.list_by_course(
-            user_id=user_id, course_id=course_id
-        )
         study_counts_map = await self.study_plan_repo.get_item_counts_by_courses(
             user_id=user_id, course_ids=[course_id]
         )
@@ -198,7 +213,6 @@ class ProgressService:
         metrics = self._evaluate_course_metrics(
             user_id=user_id,
             course=course,
-            assignments=assignments,
             study_counts=study_counts_map.get(course_id, (0, 0)),
             exams=exams_map.get(course_id, []),
             now=now,
@@ -207,13 +221,18 @@ class ProgressService:
         )
 
         progress = await self.progress_repo.upsert_course_progress(**metrics)
+        await self._maybe_notify_progress_event(
+            user_id=user_id,
+            course=course,
+            progress_percent=float(progress.progress_percent),
+            risk_status=progress.risk_status,
+            now=now,
+        )
 
         return CourseProgressDTO(
             course_id=course.id,
             course_name=course.name,
             course_code=course.course_code or "",
-            assignments_total=progress.assignments_total,
-            assignments_completed=progress.assignments_completed,
             study_items_total=progress.study_items_total,
             study_items_completed=progress.study_items_completed,
             progress_percent=float(progress.progress_percent),
@@ -226,12 +245,11 @@ class ProgressService:
         user_id: uuid.UUID,
     ) -> tuple[
         list[CourseProgressDTO],
-        dict[uuid.UUID, list[Assignment]],
         dict[uuid.UUID, list[Exam]],
         datetime,
         datetime,
     ]:
-        """Batch-recalculate progress for all active courses in 5 constant SQL queries."""
+        """Batch-recalculate progress for all active courses in constant SQL queries."""
         now = datetime.now(UTC)
         seven_days_later = now + timedelta(days=7)
 
@@ -239,12 +257,9 @@ class ProgressService:
             user_id=user_id, status="active", limit=100
         )
         if not courses:
-            return [], {}, {}, now, seven_days_later
+            return [], {}, now, seven_days_later
 
         course_ids = [course.id for course in courses]
-        assignments_by_course = await self.assignment_repo.list_by_courses(
-            user_id=user_id, course_ids=course_ids
-        )
         study_counts_by_course = await self.study_plan_repo.get_item_counts_by_courses(
             user_id=user_id, course_ids=course_ids
         )
@@ -265,7 +280,6 @@ class ProgressService:
             self._evaluate_course_metrics(
                 user_id=user_id,
                 course=course,
-                assignments=assignments_by_course.get(course.id, []),
                 study_counts=study_counts_by_course.get(course.id, (0, 0)),
                 exams=exams_by_course.get(course.id, []),
                 now=now,
@@ -283,8 +297,6 @@ class ProgressService:
                 course_id=course.id,
                 course_name=course.name,
                 course_code=course.course_code or "",
-                assignments_total=progress_by_course[course.id].assignments_total,
-                assignments_completed=progress_by_course[course.id].assignments_completed,
                 study_items_total=progress_by_course[course.id].study_items_total,
                 study_items_completed=progress_by_course[course.id].study_items_completed,
                 progress_percent=float(progress_by_course[course.id].progress_percent),
@@ -293,13 +305,13 @@ class ProgressService:
             )
             for course in courses
         ]
-        return results, assignments_by_course, exams_by_course, now, seven_days_later
+        return results, exams_by_course, now, seven_days_later
 
     async def recalculate_all_progress(
         self, user_id: uuid.UUID
     ) -> list[CourseProgressDTO]:
         """Recalculate and persist progress for all active courses owned by user."""
-        results, _, _, _, _ = await self._recalculate_all_with_context(user_id=user_id)
+        results, _, _, _ = await self._recalculate_all_with_context(user_id=user_id)
         return results
 
     async def get_course_progress(
@@ -318,7 +330,6 @@ class ProgressService:
         """Get full aggregated academic progress dashboard for authenticated student."""
         (
             courses_progress,
-            assignments_by_course,
             exams_by_course,
             now,
             seven_days_later,
@@ -336,16 +347,6 @@ class ProgressService:
         at_risk_count = sum(1 for c in courses_progress if c.risk_status == "at_risk")
         overdue_count = sum(1 for c in courses_progress if c.risk_status == "overdue")
 
-        urgent_assignments = 0
-        for course_assignments in assignments_by_course.values():
-            for a in course_assignments:
-                if a.due_at and a.status == "pending":
-                    due_at_utc = (
-                        a.due_at if a.due_at.tzinfo else a.due_at.replace(tzinfo=UTC)
-                    )
-                    if now <= due_at_utc <= seven_days_later:
-                        urgent_assignments += 1
-
         urgent_exams = 0
         for course_exams in exams_by_course.values():
             for e in course_exams:
@@ -355,8 +356,6 @@ class ProgressService:
                 if now <= exam_at_utc <= seven_days_later:
                     urgent_exams += 1
 
-        upcoming_urgent_deadlines = urgent_assignments + urgent_exams
-
         return DashboardProgressDTO(
             total_courses=total_courses,
             overall_progress_percent=overall_progress_percent,
@@ -364,26 +363,26 @@ class ProgressService:
             at_risk_count=at_risk_count,
             overdue_count=overdue_count,
             courses=courses_progress,
-            upcoming_urgent_deadlines=upcoming_urgent_deadlines,
+            upcoming_urgent_deadlines=urgent_exams,
         )
 
 
 def get_progress_service(
     progress_repo: Annotated[ProgressRepository, Depends(get_progress_repo)],
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
-    assignment_repo: Annotated[AssignmentRepository, Depends(get_assignment_repo)],
     study_plan_repo: Annotated[StudyPlanRepository, Depends(get_study_plan_repo)],
     exam_repo: Annotated[ExamRepository, Depends(get_exam_repo)],
     question_repo: Annotated[QuestionRepository, Depends(get_question_repo)],
+    notification_repo: Annotated[NotificationRepository, Depends(get_notification_repo)],
 ) -> ProgressService:
     """FastAPI dependency provider for ProgressService."""
     return ProgressService(
         progress_repo=progress_repo,
         course_repo=course_repo,
-        assignment_repo=assignment_repo,
         study_plan_repo=study_plan_repo,
         exam_repo=exam_repo,
         question_repo=question_repo,
+        notification_repo=notification_repo,
     )
 
 

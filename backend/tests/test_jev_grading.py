@@ -410,7 +410,9 @@ async def test_jev_timeout_or_low_confidence_falls_back_to_llm_with_needs_review
     )
     assert res_err["score"] == 7.5
     assert res_err["needs_review"] is True
-    assert res_err["confidence_score"] is None
+    assert res_err["confidence_score"] is not None
+    assert 0.0 <= res_err["confidence_score"] <= 1.0
+    assert res_err["grading_tier"] == "tier3_llm"
 
     # Case 2: Jev returns low confidence (< 0.60)
     jev_low = MagicMock()

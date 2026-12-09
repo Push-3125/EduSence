@@ -8,74 +8,15 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends
-from sqlalchemy import (
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    Index,
-    String,
-    Text,
-    func,
-    select,
-    text,
-)
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.database import Base, get_db
-from app.repositories.document_repo import Document
-from app.repositories.user_repo import User
-
-
-class DocumentSummary(Base):
-    """Document summary model representing document_summaries table."""
-
-    __tablename__ = "document_summaries"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    document_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("documents.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    summary_type: Mapped[str] = mapped_column(
-        String(20), default="general", nullable=False
-    )
-    content: Mapped[str] = mapped_column(Text, nullable=False)
-    model_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
-    )
-
-    document: Mapped[Document] = relationship("Document", lazy="select")
-    user: Mapped[User] = relationship("User", lazy="select")
-
-    __table_args__ = (
-        CheckConstraint(
-            "summary_type IN ('brief', 'general', 'detailed')",
-            name="ck_document_summaries_type",
-        ),
-        Index("idx_document_summaries_document_id", "document_id"),
-        Index("idx_document_summaries_user_created", "user_id", text("created_at DESC")),
-    )
+from app.core.database import get_db
+from app.models.summary import DocumentSummary
 
 
 class SummaryRepository:
@@ -91,27 +32,44 @@ class SummaryRepository:
         summary_type: str,
         content: str,
         model_name: str | None = None,
+        is_edited: bool = False,
+        clo_ids: list[str] | None = None,
+        summary_scope_mode: str = "document_outline",
     ) -> DocumentSummary:
-        """Create and persist a new document summary.
-
-        Args:
-            document_id: Owner document UUID.
-            user_id: Owner student UUID.
-            summary_type: Depth type ('brief', 'general', 'detailed').
-            content: Generated summary text content.
-            model_name: Optional LLM model name.
-
-        Returns:
-            Created DocumentSummary instance.
-        """
+        """Create and persist a new document summary."""
         summary = DocumentSummary(
             document_id=document_id,
             user_id=user_id,
             summary_type=summary_type,
             content=content,
             model_name=model_name,
+            is_edited=is_edited,
+            clo_ids=clo_ids if clo_ids is not None else [],
+            summary_scope_mode=summary_scope_mode,
         )
         self.session.add(summary)
+        await self.session.flush()
+        return summary
+
+    async def update_summary(
+        self,
+        summary: DocumentSummary,
+        *,
+        content: str | None = None,
+        is_edited: bool | None = None,
+        clo_ids: list[str] | None = None,
+        summary_scope_mode: str | None = None,
+    ) -> DocumentSummary:
+        """Update an existing document summary inline (YC 1)."""
+        if content is not None:
+            summary.content = content
+        if is_edited is not None:
+            summary.is_edited = is_edited
+        if clo_ids is not None:
+            summary.clo_ids = clo_ids
+        if summary_scope_mode is not None:
+            summary.summary_scope_mode = summary_scope_mode
+        summary.updated_at = datetime.now(UTC)
         await self.session.flush()
         return summary
 

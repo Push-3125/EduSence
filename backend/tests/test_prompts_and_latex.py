@@ -34,7 +34,7 @@ def test_sanitize_json_latex_escapes_with_valid_and_invalid_escapes():
     # \log has invalid escape \l
     # \frac has \f which standard JSON parses as formfeed \x0c
     # \times has \t which standard JSON parses as tab \x09
-    raw_invalid_json = '{"title": "Toán học", "formula": "\\frac{1}{2} + \\log(n)", "explanation": "Nhân \\times và góc \\theta"}'
+    raw_invalid_json = '{"title": "Toán học", "formula": "\\frac{1}{2} + \\log(n)", "explanation": "Nhân \\times và góc \\theta"}'  # noqa: E501
 
     # Directly calling json.loads on invalid escape fails
     # But after sanitizing, it should parse cleanly into Pydantic model

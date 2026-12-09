@@ -184,10 +184,10 @@ async def test_short_answer_semantic_ai_evaluation(
         [
             {
                 "question_type": "short_answer",
-                "content": "Giải thích ngắn gọn ý nghĩa của Đại hội Đại biểu toàn quốc lần thứ XI đối với định nghĩa Tư tưởng Hồ Chí Minh.",
+                "content": "Giải thích ngắn gọn ý nghĩa của Đại hội Đại biểu toàn quốc lần thứ XI đối với định nghĩa Tư tưởng Hồ Chí Minh.",  # noqa: E501
                 "options": None,
-                "correct_answer": "Đại hội XI đã hoàn thiện định nghĩa toàn diện và sâu sắc về bản chất cách mạng, khoa học của Tư tưởng Hồ Chí Minh.",
-                "explanation": "Văn kiện Đại hội XI khẳng định Tư tưởng Hồ Chí Minh là hệ thống quan điểm toàn diện và sâu sắc.",
+                "correct_answer": "Đại hội XI đã hoàn thiện định nghĩa toàn diện và sâu sắc về bản chất cách mạng, khoa học của Tư tưởng Hồ Chí Minh.",  # noqa: E501
+                "explanation": "Văn kiện Đại hội XI khẳng định Tư tưởng Hồ Chí Minh là hệ thống quan điểm toàn diện và sâu sắc.",  # noqa: E501
             },
         ],
     )
@@ -201,7 +201,7 @@ async def test_short_answer_semantic_ai_evaluation(
     answers = [
         AnswerSubmissionDTO(
             question_id=questions[0].id,
-            answer_text="Đại hội 11 đã bổ sung và hoàn chỉnh bản chất khoa học cũng như tính cách mạng của tư tưởng Bác.",
+            answer_text="Đại hội 11 đã bổ sung và hoàn chỉnh bản chất khoa học cũng như tính cách mạng của tư tưởng Bác.",  # noqa: E501
         ),
     ]
 

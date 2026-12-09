@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import math
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 
@@ -41,6 +41,24 @@ class SubscriptionDetailDTO:
     ends_at: datetime | None
     is_active: bool
     days_remaining: int = 0
+
+
+@dataclass(frozen=True)
+class PublicPlanDTO:
+    """Public pricing catalog entry combining subscription_plans, quota_policies & plan_entitlements."""
+
+    code: str
+    name: str
+    price_vnd: int
+    duration_days: int | None
+    is_active: bool
+    request_limit_per_day: int
+    token_limit_per_day: int
+    question_gen_limit_per_day: int
+    max_file_mb: int
+    max_pages: int
+    max_courses: int | None
+    features: dict[str, Any] = field(default_factory=dict)
 
 
 class SubscriptionService:
@@ -213,6 +231,41 @@ class SubscriptionService:
         )
         # Ensure user repo plan code is consistent
         await self.user_repo.update_user_plan(user_id=user_id, plan_code="free")
+
+    async def list_public_plans(self) -> list[PublicPlanDTO]:
+        """Return active subscription plans merged with quota_policies & system_settings entitlements."""
+        from app.services.plan_entitlements import (
+            get_all_plan_entitlements,
+            get_cached_quota_policy,
+            normalize_plan_code,
+        )
+
+        session = getattr(self.payment_repo, "session", None)
+        plans = await self.payment_repo.list_plans(active_only=True)
+        entitlements_map = await get_all_plan_entitlements(session=session)
+
+        result: list[PublicPlanDTO] = []
+        for plan in plans:
+            norm_code = normalize_plan_code(plan.code)
+            policy = await get_cached_quota_policy(norm_code, session=session)
+            ent = entitlements_map[norm_code]
+            result.append(
+                PublicPlanDTO(
+                    code=plan.code,
+                    name=plan.name,
+                    price_vnd=int(plan.price_vnd or 0),
+                    duration_days=plan.duration_days,
+                    is_active=bool(plan.is_active),
+                    request_limit_per_day=policy.request_limit_per_day,
+                    token_limit_per_day=policy.token_limit_per_day,
+                    question_gen_limit_per_day=ent.question_gen_limit_per_day,
+                    max_file_mb=ent.max_file_mb,
+                    max_pages=ent.max_pages,
+                    max_courses=ent.max_courses,
+                    features=dict(ent.features),
+                )
+            )
+        return result
 
 
 def get_subscription_service(

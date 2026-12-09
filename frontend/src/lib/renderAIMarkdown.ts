@@ -34,6 +34,25 @@ function extractText(node: HastNode): string {
   return node.children.map(extractText).join('');
 }
 
+function isSafeHref(rawHref: unknown): boolean {
+  if (typeof rawHref !== 'string') return false;
+  // Strip ASCII control characters and whitespace before protocol check to block obfuscated javascript: URIs
+  // eslint-disable-next-line no-control-regex
+  const cleaned = rawHref.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+  if (!cleaned) return false;
+  if (cleaned.startsWith('#') || (cleaned.startsWith('/') && !cleaned.startsWith('//'))) {
+    return true;
+  }
+  return cleaned.startsWith('http://') || cleaned.startsWith('https://') || cleaned.startsWith('mailto:');
+}
+
+function sanitizeLinkNode(node: HastNode): void {
+  node.properties = node.properties || {};
+  if (!isSafeHref(node.properties.href)) {
+    delete node.properties.href;
+  }
+}
+
 function isKatexNode(node: HastNode): boolean {
   const classes = getClassList(node);
   return classes.includes('katex') || classes.includes('katex-display');
@@ -133,6 +152,10 @@ function transformChildren(
 
     if (node.children) {
       node.children = transformChildren(node.children, isUser, tag === 'pre');
+    }
+
+    if (tag === 'a') {
+      sanitizeLinkNode(node);
     }
 
     if (isUser) {

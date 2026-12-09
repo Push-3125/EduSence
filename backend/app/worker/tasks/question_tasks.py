@@ -11,7 +11,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
+
+async_session_factory = create_worker_session_factory()
 from app.providers.embedding_adapter import get_embedding_adapter
 from app.repositories.course_repo import CourseRepository
 from app.repositories.notification_repo import NotificationRepository
@@ -121,16 +123,20 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
             await session.commit()
             return {"status": "skipped", "reason": "Fewer than 5 questions"}
 
-        # 1. Ensure all questions have embeddings
+        # 1. Ensure all questions have content-only E5 embeddings (Audit #41)
         missing_embeddings = [q for q in questions if not _has_embedding(q.question_embedding)]
         if missing_embeddings:
-            texts = [f"{q.content} " + " ".join(q.options or []) for q in missing_embeddings]
-            vecs = await embedding_adapter.aembed_batch(texts)
+            texts = [(q.content or "").strip() for q in missing_embeddings]
+            vecs = await embedding_adapter.aembed_batch(texts, input_type="passage")
             for q, vec in zip(missing_embeddings, vecs):
                 q.question_embedding = vec
             await session.flush()
 
-        # 2. Pairwise cosine similarity clustering (Layer 1: pgvector similarity > 0.85)
+        # 2. Pairwise cosine similarity clustering using configured threshold (Audit #22)
+        from app.core.config import settings
+        from app.services.question_generation_service import QuestionGenerationService
+
+        dedup_threshold = float(settings.question_dedup_similarity_threshold)
         n = len(questions)
         eliminated_ids: set[uuid.UUID] = set()
 
@@ -138,13 +144,15 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
             q_i = questions[i]
             if q_i.id in eliminated_ids or not _has_embedding(q_i.question_embedding):
                 continue
+            norm_i = QuestionGenerationService._normalize_question_text(q_i.content or "")
             for j in range(i + 1, n):
                 q_j = questions[j]
                 if q_j.id in eliminated_ids or not _has_embedding(q_j.question_embedding):
                     continue
                 if q_i.question_type == q_j.question_type:
                     sim = _cosine_similarity(q_i.question_embedding, q_j.question_embedding)
-                    if sim >= 0.85:
+                    norm_j = QuestionGenerationService._normalize_question_text(q_j.content or "")
+                    if QuestionGenerationService._is_semantic_near_duplicate(sim, norm_i, norm_j, dedup_threshold):
                         if len(q_i.content) >= len(q_j.content):
                             eliminated_ids.add(q_j.id)
                         else:
@@ -158,13 +166,13 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
         bank = await question_repo.create_bank(
             user_id=user_id,
             name=bank_name,
-            description=f"Bộ đề thi tổng hợp đã qua khử trùng lặp ngữ nghĩa ({len(retained_questions)} câu chọn lọc từ {len(questions)} câu tích lũy).",
+            description=f"Bộ đề thi tổng hợp đã qua khử trùng lặp ngữ nghĩa ({len(retained_questions)} câu chọn lọc từ {len(questions)} câu tích lũy).",  # noqa: E501
             course_id=course_id,
             bank_type="consolidated",
             preset_type=None,
         )
 
-        # Clone retained questions into the consolidated bank
+        # Clone retained questions preserving CLO, synonyms & citations (Audit #22)
         cloned_data = [
             {
                 "question_type": q.question_type,
@@ -176,6 +184,9 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
                 "taxonomy_level": q.taxonomy_level,
                 "chapter_index": q.chapter_index,
                 "chapter_name": q.chapter_name,
+                "accepted_synonyms": list(getattr(q, "accepted_synonyms", None) or []),
+                "clo_ids": [str(c) for c in (getattr(q, "clo_ids", None) or [])],
+                "citation_metadata": getattr(q, "citation_metadata", None),
                 "question_embedding": (
                     _to_float_list(q.question_embedding)
                     if _has_embedding(q.question_embedding)
@@ -195,7 +206,8 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
             notification_type="system",
             category="ai",
             title="Đã tổng hợp bộ đề thi môn học chuẩn",
-            content=f"Hệ thống đã tự động lọc trùng và tổng hợp {len(retained_questions)} câu hỏi chất lượng nhất cho môn '{course.name}' thành bộ đề chuẩn.",
+            content=f"Hệ thống đã tự động lọc trùng và tổng hợp {len(retained_questions)} câu hỏi chất lượng nhất cho môn '{course.name}' thành bộ đề chuẩn.",  # noqa: E501
+            target_url=f"/courses/{course_id}?tab=practice",
         )
 
         await session.commit()
@@ -429,13 +441,11 @@ async def _run_course_assessments(
     from app.providers.gemini_adapter import get_gemini_adapter
     from app.providers.usage_logger import AIUsageLogger
     from app.repositories.ai_usage_repo import AIUsageRepository
-    from app.repositories.assignment_repo import AssignmentRepository
     from app.repositories.chapter_repo import ChapterRepository
     from app.repositories.chunk_repo import DocumentChunkRepository
     from app.repositories.course_summary_repo import CourseSummaryRepository
     from app.repositories.document_repo import DocumentRepository
     from app.repositories.exam_repo import ExamRepository
-    from app.services.assignment_service import AssignmentService
     from app.services.question_generation_service import QuestionGenerationService
     from app.services.quota_service import (
         QuotaExceededError,
@@ -473,13 +483,11 @@ async def _run_course_assessments(
             get_gemini_adapter=get_gemini_adapter,
             AIUsageLogger=AIUsageLogger,
             AIUsageRepository=AIUsageRepository,
-            AssignmentRepository=AssignmentRepository,
             ChapterRepository=ChapterRepository,
             DocumentChunkRepository=DocumentChunkRepository,
             CourseSummaryRepository=CourseSummaryRepository,
             DocumentRepository=DocumentRepository,
             ExamRepository=ExamRepository,
-            AssignmentService=AssignmentService,
             QuestionGenerationService=QuestionGenerationService,
             QuotaExceededError=QuotaExceededError,
             QuotaServiceUnavailableError=QuotaServiceUnavailableError,
@@ -506,13 +514,11 @@ async def _execute_course_assessments(
     get_gemini_adapter: Any,
     AIUsageLogger: Any,
     AIUsageRepository: Any,
-    AssignmentRepository: Any,
     ChapterRepository: Any,
     DocumentChunkRepository: Any,
     CourseSummaryRepository: Any,
     DocumentRepository: Any,
     ExamRepository: Any,
-    AssignmentService: Any,
     QuestionGenerationService: Any,
     QuotaExceededError: Any,
     QuotaServiceUnavailableError: Any,
@@ -530,8 +536,6 @@ async def _execute_course_assessments(
         doc_repo = DocumentRepository(session)
         chunk_repo = DocumentChunkRepository(session)
         exam_repo = ExamRepository(session)
-        assignment_repo = AssignmentRepository(session)
-        summary_repo = CourseSummaryRepository(session)
         notif_repo = NotificationRepository(session)
         usage_repo = AIUsageRepository(session)
 
@@ -562,14 +566,6 @@ async def _execute_course_assessments(
             embedding_adapter=get_embedding_adapter(),
             usage_logger=usage_logger,
             quota_service=quota_service,
-            sanitizer=sanitizer,
-        )
-        assignment_service = AssignmentService(
-            assignment_repo=assignment_repo,
-            course_repo=course_repo,
-            quota_service=quota_service,
-            gemini_adapter=gemini_adapter,
-            usage_logger=usage_logger,
             sanitizer=sanitizer,
         )
 
@@ -613,7 +609,6 @@ async def _execute_course_assessments(
         created_chapters = 0
         created_exams = 0
         created_schedules = 0
-        created_projects = 0
 
         try:
             async with quota_service.reserve(
@@ -674,7 +669,7 @@ async def _execute_course_assessments(
                                     mt_count = 25
                                 if mt_count > 0:
                                     midterm_actual_count = mt_count
-                                    if hasattr(question_repo, "update_bank_fields") and getattr(new_mt_bank, "id", None) is not None:
+                                    if hasattr(question_repo, "update_bank_fields") and getattr(new_mt_bank, "id", None) is not None:  # noqa: E501
                                         await question_repo.update_bank_fields(
                                             new_mt_bank.id, question_count=mt_count, status="ACTIVE"
                                         )
@@ -695,7 +690,7 @@ async def _execute_course_assessments(
                                     mt_exc,
                                 )
 
-                        has_midterm_exam = any("giữa kỳ" in (getattr(e, "title", "") or "").lower() for e in existing_exams)
+                        has_midterm_exam = any("giữa kỳ" in (getattr(e, "title", "") or "").lower() for e in existing_exams)  # noqa: E501
                         if (not has_midterm_exam or should_gen_midterm) and midterm_days is not None:
                             try:
                                 midterm_at = (now_utc + timedelta_cls(days=midterm_days)).replace(
@@ -754,7 +749,7 @@ async def _execute_course_assessments(
                                     fn_count = 27
                                 if fn_count > 0:
                                     final_actual_count = fn_count
-                                    if hasattr(question_repo, "update_bank_fields") and getattr(new_fn_bank, "id", None) is not None:
+                                    if hasattr(question_repo, "update_bank_fields") and getattr(new_fn_bank, "id", None) is not None:  # noqa: E501
                                         await question_repo.update_bank_fields(
                                             new_fn_bank.id, question_count=fn_count, status="ACTIVE"
                                         )
@@ -775,7 +770,7 @@ async def _execute_course_assessments(
                                     fn_exc,
                                 )
 
-                        has_final_exam = any("cuối kỳ" in (getattr(e, "title", "") or "").lower() for e in existing_exams)
+                        has_final_exam = any("cuối kỳ" in (getattr(e, "title", "") or "").lower() for e in existing_exams)  # noqa: E501
                         if not has_final_exam or should_gen_final:
                             try:
                                 final_at = (now_utc + timedelta_cls(days=final_days)).replace(
@@ -807,46 +802,6 @@ async def _execute_course_assessments(
                                     course_id,
                                     fex_exc,
                                 )
-
-                # 4. Auto-generate 1 comprehensive course project assignment (due at course end: +30 days)
-                try:
-                    course_summary = await summary_repo.get_by_course_id(
-                        course_id=course_id, user_id=user_id
-                    )
-                    course_contexts: list[str] = []
-                    if course_summary and getattr(course_summary, "overview", None):
-                        course_contexts.append(f"Tổng quan môn học: {course_summary.overview}")
-                    for ch in chapters:
-                        topics_str = ", ".join(ch.key_topics or []) if getattr(ch, "key_topics", None) else ""
-                        ch_desc = getattr(ch, "short_description", "") or ""
-                        course_contexts.append(
-                            f"Chương {ch.chapter_index}: {ch.title}\n{ch_desc}"
-                            + (f"\nChủ đề chính: {topics_str}" if topics_str else "")
-                        )
-
-                    project_due_at = (now_utc + timedelta_cls(days=final_days)).replace(
-                        hour=16, minute=59, second=0, microsecond=0
-                    )
-                    created_project = await assignment_service.generate_course_project_from_content(
-                        user_id=user_id,
-                        course_id=course_id,
-                        course_name=course_name,
-                        course_contexts=course_contexts,
-                        due_at=project_due_at,
-                        plan_code=plan_code,
-                        reserve_quota=False,
-                        force_regenerate=(len(new_ch_set) > 0),
-                    )
-                    if created_project is not None:
-                        await session.commit()
-                        created_projects += 1
-                except Exception as proj_exc:
-                    await session.rollback()
-                    logger.warning(
-                        "Auto course project generation failed for course=%s: %s",
-                        course_id,
-                        proj_exc,
-                    )
         except (QuotaExceededError, QuotaServiceUnavailableError) as q_exc:
             logger.warning(
                 "Auto assessment generation skipped for course=%s due to quota: %s",
@@ -855,17 +810,17 @@ async def _execute_course_assessments(
             )
             return {"status": "skipped", "reason": str(q_exc)}
 
-        if created_chapters or created_exams or created_schedules or created_projects:
+        if created_chapters or created_exams or created_schedules:
             await notif_repo.create(
                 user_id=user_id,
                 notification_type="system",
                 category="ai",
-                title="Đã tạo bài tập chương, đồ án và lịch thi tự động",
+                title="Đã tạo bài tập chương và lịch thi tự động",
                 content=(
                     f"Môn '{course_name}' đã được tạo tự động {created_chapters} bài tập chương, "
-                    f"{created_exams} đề thi (Giữa kỳ / Cuối kỳ), {created_schedules} lịch thi "
-                    f"và {created_projects} đồ án môn học."
+                    f"{created_exams} bộ đề ôn tập/tổng kết và {created_schedules} lịch thi."
                 ),
+                target_url=f"/courses/{course_id}?tab=practice",
             )
             await session.commit()
 
@@ -876,5 +831,136 @@ async def _execute_course_assessments(
             "created_chapters": created_chapters,
             "created_exams": created_exams,
             "created_schedules": created_schedules,
-            "created_projects": created_projects,
         }
+
+
+# ---------------------------------------------------------------------------
+# Async Question Bank Generation Task (§3.4 / §4.3.3.1 — HTTP 202 + job_id)
+# ---------------------------------------------------------------------------
+
+
+async def _run_generate_question_bank(
+    job_id: str,
+    user_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    from app.providers.gemini_adapter import get_gemini_adapter
+    from app.providers.usage_logger import AIUsageLogger
+    from app.repositories.ai_usage_repo import AIUsageRepository
+    from app.repositories.chapter_repo import ChapterRepository
+    from app.repositories.chunk_repo import DocumentChunkRepository
+    from app.repositories.clo_repo import CLORepository
+    from app.repositories.document_repo import DocumentRepository
+    from app.repositories.job_repo import JobRepository
+    from app.services.question_generation_service import QuestionGenerationService
+    from app.services.quota_service import get_quota_service
+    from app.services.sanitizer import get_prompt_sanitizer
+
+    job_uuid = uuid.UUID(str(job_id))
+    user_uuid = uuid.UUID(str(user_id))
+    mode = str(payload.get("mode", "custom"))
+
+    async with async_session_factory() as session:
+        job_repo = JobRepository(session)
+        await job_repo.update_job_status(job_uuid, status="running", progress_percent=10)
+        await session.commit()
+
+        try:
+            service = QuestionGenerationService(
+                question_repo=QuestionRepository(session),
+                document_repo=DocumentRepository(session),
+                chunk_repo=DocumentChunkRepository(session),
+                gemini_adapter=get_gemini_adapter(),
+                usage_logger=AIUsageLogger(AIUsageRepository(session)),
+                course_repo=CourseRepository(session),
+                chapter_repo=ChapterRepository(session),
+                clo_repo=CLORepository(session),
+                quota_service=get_quota_service(),
+                sanitizer=get_prompt_sanitizer(),
+            )
+            quiz_set_uuid = (
+                uuid.UUID(str(payload["quiz_set_id"]))
+                if payload.get("quiz_set_id")
+                else None
+            )
+            if mode == "document":
+                bank = await service.generate_questions_from_document(
+                    user_id=user_uuid,
+                    document_id=uuid.UUID(str(payload["document_id"])),
+                    num_questions=int(payload.get("num_questions", 5)),
+                    question_type=str(payload.get("question_type", "mixed")),
+                    difficulty=str(payload.get("difficulty", "medium")),
+                    plan_code=str(payload.get("plan_code", "free")),
+                    quiz_set_id=quiz_set_uuid,
+                )
+            else:
+                doc_ids = (
+                    [uuid.UUID(str(d)) for d in payload["document_ids"]]
+                    if payload.get("document_ids")
+                    else None
+                )
+                chap_ids = (
+                    [uuid.UUID(str(c)) for c in payload["chapter_ids"]]
+                    if payload.get("chapter_ids")
+                    else None
+                )
+                bank = await service.generate_custom_question_bank(
+                    user_id=user_uuid,
+                    course_id=uuid.UUID(str(payload["course_id"])),
+                    document_ids=doc_ids,
+                    chapter_ids=chap_ids,
+                    num_multiple_choice=int(payload.get("num_multiple_choice", 0)),
+                    num_short_answer=int(payload.get("num_short_answer", 0)),
+                    num_essay=int(payload.get("num_essay", 0)),
+                    difficulty=str(payload.get("difficulty", "medium")),
+                    plan_code=str(payload.get("plan_code", "free")),
+                    quiz_set_id=quiz_set_uuid,
+                )
+
+            result_payload = {
+                "bank_id": str(bank.id),
+                "title": bank.name,
+                "question_count": len(getattr(bank, "questions", []) or []),
+            }
+            await job_repo.update_job_status(
+                job_uuid,
+                status="completed",
+                progress_percent=100,
+                result_payload=result_payload,
+            )
+            await session.commit()
+            return {"status": "completed", **result_payload}
+        except Exception as exc:
+            logger.exception("Async question generation job %s failed: %s", job_id, exc)
+            await job_repo.update_job_status(
+                job_uuid,
+                status="failed",
+                error_message=str(exc)[:500],
+            )
+            await session.commit()
+            return {"status": "failed", "error": str(exc)[:500]}
+
+
+@celery_app.task(
+    name="app.worker.tasks.question_tasks.generate_question_bank_task",
+    queue="default",
+    bind=True,
+    max_retries=2,
+    default_retry_delay=15,
+)
+@idempotent_task(
+    key_param="job_id",
+    task_name="question.generate_bank",
+    ttl_seconds=3600,
+)
+def generate_question_bank_task(
+    self: Any,
+    job_id: str,
+    user_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Celery task executing asynchronous question bank generation and tracking progress in DB."""
+    _ = self
+    return _run_async(
+        lambda: _run_generate_question_bank(job_id=job_id, user_id=user_id, payload=payload)
+    )

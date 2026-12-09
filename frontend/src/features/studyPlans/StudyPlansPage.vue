@@ -41,6 +41,7 @@ import {
   useBulkStudyPlanItemsAction,
 } from './composables';
 import { formatDeadlineDateVN, getGoalDeadlineInfo } from './deadlineUtils';
+import WeaknessRemediationCard from '../practice/components/WeaknessRemediationCard.vue';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/edusenseAssets';
 
 function getLocalDateOffsetISO(daysOffset = 0): string {
@@ -684,6 +685,9 @@ const closeModalIfIdle = () => {
         </Button>
       </div>
     </Card>
+
+    <!-- YC 9: Gợi ý ôn bù phần yếu & nút đồng bộ lên đầu kế hoạch (mọi môn, Audit #45) -->
+    <WeaknessRemediationCard compact />
 
     <!-- State 4: Layout 2 cột Bento -->
     <div

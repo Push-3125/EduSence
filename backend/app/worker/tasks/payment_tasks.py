@@ -10,7 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
 
 from app.core.config import settings
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
+
+async_session_factory = create_worker_session_factory()
 from app.repositories.payment_repo import PaymentRepository
 from app.services.payment_service import PaymentService
 from app.worker.celery_app import celery_app

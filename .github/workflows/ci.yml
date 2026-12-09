@@ -15,6 +15,17 @@ jobs:
     name: Backend Lint, Type Check & Test (Python 3.12)
     runs-on: ubuntu-latest
 
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
     defaults:
       run:
         working-directory: backend
@@ -47,8 +58,12 @@ jobs:
           }
 
       - name: Run Pytest Test Suite
+        env:
+          APP_ENV: test
+          REDIS_URL: redis://localhost:6379/0
+          CELERY_BROKER_URL: redis://localhost:6379/1
+          CELERY_RESULT_BACKEND: redis://localhost:6379/2
         run: |
-          cp -n .env.example .env || true
           pytest -v || {
             ERR=$(pytest --tb=short 2>&1 | tail -n 30 | tr '\n' ' ')
             echo "::error title=Pytest Error::$ERR"

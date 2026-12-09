@@ -17,7 +17,9 @@ import logging
 import uuid
 from typing import Any
 
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
+
+async_session_factory = create_worker_session_factory()
 from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import (
     GeminiCircuitOpenError,
@@ -32,10 +34,13 @@ from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.notification_repo import NotificationRepository
 from app.repositories.practice_repo import PracticeRepository
 from app.repositories.question_repo import QuestionRepository
+from app.repositories.study_plan_repo import StudyPlanRepository
+from app.repositories.weakness_repo import WeaknessRepository
 from app.services.grading_service import GradingService
 from app.services.quota_service import get_quota_service
 from app.services.retrieval_service import RetrievalService
 from app.services.sanitizer import get_prompt_sanitizer
+from app.services.weakness_service import WeaknessService
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
 
@@ -92,13 +97,21 @@ def grade_essay_attempt_task(
 
             gemini_adapter = get_gemini_adapter()
             jev_adapter = get_jev_adapter()
+            embedding_adapter = get_embedding_adapter()
             retrieval_service = RetrievalService(
                 chunk_repo=DocumentChunkRepository(session),
-                embedding_adapter=get_embedding_adapter(),
+                embedding_adapter=embedding_adapter,
             )
             usage_logger = AIUsageLogger(repository=usage_repo)
             quota_service = get_quota_service()
             sanitizer = get_prompt_sanitizer()
+            weakness_service = WeaknessService(
+                weakness_repo=WeaknessRepository(session),
+                study_plan_repo=StudyPlanRepository(session),
+            )
+
+            from app.clients.redis_client import get_redis_client
+            from app.services.token_budget_service import TokenBudgetService
 
             grading_service = GradingService(
                 practice_repo=practice_repo,
@@ -110,6 +123,9 @@ def grade_essay_attempt_task(
                 notification_repo=notification_repo,
                 jev_adapter=jev_adapter,
                 retrieval_service=retrieval_service,
+                embedding_adapter=embedding_adapter,
+                weakness_service=weakness_service,
+                token_budget_service=TokenBudgetService(redis_client=get_redis_client()),
             )
 
             try:

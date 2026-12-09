@@ -6,10 +6,10 @@ from fastapi.responses import JSONResponse
 
 from app.api import health
 from app.api.v1 import (
-    assignments,
     auth,
     calendar,
     chat,
+    clos,
     courses,
     documents,
     exams,
@@ -24,6 +24,7 @@ from app.api.v1 import (
     subscriptions,
     summaries,
     tags,
+    usage,
     users,
 )
 from app.api.v1.admin import (
@@ -38,12 +39,19 @@ from app.api.v1.admin import (
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.core.lifespan import lifespan
+from app.core.logging import configure_structured_logging
+from app.middleware.correlation import CorrelationIDMiddleware
+
+if settings.log_format.strip().lower() == "json":
+    configure_structured_logging(service_name="edusense-backend")
 
 API_DESCRIPTION = """
 # EduSense API — Intelligent University Self-Study Support System
 
 EduSense is an AI-powered personal learning support platform for university students.
-It provides academic management (courses, assignments, exams, schedules), secure document ingestion with MinIO and pgvector embeddings, and intelligent Google Gemini AI capabilities (RAG tutoring, summarization, question generation, essay grading, and study planning).
+It provides academic management (courses, exams, schedules, study plans), secure document ingestion with MinIO and
+pgvector embeddings, and intelligent Google Gemini AI capabilities (RAG tutoring, summarization, question
+generation, essay grading, and study planning).
 
 ## 🚀 Postman / API Client Quickstart
 
@@ -64,7 +72,7 @@ OPENAPI_TAGS = [
     },
     {
         "name": "auth",
-        "description": "User registration, Argon2id authentication, JWT issuance, refresh sessions, password recovery, and Google OAuth2.",
+        "description": "User registration, Argon2id authentication, JWT issuance, refresh sessions, password recovery, and Google OAuth2.",  # noqa: E501
     },
     {
         "name": "users",
@@ -75,24 +83,20 @@ OPENAPI_TAGS = [
         "description": "Academic course CRUD operations, syllabus tracking, and enrolled subjects.",
     },
     {
-        "name": "assignments",
-        "description": "Course assignments, submission deadlines, priorities, and completion tracking.",
-    },
-    {
         "name": "exams",
         "description": "Midterm and final exam schedules, exam rooms, and target goals.",
     },
     {
         "name": "schedules",
-        "description": "Weekly recurring timetable for lectures, lab sessions, and classroom assignments.",
+        "description": "Weekly recurring timetable for lectures, lab sessions, and classroom sessions.",
     },
     {
         "name": "calendar",
-        "description": "Unified academic calendar aggregation across courses, exams, assignments, and study plans.",
+        "description": "Unified academic calendar aggregation across courses, exams, schedules, and study plans.",
     },
     {
         "name": "documents",
-        "description": "MinIO object storage, presigned URLs, document text extraction (PDF/DOCX/Images), and pgvector chunk indexing.",
+        "description": "MinIO object storage, presigned URLs, document text extraction (PDF/DOCX/Images), and pgvector chunk indexing.",  # noqa: E501
     },
     {
         "name": "tags",
@@ -104,11 +108,11 @@ OPENAPI_TAGS = [
     },
     {
         "name": "summaries",
-        "description": "AI-powered document summarization (sync short documents, async worker jobs for large documents).",
+        "description": "AI-powered document summarization (sync short documents, async worker jobs for large documents).",  # noqa: E501
     },
     {
         "name": "question-banks",
-        "description": "Automated question generation (multiple-choice and subjective essay questions) grounded in study materials.",
+        "description": "Automated question generation (multiple-choice and subjective essay questions) grounded in study materials.",  # noqa: E501
     },
     {
         "name": "practice",
@@ -210,7 +214,11 @@ if settings.cors_origins:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
+
+# Correlation ID & Structured JSON Request Logging Middleware
+app.add_middleware(CorrelationIDMiddleware, service_name="edusense-backend")
 
 # Webhook Payload Limit Middleware (64KB ASGI Streaming Guard)
 app.add_middleware(payments.WebhookPayloadLimitMiddleware)
@@ -239,7 +247,7 @@ app.include_router(health.router)
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(courses.router)
-app.include_router(assignments.router)
+app.include_router(clos.router)
 app.include_router(exams.router)
 app.include_router(schedules.router)
 app.include_router(calendar.router)
@@ -255,8 +263,10 @@ app.include_router(jobs.router)
 app.include_router(notifications.router)
 app.include_router(payments.router)
 app.include_router(subscriptions.router)
+app.include_router(usage.router)
 app.include_router(admin_users.router)
 app.include_router(admin_quotas.router)
 app.include_router(admin_quotas.alias_router)
 app.include_router(admin_system.router)
+app.include_router(admin_system.admin_ops_router)
 

@@ -1,4 +1,6 @@
-"""Comprehensive unit, integration, and concurrency tests for SePay VietQR payment flow, event ledger, and Celery sweep."""
+"""Comprehensive unit, integration, and concurrency tests for SePay VietQR payment flow, event ledger, and Celery
+sweep.
+"""
 import asyncio
 import contextlib
 import os
@@ -237,7 +239,7 @@ class FakePaymentRepository:
         for ev in self.events.values():
             if ev.id == event_id:
                 now = datetime.now(UTC)
-                locked_at = ev.locked_at if ev.locked_at and ev.locked_at.tzinfo else (ev.locked_at.replace(tzinfo=UTC) if ev.locked_at else None)
+                locked_at = ev.locked_at if ev.locked_at and ev.locked_at.tzinfo else (ev.locked_at.replace(tzinfo=UTC) if ev.locked_at else None)  # noqa: E501
                 is_stale = locked_at and (now - locked_at) >= timedelta(seconds=stale_threshold_seconds)
                 if ev.status in ["pending", "failed"] or (ev.status == "processing" and is_stale):
                     ev.status = "processing"
@@ -403,7 +405,7 @@ class FakePaymentRepository:
         stale_cutoff = now - timedelta(seconds=lock_timeout_seconds)
         results = []
         for ev in self.events.values():
-            locked_at = ev.locked_at if ev.locked_at and ev.locked_at.tzinfo else (ev.locked_at.replace(tzinfo=UTC) if ev.locked_at else None)
+            locked_at = ev.locked_at if ev.locked_at and ev.locked_at.tzinfo else (ev.locked_at.replace(tzinfo=UTC) if ev.locked_at else None)  # noqa: E501
             is_stale = locked_at and locked_at < stale_cutoff
             if ev.status in ["pending", "failed"] or (ev.status == "processing" and is_stale):
                 results.append(ev)
@@ -595,6 +597,7 @@ async def test_webhook_auth_production_rejects_missing_sepay_key(
         APP_ENV="production",
         SECRET_KEY="super-secure-production-random-key-at-least-32-chars",
         SEPAY_API_KEY="valid-init-key",
+        SEPAY_ACCOUNT_NUMBER="987654321098",
         ALLOW_INSECURE_WEBHOOK=False,
     )
     srv = PaymentService(payment_repo=fake_payment_repo, settings_obj=prod_settings)
@@ -639,7 +642,9 @@ async def test_webhook_payment_validation_error_invalid_direction_needs_review(
     fake_payment_repo: FakePaymentRepository,
     sample_user: User,
 ) -> None:
-    """Item 6: PaymentValidationError on invalid transfer direction marks event needs_review / invalid_payload without retry."""
+    """Item 6: PaymentValidationError on invalid transfer direction marks event needs_review / invalid_payload without
+    retry.
+    """
     order = await payment_service.create_payment_qr(user_id=sample_user.id, plan_code="pro")
     payload = {
         "id": "inv_dir_99",
@@ -1421,7 +1426,7 @@ async def test_celery_task_scan_and_retry_webhook_events(
     ev2.status = "failed"
     ev2.retry_count = 5
     # Mock session factory and settings for task run
-    with patch("app.worker.tasks.payment_tasks.async_session_factory") as mock_sess_factory,          patch("app.worker.tasks.payment_tasks.settings", test_settings):
+    with patch("app.worker.tasks.payment_tasks.async_session_factory") as mock_sess_factory,          patch("app.worker.tasks.payment_tasks.settings", test_settings):  # noqa: E501
         mock_ctx = AsyncMock()
         mock_ctx.__aenter__.return_value = AsyncMock()
         mock_sess_factory.return_value = mock_ctx
@@ -1691,7 +1696,7 @@ async def test_postgres_cumulative_subscription_duration() -> None:
             order1 = await service.create_payment_qr(user_id=user_id, plan_code="pro")
             sepay_id1 = secrets.randbelow(800000) + 100000
             await service.process_sepay_webhook(
-                payload={"id": sepay_id1, "transferType": "in", "transferAmount": 50000, "content": order1.reference_code},
+                payload={"id": sepay_id1, "transferType": "in", "transferAmount": 50000, "content": order1.reference_code},  # noqa: E501
                 auth_header="Apikey test_key_duration",
             )
         async with session_factory() as session:
@@ -1709,7 +1714,7 @@ async def test_postgres_cumulative_subscription_duration() -> None:
             order2 = await service.create_payment_qr(user_id=user_id, plan_code="pro")
             sepay_id2 = secrets.randbelow(800000) + 200000
             await service.process_sepay_webhook(
-                payload={"id": sepay_id2, "transferType": "in", "transferAmount": 50000, "content": order2.reference_code},
+                payload={"id": sepay_id2, "transferType": "in", "transferAmount": 50000, "content": order2.reference_code},  # noqa: E501
                 auth_header="Apikey test_key_duration",
             )
         async with session_factory() as session:
@@ -1719,14 +1724,14 @@ async def test_postgres_cumulative_subscription_duration() -> None:
             sub2 = sub2_res.scalar_one()
             assert sub2.status == "active"
             # sub1 should now be expired
-            sub1_refreshed = (await session.execute(select(Subscription).where(Subscription.id == tx1.subscription_id))).scalar_one()
+            sub1_refreshed = (await session.execute(select(Subscription).where(Subscription.id == tx1.subscription_id))).scalar_one()  # noqa: E501
             assert sub1_refreshed.status == "expired"
             # sub2 ends_at should be ~ 60 days from now
             diff2 = (sub2.ends_at - now).total_seconds()
             assert abs(diff2 - 60 * 86400) < 120, f"Expected 60 days, got {diff2 / 86400:.1f} days"
             # Exactly 1 active subscription for this user in DB (preserves partial unique index)
             active_subs_res = await session.execute(
-                select(func.count(Subscription.id)).where(Subscription.user_id == user_id, Subscription.status == "active")
+                select(func.count(Subscription.id)).where(Subscription.user_id == user_id, Subscription.status == "active")  # noqa: E501
             )
             assert active_subs_res.scalar_one() == 1
     finally:
@@ -1844,7 +1849,7 @@ async def test_mutation_complete_payment_requires_for_update() -> None:
         )
     assert len(capture_session.executed_statements) > 0
     select_stmt = capture_session.executed_statements[0]
-    assert select_stmt._for_update_arg is not None, "Mutation (a) detected: with_for_update() is missing from complete_payment_and_activate_subscription"
+    assert select_stmt._for_update_arg is not None, "Mutation (a) detected: with_for_update() is missing from complete_payment_and_activate_subscription"  # noqa: E501
 @pytest.mark.asyncio
 async def test_mutation_get_transaction_by_reference_requires_for_update() -> None:
     """Mutation (b): Removing with_for_update in get_transaction_by_reference_for_update MUST fail."""
@@ -1854,7 +1859,7 @@ async def test_mutation_get_transaction_by_reference_requires_for_update() -> No
     await repo.get_transaction_by_reference_for_update("REF_MUT_B")
     assert len(capture_session.executed_statements) > 0
     stmt = capture_session.executed_statements[0]
-    assert stmt._for_update_arg is not None, "Mutation (b) detected: with_for_update() is missing from get_transaction_by_reference_for_update"
+    assert stmt._for_update_arg is not None, "Mutation (b) detected: with_for_update() is missing from get_transaction_by_reference_for_update"  # noqa: E501
 @pytest.mark.asyncio
 async def test_mutation_locking_queries_require_populate_existing() -> None:
     """Mutation (c): Removing populate_existing in complete_payment or get_transaction_by_reference MUST fail."""
@@ -2501,7 +2506,7 @@ async def test_concurrent_two_orders_same_user_stack_ends_at_real_postgres() -> 
             worker("worker2", ref2, id2),
         )
 
-        print(f"\n[Test 10(b) Concurrency Stats] Retries: worker1={retry_counts['worker1']}, worker2={retry_counts['worker2']}")
+        print(f"\n[Test 10(b) Concurrency Stats] Retries: worker1={retry_counts['worker1']}, worker2={retry_counts['worker2']}")  # noqa: E501
 
         assert res1.success is True
         assert res2.success is True

@@ -272,15 +272,51 @@ def cmd_status(_args: argparse.Namespace) -> int:
 # ==============================================================================
 
 
+FORBIDDEN_SQLALCHEMY_SYMBOLS = frozenset({
+    "select",
+    "insert",
+    "update",
+    "delete",
+    "text",
+    "AsyncSession",
+    "async_sessionmaker",
+    "create_async_engine",
+    "NullPool",
+})
+
+FORBIDDEN_AI_SDKS = (
+    "google.genai",
+    "google.generativeai",
+    "ollama",
+    "fastembed",
+    "notebooklm",
+)
+
+
 def check_architecture_boundaries() -> list[str]:
-    """Verify strict layering invariants via AST inspection:
-    1. Invariant 2: Routers in backend/app/api/ MUST NOT import from backend.app.repositories.
-    2. Invariant 4: No module outside backend/app/providers MUST import google.genai / google.generativeai.
+    """Verify strict Architecture Design v1.5 boundaries via AST inspection (R-04):
+    1. Routers (`app/api/`) MUST NOT import `app.repositories`, `app.providers`, `app.ai_service`, or `app.worker`.
+    2. API Backend services (`app/services/`) MUST NOT import `app.providers` (must use `app.clients.ai_client`).
+    3. Services and worker tasks MUST NOT import SQLAlchemy query/session primitives.
+    4. Layer 3 peers (`app/clients/` and `app/repositories/`) MUST NOT import each other (Figure 7).
+    5. `Providers` shared package (`app/providers/`) MUST NOT import `app.api`, `app.services`, `app.ai_service`, or `app.worker`.
+    6. `Core` shared package (`app/core/`) MUST NOT import `app.providers`, `app.api`, `app.ai_service`, or `app.worker`.
+    7. No module outside `app/providers/` may import AI provider SDKs.
     """
     violations: list[str] = []
     app_dir = BACKEND_DIR / "app"
     if not app_dir.exists():
         return violations
+
+    def _iter_imported_modules(tree: ast.AST) -> list[tuple[int, str, list[str]]]:
+        found: list[tuple[int, str, list[str]]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    found.append((node.lineno, alias.name, []))
+            elif isinstance(node, ast.ImportFrom):
+                found.append((node.lineno, node.module or "", [a.name for a in node.names]))
+        return found
 
     for py_file in app_dir.rglob("*.py"):
         rel_path = py_file.relative_to(REPO_ROOT).as_posix()
@@ -290,28 +326,83 @@ def check_architecture_boundaries() -> list[str]:
             violations.append(f"{rel_path}: Failed to parse AST: {e}")
             continue
 
-        for node in ast.walk(tree):
-            # Check Invariant 2: Routers must not import repositories
-            if "app/api" in rel_path:
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if "app.repositories" in alias.name or alias.name.startswith("repositories"):
-                            violations.append(f"{rel_path}:{node.lineno}: Router illegally imports repository '{alias.name}' (Invariant 2 violation)")
-                elif isinstance(node, ast.ImportFrom):
-                    mod = node.module or ""
-                    if "app.repositories" in mod or mod.startswith("repositories"):
-                        violations.append(f"{rel_path}:{node.lineno}: Router illegally imports from repository '{mod}' (Invariant 2 violation)")
+        is_router = "app/api/" in rel_path
+        is_service = "app/services/" in rel_path
+        is_task = "app/worker/tasks/" in rel_path
+        is_client = "app/clients/" in rel_path
+        is_repo = "app/repositories/" in rel_path
+        is_provider = "app/providers/" in rel_path
+        is_core = "app/core/" in rel_path
 
-            # Check Invariant 4: Only providers may import Gemini SDK
-            if "app/providers" not in rel_path:
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        if alias.name.startswith("google.genai") or alias.name.startswith("google.generativeai"):
-                            violations.append(f"{rel_path}:{node.lineno}: Module outside 'app/providers' imports Gemini SDK '{alias.name}' (Invariant 4 violation)")
-                elif isinstance(node, ast.ImportFrom):
-                    mod = node.module or ""
-                    if mod.startswith("google.genai") or mod.startswith("google.generativeai"):
-                        violations.append(f"{rel_path}:{node.lineno}: Module outside 'app/providers' imports from Gemini SDK '{mod}' (Invariant 4 violation)")
+        for lineno, mod, names in _iter_imported_modules(tree):
+            # 1. Routers must not import repositories, providers, ai_service, or worker
+            if is_router:
+                for forbidden, label in (
+                    ("app.repositories", "repository (Invariant 2)"),
+                    ("app.providers", "provider (Invariant 4)"),
+                    ("app.ai_service", "ai_service internals (C4 L2)"),
+                    ("app.worker", "worker internals (C4 L2)"),
+                ):
+                    if mod == forbidden or mod.startswith(f"{forbidden}."):
+                        violations.append(
+                            f"{rel_path}:{lineno}: Router illegally imports {label}: '{mod}'"
+                        )
+
+            # 2. API Backend services must not import app.providers directly (must route via AIRequestClient)
+            if is_service and (mod == "app.providers" or mod.startswith("app.providers.")):
+                violations.append(
+                    f"{rel_path}:{lineno}: Service illegally imports '{mod}' directly; "
+                    f"use app.clients.ai_client / app.core.interfaces instead (C4 L2/L3 R-04)"
+                )
+
+            # 3. Services & worker tasks must not directly query DB via SQLAlchemy primitives
+            if is_service or is_task:
+                if mod == "sqlalchemy" or (mod.startswith("sqlalchemy.") and not mod.startswith("sqlalchemy.exc")):
+                    if not names:
+                        violations.append(
+                            f"{rel_path}:{lineno}: Service/task illegally imports '{mod}' (Repository Boundary)"
+                        )
+                    else:
+                        bad = [n for n in names if n in FORBIDDEN_SQLALCHEMY_SYMBOLS or n == "*"]
+                        if bad:
+                            violations.append(
+                                f"{rel_path}:{lineno}: Service/task illegally imports SQLAlchemy primitives "
+                                f"{bad} from '{mod}' (Repository Boundary)"
+                            )
+
+            # 4. Layer 3 peer isolation (Figure 7): Clients and Repositories must not import each other
+            if is_client and (mod == "app.repositories" or mod.startswith("app.repositories.")):
+                violations.append(
+                    f"{rel_path}:{lineno}: Client illegally imports repository '{mod}' (Figure 7 peer boundary)"
+                )
+            if is_repo and (mod == "app.clients" or mod.startswith("app.clients.")):
+                violations.append(
+                    f"{rel_path}:{lineno}: Repository illegally imports client '{mod}' (Figure 7 peer boundary)"
+                )
+
+            # 5. Providers shared package purity (Figure 3): no upward imports
+            if is_provider:
+                for forbidden in ("app.api", "app.services", "app.ai_service", "app.worker"):
+                    if mod == forbidden or mod.startswith(f"{forbidden}."):
+                        violations.append(
+                            f"{rel_path}:{lineno}: Providers shared package illegally imports '{mod}' (Figure 3)"
+                        )
+
+            # 6. Core shared package purity (Figure 3): no imports from providers/api/ai_service/worker
+            if is_core:
+                for forbidden in ("app.providers", "app.api", "app.ai_service", "app.worker"):
+                    if mod == forbidden or mod.startswith(f"{forbidden}."):
+                        violations.append(
+                            f"{rel_path}:{lineno}: Core shared package illegally imports '{mod}' (Figure 3)"
+                        )
+
+            # 7. Only app/providers may import AI provider SDKs
+            if not is_provider:
+                if any(mod == sdk or mod.startswith(f"{sdk}.") for sdk in FORBIDDEN_AI_SDKS):
+                    violations.append(
+                        f"{rel_path}:{lineno}: Module outside 'app/providers' imports AI SDK "
+                        f"'{mod}' (Invariant 4 violation)"
+                    )
 
     return violations
 
@@ -323,9 +414,12 @@ def cmd_validate(args: argparse.Namespace) -> int:
     print("=" * 80)
 
     overall_passed = True
+    arch_only = bool(getattr(args, "check_architecture", False))
+    ci_mode = bool(getattr(args, "ci", False))
 
     # 1. Architecture Boundaries Check
-    print("\n[Step 1/4] Architecture Layering & Import Boundaries Check...")
+    step_label = "[Step 1/1]" if (arch_only or ci_mode) else "[Step 1/4]"
+    print(f"\n{step_label} Architecture Layering & Import Boundaries Check...")
     violations = check_architecture_boundaries()
     if violations:
         print("  FAIL: Architecture violations detected:")
@@ -333,7 +427,21 @@ def cmd_validate(args: argparse.Namespace) -> int:
             print(f"    - {v}")
         overall_passed = False
     else:
-        print("  PASS: All architecture boundaries verified (Routers, Repositories, Providers).")
+        print("  PASS: All architecture boundaries verified (Routers, Services, Tasks, Repositories, Providers).")
+
+    # In --check-architecture or --ci mode (where CI already ran Ruff/Mypy/Pytest in dedicated steps),
+    # skip duplicating lint/type/test execution.
+    if arch_only or ci_mode:
+        if ci_mode and not arch_only:
+            print("  INFO: --ci mode active; skipping duplicate Ruff/Mypy/Pytest steps already executed by CI.")
+        print("\n" + "=" * 80)
+        if overall_passed:
+            print(" ALL WORKFLOW CHECKS PASSED SUCCESSFULLY (0 ERRORS)")
+            print("=" * 80)
+            return 0
+        print(" WORKFLOW VALIDATION FAILED — PLEASE FIX ERRORS ABOVE")
+        print("=" * 80)
+        return 1
 
     # 2. Ruff Lint Check
     print("\n[Step 2/4] Ruff Linter Check (backend)...")

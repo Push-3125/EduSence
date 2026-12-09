@@ -5,7 +5,7 @@ Demonstrates the core user flows on the running Docker environment:
 2. Student Registration & Argon2id Password Hashing
 3. JWT Authentication & Refresh Session Creation
 4. Profile & Quota Management
-5. Academic Study Management (Course & Assignment Creation)
+5. Academic Study Management (Course & Exam Creation)
 6. Unified Academic Calendar Aggregation
 7. Strict RBAC Verification (Student receives 403 Forbidden on Admin endpoints)
 8. Admin System Overview & Resource Consumption
@@ -100,17 +100,17 @@ def main():
     course_id = course_res.get("data", {}).get("id")
     print(f"  Môn học: [{course_payload['code']}] {course_payload['name']} (ID: {course_id})")
 
-    # 6. Create Assignment
-    print(f"\n[6] QUẢN LÝ BÀI TẬP & DEADLINE (Assignments CRUD)")
-    assign_payload = {
+    # 6. Create Exam Schedule
+    print(f"\n[6] QUẢN LÝ LỊCH THI (Exams CRUD)")
+    exam_payload = {
         "course_id": course_id,
-        "title": "Bài tập lớn: Cây đỏ đen & Đồ thị phân tán",
-        "due_date": "2026-11-15T23:59:59Z",
-        "priority": "high",
-        "weight_percent": 25,
+        "title": "Thi giữa kỳ: Cây đỏ đen & Đồ thị phân tán",
+        "exam_at": "2026-11-15T09:00:00Z",
+        "duration_minutes": 90,
+        "location": "Phòng C302",
     }
-    status, assign_res = make_request("POST", "/api/v1/assignments", assign_payload, token=token)
-    print(f"  Bài tập: {assign_payload['title']} — Hạn nộp: {assign_payload['due_date']} (Ưu tiên: {assign_payload['priority'].upper()})")
+    status, exam_res = make_request("POST", "/api/v1/exams", exam_payload, token=token)
+    print(f"  Kỳ thi: {exam_payload['title']} — Thời gian: {exam_payload['exam_at']} ({exam_payload['location']}, HTTP {status})")
 
     # 7. Unified Academic Calendar
     print(f"\n[7] LỊCH HỌC TẬP HỢP NHẤT (Unified Academic Calendar Aggregation)")

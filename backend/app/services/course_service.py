@@ -3,13 +3,13 @@
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
 
+from app.core.ai_types import sanitize_error_message
 from app.core.config import settings
-from app.providers.usage_logger import sanitize_error_message
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
 from app.repositories.document_repo import DocumentRepository, get_document_repo
@@ -55,6 +55,7 @@ class CourseDTO:
     status: str
     created_at: datetime
     updated_at: datetime
+    final_exam_prompted_at: datetime | None = None
 
 
 class CourseService:
@@ -84,6 +85,7 @@ class CourseService:
         semester: str | None = None,
         academic_year: str | None = None,
         status: str = "active",
+        plan_code: str = "free",
     ) -> CourseDTO:
         """Create a new course after validating inputs and uniqueness constraints.
 
@@ -112,6 +114,27 @@ class CourseService:
 
         if status not in ("active", "archived"):
             raise CourseValidationError("Status must be either 'active' or 'archived'.")
+
+        if status == "active" and hasattr(self.course_repo, "count_active_by_user"):
+            from app.services.plan_entitlements import (
+                PlanLimitExceededError,
+                get_plan_entitlements,
+            )
+
+            entitlements = await get_plan_entitlements(
+                plan_code, session=getattr(self.course_repo, "session", None)
+            )
+            if entitlements.max_courses is not None:
+                active_count = await self.course_repo.count_active_by_user(user_id)
+                if active_count >= entitlements.max_courses:
+                    raise PlanLimitExceededError(
+                        f"Gói {entitlements.plan_code.upper()} chỉ cho phép tối đa {entitlements.max_courses} môn học đang hoạt động. "  # noqa: E501
+                        "Hãy lưu trữ môn cũ hoặc nâng cấp gói Pro để không giới hạn môn học.",
+                        limit_type="max_courses",
+                        current_value=active_count,
+                        max_value=entitlements.max_courses,
+                        plan_code=entitlements.plan_code,
+                    )
 
         clean_code = course_code.strip() if course_code else None
         clean_desc = description.strip() if description else None
@@ -221,6 +244,7 @@ class CourseService:
         semester: str | None | Any = _UNSET,
         academic_year: str | None | Any = _UNSET,
         status: str | None | Any = _UNSET,
+        plan_code: str = "free",
         **kwargs: Any,
     ) -> CourseDTO:
         """Update an existing course with partial or full attributes.
@@ -262,6 +286,30 @@ class CourseService:
         if status is not _UNSET:
             if status not in ("active", "archived"):
                 raise CourseValidationError("Status must be either 'active' or 'archived'.")
+            if (
+                status == "active"
+                and course.status != "active"
+                and hasattr(self.course_repo, "count_active_by_user")
+            ):
+                from app.services.plan_entitlements import (
+                    PlanLimitExceededError,
+                    get_plan_entitlements,
+                )
+
+                entitlements = await get_plan_entitlements(
+                    plan_code, session=getattr(self.course_repo, "session", None)
+                )
+                if entitlements.max_courses is not None:
+                    active_count = await self.course_repo.count_active_by_user(user_id)
+                    if active_count >= entitlements.max_courses:
+                        raise PlanLimitExceededError(
+                            f"Gói {entitlements.plan_code.upper()} chỉ cho phép tối đa {entitlements.max_courses} môn học đang hoạt động. "  # noqa: E501
+                            "Hãy lưu trữ môn cũ hoặc nâng cấp gói Pro để không giới hạn môn học.",
+                            limit_type="max_courses",
+                            current_value=active_count,
+                            max_value=entitlements.max_courses,
+                            plan_code=entitlements.plan_code,
+                        )
             update_fields["status"] = status
 
         if description is not _UNSET:
@@ -387,6 +435,21 @@ class CourseService:
 
         await self.course_repo.delete(course)
 
+    async def acknowledge_final_exam_prompt(
+        self,
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> CourseDTO:
+        """Record that the student has been prompted once for the final summary exam (BS-06 / Mục 3.3)."""
+        course = await self.course_repo.get_by_id_and_user(course_id, user_id)
+        if not course:
+            raise CourseNotFoundError(f"Course {course_id} not found.")
+        if getattr(course, "final_exam_prompted_at", None) is None:
+            course = await self.course_repo.update(
+                course, final_exam_prompted_at=datetime.now(UTC)
+            )
+        return self._to_dto(course)
+
     @staticmethod
     def _to_dto(course: Course) -> CourseDTO:
         """Map Course ORM model to domain CourseDTO."""
@@ -402,6 +465,7 @@ class CourseService:
             status=course.status,
             created_at=course.created_at,
             updated_at=course.updated_at,
+            final_exam_prompted_at=getattr(course, "final_exam_prompted_at", None),
         )
 
 

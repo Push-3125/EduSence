@@ -1,16 +1,16 @@
 {
-  "name": "react-example",
+  "name": "edusense-frontend",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
     "type-check": "vue-tsc --noEmit",
     "lint": "vue-tsc --noEmit",
-    "test": "tsx --test src/**/*.test.ts"
+    "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",
@@ -31,9 +31,12 @@
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.13.0",
+    "@playwright/test": "^1.65.2",
     "@types/node": "^22.14.0",
     "@vitejs/plugin-vue": "^6.0.11",
     "esbuild": "^0.28.2",
+    "lighthouse": "^12.8.2",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^5.8.3",

@@ -2,9 +2,13 @@ line-length = 120
 target-version = "py312"
 
 [lint]
+select = ["E", "F", "I"]
 ignore = [
     "E402",   # Module level import not at top of file (sys.path manipulation in tests)
     "E741",   # Ambiguous variable name (e.g. l for log item)
     "BLE001",  # Do not catch blind exception
     "UP047",  # Generic function should use type parameters (PEP 695)
 ]
+
+[lint.per-file-ignores]
+"migrations/versions/*" = ["E501", "I001"]

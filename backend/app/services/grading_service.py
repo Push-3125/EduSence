@@ -11,31 +11,38 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
+import sys
 import time
 import uuid
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 
-from app.clients.storage_client import MinIOStorageClient, get_storage_client
-from app.core.config import settings
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
-from app.providers.gemini_adapter import GeminiAdapter, get_gemini_adapter
-from app.providers.jev_adapter import (
-    JevAdapter,
-    JevAdapterError,
-    JevGradingResult,
-    RubricSpec,
-    get_jev_adapter,
+from app.clients.ai_client import (
+    RemoteJevAdapter,
+    get_ai_client,
+    get_embedding_client,
+    get_jev_client,
+    get_llm_client,
 )
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
-from app.repositories.chunk_repo import DocumentChunk
-from app.repositories.document_repo import Document
+from app.clients.storage_client import MinIOStorageClient, get_storage_client
+from app.core.ai_types import JevGradingResult, RubricSpec
+from app.core.config import settings
+from app.core.errors import AllAIProvidersUnavailableError, JevAdapterError
+from app.core.interfaces import (
+    EmbeddingAdapterProtocol,
+    JevAdapterProtocol,
+    LLMAdapterProtocol,
+    UsageLoggerProtocol,
+)
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.notification_repo import (
     NotificationRepository,
     get_notification_repo,
@@ -53,6 +60,7 @@ from app.repositories.question_repo import (
     QuestionRepository,
     get_question_repo,
 )
+from app.services.confidence_service import compute_grading_confidence
 from app.services.extraction_service import ExtractionService, get_extraction_service
 from app.services.quota_service import (
     AIQuotaService,
@@ -66,6 +74,16 @@ from app.services.retrieval_service import (
     get_retrieval_service,
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from app.services.semantic_grading_helper import evaluate_short_answer_tiers
+from app.services.token_budget_service import (
+    TokenBudgetExceededError,
+    TokenBudgetService,
+    count_tokens,
+    get_feature_token_budget,
+    get_token_budget_service,
+)
+from app.services.usage_service import get_usage_logger
+from app.services.weakness_service import WeaknessService, get_weakness_service
 
 logger = logging.getLogger("edusense.services.grading")
 
@@ -230,6 +248,10 @@ class AnswerResultDTO(BaseModel):
     reference_answer: str | None = None
     grader_model: str | None = None
     confidence_score: float | None = None
+    confidence_level: str | None = None
+    confidence_breakdown: dict[str, Any] | None = None
+    grading_tier: str | None = None
+    semantic_similarity: float | None = None
     needs_review: bool = False
     cited_chunk_ids: list[str] | None = None
     graded_at: datetime | None = None
@@ -245,6 +267,7 @@ class AnswerResultDTO(BaseModel):
         q_type = obj.question.question_type if obj.question else None
         q_content = obj.question.content if obj.question else None
         raw_conf = getattr(obj, "confidence_score", None)
+        raw_sim = getattr(obj, "semantic_similarity", None)
         return cls(
             id=obj.id,
             attempt_id=obj.attempt_id,
@@ -260,6 +283,10 @@ class AnswerResultDTO(BaseModel):
             reference_answer=obj.reference_answer,
             grader_model=obj.grader_model,
             confidence_score=float(raw_conf) if raw_conf is not None else None,
+            confidence_level=getattr(obj, "confidence_level", None),
+            confidence_breakdown=getattr(obj, "confidence_breakdown", None),
+            grading_tier=getattr(obj, "grading_tier", None),
+            semantic_similarity=float(raw_sim) if raw_sim is not None else None,
             needs_review=bool(getattr(obj, "needs_review", False)),
             cited_chunk_ids=getattr(obj, "cited_chunk_ids", None),
             graded_at=obj.graded_at,
@@ -274,6 +301,7 @@ PracticeAttemptStatus = Literal[
     "graded",
     "failed",
     "grading_failed",
+    "pending_regrade",
 ]
 
 
@@ -350,15 +378,18 @@ class GradingService:
         self,
         practice_repo: PracticeRepository,
         question_repo: QuestionRepository,
-        gemini_adapter: GeminiAdapter,
+        gemini_adapter: LLMAdapterProtocol,
         quota_service: AIQuotaService,
-        usage_logger: AIUsageLogger,
+        usage_logger: UsageLoggerProtocol,
         sanitizer: PromptSanitizer,
         notification_repo: NotificationRepository | None = None,
         storage_client: MinIOStorageClient | None = None,
         extraction_service: ExtractionService | None = None,
-        jev_adapter: JevAdapter | None = None,
+        jev_adapter: JevAdapterProtocol | None = None,
         retrieval_service: RetrievalService | None = None,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
+        weakness_service: WeaknessService | None = None,
+        token_budget_service: TokenBudgetService | None = None,
     ) -> None:
         self.practice_repo = practice_repo
         self.question_repo = question_repo
@@ -369,8 +400,90 @@ class GradingService:
         self.notification_repo = notification_repo
         self.storage_client = storage_client or get_storage_client()
         self.extraction_service = extraction_service or get_extraction_service()
-        self.jev_adapter = jev_adapter if jev_adapter is not None else get_jev_adapter()
+        self.jev_adapter: JevAdapterProtocol = (
+            jev_adapter if jev_adapter is not None else RemoteJevAdapter(ai_client=get_ai_client())
+        )
         self.retrieval_service = retrieval_service
+        self.embedding_adapter = embedding_adapter
+        self.weakness_service = weakness_service
+        self.token_budget_service = token_budget_service
+
+    async def _sync_weakness_after_grading(
+        self,
+        *,
+        user_id: uuid.UUID,
+        attempt: Any,
+    ) -> None:
+        """Recalculate course weakness profiles & boost active Study Plan after grading (YC 9 / Audit #9)."""
+        if self.weakness_service is None or getattr(attempt, "status", None) != "graded":
+            return
+        bank = getattr(attempt, "bank", None)
+        course_id = getattr(bank, "course_id", None) if bank is not None else None
+        if course_id is None:
+            for res in getattr(attempt, "results", None) or []:
+                q = getattr(res, "question", None)
+                if q is not None and getattr(q, "course_id", None) is not None:
+                    course_id = q.course_id
+                    break
+        if course_id is None:
+            return
+        try:
+            analysis = await self.weakness_service.recalculate_and_get_analysis(
+                user_id=user_id,
+                course_id=course_id,
+            )
+            if analysis.weak_chapters or analysis.weak_clos:
+                await self.weakness_service.boost_study_plan_with_weaknesses(
+                    user_id=user_id,
+                    course_id=course_id,
+                    analysis=analysis,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Non-fatal weakness sync failure after grading attempt %s: %s",
+                getattr(attempt, "id", None),
+                exc,
+            )
+
+    async def _preflight_check_quota(
+        self,
+        *,
+        user_id: uuid.UUID,
+        plan_code: str,
+    ) -> None:
+        """Verify quota & token budget availability without double-charging before enqueuing Celery grading (Audit
+        #25).
+        """
+        if hasattr(self.quota_service, "check_quota"):
+            status_obj = await self.quota_service.check_quota(
+                user_id=user_id, plan_code=plan_code
+            )
+            if not status_obj.can_proceed:
+                raise QuotaExceededError(
+                    f"Daily AI quota of {status_obj.limit} requests reached for user {user_id} ({plan_code} plan)."
+                )
+        if self.token_budget_service is not None and not settings.ollama_enabled:
+            used_tok, budget_tok = await self.token_budget_service.get_daily_usage(
+                user_id=user_id, plan_code=plan_code
+            )
+            if used_tok >= budget_tok:
+                raise TokenBudgetExceededError(
+                    used_tokens=used_tok, daily_budget=budget_tok, plan_code=plan_code
+                )
+
+    async def _log_grading_usage(self, **kwargs: Any) -> None:
+        """Log grading telemetry passing confidence kwargs only when accepted by usage_logger."""
+        try:
+            params = inspect.signature(self.usage_logger.log_ai_call).parameters
+            supports_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+            filtered = (
+                kwargs
+                if supports_var_kw
+                else {k: v for k, v in kwargs.items() if k in params}
+            )
+        except (TypeError, ValueError):
+            filtered = kwargs
+        await self.usage_logger.log_ai_call(**filtered)
 
     async def _send_graded_notification(
         self,
@@ -379,6 +492,7 @@ class GradingService:
         bank_name: str,
         total_score: float | None,
         max_score: float | None,
+        bank_id: uuid.UUID | None = None,
     ) -> None:
         """Create an in-app notification when practice attempt grading is completed."""
         if not self.notification_repo:
@@ -386,14 +500,19 @@ class GradingService:
         score_val = total_score or 0.0
         max_val = max_score or 10.0
         pct = round((score_val / max_val) * 100.0, 1) if max_val > 0 else 0.0
+        target_url = (
+            f"/practice/{bank_id}/attempt?attempt_id={attempt_id}"
+            if bank_id is not None
+            else f"/practice/{attempt_id}"
+        )
         try:
             await self.notification_repo.create(
                 user_id=user_id,
                 notification_type="practice_graded",
                 category="practice",
                 title=f"Đã chấm xong bài luyện tập: {bank_name}",
-                content=f"Bài làm của bạn đạt {score_val:.1f}/{max_val:.1f} điểm ({pct:.0f}%). Nhấn để xem chi tiết kết quả.",
-                target_url=f"/practice/{attempt_id}",
+                content=f"Bài làm của bạn đạt {score_val:.1f}/{max_val:.1f} điểm ({pct:.0f}%). Nhấn để xem chi tiết kết quả.",  # noqa: E501
+                target_url=target_url,
                 channel="in_app",
                 deduplication_key=f"practice_graded:{attempt_id}",
             )
@@ -405,10 +524,16 @@ class GradingService:
         user_id: uuid.UUID,
         attempt_id: uuid.UUID,
         bank_name: str,
+        bank_id: uuid.UUID | None = None,
     ) -> None:
         """Create an in-app notification if background essay grading encountered a fatal failure."""
         if not self.notification_repo:
             return
+        target_url = (
+            f"/practice/{bank_id}/attempt?attempt_id={attempt_id}"
+            if bank_id is not None
+            else f"/practice/{attempt_id}"
+        )
         try:
             await self.notification_repo.create(
                 user_id=user_id,
@@ -416,7 +541,7 @@ class GradingService:
                 category="practice",
                 title=f"Chấm bài tự luận không thành công: {bank_name}",
                 content="Hệ thống AI gặp sự cố khi chấm bài tự luận. Bài làm của bạn đã được lưu lại an toàn.",
-                target_url=f"/practice/{attempt_id}",
+                target_url=target_url,
                 channel="in_app",
                 deduplication_key=f"practice_failed:{attempt_id}",
             )
@@ -488,14 +613,15 @@ class GradingService:
             if ref_time and (now - ref_time) > timedelta(minutes=timeout_minutes):
                 stale_threshold = now - timedelta(minutes=timeout_minutes)
                 logger.warning(
-                    "Detected stale grading attempt %s (stuck since %s). Auto-marking as grading_failed with conditional update.",
+                    "Detected stale grading attempt %s (stuck since %s). Auto-marking as grading_failed with "
+                    "conditional update.",
                     attempt_id,
                     ref_time,
                 )
                 updated = await self.practice_repo.mark_stale_grading_failed_conditional(
                     attempt_id=attempt.id,
                     stale_threshold=stale_threshold,
-                    error_message="Lượt chấm bài bị quá thời gian chờ (stale grading timeout). Vui lòng thử lại với nút 'Chấm lại'.",
+                    error_message="Lượt chấm bài bị quá thời gian chờ (stale grading timeout). Vui lòng thử lại với nút 'Chấm lại'.",  # noqa: E501
                 )
                 if updated:
                     bank_name = (
@@ -507,6 +633,7 @@ class GradingService:
                         user_id=user_id,
                         attempt_id=attempt.id,
                         bank_name=bank_name,
+                        bank_id=attempt.question_bank_id,
                     )
                 else:
                     logger.info(
@@ -597,16 +724,12 @@ class GradingService:
         if raw_source_chunk_id and session is not None:
             try:
                 source_uuid = uuid.UUID(str(raw_source_chunk_id))
-                stmt = (
-                    select(DocumentChunk, Document.original_file_name)
-                    .join(Document, DocumentChunk.document_id == Document.id)
-                    .where(DocumentChunk.id == source_uuid)
-                    .where(Document.user_id == user_id)
+                chunk_repo = DocumentChunkRepository(session)
+                row = await chunk_repo.get_scoped_chunk_with_document_name(
+                    chunk_id=source_uuid,
+                    user_id=user_id,
+                    course_id=course_id,
                 )
-                if course_id is not None:
-                    stmt = stmt.where(Document.course_id == course_id)
-                res = await session.execute(stmt)
-                row = res.first()
                 if row is not None:
                     dc, doc_name = row
                     chunks_by_id[dc.id] = RetrievedChunk(
@@ -649,6 +772,8 @@ class GradingService:
         plan_code: str,
         files: list[AttemptFile] | None = None,
         is_short_answer: bool = False,
+        pre_semantic_similarity: float | None = None,
+        attempt_quota_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Grade a single essay or short-answer question using Scoped RAG + Jev + LLM fallback.
 
@@ -842,122 +967,222 @@ class GradingService:
 
         start_time = time.monotonic()
 
-        if (
-            jev_result is not None
-            and jev_result.confidence >= settings.jev_high_confidence_threshold
-        ):
-            # High confidence (>= 0.85): lock Jev scores, LLM only writes Vietnamese feedback & rationale
-            needs_review = False
-            rubric_list = [
-                {
-                    "criterion_name": c.criterion_name,
-                    "max_points": c.max_points,
-                    "awarded_points": round(max(0.0, min(float(c.awarded_points), c.max_points)), 2),
-                    "comment": c.comment,
-                }
-                for c in jev_result.criteria_scores
-            ]
-            jev_summary = "\n".join(
-                f"- {c['criterion_name']}: {c['awarded_points']:.2f}/{c['max_points']:.2f} ({c['comment']})"
-                for c in rubric_list
-            )
-            fb_sys = (
-                "You are an expert university professor writing clear Vietnamese feedback and rationale.\n"
-                f"{security_directive}"
-                "The rubric scores below have been finalized. Do NOT change any score. "
-                "Write constructive Vietnamese `feedback`, detailed `rationale` (citing relevant chunks if provided), "
-                "and concise `criterion_comments` matching each criterion.\n\n"
-                f"Finalized Rubric Scores:\n{jev_summary}\n\n"
-                f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
-                f"{AI_JSON_FORMAT_INSTRUCTIONS}"
-            )
-            isolated_prompt = self.sanitizer.build_isolated_prompt(
-                system_base=fb_sys,
-                user_query=user_query,
-                retrieved_contexts=all_isolated_contexts,
-            )
-            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                fb_output: JevFeedbackOnlyResult = await self.gemini_adapter.agenerate_structured(
-                    prompt=isolated_prompt.user_content,
-                    response_schema=JevFeedbackOnlyResult,
-                    system_instruction=isolated_prompt.system_instruction,
-                    temperature=0.2,
+        async def _run_with_attempt_quota(isolated: Any, llm_coro_factory: Any) -> Any:
+            """Charge at most 1 request quota per attempt (P99-03) and enforce §2.2 token budget."""
+            async def _check_tokens_and_call() -> Any:
+                route_to_ollama = False
+                if self.token_budget_service is not None:
+                    g_budget = get_feature_token_budget("grading")
+                    est_tok = (
+                        count_tokens(isolated.system_instruction)
+                        + count_tokens(isolated.user_content)
+                        + g_budget.max_output_tokens
+                    )
+                    decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                        user_id=user_id, estimated_tokens=est_tok, plan_code=plan_code
+                    )
+                    route_to_ollama = decision.route_to_ollama
+                return await llm_coro_factory(route_to_ollama)
+
+            if attempt_quota_state is None:
+                async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+                    return await _check_tokens_and_call()
+
+            reserved_here = False
+            if not attempt_quota_state["reserved"]:
+                await attempt_quota_state["stack"].enter_async_context(
+                    self.quota_service.reserve(user_id=user_id, plan_code=plan_code)
                 )
-            feedback_msg = fb_output.feedback
-            rationale_msg = fb_output.rationale
-            for idx, item_dict in enumerate(rubric_list):
-                if idx < len(fb_output.criterion_comments) and fb_output.criterion_comments[idx].strip():
-                    item_dict["comment"] = fb_output.criterion_comments[idx].strip()
-            grader_model_name = f"jev+{self.gemini_adapter.model}"
-            telemetry_dump = fb_output.model_dump()
-        else:
-            # Medium confidence (0.60 <= conf < 0.85) -> LLM verifies Jev scores + needs_review=True
-            # Low confidence (< 0.60) / Jev error / Jev disabled -> Standard LLM grading
-            preliminary_clause = ""
+                attempt_quota_state["reserved"] = True
+                reserved_here = True
+            try:
+                return await _check_tokens_and_call()
+            except BaseException:
+                if reserved_here:
+                    await attempt_quota_state["stack"].__aexit__(*sys.exc_info())
+                    attempt_quota_state["reserved"] = False
+                else:
+                    await attempt_quota_state["stack"].aclose()
+                raise
+
+        try:
             if (
                 jev_result is not None
-                and jev_result.confidence >= settings.jev_low_confidence_threshold
+                and jev_result.confidence >= settings.jev_high_confidence_threshold
             ):
-                needs_review = True
-                prelim_lines = "\n".join(
-                    f"- {c.criterion_name}: {c.awarded_points:.2f}/{c.max_points:.2f} ({c.comment})"
+                # High confidence (>= 0.85): lock Jev scores, LLM only writes Vietnamese feedback & rationale
+                needs_review = False
+                rubric_list = [
+                    {
+                        "criterion_name": c.criterion_name,
+                        "max_points": c.max_points,
+                        "awarded_points": round(max(0.0, min(float(c.awarded_points), c.max_points)), 2),
+                        "comment": c.comment,
+                    }
                     for c in jev_result.criteria_scores
+                ]
+                jev_summary = "\n".join(
+                    f"- {c['criterion_name']}: {c['awarded_points']:.2f}/{c['max_points']:.2f} ({c['comment']})"
+                    for c in rubric_list
                 )
-                preliminary_clause = (
-                    f"\nPreliminary Jev Rubric Scores (confidence={jev_result.confidence:.2f}, verify and adjust if needed):\n"
-                    f"{prelim_lines}\n"
+                fb_sys = (
+                    "You are an expert university professor writing clear Vietnamese feedback and rationale.\n"
+                    f"{security_directive}"
+                    "The rubric scores below have been finalized. Do NOT change any score. "
+                    "Write constructive Vietnamese `feedback`, detailed `rationale` (citing relevant chunks if "
+                    "provided), "
+                    "and concise `criterion_comments` matching each criterion.\n\n"
+                    f"Finalized Rubric Scores:\n{jev_summary}\n\n"
+                    f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+                    f"{AI_JSON_FORMAT_INSTRUCTIONS}"
                 )
-            elif jev_result is not None:
-                needs_review = True
-
-            system_instruction = (
-                "You are an expert university professor and rigorous academic evaluator. "
-                f"Your task is to grade a student's {q_label_vi} based on the question, reference answer, "
-                "verified course contexts, and pedagogical rubric.\n\n"
-                f"{security_directive}"
-                f"The maximum score for this question is {max_score_per_q:.2f} points.\n"
-                "Evaluate against these explicit rubric criteria:\n"
-                f"{rubric_criteria_prompt}\n"
-                f"{preliminary_clause}\n"
-                "Constraints:\n"
-                f"- Total awarded score must be between 0.0 and {max_score_per_q:.2f}.\n"
-                "- Sum of awarded_points in rubric_breakdown must equal the overall score.\n"
-                "- If the student's answer is completely wrong, irrelevant, gibberish, or merely repeats the question without answering it, award 0.0 points.\n"
-                "- Provide clear, constructive feedback, rationale, and rubric comments in Vietnamese to help the student improve.\n"
-                "- Provide a detailed rationale explaining why specific points were awarded or deducted.\n\n"
-                f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
-                f"{AI_JSON_FORMAT_INSTRUCTIONS}"
-            )
-            isolated_prompt = self.sanitizer.build_isolated_prompt(
-                system_base=system_instruction,
-                user_query=user_query,
-                retrieved_contexts=all_isolated_contexts,
-            )
-            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                grading_output: EssayGradingResult = (
-                    await self.gemini_adapter.agenerate_structured(
-                        prompt=isolated_prompt.user_content,
-                        response_schema=EssayGradingResult,
-                        system_instruction=isolated_prompt.system_instruction,
-                        temperature=0.2,
+                isolated_prompt = self.sanitizer.build_isolated_prompt(
+                    system_base=fb_sys,
+                    user_query=user_query,
+                    retrieved_contexts=all_isolated_contexts,
+                )
+                fb_output: JevFeedbackOnlyResult = await _run_with_attempt_quota(
+                    isolated_prompt,
+                    lambda use_ollama: (
+                        self.gemini_adapter.agenerate_structured(
+                            prompt=isolated_prompt.user_content,
+                            response_schema=JevFeedbackOnlyResult,
+                            system_instruction=isolated_prompt.system_instruction,
+                            temperature=0.2,
+                            route_to_ollama=True,
+                            fallback_reason="budget_exceeded",
+                        )
+                        if use_ollama
+                        else self.gemini_adapter.agenerate_structured(
+                            prompt=isolated_prompt.user_content,
+                            response_schema=JevFeedbackOnlyResult,
+                            system_instruction=isolated_prompt.system_instruction,
+                            temperature=0.2,
+                        )
+                    ),
+                )
+                feedback_msg = fb_output.feedback
+                rationale_msg = fb_output.rationale
+                for idx, item_dict in enumerate(rubric_list):
+                    if idx < len(fb_output.criterion_comments) and fb_output.criterion_comments[idx].strip():
+                        item_dict["comment"] = fb_output.criterion_comments[idx].strip()
+                grader_model_name = f"jev+{self.gemini_adapter.model}"
+                telemetry_dump = fb_output.model_dump()
+            else:
+                # Medium confidence (0.60 <= conf < 0.85) -> LLM verifies Jev scores + needs_review=True
+                # Low confidence (< 0.60) / Jev error / Jev disabled -> Standard LLM grading
+                preliminary_clause = ""
+                if (
+                    jev_result is not None
+                    and jev_result.confidence >= settings.jev_low_confidence_threshold
+                ):
+                    needs_review = True
+                    prelim_lines = "\n".join(
+                        f"- {c.criterion_name}: {c.awarded_points:.2f}/{c.max_points:.2f} ({c.comment})"
+                        for c in jev_result.criteria_scores
                     )
+                    preliminary_clause = (
+                        f"\nPreliminary Jev Rubric Scores (confidence={jev_result.confidence:.2f}, verify and adjust if needed):\n"  # noqa: E501
+                        f"{prelim_lines}\n"
+                    )
+                elif jev_result is not None:
+                    needs_review = True
+
+                system_instruction = (
+                    "You are an expert university professor and rigorous academic evaluator. "
+                    f"Your task is to grade a student's {q_label_vi} based on the question, reference answer, "
+                    "verified course contexts, and pedagogical rubric.\n\n"
+                    f"{security_directive}"
+                    f"The maximum score for this question is {max_score_per_q:.2f} points.\n"
+                    "Evaluate against these explicit rubric criteria:\n"
+                    f"{rubric_criteria_prompt}\n"
+                    f"{preliminary_clause}\n"
+                    "Constraints:\n"
+                    f"- Total awarded score must be between 0.0 and {max_score_per_q:.2f}.\n"
+                    "- Sum of awarded_points in rubric_breakdown must equal the overall score.\n"
+                    "- If the student's answer is completely wrong, irrelevant, gibberish, or merely repeats the question without answering it, award 0.0 points.\n"  # noqa: E501
+                    "- Provide clear, constructive feedback, rationale, and rubric comments in Vietnamese to help the student improve.\n"  # noqa: E501
+                    "- Provide a detailed rationale explaining why specific points were awarded or deducted.\n\n"
+                    f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+                    f"{AI_JSON_FORMAT_INSTRUCTIONS}"
                 )
-            for item in grading_output.rubric_breakdown:
-                item_dict = item.model_dump() if hasattr(item, "model_dump") else dict(item)
-                c_max = float(item_dict.get("max_points") or 0.0)
-                c_awarded = round(max(0.0, min(float(item_dict.get("awarded_points") or 0.0), c_max)), 2)
-                item_dict["awarded_points"] = c_awarded
-                rubric_list.append(item_dict)
-            feedback_msg = grading_output.feedback
-            rationale_msg = grading_output.rationale
-            telemetry_dump = grading_output.model_dump()
+                isolated_prompt = self.sanitizer.build_isolated_prompt(
+                    system_base=system_instruction,
+                    user_query=user_query,
+                    retrieved_contexts=all_isolated_contexts,
+                )
+                grading_output: EssayGradingResult = await _run_with_attempt_quota(
+                    isolated_prompt,
+                    lambda use_ollama: (
+                        self.gemini_adapter.agenerate_structured(
+                            prompt=isolated_prompt.user_content,
+                            response_schema=EssayGradingResult,
+                            system_instruction=isolated_prompt.system_instruction,
+                            temperature=0.2,
+                            route_to_ollama=True,
+                            fallback_reason="budget_exceeded",
+                        )
+                        if use_ollama
+                        else self.gemini_adapter.agenerate_structured(
+                            prompt=isolated_prompt.user_content,
+                            response_schema=EssayGradingResult,
+                            system_instruction=isolated_prompt.system_instruction,
+                            temperature=0.2,
+                        )
+                    ),
+                )
+                for item in grading_output.rubric_breakdown:
+                    item_dict = item.model_dump() if hasattr(item, "model_dump") else dict(item)
+                    c_max = float(item_dict.get("max_points") or 0.0)
+                    c_awarded = round(max(0.0, min(float(item_dict.get("awarded_points") or 0.0), c_max)), 2)
+                    item_dict["awarded_points"] = c_awarded
+                    rubric_list.append(item_dict)
+                feedback_msg = grading_output.feedback
+                rationale_msg = grading_output.rationale
+                telemetry_dump = grading_output.model_dump()
+        except AllAIProvidersUnavailableError:
+            # YC 12 Tier 4 Graceful Degradation: preserve answer for later regrade
+            degraded_conf = compute_grading_confidence(grading_tier="tier4_degraded")
+            return {
+                "question_id": q.id,
+                "answer_text": student_ans,
+                "score": None,
+                "max_score": max_score_per_q,
+                "feedback": "Hệ thống AI hiện đang tạm quá tải. Câu trả lời của bạn đã được lưu an toàn và đang chờ chấm lại.",  # noqa: E501
+                "rationale": "Tất cả các tầng AI (Cloud & Local Ollama) đều tạm gián đoạn. Vui lòng bấm 'Chấm lại' sau ít phút.",  # noqa: E501
+                "rubric_breakdown": None,
+                "reference_answer": reference_ans,
+                "grader_model": "tier4_degraded_pending_regrade",
+                "confidence_score": degraded_conf.score,
+                "confidence_level": degraded_conf.level,
+                "confidence_breakdown": degraded_conf.breakdown,
+                "grading_tier": "tier4_degraded",
+                "semantic_similarity": pre_semantic_similarity,
+                "needs_review": True,
+                "cited_chunk_ids": cited_chunk_ids,
+            }
 
         latency_ms = int((time.monotonic() - start_time) * 1000)
         prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
         completion_tokens = max(1, len(str(telemetry_dump).split()))
         total_tokens = prompt_tokens + completion_tokens
 
-        await self.usage_logger.log_ai_call(
+        rag_avg_sim = (
+            round(sum(ch.similarity_score for ch in clean_chunks) / len(clean_chunks), 4)
+            if clean_chunks
+            else None
+        )
+        grading_conf = compute_grading_confidence(
+            grading_tier="tier3_llm",
+            semantic_similarity=pre_semantic_similarity,
+            rag_retrieval_score=rag_avg_sim,
+            jev_confidence=confidence_score,
+        )
+        resolved_confidence_score = (
+            confidence_score if confidence_score is not None else grading_conf.score
+        )
+
+        await self._log_grading_usage(
             user_id=user_id,
             feature="grading",
             model_name=grader_model_name,
@@ -966,6 +1191,9 @@ class GradingService:
             total_tokens=total_tokens,
             latency_ms=latency_ms,
             request_status="success",
+            confidence_score=resolved_confidence_score,
+            confidence_level=grading_conf.level,
+            confidence_breakdown=grading_conf.breakdown,
         )
 
         # Backend Guardrail: Python calculates total score from rubric breakdown and clamps to [0.0, max_score_per_q]
@@ -988,7 +1216,11 @@ class GradingService:
             "rubric_breakdown": rubric_list,
             "reference_answer": reference_ans,
             "grader_model": grader_model_name,
-            "confidence_score": confidence_score,
+            "confidence_score": resolved_confidence_score,
+            "confidence_level": grading_conf.level,
+            "confidence_breakdown": grading_conf.breakdown,
+            "grading_tier": "tier3_llm",
+            "semantic_similarity": pre_semantic_similarity,
             "needs_review": needs_review,
             "cited_chunk_ids": cited_chunk_ids,
         }
@@ -1067,6 +1299,7 @@ class GradingService:
 
         results_data: list[dict[str, Any]] = []
         has_pending_essay: bool = False
+        attempt_quota_state: dict[str, Any] = {"reserved": False, "stack": AsyncExitStack()}
 
         # 3. Evaluate each question
         for q in questions:
@@ -1096,7 +1329,12 @@ class GradingService:
                         exp_suffix = f" {explanation}" if explanation else ""
                         feedback = f"Chưa chính xác !\n\nĐáp án đúng là {correct_ans}.{exp_suffix}".strip()
 
-                rationale = await self._build_question_rationale(q=q, bank=attempt.bank)
+                rationale = await self._build_question_rationale(
+                    q=q, bank=attempt.bank, user_id=user_id
+                )
+                mcq_conf = compute_grading_confidence(
+                    grading_tier="deterministic_mcq", is_deterministic=True
+                )
 
                 results_data.append(
                     {
@@ -1109,14 +1347,20 @@ class GradingService:
                         "rubric_breakdown": None,
                         "reference_answer": correct_ans,
                         "grader_model": "deterministic_mcq_evaluator",
+                        "confidence_score": mcq_conf.score,
+                        "confidence_level": mcq_conf.level,
+                        "confidence_breakdown": mcq_conf.breakdown,
+                        "grading_tier": "deterministic_mcq",
                     }
                 )
 
             elif q_type == "short_answer":
                 correct_ans = (q.correct_answer or "").strip()
-                explanation = (q.explanation or "").strip()
 
                 if not student_ans.strip():
+                    empty_conf = compute_grading_confidence(
+                        grading_tier="deterministic_empty", is_deterministic=True
+                    )
                     results_data.append(
                         {
                             "question_id": q.id,
@@ -1124,28 +1368,78 @@ class GradingService:
                             "score": 0.0,
                             "max_score": max_score_per_q,
                             "feedback": "Bạn chưa nhập câu trả lời cho câu hỏi ngắn này.",
-                            "rationale": await self._build_question_rationale(q=q, bank=attempt.bank),
+                            "rationale": await self._build_question_rationale(
+                                q=q, bank=attempt.bank, user_id=user_id
+                            ),
                             "rubric_breakdown": None,
                             "reference_answer": correct_ans,
                             "grader_model": "deterministic_empty_short_answer_guard",
-                        }
-                    )
-                elif self._is_short_answer_exact_match(student_ans, correct_ans):
-                    results_data.append(
-                        {
-                            "question_id": q.id,
-                            "answer_text": student_ans,
-                            "score": max_score_per_q,
-                            "max_score": max_score_per_q,
-                            "feedback": "Chính xác !",
-                            "rationale": await self._build_question_rationale(q=q, bank=attempt.bank),
-                            "rubric_breakdown": None,
-                            "reference_answer": correct_ans,
-                            "grader_model": "deterministic_short_answer_evaluator",
+                            "confidence_score": empty_conf.score,
+                            "confidence_level": empty_conf.level,
+                            "confidence_breakdown": empty_conf.breakdown,
+                            "grading_tier": "deterministic_empty",
                         }
                     )
                 else:
-                    if force_sync:
+                    tier_decision = await evaluate_short_answer_tiers(
+                        student_ans=student_ans,
+                        reference_ans=correct_ans,
+                        accepted_synonyms=getattr(q, "accepted_synonyms", None),
+                        max_score=max_score_per_q,
+                        embedding_adapter=self.embedding_adapter,
+                    )
+                    if tier_decision.tier == "tier1_synonym":
+                        t1_conf = compute_grading_confidence(
+                            grading_tier="tier1_synonym",
+                            semantic_similarity=1.0,
+                            is_deterministic=True,
+                        )
+                        results_data.append(
+                            {
+                                "question_id": q.id,
+                                "answer_text": student_ans,
+                                "score": tier_decision.awarded_score,
+                                "max_score": max_score_per_q,
+                                "feedback": tier_decision.feedback or "Chính xác !",
+                                "rationale": await self._build_question_rationale(
+                                    q=q, bank=attempt.bank, user_id=user_id
+                                ),
+                                "rubric_breakdown": None,
+                                "reference_answer": correct_ans,
+                                "grader_model": "deterministic_short_answer_evaluator",
+                                "confidence_score": t1_conf.score,
+                                "confidence_level": t1_conf.level,
+                                "confidence_breakdown": t1_conf.breakdown,
+                                "grading_tier": "tier1_synonym",
+                                "semantic_similarity": 1.0,
+                            }
+                        )
+                    elif tier_decision.tier in ("tier2_semantic_high", "tier2_semantic_low"):
+                        t2_conf = compute_grading_confidence(
+                            grading_tier=tier_decision.tier,
+                            semantic_similarity=tier_decision.semantic_similarity,
+                        )
+                        results_data.append(
+                            {
+                                "question_id": q.id,
+                                "answer_text": student_ans,
+                                "score": tier_decision.awarded_score,
+                                "max_score": max_score_per_q,
+                                "feedback": tier_decision.feedback,
+                                "rationale": await self._build_question_rationale(
+                                    q=q, bank=attempt.bank, user_id=user_id
+                                ),
+                                "rubric_breakdown": None,
+                                "reference_answer": correct_ans,
+                                "grader_model": "dense_embedding_semantic_grader",
+                                "confidence_score": t2_conf.score,
+                                "confidence_level": t2_conf.level,
+                                "confidence_breakdown": t2_conf.breakdown,
+                                "grading_tier": tier_decision.tier,
+                                "semantic_similarity": tier_decision.semantic_similarity,
+                            }
+                        )
+                    elif force_sync:
                         sa_res = await self._evaluate_single_essay_question(
                             q=q,
                             student_ans=student_ans,
@@ -1154,6 +1448,8 @@ class GradingService:
                             plan_code=plan_code,
                             files=q_files,
                             is_short_answer=True,
+                            pre_semantic_similarity=tier_decision.semantic_similarity,
+                            attempt_quota_state=attempt_quota_state,
                         )
                         results_data.append(sa_res)
                     else:
@@ -1169,6 +1465,8 @@ class GradingService:
                                 "rubric_breakdown": None,
                                 "reference_answer": correct_ans,
                                 "grader_model": "pending_celery_ai_grader",
+                                "grading_tier": "tier3_llm_pending",
+                                "semantic_similarity": tier_decision.semantic_similarity,
                             }
                         )
 
@@ -1196,6 +1494,7 @@ class GradingService:
                         plan_code=plan_code,
                         files=q_files,
                         is_short_answer=False,
+                        attempt_quota_state=attempt_quota_state,
                     )
                     results_data.append(essay_res)
                 else:
@@ -1229,12 +1528,11 @@ class GradingService:
                     }
                 )
 
+        await attempt_quota_state["stack"].aclose()
+
         if has_pending_essay:
-            # Pre-flight quota check to fail-closed immediately if quota is exhausted or Redis is offline
-            async with self.quota_service.reserve(
-                user_id=user_id, plan_code=plan_code
-            ):
-                pass
+            # Audit #25: Pre-flight read-only quota check (no double-charging before Celery worker runs)
+            await self._preflight_check_quota(user_id=user_id, plan_code=plan_code)
 
             # 4. Save attempt with status='grading', total_score=None, graded_at=None
             updated_attempt = await self.practice_repo.save_answer_results(
@@ -1276,22 +1574,34 @@ class GradingService:
                     user_id=user_id,
                     attempt_id=attempt.id,
                     bank_name=bank_name,
+                    bank_id=attempt.question_bank_id,
                 )
                 raise
 
             return AttemptResultDTO.from_orm_model(updated_attempt)
 
-        # 4. Pure objective or force_sync: calculate total score
+        # 4. Pure objective or force_sync: calculate total score (preserving partial score on Tier 4 pending_regrade)
         raw_total = sum(r["score"] for r in results_data if r.get("score") is not None)
         total_score = max(0.0, min(round(raw_total, 2), total_max_score))
+        has_tier4_degraded = any(
+            r.get("grading_tier") == "tier4_degraded" for r in results_data
+        )
+        final_status = "pending_regrade" if has_tier4_degraded else "graded"
 
         # 5. Persist to database
         updated_attempt = await self.practice_repo.save_answer_results(
             attempt_id=attempt.id,
             results_data=results_data,
             total_score=total_score,
-            status="graded",
+            status=final_status,
         )
+
+        # 5b. YC 9 / Audit #9: Automatically update weakness profiles & boost active Study Plan
+        if final_status == "graded":
+            await self._sync_weakness_after_grading(
+                user_id=user_id,
+                attempt=updated_attempt,
+            )
 
         # 6. Return AttemptResultDTO (No duplicate notification for immediate objective grading)
         return AttemptResultDTO.from_orm_model(updated_attempt)
@@ -1368,6 +1678,7 @@ class GradingService:
         }
 
         final_results_data: list[dict[str, Any]] = []
+        attempt_quota_state: dict[str, Any] = {"reserved": False, "stack": AsyncExitStack()}
 
         # Retrieve attached attempt files if any (NR-04)
         attempt_files: list[AttemptFile] = []
@@ -1419,7 +1730,12 @@ class GradingService:
                             exp_suffix = f" {explanation}" if explanation else ""
                             feedback = f"Chưa chính xác !\n\nĐáp án đúng là {correct_ans}.{exp_suffix}".strip()
 
-                    rationale = await self._build_question_rationale(q=q, bank=attempt.bank)
+                    rationale = await self._build_question_rationale(
+                        q=q, bank=attempt.bank, user_id=user_id
+                    )
+                    mcq_conf = compute_grading_confidence(
+                        grading_tier="deterministic_mcq", is_deterministic=True
+                    )
 
                     final_results_data.append(
                         {
@@ -1432,12 +1748,19 @@ class GradingService:
                             "rubric_breakdown": None,
                             "reference_answer": correct_ans,
                             "grader_model": "deterministic_mcq_evaluator",
+                            "confidence_score": mcq_conf.score,
+                            "confidence_level": mcq_conf.level,
+                            "confidence_breakdown": mcq_conf.breakdown,
+                            "grading_tier": "deterministic_mcq",
                         }
                     )
 
             elif q_type == "short_answer":
                 correct_ans = (q.correct_answer or "").strip()
                 if not student_ans.strip():
+                    empty_conf = compute_grading_confidence(
+                        grading_tier="deterministic_empty", is_deterministic=True
+                    )
                     final_results_data.append(
                         {
                             "question_id": q.id,
@@ -1445,38 +1768,91 @@ class GradingService:
                             "score": 0.0,
                             "max_score": max_score_per_q,
                             "feedback": "Bạn chưa nhập câu trả lời cho câu hỏi ngắn này.",
-                            "rationale": await self._build_question_rationale(q=q, bank=attempt.bank),
+                            "rationale": await self._build_question_rationale(
+                                q=q, bank=attempt.bank, user_id=user_id
+                            ),
                             "rubric_breakdown": None,
                             "reference_answer": correct_ans,
                             "grader_model": "deterministic_empty_short_answer_guard",
-                        }
-                    )
-                elif self._is_short_answer_exact_match(student_ans, correct_ans):
-                    final_results_data.append(
-                        {
-                            "question_id": q.id,
-                            "answer_text": student_ans,
-                            "score": max_score_per_q,
-                            "max_score": max_score_per_q,
-                            "feedback": "Chính xác !",
-                            "rationale": await self._build_question_rationale(q=q, bank=attempt.bank),
-                            "rubric_breakdown": None,
-                            "reference_answer": correct_ans,
-                            "grader_model": "deterministic_short_answer_evaluator",
+                            "confidence_score": empty_conf.score,
+                            "confidence_level": empty_conf.level,
+                            "confidence_breakdown": empty_conf.breakdown,
+                            "grading_tier": "deterministic_empty",
                         }
                     )
                 else:
-                    q_files = files_by_q.get(q.id, [])
-                    sa_res = await self._evaluate_single_essay_question(
-                        q=q,
+                    tier_decision = await evaluate_short_answer_tiers(
                         student_ans=student_ans,
-                        max_score_per_q=max_score_per_q,
-                        user_id=user_id,
-                        plan_code=plan_code,
-                        files=q_files,
-                        is_short_answer=True,
+                        reference_ans=correct_ans,
+                        accepted_synonyms=getattr(q, "accepted_synonyms", None),
+                        max_score=max_score_per_q,
+                        embedding_adapter=self.embedding_adapter,
                     )
-                    final_results_data.append(sa_res)
+                    if tier_decision.tier == "tier1_synonym":
+                        t1_conf = compute_grading_confidence(
+                            grading_tier="tier1_synonym",
+                            semantic_similarity=1.0,
+                            is_deterministic=True,
+                        )
+                        final_results_data.append(
+                            {
+                                "question_id": q.id,
+                                "answer_text": student_ans,
+                                "score": tier_decision.awarded_score,
+                                "max_score": max_score_per_q,
+                                "feedback": tier_decision.feedback or "Chính xác !",
+                                "rationale": await self._build_question_rationale(
+                                    q=q, bank=attempt.bank, user_id=user_id
+                                ),
+                                "rubric_breakdown": None,
+                                "reference_answer": correct_ans,
+                                "grader_model": "deterministic_short_answer_evaluator",
+                                "confidence_score": t1_conf.score,
+                                "confidence_level": t1_conf.level,
+                                "confidence_breakdown": t1_conf.breakdown,
+                                "grading_tier": "tier1_synonym",
+                                "semantic_similarity": 1.0,
+                            }
+                        )
+                    elif tier_decision.tier in ("tier2_semantic_high", "tier2_semantic_low"):
+                        t2_conf = compute_grading_confidence(
+                            grading_tier=tier_decision.tier,
+                            semantic_similarity=tier_decision.semantic_similarity,
+                        )
+                        final_results_data.append(
+                            {
+                                "question_id": q.id,
+                                "answer_text": student_ans,
+                                "score": tier_decision.awarded_score,
+                                "max_score": max_score_per_q,
+                                "feedback": tier_decision.feedback,
+                                "rationale": await self._build_question_rationale(
+                                    q=q, bank=attempt.bank, user_id=user_id
+                                ),
+                                "rubric_breakdown": None,
+                                "reference_answer": correct_ans,
+                                "grader_model": "dense_embedding_semantic_grader",
+                                "confidence_score": t2_conf.score,
+                                "confidence_level": t2_conf.level,
+                                "confidence_breakdown": t2_conf.breakdown,
+                                "grading_tier": tier_decision.tier,
+                                "semantic_similarity": tier_decision.semantic_similarity,
+                            }
+                        )
+                    else:
+                        q_files = files_by_q.get(q.id, [])
+                        sa_res = await self._evaluate_single_essay_question(
+                            q=q,
+                            student_ans=student_ans,
+                            max_score_per_q=max_score_per_q,
+                            user_id=user_id,
+                            plan_code=plan_code,
+                            files=q_files,
+                            is_short_answer=True,
+                            pre_semantic_similarity=tier_decision.semantic_similarity,
+                            attempt_quota_state=attempt_quota_state,
+                        )
+                        final_results_data.append(sa_res)
 
             elif q_type == "essay":
                 q_files = files_by_q.get(q.id, [])
@@ -1488,6 +1864,7 @@ class GradingService:
                     plan_code=plan_code,
                     files=q_files,
                     is_short_answer=False,
+                    attempt_quota_state=attempt_quota_state,
                 )
                 final_results_data.append(essay_result)
 
@@ -1505,6 +1882,8 @@ class GradingService:
                         "grader_model": "unsupported_type_fallback",
                     }
                 )
+
+        await attempt_quota_state["stack"].aclose()
 
         raw_total = sum(r["score"] for r in final_results_data if r.get("score") is not None)
         total_score = max(0.0, min(round(raw_total, 2), total_max_score))
@@ -1533,11 +1912,16 @@ class GradingService:
             )
             return AttemptResultDTO.from_orm_model(latest_attempt)
 
+        has_tier4_degraded = any(
+            r.get("grading_tier") == "tier4_degraded" for r in final_results_data
+        )
+        final_status = "pending_regrade" if has_tier4_degraded else "graded"
+
         updated_attempt = await self.practice_repo.save_answer_results(
             attempt_id=attempt.id,
             results_data=final_results_data,
             total_score=total_score,
-            status="graded",
+            status=final_status,
         )
 
         bank_name = (
@@ -1545,13 +1929,19 @@ class GradingService:
             if getattr(attempt, "bank", None) and getattr(attempt.bank, "name", None)
             else "Bài luyện tập"
         )
-        await self._send_graded_notification(
-            user_id=user_id,
-            attempt_id=attempt.id,
-            bank_name=bank_name,
-            total_score=total_score,
-            max_score=total_max_score,
-        )
+        if final_status == "graded":
+            await self._sync_weakness_after_grading(
+                user_id=user_id,
+                attempt=updated_attempt,
+            )
+            await self._send_graded_notification(
+                user_id=user_id,
+                attempt_id=attempt.id,
+                bank_name=bank_name,
+                total_score=total_score,
+                max_score=total_max_score,
+                bank_id=attempt.question_bank_id,
+            )
 
         return AttemptResultDTO.from_orm_model(updated_attempt)
 
@@ -1581,16 +1971,13 @@ class GradingService:
         if attempt is None:
             raise AttemptNotFoundError(f"Practice attempt {attempt_id} not found.")
 
-        if attempt.status not in ("grading_failed", "failed"):
+        if attempt.status not in ("grading_failed", "failed", "pending_regrade"):
             raise AttemptCannotBeRegradedError(
-                f"Practice attempt {attempt_id} is in status '{attempt.status}' and cannot be regraded. Only failed attempts can be regraded."
+                f"Practice attempt {attempt_id} is in status '{attempt.status}' and cannot be regraded. Only failed or pending_regrade attempts can be regraded."  # noqa: E501
             )
 
-        # Pre-flight quota check before accepting regrade
-        async with self.quota_service.reserve(
-            user_id=user_id, plan_code=plan_code
-        ):
-            pass
+        # Audit #25: Read-only pre-flight quota check (do not double-charge before worker runs)
+        await self._preflight_check_quota(user_id=user_id, plan_code=plan_code)
 
         # Reset status to 'grading'
         updated_attempt = await self.practice_repo.reset_for_regrade(attempt.id)
@@ -1634,6 +2021,7 @@ class GradingService:
                 user_id=user_id,
                 attempt_id=attempt.id,
                 bank_name=bank_name,
+                bank_id=attempt.question_bank_id,
             )
             raise
 
@@ -1643,36 +2031,33 @@ class GradingService:
         self,
         q: Question,
         bank: QuestionBank | None = None,
+        *,
+        user_id: uuid.UUID | None = None,
     ) -> str:
         """Construct a formatted markdown academic rationale with exact document file, slide/page, and cited text."""
         source_file = ""
         location_str = ""
         doc_snippet = ""
         session = getattr(self.practice_repo, "session", None) or getattr(self.question_repo, "session", None)
+        owner_user_id = user_id or (getattr(bank, "user_id", None) if bank else None)
 
-        # 1. Try vector retrieval of the exact document chunk from DocumentChunk
-        if session and getattr(q, "question_embedding", None) is not None:
+        # 1. Try vector retrieval of the exact document chunk from DocumentChunk (Audit #7: tenant-scoped)
+        q_embedding = getattr(q, "question_embedding", None)
+        if session and q_embedding is not None and owner_user_id is not None:
             try:
                 doc_id = getattr(bank, "document_id", None) if bank else None
                 course_id = getattr(bank, "course_id", None) if bank else None
 
                 if doc_id or course_id:
-                    stmt = select(
-                        Document.original_file_name,
-                        DocumentChunk.page_number,
-                        DocumentChunk.content,
-                    ).join(Document, DocumentChunk.document_id == Document.id)
-
-                    if doc_id:
-                        stmt = stmt.where(Document.id == doc_id)
-                    else:
-                        stmt = stmt.where(Document.course_id == course_id)
-
-                    stmt = stmt.order_by(DocumentChunk.embedding.cosine_distance(q.question_embedding)).limit(1)
-                    res = await session.execute(stmt)
-                    row = res.first()
+                    chunk_repo = DocumentChunkRepository(session)
+                    row = await chunk_repo.find_nearest_chunk_for_question(
+                        owner_user_id=owner_user_id,
+                        question_embedding=q_embedding,
+                        doc_id=doc_id,
+                        course_id=course_id,
+                    )
                     if row:
-                        source_file = row[0]
+                        source_file = row[0] or ""
                         page_num = row[1]
                         if page_num:
                             is_ppt = source_file.lower().endswith((".pptx", ".ppt"))
@@ -1741,7 +2126,7 @@ class GradingService:
         # 3. Resolve theoretical citation from question explanation
         explanation = (getattr(q, "explanation", None) or "").strip()
         if not explanation:
-            explanation = "Đối chiếu trực tiếp theo nội dung kiến thức được trích xuất từ tài liệu học tập và đáp án chuẩn của bộ câu hỏi."
+            explanation = "Đối chiếu trực tiếp theo nội dung kiến thức được trích xuất từ tài liệu học tập và đáp án chuẩn của bộ câu hỏi."  # noqa: E501
 
         # 4. Construct complete response with document quote
         parts = [f"**Nguồn tài liệu:** {source_display}"]
@@ -1843,15 +2228,18 @@ class GradingService:
 async def get_grading_service(
     practice_repo: Annotated[PracticeRepository, Depends(get_practice_repo)],
     question_repo: Annotated[QuestionRepository, Depends(get_question_repo)],
-    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
+    gemini_adapter: Annotated[LLMAdapterProtocol, Depends(get_llm_client)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
-    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    usage_logger: Annotated[UsageLoggerProtocol, Depends(get_usage_logger)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     notification_repo: Annotated[NotificationRepository, Depends(get_notification_repo)],
     storage_client: Annotated[MinIOStorageClient, Depends(get_storage_client)],
     extraction_service: Annotated[ExtractionService, Depends(get_extraction_service)],
-    jev_adapter: Annotated[JevAdapter, Depends(get_jev_adapter)],
+    jev_adapter: Annotated[JevAdapterProtocol, Depends(get_jev_client)],
     retrieval_service: Annotated[RetrievalService, Depends(get_retrieval_service)],
+    embedding_adapter: Annotated[EmbeddingAdapterProtocol, Depends(get_embedding_client)],
+    weakness_service: Annotated[WeaknessService, Depends(get_weakness_service)],
+    token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
 ) -> GradingService:
     """FastAPI dependency yielding a GradingService instance."""
     return GradingService(
@@ -1866,4 +2254,7 @@ async def get_grading_service(
         extraction_service=extraction_service,
         jev_adapter=jev_adapter,
         retrieval_service=retrieval_service,
+        embedding_adapter=embedding_adapter,
+        weakness_service=weakness_service,
+        token_budget_service=token_budget_service,
     )

@@ -5,9 +5,11 @@ Covers:
 2. Essay submission responds with 202 Accepted, status='grading', graded_at=None, Celery task dispatched.
 3. Double submission prevention: attempts in 'grading' or 'graded' status cannot be submitted again (409 Conflict).
 4. Celery background grading:
-   - Successful execution transitions attempt to 'graded', sets total_score, graded_at, rubric_breakdown, and creates in-app notification.
+   - Successful execution transitions attempt to 'graded', sets total_score, graded_at, rubric_breakdown, and
+   creates in-app notification.
    - Bounded retries (max_retries=2, retryable Gemini exceptions).
-   - Fatal failure preserves student answer text, transitions attempt to 'grading_failed', and creates failure notification.
+   - Fatal failure preserves student answer text, transitions attempt to 'grading_failed', and creates failure
+   notification.
 5. Database CHECK constraints:
    - ck_practice_attempts_status allows 'grading' and 'grading_failed'.
    - ck_notifications_category allows 'practice'.
@@ -94,6 +96,26 @@ class FakeQuotaService(AIQuotaService):
     def __init__(self) -> None:
         self.is_exhausted: bool = False
         self.is_redis_down: bool = False
+
+    async def check_quota(
+        self,
+        user_id: uuid.UUID | str,
+        plan_code: str = "free",
+        target_date: Any = None,
+        feature: str | None = None,
+    ) -> QuotaStatus:
+        uid = uuid.UUID(str(user_id)) if not isinstance(user_id, uuid.UUID) else user_id
+        now = datetime.now(UTC)
+        return QuotaStatus(
+            user_id=uid,
+            plan_code=plan_code,
+            limit=10,
+            used=10 if self.is_exhausted else 1,
+            remaining=0 if self.is_exhausted else 9,
+            reset_at=now + timedelta(days=1),
+            is_warning=False,
+            can_proceed=not self.is_exhausted,
+        )
 
     @asynccontextmanager
     async def reserve(
@@ -569,7 +591,7 @@ async def test_nr02_background_grading_completion_and_notification() -> None:
             attempt_id=attempt.id,
             answers=[
                 AnswerSubmissionDTO(question_id=questions[0].id, answer_text="Structural, Data, Control"),
-                AnswerSubmissionDTO(question_id=questions[1].id, answer_text="Dynamic branch prediction với 2-bit counter..."),
+                AnswerSubmissionDTO(question_id=questions[1].id, answer_text="Dynamic branch prediction với 2-bit counter..."),  # noqa: E501
             ],
             force_sync=False,
         )
@@ -590,7 +612,7 @@ async def test_nr02_background_grading_completion_and_notification() -> None:
     notif = notif_repo.notifications[0]
     assert notif["type"] == "practice_graded"
     assert notif["category"] == "practice"
-    assert notif["target_url"] == f"/practice/{attempt.id}"
+    assert notif["target_url"] == f"/practice/{bank.id}/attempt?attempt_id={attempt.id}"
     assert "92.0/100.0" in notif["content"]
 
 

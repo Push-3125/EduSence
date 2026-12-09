@@ -10,40 +10,51 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
-from pydantic import BaseModel, Field
 
-from app.core.security import get_current_active_user
-from app.providers.gemini_adapter import (
+from app.core.errors import (
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiTimeoutError,
 )
+from app.core.security import get_current_active_user
+from app.schemas.practice import (
+    AttemptDetailResponse,
+    AttemptFileDeleteResponse,
+    AttemptFileUploadResponse,
+    AttemptListResponse,
+    BankStatisticsResponse,
+    StartAttemptResponse,
+    SubmitAttemptRequest,
+    SubmitAttemptResponse,
+)
 from app.services.auth_service import UserDTO
+from app.services.export_service import (
+    ExportForbiddenError,
+    ExportNotFoundError,
+    ExportService,
+    ExportValidationError,
+    build_content_disposition,
+    get_export_service,
+)
 from app.services.grading_service import (
-    AnswerSubmissionDTO,
     AttemptAlreadyGradedError,
     AttemptCannotBeRegradedError,
     AttemptNotFoundError,
-    AttemptResultDTO,
     InvalidSubmissionError,
     QuestionBankNotFoundError,
     QuotaExceededError,
     QuotaServiceUnavailableError,
 )
 from app.services.practice_service import (
-    AttemptDetailDTO,
-    AttemptFileDTO,
     AttemptFileNotFoundError,
     AttemptNotInProgressError,
-    BankStatisticsDTO,
     ExamLockedError,
     FileLimitExceededError,
     FileTooLargeError,
     PracticeService,
-    StartAttemptDTO,
     UnsupportedFileTypeError,
     get_practice_service,
 )
@@ -54,71 +65,6 @@ router = APIRouter(prefix="/api/v1/practice", tags=["practice"])
 # ---------------------------------------------------------------------------
 # Request & Response Schemas
 # ---------------------------------------------------------------------------
-
-
-class StartAttemptResponse(BaseModel):
-    """Standard envelope for starting a practice attempt."""
-
-    success: bool = True
-    data: StartAttemptDTO
-    message: str = "Practice attempt started successfully."
-
-
-class AttemptListResponse(BaseModel):
-    """Standard envelope for listing practice attempts."""
-
-    success: bool = True
-    data: list[AttemptDetailDTO]
-    message: str = "Practice attempts retrieved successfully."
-    meta: dict[str, Any] | None = None
-
-
-class AttemptDetailResponse(BaseModel):
-    """Standard envelope for fetching a single practice attempt detail."""
-
-    success: bool = True
-    data: AttemptDetailDTO
-    message: str = "Practice attempt retrieved successfully."
-
-
-class SubmitAttemptRequest(BaseModel):
-    """Request payload for submitting answers to a practice attempt."""
-
-    answers: list[AnswerSubmissionDTO] = Field(
-        default_factory=list,
-        description="List of student answers submitted for evaluation",
-    )
-
-
-class SubmitAttemptResponse(BaseModel):
-    """Standard envelope for submitting and grading a practice attempt."""
-
-    success: bool = True
-    data: AttemptResultDTO
-    message: str = "Practice attempt submitted and graded successfully."
-
-
-class BankStatisticsResponse(BaseModel):
-    """Standard envelope for question bank practice statistics."""
-
-    success: bool = True
-    data: BankStatisticsDTO
-    message: str = "Bank practice statistics retrieved successfully."
-
-
-class AttemptFileUploadResponse(BaseModel):
-    """Standard envelope for uploading an attempt file (NR-04)."""
-
-    success: bool = True
-    data: AttemptFileDTO
-    message: str = "Tệp đính kèm bài làm đã được tải lên thành công."
-
-
-class AttemptFileDeleteResponse(BaseModel):
-    """Standard envelope for deleting an attempt file (NR-04)."""
-
-    success: bool = True
-    message: str = "Tệp đính kèm bài làm đã được xóa thành công."
 
 
 # ---------------------------------------------------------------------------
@@ -367,7 +313,7 @@ async def get_bank_statistics(
     response_model=AttemptFileUploadResponse,
     status_code=status.HTTP_201_CREATED,
     summary="Upload and attach file to practice question (NR-04)",
-    description="Attach a document or image file (max 20 MB, max 3 files per question) to a question in an in-progress attempt.",
+    description="Attach a document or image file (max 20 MB, max 3 files per question) to a question in an in-progress attempt.",  # noqa: E501
 )
 async def upload_attempt_file(
     attempt_id: uuid.UUID,
@@ -411,7 +357,7 @@ async def upload_attempt_file(
     response_model=AttemptFileDeleteResponse,
     status_code=status.HTTP_200_OK,
     summary="Delete an attached attempt file (NR-04)",
-    description="Remove an attached file and delete its backing storage in MinIO. Only allowed when attempt is in_progress.",
+    description="Remove an attached file and delete its backing storage in MinIO. Only allowed when attempt is in_progress.",  # noqa: E501
 )
 async def delete_attempt_file(
     attempt_id: uuid.UUID,
@@ -459,9 +405,46 @@ async def download_attempt_file(
         return Response(
             content=file_bytes,
             media_type=file_type,
-            headers={"Content-Disposition": f'attachment; filename="{file_name}"'},
+            headers={"Content-Disposition": build_content_disposition(file_name)},
         )
     except AttemptNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except AttemptFileNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get(
+    "/attempts/{attempt_id}/export",
+    summary="Export graded practice attempt review as PDF or DOCX (YC 10)",
+    description=(
+        "Export a graded practice attempt including student answers, per-question scores, "
+        "AI/deterministic feedback, reference answers, and CLO badges in PDF or DOCX format."
+    ),
+)
+async def export_practice_attempt(
+    attempt_id: uuid.UUID,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    export_service: Annotated[ExportService, Depends(get_export_service)],
+    format: Annotated[
+        Literal["pdf", "docx"],
+        Query(description="Output file format ('pdf' or 'docx')"),
+    ] = "pdf",
+) -> Response:
+    """Render and download a graded practice attempt review in PDF or DOCX format."""
+    try:
+        payload = await export_service.export_practice_attempt(
+            user_id=current_user.id,
+            attempt_id=attempt_id,
+            fmt=format,
+        )
+        return Response(
+            content=payload.content,
+            media_type=payload.media_type,
+            headers={"Content-Disposition": payload.content_disposition},
+        )
+    except ExportNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ExportForbiddenError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ExportValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

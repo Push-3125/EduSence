@@ -25,6 +25,13 @@ export function normalizeChatMessage(message: MessageData): MessageData {
     degraded: Boolean(message.degraded || message.model_name === 'edusense-degraded'),
     reason: message.reason ?? null,
     degraded_message: message.degraded_message ?? null,
+    confidence_score:
+      typeof message.confidence_score === 'number' && Number.isFinite(message.confidence_score)
+        ? message.confidence_score
+        : null,
+    confidence_level: message.confidence_level ?? null,
+    confidence_breakdown: message.confidence_breakdown ?? null,
+    gate_decision: message.gate_decision ?? null,
   };
 }
 
@@ -45,6 +52,14 @@ export function normalizeChatResponse(data: ChatResponseData): ChatResponseData 
   const degraded = Boolean(data.degraded);
   const reason = data.reason ?? null;
   const degradedMessage = data.degraded_message ?? null;
+  const confidenceScore =
+    typeof data.confidence_score === 'number' && Number.isFinite(data.confidence_score)
+      ? data.confidence_score
+      : (data.message?.confidence_score ?? null);
+  const confidenceLevel = data.confidence_level ?? data.message?.confidence_level ?? null;
+  const confidenceBreakdown =
+    data.confidence_breakdown ?? data.message?.confidence_breakdown ?? null;
+  const gateDecision = data.gate_decision ?? data.message?.gate_decision ?? null;
 
   const normalizedMessage = data.message
     ? normalizeChatMessage({
@@ -54,6 +69,10 @@ export function normalizeChatResponse(data: ChatResponseData): ChatResponseData 
         degraded: data.message.degraded ?? degraded,
         reason: data.message.reason ?? reason,
         degraded_message: data.message.degraded_message ?? degradedMessage,
+        confidence_score: data.message.confidence_score ?? confidenceScore,
+        confidence_level: data.message.confidence_level ?? confidenceLevel,
+        confidence_breakdown: data.message.confidence_breakdown ?? confidenceBreakdown,
+        gate_decision: data.message.gate_decision ?? gateDecision,
       })
     : null;
 
@@ -65,6 +84,10 @@ export function normalizeChatResponse(data: ChatResponseData): ChatResponseData 
     degraded,
     reason,
     degraded_message: degradedMessage,
+    confidence_score: confidenceScore,
+    confidence_level: confidenceLevel,
+    confidence_breakdown: confidenceBreakdown,
+    gate_decision: gateDecision,
   };
 }
 

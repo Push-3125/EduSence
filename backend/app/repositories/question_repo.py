@@ -9,300 +9,23 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import Depends
-from pgvector.sqlalchemy import Vector
-from sqlalchemy import (
-    Boolean,
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    Index,
-    Integer,
-    String,
-    Text,
-    UniqueConstraint,
-    func,
-    or_,
-    select,
-    text,
-    update,
-)
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship, selectinload
+from sqlalchemy.orm import selectinload
 
-from app.core.database import Base, get_db
+from app.core.config import settings
+from app.core.database import get_db
+from app.models.question import Question, QuestionBank, QuestionBankItem, UserQuestionHistory
 from app.repositories.chapter_repo import CourseChapter
 from app.repositories.course_repo import Course
-from app.repositories.document_repo import Document
-from app.repositories.user_repo import User
 
 # ---------------------------------------------------------------------------
 # SQLAlchemy Models
 # ---------------------------------------------------------------------------
-
-
-class QuestionBank(Base):
-    """Question bank model representing question_banks table."""
-
-    __tablename__ = "question_banks"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    course_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("courses.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    document_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("documents.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    name: Mapped[str] = mapped_column(String(255), nullable=False)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    bank_type: Mapped[str] = mapped_column(
-        String(30), server_default="document", default="document", nullable=False
-    )
-    preset_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
-    chapter_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    chapter_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    status: Mapped[str] = mapped_column(
-        String(20), server_default="ACTIVE", default="ACTIVE", nullable=False
-    )
-    question_count: Mapped[int] = mapped_column(
-        Integer, server_default=text("0"), default=0, nullable=False
-    )
-    source_type: Mapped[str | None] = mapped_column(String(30), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
-    )
-
-    questions: Mapped[list[Question]] = relationship(
-        "Question",
-        back_populates="question_bank",
-        order_by="Question.created_at.asc()",
-        cascade="all, delete-orphan",
-        lazy="selectin",
-    )
-    bank_items: Mapped[list[QuestionBankItem]] = relationship(
-        "QuestionBankItem",
-        back_populates="bank",
-        order_by="QuestionBankItem.position.asc()",
-        cascade="all, delete-orphan",
-        lazy="selectin",
-    )
-    user: Mapped[User] = relationship("User", lazy="select")
-    course: Mapped[Course | None] = relationship("Course", lazy="select")
-    document: Mapped[Document | None] = relationship("Document", lazy="select")
-
-    @property
-    def effective_questions(self) -> list[Question]:
-        """Return questions via M2M question_bank_items if present, else legacy question_bank_id relation."""
-        if self.bank_items:
-            ordered = sorted(self.bank_items, key=lambda item: item.position)
-            resolved = [item.question for item in ordered if item.question is not None]
-            if resolved:
-                return resolved
-        return list(self.questions or [])
-
-    __table_args__ = (
-        Index("idx_question_banks_user_created", "user_id", text("created_at DESC")),
-        Index("idx_question_banks_course_preset", "course_id", "preset_type"),
-    )
-
-
-class Question(Base):
-    """Question model representing questions table."""
-
-    __tablename__ = "questions"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    question_bank_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("question_banks.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    course_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("courses.id", ondelete="CASCADE"),
-        nullable=True,
-    )
-    chapter_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("course_chapters.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    question_type: Mapped[str] = mapped_column(String(20), nullable=False)
-    content: Mapped[str] = mapped_column(Text, nullable=False)
-    options: Mapped[Any | None] = mapped_column(JSONB, nullable=True)
-    correct_answer: Mapped[str | None] = mapped_column(Text, nullable=True)
-    explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
-    difficulty: Mapped[str] = mapped_column(
-        String(10), server_default="medium", default="medium", nullable=False
-    )
-    taxonomy_level: Mapped[str | None] = mapped_column(
-        String(30), server_default="comprehension", default="comprehension", nullable=True
-    )
-    chapter_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    chapter_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    question_embedding: Mapped[list[float] | None] = mapped_column(Vector(768), nullable=True)
-    created_by: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="SET NULL"),
-        nullable=True,
-    )
-    is_visible_to_creator: Mapped[bool] = mapped_column(
-        Boolean, server_default=text("true"), default=True, nullable=False
-    )
-    usage_count: Mapped[int] = mapped_column(
-        Integer, server_default=text("1"), default=1, nullable=False
-    )
-    citation_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        server_default=func.now(),
-        onupdate=func.now(),
-        nullable=False,
-    )
-
-    question_bank: Mapped[QuestionBank] = relationship(
-        "QuestionBank",
-        back_populates="questions",
-        lazy="select",
-    )
-
-    __table_args__ = (
-        Index("idx_questions_bank_id", "question_bank_id"),
-        Index("idx_questions_bank_chapter", "question_bank_id", "chapter_index"),
-        Index(
-            "idx_questions_course_chapter_type",
-            "course_id",
-            "chapter_id",
-            "question_type",
-        ),
-        Index(
-            "idx_questions_course_type_diff",
-            "course_id",
-            "question_type",
-            "difficulty",
-        ),
-        Index(
-            "idx_questions_embedding_hnsw",
-            "question_embedding",
-            postgresql_using="hnsw",
-            postgresql_with={"m": 16, "ef_construction": 64},
-            postgresql_ops={"question_embedding": "vector_cosine_ops"},
-        ),
-        CheckConstraint(
-            "question_type IN ('multiple_choice', 'short_answer', 'essay')",
-            name="ck_questions_type",
-        ),
-        CheckConstraint(
-            "difficulty IN ('easy', 'medium', 'hard')",
-            name="ck_questions_difficulty",
-        ),
-        CheckConstraint(
-            "(question_type = 'multiple_choice' AND options IS NOT NULL AND jsonb_typeof(options) = 'array') OR (question_type IN ('short_answer', 'essay'))",
-            name="ck_questions_options",
-        ),
-        CheckConstraint(
-            "taxonomy_level IS NULL OR taxonomy_level IN ('recognition', 'comprehension', 'application', 'advanced_application')",
-            name="ck_questions_taxonomy_level",
-        ),
-        Index("idx_questions_creator_visible", "created_by", "is_visible_to_creator"),
-    )
-
-
-class QuestionBankItem(Base):
-    """Many-to-many junction table linking question_banks and shared questions."""
-
-    __tablename__ = "question_bank_items"
-
-    bank_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("question_banks.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    question_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("questions.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    position: Mapped[int] = mapped_column(
-        Integer, server_default=text("0"), default=0, nullable=False
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-
-    bank: Mapped[QuestionBank] = relationship(
-        "QuestionBank",
-        back_populates="bank_items",
-        lazy="select",
-    )
-    question: Mapped[Question] = relationship(
-        "Question",
-        lazy="selectin",
-    )
-
-    __table_args__ = (
-        Index("idx_question_bank_items_bank_pos", "bank_id", "position"),
-        Index("idx_question_bank_items_question_id", "question_id"),
-    )
-
-
-class UserQuestionHistory(Base):
-    """Tracks questions answered by a user to avoid immediate repetition when sampling."""
-
-    __tablename__ = "user_question_history"
-
-    id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    question_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("questions.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    answered_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-
-    __table_args__ = (
-        UniqueConstraint(
-            "user_id",
-            "question_id",
-            name="uq_user_question_history_user_question",
-        ),
-        Index("idx_user_question_history_user_answered", "user_id", text("answered_at DESC")),
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -428,6 +151,27 @@ class QuestionRepository:
         )
         res = await self.session.execute(stmt)
         return list(res.scalars().all()), total
+
+    async def list_chapter_bank_names(
+        self,
+        *,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        chapter_index: int,
+    ) -> list[str]:
+        """Return active chapter-quiz bank names for sequential version numbering."""
+        stmt = select(QuestionBank.name).where(
+            QuestionBank.user_id == user_id,
+            QuestionBank.course_id == course_id,
+            QuestionBank.chapter_index == chapter_index,
+            QuestionBank.status == "ACTIVE",
+            or_(
+                QuestionBank.preset_type == "chapter_review",
+                QuestionBank.bank_type == "chapter",
+            ),
+        )
+        res = await self.session.execute(stmt)
+        return [str(name) for name in res.scalars().all() if name]
 
     async def find_duplicate_bank(
         self,
@@ -665,6 +409,8 @@ class QuestionRepository:
                 chapter_index=item.get("chapter_index"),
                 chapter_name=item.get("chapter_name"),
                 question_embedding=item.get("question_embedding"),
+                accepted_synonyms=list(item.get("accepted_synonyms") or []),
+                clo_ids=[str(c) for c in (item.get("clo_ids") or [])],
                 created_by=item.get("created_by") or resolved_created_by,
                 is_visible_to_creator=item.get("is_visible_to_creator", True),
                 usage_count=item.get("usage_count", 1),
@@ -850,9 +596,21 @@ class QuestionRepository:
         course_id: uuid.UUID,
         question_type: str,
         query_embedding: list[float],
-        min_similarity: float = 0.90,
+        min_similarity: float | None = None,
     ) -> Question | None:
-        """Find a semantically near-duplicate question in the same course and type."""
+        """Find a semantically near-duplicate question in the same course and type (Audit #41)."""
+        threshold = (
+            float(min_similarity)
+            if min_similarity is not None
+            else float(settings.question_dedup_similarity_threshold)
+        )
+        # Enable pgvector 0.8+ iterative HNSW scan so tenant/course WHERE filters never starve recall
+        try:
+            async with self.session.begin_nested():
+                await self.session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+        except Exception:
+            pass
+
         distance = Question.question_embedding.cosine_distance(query_embedding)
         similarity = 1.0 - distance
         stmt = (
@@ -863,7 +621,7 @@ class QuestionRepository:
                 Question.course_id == course_id,
                 Question.question_type == question_type,
                 Question.question_embedding.isnot(None),
-                similarity >= min_similarity,
+                similarity >= threshold,
             )
             .order_by(distance.asc())
             .limit(1)
@@ -1062,6 +820,7 @@ class QuestionRepository:
         question_type: str,
         difficulty: str,
         limit: int,
+        user_id: uuid.UUID | None = None,
         chapter_ids: list[uuid.UUID] | None = None,
         course_code: str | None = None,
         course_name: str | None = None,
@@ -1069,20 +828,20 @@ class QuestionRepository:
         chapter_titles: list[str] | None = None,
         exclude_question_ids: list[uuid.UUID] | None = None,
     ) -> list[Question]:
-        """Sample questions from the shared Global Pool without filtering by created_by.
+        """Sample questions strictly scoped to user_id (QĐ #7 / Audit #7: zero cross-tenant leakage).
 
-        Priority 1: Direct course_id + chapter_id match.
-        Priority 2: Cross-user match by normalized course_code (or exact normalized course_name
-                    when course_code is absent) combined with chapter_index / chapter_name.
+        Priority 1: Direct user_id + course_id + chapter_id match.
+        Priority 2: Same user's other courses with matching normalized course_code/course_name.
         """
-        if limit <= 0 or not getattr(self, "session", None):
+        if limit <= 0 or user_id is None or not getattr(self, "session", None):
             return []
 
         excluded_set = set(exclude_question_ids or [])
         collected: list[Question] = []
 
-        # Priority 1: Direct course_id + chapter_ids match
+        # Priority 1: Direct user_id + course_id + chapter_ids match
         direct_filters = [
+            QuestionBank.user_id == user_id,
             Question.course_id == course_id,
             Question.question_type == question_type,
             Question.difficulty == difficulty,
@@ -1094,6 +853,7 @@ class QuestionRepository:
 
         stmt_direct = (
             select(Question)
+            .join(QuestionBank, Question.question_bank_id == QuestionBank.id)
             .where(*direct_filters)
             .order_by(func.random())
             .limit(limit)
@@ -1107,12 +867,14 @@ class QuestionRepository:
         if remaining <= 0:
             return collected[:limit]
 
-        # Priority 2: Cross-user Global Pool by normalized course_code / course.name + chapter_index / title
+        # Priority 2: Same user's courses matching normalized course_code / course_name (strict user_id)
         norm_code = course_code.strip().lower() if course_code and course_code.strip() else None
         norm_name = course_name.strip().lower() if course_name and course_name.strip() else None
 
         if norm_code or norm_name:
             global_filters: list[Any] = [
+                QuestionBank.user_id == user_id,
+                Course.user_id == user_id,
                 Question.question_type == question_type,
                 Question.difficulty == difficulty,
             ]
@@ -1138,6 +900,7 @@ class QuestionRepository:
 
             stmt_global = (
                 select(Question)
+                .join(QuestionBank, Question.question_bank_id == QuestionBank.id)
                 .join(Course, Question.course_id == Course.id)
                 .outerjoin(CourseChapter, Question.chapter_id == CourseChapter.id)
                 .where(*global_filters)
@@ -1249,6 +1012,17 @@ class QuestionRepository:
         res = await self.session.execute(stmt)
         by_id = {q.id: q for q in res.scalars().all()}
         return [by_id[qid] for qid in question_ids if qid in by_id]
+
+    async def list_questions_missing_embedding(self, limit: int = 64) -> list[Question]:
+        """Fetch oldest questions whose question_embedding vector is NULL."""
+        stmt = (
+            select(Question)
+            .where(Question.question_embedding.is_(None))
+            .order_by(Question.created_at.asc())
+            .limit(limit)
+        )
+        res = await self.session.execute(stmt)
+        return list(res.scalars().all())
 
 
 # ---------------------------------------------------------------------------

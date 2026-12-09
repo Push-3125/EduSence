@@ -12,26 +12,13 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
 
 from app.core.security import get_current_active_user
+from app.schemas.jobs import JobStatusResponse
 from app.services.auth_service import UserDTO
-from app.services.summary_service import (
-    JobDTO,
-    JobNotFoundError,
-    SummaryService,
-    get_summary_service,
-)
+from app.services.summary_service import JobNotFoundError, SummaryService, get_summary_service
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
-
-
-class JobStatusResponse(BaseModel):
-    """Standardized API response envelope for background job status."""
-
-    success: bool = True
-    data: JobDTO
-    message: str = "Job status retrieved successfully."
 
 
 @router.get(

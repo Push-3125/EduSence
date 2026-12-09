@@ -1,4 +1,6 @@
-"""Tests for Course NotebookLM features: Course summaries, chapter extraction, preset exam generation, and deduplication."""
+"""Tests for Course NotebookLM features: Course summaries, chapter extraction, preset exam generation, and
+deduplication.
+"""
 
 import uuid
 from datetime import UTC, datetime
@@ -229,6 +231,7 @@ async def test_course_summary_reraises_quota_and_rate_limit_and_logs_adapter_mod
     quota_service.reserve.return_value.__aexit__ = AsyncMock(return_value=False)
 
     sanitizer = MagicMock()
+    sanitizer.sanitize_document_context.side_effect = lambda text, **kwargs: text
     isolated = MagicMock()
     isolated.user_content = "Prompt"
     isolated.system_instruction = "System"
@@ -251,18 +254,19 @@ async def test_course_summary_reraises_quota_and_rate_limit_and_logs_adapter_mod
         sanitizer=sanitizer,
     )
 
-    gemini_adapter.agenerate_structured = AsyncMock(side_effect=GeminiRateLimitError("429 upstream"))
-    with pytest.raises(GeminiRateLimitError):
-        await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
+    with patch("app.services.course_summary_service.get_redis_client", return_value=None):
+        gemini_adapter.agenerate_structured = AsyncMock(side_effect=GeminiRateLimitError("429 upstream"))
+        with pytest.raises(GeminiRateLimitError):
+            await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
 
-    gemini_adapter.agenerate_structured = AsyncMock(side_effect=QuotaExceededError("Daily quota reached"))
-    with pytest.raises(QuotaExceededError):
-        await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
+        gemini_adapter.agenerate_structured = AsyncMock(side_effect=QuotaExceededError("Daily quota reached"))
+        with pytest.raises(QuotaExceededError):
+            await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
 
-    gemini_adapter.agenerate_structured = AsyncMock(
-        return_value=GeneratedCourseSummary(overview="Tổng quan chuẩn", chapters=[], key_concepts=[])
-    )
-    dto = await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
+        gemini_adapter.agenerate_structured = AsyncMock(
+            return_value=GeneratedCourseSummary(overview="Tổng quan chuẩn", chapters=[], key_concepts=[])
+        )
+        dto = await service.generate_or_update_summary(user_id=user_id, course_id=course_id)
     assert dto.model_name == "gemini-3.8-flash"
     assert summary_repo.upsert_summary.await_args.kwargs["model_name"] == "gemini-3.8-flash"
     assert usage_logger.log_ai_call.await_args.kwargs["model_name"] == "gemini-3.8-flash"
@@ -387,116 +391,6 @@ async def test_consolidate_course_questions_handles_ndarray_embeddings_and_run_k
     cloned_arg = mock_question_repo.add_questions.await_args.kwargs["questions_data"]
     assert all(isinstance(item["question_embedding"], list) for item in cloned_arg)
 
-
-
-@pytest.mark.asyncio
-async def test_generate_course_project_from_content_creates_one_project() -> None:
-    """Verify auto-generating a single course project assignment from course content."""
-    from app.repositories.assignment_repo import Assignment
-    from app.services.assignment_service import AssignmentService, GeneratedCourseProject
-    from app.services.sanitizer import PromptSanitizer
-
-    user_id = uuid.uuid4()
-    course_id = uuid.uuid4()
-    due_at = datetime(2026, 12, 18, 16, 59, 0, tzinfo=UTC)
-
-    created_model = MagicMock(spec=Assignment)
-    created_model.id = uuid.uuid4()
-    created_model.course_id = course_id
-    created_model.title = "Đồ án môn học: Xây dựng hệ thống phân tích dữ liệu"
-    created_model.description = "1) Mục tiêu...\n2) Yêu cầu...\n3) Sản phẩm nộp..."
-    created_model.due_at = due_at
-    created_model.priority = "high"
-    created_model.status = "pending"
-    created_model.completed_at = None
-    created_model.ai_review_status = "none"
-    created_model.ai_score = None
-    created_model.ai_max_score = 10.0
-    created_model.ai_feedback = None
-    created_model.ai_rubric_breakdown = None
-    created_model.ai_reviewed_at = None
-    created_model.created_at = datetime.now(UTC)
-    created_model.updated_at = datetime.now(UTC)
-    created_model.files = []
-
-    assignment_repo = MagicMock()
-    assignment_repo.list_by_course = AsyncMock(return_value=[])
-    assignment_repo.create = AsyncMock(return_value=created_model)
-
-    gemini_adapter = MagicMock()
-    gemini_adapter.model = "gemini-test"
-    gemini_adapter.agenerate_structured = AsyncMock(
-        return_value=GeneratedCourseProject(
-            title="Đồ án môn học: Xây dựng hệ thống phân tích dữ liệu",
-            description="1) Mục tiêu...\n2) Yêu cầu...\n3) Sản phẩm nộp...",
-        )
-    )
-
-    usage_logger = MagicMock()
-    usage_logger.log_ai_call = AsyncMock()
-
-    service = AssignmentService(
-        assignment_repo=assignment_repo,
-        course_repo=MagicMock(),
-        gemini_adapter=gemini_adapter,
-        usage_logger=usage_logger,
-        sanitizer=PromptSanitizer(),
-    )
-
-    dto = await service.generate_course_project_from_content(
-        user_id=user_id,
-        course_id=course_id,
-        course_name="Khoa học dữ liệu",
-        course_contexts=["Chương 1: Thu thập dữ liệu", "Chương 2: Tiền xử lý"],
-        due_at=due_at,
-        reserve_quota=False,
-    )
-
-    assert dto is not None
-    assert dto.title == "Đồ án môn học: Xây dựng hệ thống phân tích dữ liệu"
-    assert dto.priority == "high"
-    assert dto.status == "pending"
-    assert dto.due_at == due_at
-    assignment_repo.create.assert_awaited_once()
-    usage_logger.log_ai_call.assert_awaited_once()
-    assert usage_logger.log_ai_call.await_args.kwargs["feature"] == "assignment_gen"
-
-
-@pytest.mark.asyncio
-async def test_generate_course_project_from_content_skips_when_assignment_exists() -> None:
-    """Ensure no duplicate project is created when the course already has assignments."""
-    from app.services.assignment_service import AssignmentService
-    from app.services.sanitizer import PromptSanitizer
-
-    user_id = uuid.uuid4()
-    course_id = uuid.uuid4()
-
-    assignment_repo = MagicMock()
-    assignment_repo.list_by_course = AsyncMock(return_value=[MagicMock()])
-    assignment_repo.create = AsyncMock()
-
-    gemini_adapter = MagicMock()
-    gemini_adapter.agenerate_structured = AsyncMock()
-
-    service = AssignmentService(
-        assignment_repo=assignment_repo,
-        course_repo=MagicMock(),
-        gemini_adapter=gemini_adapter,
-        sanitizer=PromptSanitizer(),
-    )
-
-    dto = await service.generate_course_project_from_content(
-        user_id=user_id,
-        course_id=course_id,
-        course_name="Khoa học dữ liệu",
-        course_contexts=["Chương 1: Giới thiệu"],
-        due_at=datetime.now(UTC),
-        reserve_quota=False,
-    )
-
-    assert dto is None
-    gemini_adapter.agenerate_structured.assert_not_called()
-    assignment_repo.create.assert_not_called()
 
 
 def test_estimate_chapter_study_days_and_dynamic_schedule() -> None:

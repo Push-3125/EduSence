@@ -346,6 +346,27 @@ class MockQuotaService(AIQuotaService):
         self.should_fail_unavailable = should_fail_unavailable
         self.reserved_calls: list[tuple[uuid.UUID | str, str]] = []
 
+    async def check_quota(
+        self,
+        user_id: uuid.UUID | str,
+        plan_code: str = "free",
+        target_date: Any = None,
+        feature: str | None = None,
+    ) -> QuotaStatus:
+        if self.should_fail_unavailable:
+            raise QuotaServiceUnavailableError("Redis is offline (fail-closed).")
+        uid = uuid.UUID(str(user_id)) if not isinstance(user_id, uuid.UUID) else user_id
+        return QuotaStatus(
+            user_id=uid,
+            plan_code=plan_code,
+            limit=10,
+            used=10 if self.should_fail_exhausted else 1,
+            remaining=0 if self.should_fail_exhausted else 9,
+            reset_at=datetime.now(UTC),
+            is_warning=False,
+            can_proceed=not self.should_fail_exhausted,
+        )
+
     @asynccontextmanager
     async def reserve(
         self,
@@ -589,7 +610,7 @@ async def test_subjective_essay_grading_with_full_rubric_breakdown(
         [
             {
                 "question_type": "essay",
-                "content": "Phân tích tác động của chính sách tiền tệ thắt chặt đối với lạm phát và tăng trưởng kinh tế.",
+                "content": "Phân tích tác động của chính sách tiền tệ thắt chặt đối với lạm phát và tăng trưởng kinh tế.",  # noqa: E501
                 "options": None,
                 "correct_answer": (
                     "Chính sách tiền tệ thắt chặt làm tăng lãi suất, giảm cung tiền, hạn chế tiêu dùng và đầu tư, "
@@ -647,7 +668,8 @@ async def test_subjective_essay_grading_with_full_rubric_breakdown(
 
     student_essay = (
         "Khi ngân hàng trung ương thực hiện thắt chặt tiền tệ, lãi suất cơ bản tăng lên khiến chi phí vay vốn cao hơn. "
-        "Do đó các doanh nghiệp thu hẹp đầu tư và người dân giảm chi tiêu tiêu dùng. Tổng cầu giảm làm hạ nhiệt lạm phát, "
+        "Do đó các doanh nghiệp thu hẹp đầu tư và người dân giảm chi tiêu tiêu dùng. Tổng cầu giảm làm hạ nhiệt "
+        "lạm phát, "
         "tuy nhiên tốc độ tăng trưởng GDP cũng bị chậm lại trong ngắn hạn."
     )
     answers = [AnswerSubmissionDTO(question_id=questions[0].id, answer_text=student_essay)]
@@ -722,9 +744,9 @@ async def test_mixed_quiz_attempt_scoring(
             },
             {
                 "question_type": "essay",
-                "content": "Nêu ý nghĩa lịch sử của chiến thắng Điện Biên Phủ đối với phong trào giải phóng dân tộc trên thế giới.",
+                "content": "Nêu ý nghĩa lịch sử của chiến thắng Điện Biên Phủ đối với phong trào giải phóng dân tộc trên thế giới.",  # noqa: E501
                 "options": None,
-                "correct_answer": "Là mốc son chói lọi cổ vũ các dân tộc thuộc địa đứng lên đấu tranh tự giải phóng, mở đầu sự sụp đổ của chủ nghĩa thực dân cũ.",
+                "correct_answer": "Là mốc son chói lọi cổ vũ các dân tộc thuộc địa đứng lên đấu tranh tự giải phóng, mở đầu sự sụp đổ của chủ nghĩa thực dân cũ.",  # noqa: E501
                 "explanation": "Ý nghĩa trong nước và quốc tế.",
             },
         ],
@@ -778,7 +800,7 @@ async def test_mixed_quiz_attempt_scoring(
         AnswerSubmissionDTO(question_id=questions[0].id, answer_text="1954"),
         AnswerSubmissionDTO(
             question_id=questions[1].id,
-            answer_text="Chiến thắng đã đập tan ách thống trị của thực dân Pháp, cổ vũ phong trào giải phóng dân tộc ở Á, Phi, Mỹ Latinh.",
+            answer_text="Chiến thắng đã đập tan ách thống trị của thực dân Pháp, cổ vũ phong trào giải phóng dân tộc ở Á, Phi, Mỹ Latinh.",  # noqa: E501
         ),
     ]
 
@@ -1007,7 +1029,9 @@ async def test_prompt_injection_in_essay_is_fenced(
     mock_usage: MockUsageLogger,
     real_sanitizer: PromptSanitizer,
 ) -> None:
-    """Prompt injection payloads inside student essay answers are strictly fenced inside <user_query> tags (Invariant 13)."""
+    """Prompt injection payloads inside student essay answers are strictly fenced inside <user_query> tags (Invariant
+    13).
+    """
     user_id = uuid.uuid4()
     bank = await fake_question_repo.create_bank(user_id=user_id, name="Security Test Bank")
     questions = await fake_question_repo.add_questions(
@@ -1142,7 +1166,7 @@ async def test_practice_repository_methods_with_mock_session() -> None:
             "max_score": 50.0,
             "feedback": "Great",
             "rationale": "Well explained",
-            "rubric_breakdown": [{"criterion_name": "Accuracy", "max_points": 50.0, "awarded_points": 50.0, "comment": "Good"}],
+            "rubric_breakdown": [{"criterion_name": "Accuracy", "max_points": 50.0, "awarded_points": 50.0, "comment": "Good"}],  # noqa: E501
             "reference_answer": "Ref",
             "grader_model": "gemini-2.5-flash",
         }

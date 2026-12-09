@@ -1,4 +1,4 @@
-"""Consolidated Academic Calendar Service aggregating class sessions, assignments, and exams (US 2.8)."""
+"""Consolidated Academic Calendar Service aggregating class sessions, study plan items, and exams (US 2.8)."""
 
 import uuid
 from dataclasses import dataclass, field
@@ -7,11 +7,6 @@ from typing import Annotated, Any, Literal
 
 from fastapi import Depends
 
-from app.repositories.assignment_repo import (
-    Assignment,
-    AssignmentRepository,
-    get_assignment_repo,
-)
 from app.repositories.course_repo import (
     Course,
     CourseRepository,
@@ -34,8 +29,8 @@ from app.repositories.study_plan_repo import (
 )
 from app.services.course_service import CourseNotFoundError
 
-CalendarEventType = Literal["class_session", "assignment", "exam", "study_plan_item"]
-VALID_EVENT_TYPES: set[str] = {"class_session", "assignment", "exam", "study_plan_item"}
+CalendarEventType = Literal["class_session", "exam", "study_plan_item"]
+VALID_EVENT_TYPES: set[str] = {"class_session", "exam", "study_plan_item"}
 
 
 class CalendarServiceError(Exception):
@@ -88,14 +83,12 @@ class CalendarService:
     def __init__(
         self,
         course_repo: CourseRepository,
-        assignment_repo: AssignmentRepository,
         exam_repo: ExamRepository,
         schedule_repo: ScheduleRepository,
         study_plan_repo: StudyPlanRepository | None = None,
         study_plan_service: Any | None = None,
     ) -> None:
         self.course_repo = course_repo
-        self.assignment_repo = assignment_repo
         self.exam_repo = exam_repo
         self.schedule_repo = schedule_repo
         self.study_plan_repo = study_plan_repo
@@ -116,7 +109,7 @@ class CalendarService:
             from_date: Starting datetime boundary (inclusive).
             to_date: Ending datetime boundary (inclusive).
             course_id: Optional course filter.
-            event_types: Optional list of event types to include ('class_session', 'assignment', 'exam').
+            event_types: Optional list of event types to include ('class_session', 'study_plan_item', 'exam').
 
         Returns:
             CalendarAggregatedDTO with chronologically ordered uniform events.
@@ -255,65 +248,7 @@ class CalendarService:
                 )
 
         # -------------------------------------------------------------------
-        # 2. Assignments
-        # -------------------------------------------------------------------
-        if "assignment" in active_types:
-            assignments: list[Assignment] = []
-            if hasattr(self.assignment_repo, "list_by_date_range"):
-                assignments = await self.assignment_repo.list_by_date_range(
-                    user_id=user_id,
-                    from_date=from_dt,
-                    to_date=to_dt,
-                    course_id=course_id,
-                )
-            else:
-                res = await self.assignment_repo.list_by_user(
-                    user_id=user_id,
-                    course_id=course_id,
-                    limit=1000,
-                )
-                raw_assignments = res[0] if isinstance(res, tuple) else res
-                assignments = [
-                    a
-                    for a in raw_assignments
-                    if a.due_at is not None
-                    and (from_dt <= (a.due_at if a.due_at.tzinfo else a.due_at.replace(tzinfo=UTC)) <= to_dt)
-                ]
-
-            for a in assignments:
-                if not a.due_at:
-                    continue
-                a_due = a.due_at if a.due_at.tzinfo else a.due_at.replace(tzinfo=UTC)
-                if not (from_dt <= a_due <= to_dt):
-                    continue
-
-                if a.course_id not in courses_map:
-                    continue
-
-                if course_id is not None and a.course_id != course_id:
-                    continue
-
-                c = courses_map[a.course_id]
-
-                aggregated_events.append(
-                    CalendarEventDTO(
-                        id=a.id,
-                        event_type="assignment",
-                        title=a.title,
-                        course_id=c.id,
-                        course_name=c.name,
-                        course_code=c.course_code,
-                        start_time=a_due,
-                        end_time=None,
-                        location=None,
-                        status=a.status,
-                        priority=a.priority,
-                        description=a.description,
-                    )
-                )
-
-        # -------------------------------------------------------------------
-        # 3. Exams
+        # 2. Exams
         # -------------------------------------------------------------------
         if "exam" in active_types:
             exams: list[Exam] = []
@@ -449,7 +384,6 @@ class CalendarService:
 
 def get_calendar_service(
     course_repo: Annotated[CourseRepository, Depends(get_course_repo)],
-    assignment_repo: Annotated[AssignmentRepository, Depends(get_assignment_repo)],
     exam_repo: Annotated[ExamRepository, Depends(get_exam_repo)],
     schedule_repo: Annotated[ScheduleRepository, Depends(get_schedule_repo)],
     study_plan_repo: Annotated[StudyPlanRepository, Depends(get_study_plan_repo)],
@@ -457,7 +391,6 @@ def get_calendar_service(
     """FastAPI dependency provider for CalendarService."""
     return CalendarService(
         course_repo=course_repo,
-        assignment_repo=assignment_repo,
         exam_repo=exam_repo,
         schedule_repo=schedule_repo,
         study_plan_repo=study_plan_repo,

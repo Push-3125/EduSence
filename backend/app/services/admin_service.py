@@ -1,12 +1,15 @@
-"""Admin user management service handling student listing, details, suspension/activation, and plan overrides (US 2.22)."""
+"""Admin user management service handling student listing, details, suspension/activation, and plan overrides (US
+2.22).
+"""
 
 from __future__ import annotations
 
+import logging
 import math
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends
 
@@ -28,6 +31,8 @@ from app.repositories.quota_repo import (
 from app.repositories.user_repo import User, UserRepository, get_user_repo
 from app.services.auth_service import UserDTO
 from app.services.quota_service import AIQuotaService, get_quota_service
+
+logger = logging.getLogger(__name__)
 
 
 class AdminServiceError(Exception):
@@ -471,6 +476,43 @@ class AdminUserService:
             days_remaining=0,
         )
 
+    async def delete_student(
+        self,
+        *,
+        admin_user: UserDTO | User,
+        student_id: uuid.UUID,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> None:
+        """Delete a student account (cascade via FKs), forbidding self-deletion and logging audit event."""
+        admin_id = admin_user.id
+        if admin_id == student_id:
+            raise AdminActionError("Administrators cannot delete their own account.")
+
+        target = await self.user_repo.get_by_id(student_id)
+        if target is None:
+            raise AdminUserNotFoundError(f"User '{student_id}' not found.")
+
+        deleted = await self.user_repo.delete_user(student_id)
+        if not deleted:
+            raise AdminUserNotFoundError(f"User '{student_id}' not found.")
+
+        await self.audit_repo.log_security_event(
+            event_type="admin_user_deleted",
+            actor_user_id=admin_id,
+            target_user_id=student_id,
+            severity="warning",
+            ip_address=ip_address,
+            user_agent=user_agent,
+            details={
+                "deleted_user_id": str(student_id),
+                "deleted_email": target.email,
+            },
+        )
+        from app.core.auth_cache import invalidate_cached_auth_user
+
+        await invalidate_cached_auth_user(student_id)
+
 
 def get_admin_user_service(
     user_repo: Annotated[UserRepository, Depends(get_user_repo)],
@@ -557,7 +599,7 @@ class AdminAIService:
         except QuotaPolicyNotFoundError as exc:
             raise AdminActionError(str(exc)) from exc
 
-        # Update in-memory defaults on AIQuotaService if present
+        # Update in-memory defaults on AIQuotaService and invalidate Redis policy cache
         if self.quota_service:
             if norm_code == "free":
                 self.quota_service.update_limits(
@@ -569,6 +611,9 @@ class AdminAIService:
                     pro_limit=request_limit_per_day,
                     warning_threshold_percent=float(warning_threshold_percent),
                 )
+        from app.services.plan_entitlements import invalidate_quota_policy_cache
+
+        await invalidate_quota_policy_cache(norm_code)
 
         # Log security audit event (US 2.23 / Invariant 6)
         await self.audit_repo.log_security_event(
@@ -813,12 +858,14 @@ class AdminSystemService:
         job_repo: JobRepository,
         user_repo: UserRepository,
         ai_usage_repo: AIUsageRepository | None = None,
+        payment_repo: PaymentRepository | None = None,
     ) -> None:
         self.document_repo = document_repo
         self.chunk_repo = chunk_repo
         self.job_repo = job_repo
         self.user_repo = user_repo
         self.ai_usage_repo = ai_usage_repo
+        self.payment_repo = payment_repo
 
     async def get_storage_report(self) -> StorageReportDTO:
         """Fetch system-wide document storage and vector chunk metrics."""
@@ -906,6 +953,134 @@ class AdminSystemService:
             total_jobs=total_jobs,
         )
 
+    async def retry_failed_job(self, job_id: uuid.UUID) -> dict[str, Any]:
+        """Reset a failed BackgroundJob to queued and re-dispatch via TaskQueueClient."""
+        job = await self.job_repo.get_job_by_id(job_id) if hasattr(self.job_repo, "get_job_by_id") else None
+        if job is None:
+            raise AdminActionError(f"Background job '{job_id}' not found.")
+        if job.status not in ("failed", "cancelled"):
+            raise AdminActionError(
+                f"Background job '{job_id}' is in status '{job.status}' and cannot be retried."
+            )
+
+        updated = await self.job_repo.update_job_status(
+            job_id=job.id,
+            status="queued",
+            progress_percent=0,
+            error_message=None,
+        )
+        if updated is None:
+            raise AdminActionError(f"Failed to reset job '{job_id}'.")
+
+        from app.clients.queue_client import get_queue_client
+        from app.worker.idempotency import get_idempotency_guard
+
+        queue_client = get_queue_client()
+        idempotency_task_names = {
+            "document_summarization": "document_summarization",
+            "question_generation": "question.generate_bank",
+            "study_plan_generation": "study_plan_generation",
+        }
+        idem_name = idempotency_task_names.get(str(job.job_type))
+        if idem_name:
+            try:
+                get_idempotency_guard().release(str(job.id), task_name=idem_name)
+            except Exception as lock_exc:
+                logger.warning("Failed to release idempotency lock for job %s: %s", job.id, lock_exc)
+
+        raw_result = getattr(job, "result", None)
+        retry_payload = (
+            raw_result.get("_retry_payload")
+            if isinstance(raw_result, dict) and isinstance(raw_result.get("_retry_payload"), dict)
+            else None
+        )
+
+        celery_task_id = ""
+        try:
+            job_type = str(job.job_type)
+            user_id_str = str(job.user_id) if job.user_id else ""
+            if job_type == "document_summarization" and retry_payload and retry_payload.get("document_id"):
+                celery_task_id = queue_client.dispatch_task(
+                    "app.worker.tasks.summary.generate_summary",
+                    kwargs={
+                        "job_id": str(job.id),
+                        "document_id": str(retry_payload["document_id"]),
+                        "user_id": user_id_str,
+                        "summary_type": str(retry_payload.get("summary_type", "general")),
+                        "plan_code": str(retry_payload.get("plan_code", "free")),
+                        "summary_scope_mode": str(
+                            retry_payload.get("summary_scope_mode", "document_outline")
+                        ),
+                        "chapter_id": retry_payload.get("chapter_id"),
+                        "chapter_ids": retry_payload.get("chapter_ids"),
+                    },
+                    queue="summaries",
+                )
+            elif job_type == "question_generation" and retry_payload and isinstance(retry_payload.get("payload"), dict):
+                celery_task_id = queue_client.enqueue_question_bank_generation(
+                    job_id=str(job.id),
+                    user_id=user_id_str,
+                    payload=retry_payload["payload"],
+                )
+            elif (
+                job_type == "study_plan_generation"
+                and retry_payload
+                and retry_payload.get("start_date_str")
+                and retry_payload.get("end_date_str")
+            ):
+                celery_task_id = queue_client.enqueue_study_plan_generation(
+                    job_id=str(job.id),
+                    user_id=user_id_str,
+                    payload={
+                        "name": retry_payload.get("name"),
+                        "start_date_str": str(retry_payload["start_date_str"]),
+                        "end_date_str": str(retry_payload["end_date_str"]),
+                        "target_goals": retry_payload.get("target_goals"),
+                        "plan_code": str(retry_payload.get("plan_code", "free")),
+                    },
+                )
+            elif job_type not in idempotency_task_names:
+                celery_task_id = queue_client.dispatch_task(
+                    "app.worker.tasks.document_tasks.scan_stuck_document_tasks",
+                    kwargs={"limit": 50},
+                    queue="documents",
+                )
+            else:
+                logger.warning(
+                    "Admin retry for job %s (type=%s) skipped Celery dispatch: missing stored _retry_payload.",
+                    job.id,
+                    job_type,
+                )
+        except Exception as exc:
+            logger.warning("Failed to dispatch retried job %s: %s", job.id, exc)
+            celery_task_id = ""
+
+        return {
+            "job_id": str(job.id),
+            "job_type": job.job_type,
+            "status": "queued",
+            "celery_task_id": celery_task_id,
+        }
+
+    async def get_payments_report(self, days: int = 30) -> dict[str, Any]:
+        """Return SePay revenue and webhook reconciliation metrics for Admin dashboard."""
+        if days < 1 or days > 365:
+            raise AdminActionError("days must be between 1 and 365.")
+        if self.payment_repo is None:
+            return {
+                "days": days,
+                "total_revenue_vnd": 0,
+                "total_transactions": 0,
+                "completed_transactions": 0,
+                "pending_transactions": 0,
+                "needs_review_transactions": 0,
+                "failed_transactions": 0,
+                "refunded_transactions": 0,
+                "by_status": {},
+                "webhook_by_status": {},
+            }
+        return await self.payment_repo.get_admin_payment_reconciliation_stats(days=days)
+
 
 def get_admin_system_service(
     document_repo: Annotated[DocumentRepository, Depends(get_document_repo)],
@@ -913,6 +1088,7 @@ def get_admin_system_service(
     job_repo: Annotated[JobRepository, Depends(get_job_repo)],
     user_repo: Annotated[UserRepository, Depends(get_user_repo)],
     ai_usage_repo: Annotated[AIUsageRepository, Depends(get_ai_usage_repo)],
+    payment_repo: Annotated[PaymentRepository, Depends(get_payment_repo)],
 ) -> AdminSystemService:
     """FastAPI dependency provider for AdminSystemService."""
     return AdminSystemService(
@@ -921,4 +1097,5 @@ def get_admin_system_service(
         job_repo=job_repo,
         user_repo=user_repo,
         ai_usage_repo=ai_usage_repo,
+        payment_repo=payment_repo,
     )

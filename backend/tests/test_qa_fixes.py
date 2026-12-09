@@ -1,4 +1,6 @@
-"""Unit tests for Part A & Part B QA fixes (locks, incremental chapters, project lifecycle, bank filtering/dedup, citations, Vietnamese PDF normalization)."""
+"""Unit tests for Part A & Part B QA fixes (locks, incremental chapters, project lifecycle, bank filtering/dedup,
+citations, Vietnamese PDF normalization).
+"""
 
 from __future__ import annotations
 
@@ -12,9 +14,9 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.v1.courses import CourseSummaryRequest, generate_course_summary
-from app.services.assignment_service import AssignmentService, GeneratedCourseProject
 from app.services.course_summary_service import (
     ChapterItem,
+    CourseSummaryLockConflictError,
     CourseSummaryService,
     GeneratedCourseSummary,
 )
@@ -24,18 +26,41 @@ from app.services.question_generation_service import QuestionGenerationService
 
 @pytest.mark.asyncio
 async def test_generate_course_summary_redis_lock_conflict_409() -> None:
-    """POST /courses/{course_id}/summary returns 409 when summary_lock:{course_id} is held."""
+    """POST /courses/{course_id}/summary returns 409 when summary_lock:{user_id}:{course_id} is held."""
     course_id = uuid.uuid4()
     user = SimpleNamespace(id=uuid.uuid4(), current_plan_code="free")
     mock_redis = AsyncMock()
     mock_redis.set = AsyncMock(return_value=False)
-    mock_summary_service = MagicMock()
-    mock_summary_service.generate_or_update_summary = AsyncMock()
 
+    # 1. Verify CourseSummaryService raises CourseSummaryLockConflictError when Redis lock is held
+    summary_repo = AsyncMock()
+    summary_repo.get_by_course_id.return_value = None
+    locked_service = CourseSummaryService(
+        course_repo=AsyncMock(),
+        document_repo=AsyncMock(),
+        chunk_repo=AsyncMock(),
+        summary_repo=summary_repo,
+        gemini_adapter=MagicMock(),
+        usage_logger=AsyncMock(),
+        quota_service=MagicMock(),
+        sanitizer=MagicMock(),
+    )
     with (
-        patch("app.api.v1.courses.get_redis_client", return_value=mock_redis),
-        pytest.raises(HTTPException) as exc_info,
+        patch("app.services.course_summary_service.get_redis_client", return_value=mock_redis),
+        pytest.raises(CourseSummaryLockConflictError),
     ):
+        await locked_service.generate_or_update_summary(
+            user_id=user.id,
+            course_id=course_id,
+            force_refresh=True,
+        )
+
+    # 2. Verify API router translates CourseSummaryLockConflictError to HTTP 409
+    mock_summary_service = MagicMock()
+    mock_summary_service.generate_or_update_summary = AsyncMock(
+        side_effect=CourseSummaryLockConflictError("lock held")
+    )
+    with pytest.raises(HTTPException) as exc_info:
         await generate_course_summary(
             course_id=course_id,
             payload=CourseSummaryRequest(force_refresh=True),
@@ -44,12 +69,11 @@ async def test_generate_course_summary_redis_lock_conflict_409() -> None:
         )
 
     assert exc_info.value.status_code == 409
-    mock_summary_service.generate_or_update_summary.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() -> None:
-    """CourseSummaryService computes new_ch_indices = sorted(updated - old) before upserting."""
+async def test_course_summary_preserves_existing_chapters_and_never_creates_phantom_chapters() -> None:
+    """CourseSummaryService preserves existing course_chapters and never creates phantom chapters."""
     course_id = uuid.uuid4()
     user_id = uuid.uuid4()
     doc_id = uuid.uuid4()
@@ -85,10 +109,9 @@ async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() 
     )
 
     chapter_repo = AsyncMock()
-    # Old chapters had indices {1, 2}; new summary produces chapters 1, 2, 3 -> new_ch_indices = [3]
     chapter_repo.list_by_course.return_value = [
-        SimpleNamespace(chapter_index=1),
-        SimpleNamespace(chapter_index=2),
+        SimpleNamespace(chapter_index=1, title="Real Ch 1", short_description="", key_topics=[]),
+        SimpleNamespace(chapter_index=2, title="Real Ch 2", short_description="", key_topics=[]),
     ]
     chapter_repo.get_by_course_and_index.return_value = None
 
@@ -105,15 +128,16 @@ async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() 
         return_value=GeneratedCourseSummary(
             overview="Tổng quan OS",
             chapters=[
-                ChapterItem(chapter_index=1, title="Ch 1", description="D1", key_topics=[]),
-                ChapterItem(chapter_index=2, title="Ch 2", description="D2", key_topics=[]),
-                ChapterItem(chapter_index=3, title="Ch 3", description="D3", key_topics=[]),
+                ChapterItem(chapter_index=1, title="AI Renamed 1", description="D1", key_topics=[]),
+                ChapterItem(chapter_index=2, title="AI Renamed 2", description="D2", key_topics=[]),
+                ChapterItem(chapter_index=3, title="Phantom Ch 3", description="D3", key_topics=[]),
             ],
             key_concepts=[],
         )
     )
 
     sanitizer = MagicMock()
+    sanitizer.sanitize_document_context.side_effect = lambda text, **kwargs: text
     sanitizer.build_isolated_prompt.return_value = SimpleNamespace(
         user_content="prompt", system_instruction="sys"
     )
@@ -130,108 +154,15 @@ async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() 
         chapter_repo=chapter_repo,
     )
 
-    with patch("app.worker.tasks.question_tasks.generate_course_assessments_task") as mock_task:
-        mock_task.delay = MagicMock()
-        await service.generate_or_update_summary(
-            user_id=user_id,
-            course_id=course_id,
-            force_refresh=True,
-        )
-
-    mock_task.delay.assert_called_once()
-    assert mock_task.delay.call_args.kwargs["new_ch_indices"] == [3]
-
-
-@pytest.mark.asyncio
-async def test_assignment_service_force_regenerate_project_overwrite_vs_archive() -> None:
-    """0 submissions overwrites existing system project; >0 submissions marks ARCHIVED and creates new."""
-    course_id = uuid.uuid4()
-    user_id = uuid.uuid4()
-    now = datetime.now(UTC)
-
-    existing_project = SimpleNamespace(
-        id=uuid.uuid4(),
-        course_id=course_id,
-        title="Đồ án môn học: Old",
-        description="Old desc",
-        due_at=now,
-        priority="high",
-        status="pending",
-        completed_at=None,
-        ai_review_status="none",
-        ai_score=None,
-        ai_max_score=10.0,
-        ai_feedback=None,
-        ai_rubric_breakdown=None,
-        ai_reviewed_at=None,
-        is_system_generated=True,
-        files=[],
-        created_at=now,
-        updated_at=now,
-    )
-
-    gemini_adapter = MagicMock()
-    gemini_adapter.model = "gemini-2.5-flash"
-    gemini_adapter.agenerate_structured = AsyncMock(
-        return_value=GeneratedCourseProject(
-            title="Đồ án môn học: New",
-            description="New desc",
-        )
-    )
-    sanitizer = MagicMock()
-    sanitizer.build_isolated_prompt.return_value = SimpleNamespace(
-        user_content="p", system_instruction="s"
-    )
-
-    # Case 1: 0 submissions -> update in place
-    assignment_repo = AsyncMock()
-    assignment_repo.list_by_course.return_value = [existing_project]
-    assignment_repo.count_assignment_files.return_value = 0
-    assignment_repo.update.return_value = SimpleNamespace(
-        **{**existing_project.__dict__, "title": "Đồ án môn học: New", "description": "New desc"}
-    )
-
-    svc = AssignmentService(
-        assignment_repo=assignment_repo,
-        course_repo=AsyncMock(),
-        gemini_adapter=gemini_adapter,
-        usage_logger=AsyncMock(),
-        sanitizer=sanitizer,
-    )
-    dto = await svc.generate_course_project_from_content(
+    await service.generate_or_update_summary(
         user_id=user_id,
         course_id=course_id,
-        course_name="OS",
-        course_contexts=["ctx"],
-        due_at=now,
-        reserve_quota=False,
-        force_regenerate=True,
-    )
-    assert dto is not None
-    assert dto.title == "Đồ án môn học: New"
-    assignment_repo.update.assert_awaited_once()
-    assignment_repo.create.assert_not_awaited()
-
-    # Case 2: >0 submissions -> ARCHIVED old, create new
-    assignment_repo.reset_mock()
-    assignment_repo.list_by_course.return_value = [existing_project]
-    assignment_repo.count_assignment_files.return_value = 2
-    assignment_repo.create.return_value = SimpleNamespace(
-        **{**existing_project.__dict__, "id": uuid.uuid4(), "title": "Đồ án môn học: New"}
+        force_refresh=True,
     )
 
-    dto2 = await svc.generate_course_project_from_content(
-        user_id=user_id,
-        course_id=course_id,
-        course_name="OS",
-        course_contexts=["ctx"],
-        due_at=now,
-        reserve_quota=False,
-        force_regenerate=True,
-    )
-    assert dto2 is not None
-    assignment_repo.update.assert_awaited_once_with(existing_project, status="ARCHIVED")
-    assignment_repo.create.assert_awaited_once()
+    chapter_repo.upsert_chapter.assert_not_awaited()
+    saved_chapters = summary_repo.upsert_summary.await_args.kwargs["chapters"]
+    assert [c["title"] for c in saved_chapters] == ["Real Ch 1", "Real Ch 2"]
 
 
 @pytest.mark.asyncio
@@ -258,7 +189,7 @@ async def test_question_bank_filtering_hides_failed_and_zero_count() -> None:
         created_at=now,
         updated_at=now,
     )
-    failed_bank = SimpleNamespace(**{**valid_bank.__dict__, "id": uuid.uuid4(), "status": "FAILED", "question_count": 3})
+    failed_bank = SimpleNamespace(**{**valid_bank.__dict__, "id": uuid.uuid4(), "status": "FAILED", "question_count": 3})  # noqa: E501
     empty_bank = SimpleNamespace(**{**valid_bank.__dict__, "id": uuid.uuid4(), "status": "ACTIVE", "question_count": 0})
 
     q_repo = AsyncMock()
@@ -320,7 +251,7 @@ async def test_in_place_regeneration_and_duplicate_check() -> None:
     q_repo.clear_bank_questions.assert_awaited_once_with(bank_id)
     q_repo.create_bank.assert_not_awaited()
 
-    # Duplicate check without quiz_set_id
+    # Duplicate check without quiz_set_id when allow_duplicate=False
     q_repo.clear_bank_questions.reset_mock()
     resolved_dup = await svc._resolve_or_create_bank(
         user_id=user_id,
@@ -329,6 +260,7 @@ async def test_in_place_regeneration_and_duplicate_check() -> None:
         course_id=course_id,
         document_id=None,
         bank_type="custom",
+        allow_duplicate=False,
     )
     assert resolved_dup.id == bank_id
     q_repo.find_duplicate_bank.assert_awaited_once()
@@ -337,7 +269,9 @@ async def test_in_place_regeneration_and_duplicate_check() -> None:
 
 @pytest.mark.asyncio
 async def test_chunk_exclusion_and_citation_metadata_persistence() -> None:
-    """Excludes already-used chunk_ids and persists document_name/page_number/quote_snippet without bank title fallback."""
+    """Excludes already-used chunk_ids and persists document_name/page_number/quote_snippet without bank title
+    fallback.
+    """
     user_id = uuid.uuid4()
     doc_id = uuid.uuid4()
     c1_id = uuid.uuid4()
@@ -408,7 +342,7 @@ def test_pdf_vietnamese_whitespace_normalization() -> None:
 
 @pytest.mark.asyncio
 async def test_midterm_and_final_unlock_requirements() -> None:
-    """With 5 chapters: midterm requires ceil(5/2)=3 completed chapters, final requires all 5."""
+    """QĐ #1 (BS-06): midterm is never locked; final requires completing the final chapter's exercise."""
     from datetime import UTC, datetime
 
     from app.services.practice_service import ExamLockedError, PracticeService
@@ -416,8 +350,13 @@ async def test_midterm_and_final_unlock_requirements() -> None:
     user_id = uuid.uuid4()
     course_id = uuid.uuid4()
     ch_banks = [
-        SimpleNamespace(id=uuid.uuid4(), preset_type="chapter_review", bank_type="chapter")
-        for _ in range(5)
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            preset_type="chapter_review",
+            bank_type="chapter",
+            chapter_index=i + 1,
+        )
+        for i in range(5)
     ]
     midterm_bank = SimpleNamespace(
         id=uuid.uuid4(),
@@ -453,32 +392,22 @@ async def test_midterm_and_final_unlock_requirements() -> None:
         grading_service=AsyncMock(),
     )
 
-    # 1) Only 2 chapters completed -> midterm locked
+    # 1) Midterm is never locked even with 0 completed chapters
     q_repo.get_bank.return_value = midterm_bank
-    p_repo.list_attempts.return_value = (
-        [
-            SimpleNamespace(question_bank_id=ch_banks[0].id, status="graded"),
-            SimpleNamespace(question_bank_id=ch_banks[1].id, status="submitted"),
-            SimpleNamespace(question_bank_id=ch_banks[2].id, status="in_progress"),
-        ],
-        3,
-    )
-    with pytest.raises(ExamLockedError):
-        await svc.start_attempt(user_id=user_id, bank_id=midterm_bank.id)
+    p_repo.list_attempts.return_value = ([], 0)
+    mid_res = await svc.start_attempt(user_id=user_id, bank_id=midterm_bank.id)
+    assert mid_res.bank_id == midterm_bank.id
 
-    # 2) 3 chapters completed -> midterm unlocked, final still locked
+    # 2) Only chapters 1-3 completed (final chapter 5 not completed) -> final locked
+    q_repo.get_bank.return_value = final_bank
     p_repo.list_attempts.return_value = (
         [SimpleNamespace(question_bank_id=b.id, status="graded") for b in ch_banks[:3]],
         3,
     )
-    mid_res = await svc.start_attempt(user_id=user_id, bank_id=midterm_bank.id)
-    assert mid_res.bank_id == midterm_bank.id
-
-    q_repo.get_bank.return_value = final_bank
     with pytest.raises(ExamLockedError):
         await svc.start_attempt(user_id=user_id, bank_id=final_bank.id)
 
-    # 3) All 5 chapters completed -> final unlocked
+    # 3) Final chapter (chapter 5) completed -> final unlocked
     p_repo.list_attempts.return_value = (
         [SimpleNamespace(question_bank_id=b.id, status="graded") for b in ch_banks],
         5,

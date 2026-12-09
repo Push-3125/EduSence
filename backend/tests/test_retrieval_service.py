@@ -142,6 +142,7 @@ def fake_embedding_adapter() -> EmbeddingAdapter:
         return [0.5] * 768
 
     adapter.aembed_text = AsyncMock(side_effect=mock_aembed_text)
+    adapter.aembed_query = AsyncMock(side_effect=mock_aembed_text)
     return adapter
 
 
@@ -484,7 +485,7 @@ async def test_context_block_formatting_with_and_without_page_number() -> None:
         similarity_score=0.92,
     )
     block1 = format_context_block(chunk_with_page)
-    assert block1 == "[Document: Machine Learning, Slide/Trang 45] Backpropagation computes gradients using the chain rule."
+    assert block1 == "[Document: Machine Learning, Slide/Trang 45] Backpropagation computes gradients using the chain rule."  # noqa: E501
 
     chunk_without_page = RetrievedChunk(
         chunk_id=uuid.uuid4(),
@@ -537,6 +538,9 @@ async def test_embedding_adapter_failure_raises_retrieval_error(
     """Downstream embedding failures are wrapped in RetrievalError."""
     failing_adapter = MagicMock(spec=EmbeddingAdapter)
     failing_adapter.aembed_text = AsyncMock(
+        side_effect=EmbeddingProviderError("Gemini quota exceeded or network timeout")
+    )
+    failing_adapter.aembed_query = AsyncMock(
         side_effect=EmbeddingProviderError("Gemini quota exceeded or network timeout")
     )
 

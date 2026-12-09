@@ -35,7 +35,7 @@ const items = computed(() =>
     aria-label="Breadcrumb"
     class="sticky top-16 z-20 bg-surface/95 backdrop-blur-md border-b border-border"
   >
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 w-full">
+    <div class="max-w-[var(--page-max-width)] mx-auto px-4 sm:px-7 lg:px-[4.5rem] py-2.5 w-full">
       <ol class="flex items-center gap-1.5 text-xs text-text-muted overflow-x-auto overflow-y-hidden whitespace-nowrap">
         <template v-for="(item, idx) in items" :key="`${item.label}-${idx}`">
           <li v-if="idx > 0" aria-hidden="true" class="shrink-0">/</li>

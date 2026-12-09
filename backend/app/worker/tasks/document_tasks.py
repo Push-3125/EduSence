@@ -10,11 +10,12 @@ Adheres strictly to EduSense Invariants:
 import asyncio
 import logging
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 from app.clients.storage_client import get_storage_client
 from app.core.config import settings
-from app.core.database import async_session_factory
+from app.core.database import create_worker_session_factory
 from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger
@@ -34,6 +35,8 @@ from app.worker.idempotency import idempotent_task
 from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
 
 logger = logging.getLogger("edusense.worker.documents")
+
+async_session_factory = create_worker_session_factory()
 
 
 @celery_app.task(
@@ -97,22 +100,26 @@ def ingest_document_task(
                 if (
                     processed_doc.status == "embedded"
                     and isinstance(processed_doc.course_id, uuid.UUID)
-                    and doc_role == "syllabus"
+                    and doc_role in ("syllabus", "textbook", "lecture")
                 ):
+                    from app.repositories.clo_repo import CLORepository
+
                     chapter_service = ChapterService(
                         course_repo=course_repo,
                         chapter_repo=ChapterRepository(session),
                         chunk_repo=chunk_repo,
                         summary_repo=CourseSummaryRepository(session),
+                        clo_repo=CLORepository(session),
                         gemini_adapter=get_gemini_adapter(),
                         usage_logger=AIUsageLogger(repository=AIUsageRepository(session)),
                         sanitizer=get_prompt_sanitizer(),
                     )
                     try:
+                        # QĐ #8 Phương án A: dựng khung chương 'pending' (0 token tóm tắt chi tiết) + trích CLO syllabus
                         await chapter_service.process_document_post_ingestion(processed_doc)
                     except Exception:
                         logger.exception(
-                            "Post-ingestion syllabus processing failed for document %s",
+                            "Post-ingestion chapter/syllabus processing failed for document %s",
                             document_id,
                         )
                 await session.commit()
@@ -157,3 +164,157 @@ def ingest_document_task(
         logger.exception("Task ingest_document_task failed for document %s", document_id)
         # Re-raise for Celery retry policy if transient
         raise
+
+
+async def reembed_null_vectors_async(batch_size: int = 64) -> dict[str, int]:
+    """Re-embed all document_chunks and questions whose embedding is NULL after vector migration."""
+    from app.repositories.chunk_repo import DocumentChunkRepository
+    from app.repositories.question_repo import QuestionRepository
+
+    adapter = get_embedding_adapter()
+    chunks_updated = 0
+    questions_updated = 0
+
+    async with async_session_factory() as session:
+        chunk_repo = DocumentChunkRepository(session)
+        question_repo = QuestionRepository(session)
+
+        while True:
+            rows = await chunk_repo.list_chunks_missing_embedding(limit=batch_size)
+            if not rows:
+                break
+            vectors = await adapter.aembed_passages([r.content for r in rows])
+            for row, vec in zip(rows, vectors, strict=False):
+                row.embedding = vec
+            await session.commit()
+            chunks_updated += len(rows)
+
+        while True:
+            q_rows = await question_repo.list_questions_missing_embedding(limit=batch_size)
+            if not q_rows:
+                break
+            q_vectors = await adapter.aembed_passages([q.content for q in q_rows])
+            for q_row, q_vec in zip(q_rows, q_vectors, strict=False):
+                q_row.question_embedding = q_vec
+            await session.commit()
+            questions_updated += len(q_rows)
+
+    logger.info(
+        "reembed_null_vectors_async finished: chunks=%d, questions=%d (model=%s, dim=%d)",
+        chunks_updated,
+        questions_updated,
+        adapter.model,
+        adapter.dimension,
+    )
+    return {
+        "chunks_reembedded": chunks_updated,
+        "questions_reembedded": questions_updated,
+    }
+
+
+def _reembed_missing_key(*args: Any, batch_size: int = 64, **_kwargs: Any) -> str:
+    resolved_batch = args[0] if args and isinstance(args[0], int) else batch_size
+    return f"reembed_missing:{resolved_batch}:{datetime.now(UTC).strftime('%Y%m%d%H%M')}"
+
+
+def _stuck_scan_key(*args: Any, stale_minutes: int | None = None, **_kwargs: Any) -> str:
+    resolved_stale = args[0] if args and isinstance(args[0], int) else stale_minutes
+    now = datetime.now(UTC)
+    bucket = f"{now.strftime('%Y%m%d%H')}{now.minute // 5:02d}"
+    return f"stuck_scan:{resolved_stale or 'default'}:{bucket}"
+
+
+@celery_app.task(
+    name="app.worker.tasks.document_tasks.reembed_missing_vectors_task",
+    queue="documents",
+)
+@idempotent_task(
+    key_param=_reembed_missing_key,
+    task_name="document.reembed_missing_vectors",
+    ttl_seconds=1800,
+)
+def reembed_missing_vectors_task(batch_size: int = 64) -> dict[str, int]:
+    """Celery worker task to re-embed all NULL pgvector rows after vector dimension migration."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError("Event loop is closed")
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    return loop.run_until_complete(reembed_null_vectors_async(batch_size=batch_size))
+
+
+async def _scan_stuck_document_tasks_async(
+    stale_minutes: int | None = None,
+    limit: int = 50,
+) -> dict[str, int]:
+    """Reset documents stuck in processing beyond STUCK_TASK_TIMEOUT_MINUTES and re-enqueue."""
+    from app.clients.queue_client import get_queue_client
+    from app.core.config import settings
+    from app.repositories.document_repo import DocumentRepository
+    from app.worker.idempotency import get_idempotency_guard
+
+    timeout_mins = int(stale_minutes or settings.stuck_task_timeout_minutes)
+    queue_client = get_queue_client()
+    requeued = 0
+
+    async with async_session_factory() as session:
+        doc_repo = DocumentRepository(session)
+        stuck_docs = await doc_repo.list_stuck_processing_documents(
+            stale_minutes=timeout_mins,
+            limit=limit,
+        )
+        for doc in stuck_docs:
+            reset_doc = await doc_repo.requeue_stuck_document(doc.id)
+            if reset_doc is not None:
+                await session.commit()
+                try:
+                    get_idempotency_guard().release(
+                        str(reset_doc.id), task_name="document_ingestion"
+                    )
+                except Exception as lock_exc:
+                    logger.warning(
+                        "Failed to release document_ingestion lock for stuck doc %s: %s",
+                        reset_doc.id,
+                        lock_exc,
+                    )
+                queue_client.enqueue_document_ingestion(
+                    document_id=str(reset_doc.id),
+                    user_id=str(reset_doc.user_id),
+                )
+                requeued += 1
+
+    if requeued:
+        logger.warning(
+            "Stuck-Task Requeue Scanner recovered %d document(s) stuck > %d min.",
+            requeued,
+            timeout_mins,
+        )
+    return {"scanned": len(stuck_docs), "requeued": requeued}
+
+
+@celery_app.task(
+    name="app.worker.tasks.document_tasks.scan_stuck_document_tasks",
+    queue="documents",
+)
+@idempotent_task(
+    key_param=_stuck_scan_key,
+    task_name="document.scan_stuck_tasks",
+    ttl_seconds=240,
+)
+def scan_stuck_document_tasks(
+    stale_minutes: int | None = None,
+    limit: int = 50,
+) -> dict[str, int]:
+    """Periodic Stuck-Task Requeue Scanner (R-01 / §4.4.1)."""
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError("Event loop is closed")
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    return loop.run_until_complete(
+        _scan_stuck_document_tasks_async(stale_minutes=stale_minutes, limit=limit)
+    )

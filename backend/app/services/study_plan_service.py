@@ -21,15 +21,9 @@ from typing import Annotated, Any
 from fastapi import Depends
 from pydantic import BaseModel, Field
 
+from app.clients.ai_client import get_llm_client
+from app.core.interfaces import LLMAdapterProtocol, UsageLoggerProtocol
 from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
-from app.providers.gemini_adapter import (
-    GeminiAdapter,
-    get_gemini_adapter,
-)
-from app.providers.usage_logger import (
-    AIUsageLogger,
-    get_ai_usage_logger,
-)
 from app.repositories.job_repo import (
     JobRepository,
     get_job_repo,
@@ -53,6 +47,13 @@ from app.services.sanitizer import (
     PromptSanitizer,
     get_prompt_sanitizer,
 )
+from app.services.token_budget_service import (
+    TokenBudgetService,
+    count_tokens,
+    get_feature_token_budget,
+    get_token_budget_service,
+)
+from app.services.usage_service import get_usage_logger
 
 logger = logging.getLogger("edusense.services.study_plan")
 VN_TZ = timezone(timedelta(hours=7))
@@ -85,7 +86,7 @@ class GeneratedPlanItem(BaseModel):
 
     title: str = Field(
         ...,
-        description="Tiêu đề hành động ngắn gọn, rõ ràng của chặng học tập bằng TIẾNG VIỆT (ví dụ: 'Hệ thống hóa kiến thức Chương 1', 'Luyện giải đề thi giữa kỳ')",
+        description="Tiêu đề hành động ngắn gọn, rõ ràng của chặng học tập bằng TIẾNG VIỆT (ví dụ: 'Hệ thống hóa kiến thức Chương 1', 'Luyện giải đề thi giữa kỳ')",  # noqa: E501
     )
     description: str | None = Field(
         default=None,
@@ -111,11 +112,11 @@ class GeneratedPlanOutput(BaseModel):
 
     plan_name: str = Field(
         ...,
-        description="Tên kế hoạch học tập súc tích, mang tính học thuật bằng TIẾNG VIỆT (ví dụ: 'Lộ trình ôn thi môn Tư tưởng Hồ Chí Minh')",
+        description="Tên kế hoạch học tập súc tích, mang tính học thuật bằng TIẾNG VIỆT (ví dụ: 'Lộ trình ôn thi môn Tư tưởng Hồ Chí Minh')",  # noqa: E501
     )
     rationale: str = Field(
         ...,
-        description="Lời giải thích sư phạm chi tiết bằng TIẾNG VIỆT về cách phân bổ thời gian, giải tỏa áp lực và cân bằng giữa lịch học với hạn thi",
+        description="Lời giải thích sư phạm chi tiết bằng TIẾNG VIỆT về cách phân bổ thời gian, giải tỏa áp lực và cân bằng giữa lịch học với hạn thi",  # noqa: E501
     )
     items: list[GeneratedPlanItem] = Field(
         default_factory=list, description="Danh sách các chặng học tập ôn luyện"
@@ -187,11 +188,12 @@ class StudyPlanService:
         self,
         study_plan_repo: StudyPlanRepository,
         calendar_service: CalendarService,
-        gemini_adapter: GeminiAdapter,
+        gemini_adapter: LLMAdapterProtocol,
         sanitizer: PromptSanitizer,
         quota_service: AIQuotaService,
-        usage_logger: AIUsageLogger,
+        usage_logger: UsageLoggerProtocol,
         job_repo: JobRepository | None = None,
+        token_budget_service: TokenBudgetService | None = None,
     ) -> None:
         self.study_plan_repo = study_plan_repo
         self.calendar_service = calendar_service
@@ -200,6 +202,7 @@ class StudyPlanService:
         self.quota_service = quota_service
         self.usage_logger = usage_logger
         self.job_repo = job_repo
+        self.token_budget_service = token_budget_service
 
     async def enqueue_ai_study_plan(
         self,
@@ -223,18 +226,23 @@ class StudyPlanService:
             user_id=user_id,
             job_type="study_plan_generation",
         )
+        plan_payload = {
+            "name": name,
+            "start_date_str": start_date.isoformat(),
+            "end_date_str": end_date.isoformat(),
+            "target_goals": target_goals,
+            "plan_code": plan_code,
+        }
+        if getattr(job, "result", None) is None:
+            job.result = {"_retry_payload": plan_payload}
         await self.job_repo.session.commit()
 
-        from app.worker.tasks.plan_tasks import generate_study_plan_task
+        from app.clients.queue_client import get_queue_client
 
-        generate_study_plan_task.delay(
+        get_queue_client().enqueue_study_plan_generation(
             job_id=str(job.id),
             user_id=str(user_id),
-            name=name,
-            start_date_str=start_date.isoformat(),
-            end_date_str=end_date.isoformat(),
-            target_goals=target_goals,
-            plan_code=plan_code,
+            payload=plan_payload,
         )
         return job.id
 
@@ -309,21 +317,22 @@ class StudyPlanService:
         now_vn = now_utc.astimezone(VN_TZ)
 
         system_instruction = (
-            "Bạn là trợ lý cố vấn tự học AI của nền tảng EduSense, phục vụ mọi người muốn học (học sinh, sinh viên, người đi làm, người tự học...). "
+            "Bạn là trợ lý cố vấn tự học AI của nền tảng EduSense, phục vụ mọi người muốn học (học sinh, sinh "
+            "viên, người đi làm, người tự học...). "
             "Trong toàn bộ nội dung, luôn xưng hô nhất quán là 'hệ thống' và gọi người học là 'học viên'. "
             "Nhiệm vụ của bạn là xây dựng một lộ trình tự học và ôn tập thực tế, khoa học và phân bổ thời gian hợp lý. "
             f"Thời điểm hiện tại là {now_vn.strftime('%Y-%m-%d %H:%M')} (giờ Việt Nam UTC+7). "
-            f"Khoảng thời gian học diễn ra từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày). "
-            "QUY TẮC THỜI GIAN BẮT BUỘC: Tuyệt đối KHÔNG xếp bất kỳ chặng học nào có thời điểm bắt đầu ở trong quá khứ (trước thời điểm hiện tại). Nếu xếp cho ngày hôm nay, giờ bắt đầu phải sau giờ hiện tại ít nhất 30 phút; nếu hiện tại đã muộn (sau 21:30), hãy xếp từ ngày kế tiếp (day_offset >= 1).\n"
-            "Hãy phân tích hạn nộp bài tập/đồ án và lịch kiểm tra của học viên để ưu tiên ôn tập trước các mốc quan trọng.\n"
+            f"Khoảng thời gian học diễn ra từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày). "  # noqa: E501
+            "QUY TẮC THỜI GIAN BẮT BUỘC: Tuyệt đối KHÔNG xếp bất kỳ chặng học nào có thời điểm bắt đầu ở trong quá khứ (trước thời điểm hiện tại). Nếu xếp cho ngày hôm nay, giờ bắt đầu phải sau giờ hiện tại ít nhất 30 phút; nếu hiện tại đã muộn (sau 21:30), hãy xếp từ ngày kế tiếp (day_offset >= 1).\n"  # noqa: E501
+            "Hãy phân tích hạn nộp bài tập/đồ án và lịch kiểm tra của học viên để ưu tiên ôn tập trước các mốc quan trọng.\n"  # noqa: E501
             "QUY TẮC BẮT BUỘC VỀ NGÔN NGỮ & TRÌNH BÀY:\n"
-            "TẤT CẢ các trường đầu ra bao gồm 'plan_name', 'rationale', và trong từng chặng ('title', 'description') BẮT BUỘC PHẢI VIẾT HOÀN TOÀN BẰNG TIẾNG VIỆT chuẩn mực, rõ ràng, khuyến khích học viên tự học. Tuyệt đối KHÔNG nhắc đến 'lịch học cố định trên lớp'.\n"
+            "TẤT CẢ các trường đầu ra bao gồm 'plan_name', 'rationale', và trong từng chặng ('title', 'description') BẮT BUỘC PHẢI VIẾT HOÀN TOÀN BẰNG TIẾNG VIỆT chuẩn mực, rõ ràng, khuyến khích học viên tự học. Tuyệt đối KHÔNG nhắc đến 'lịch học cố định trên lớp'.\n"  # noqa: E501
             "Yêu cầu về các chặng học (items) và phần tổng quan (rationale):\n"
             f"1. 'day_offset' phải là số nguyên từ 0 đến {total_days}.\n"
             "2. 'start_time' theo định dạng 24h 'HH:MM' (ví dụ: '09:00', '14:30', '19:00').\n"
             "3. 'duration_minutes' từ 15 đến 240 phút (chuẩn: 45-90 phút).\n"
             "4. 'course_name' lấy đúng tên môn học từ bối cảnh nếu có.\n"
-            "5. 'rationale' BẮT BUỘC trình bày có xuống dòng rõ ràng (dùng Markdown: đoạn mở đầu ngắn, tiếp theo là danh sách các giai đoạn bằng gạch đầu dòng '-', cuối cùng xuống dòng nêu phương pháp học & thời lượng mỗi phiên). Tuyệt đối KHÔNG viết dồn toàn bộ vào 1 đoạn văn dài.\n\n"
+            "5. 'rationale' BẮT BUỘC trình bày có xuống dòng rõ ràng (dùng Markdown: đoạn mở đầu ngắn, tiếp theo là danh sách các giai đoạn bằng gạch đầu dòng '-', cuối cùng xuống dòng nêu phương pháp học & thời lượng mỗi phiên). Tuyệt đối KHÔNG viết dồn toàn bộ vào 1 đoạn văn dài.\n\n"  # noqa: E501
             f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
@@ -331,7 +340,7 @@ class StudyPlanService:
         user_content = (
             f"Tên kế hoạch mong muốn: {clean_name or 'Lộ trình tự học & ôn tập cá nhân'}\n"
             f"Mục tiêu học tập: {clean_goals or 'Ôn tập toàn diện chuẩn bị kiểm tra và hoàn thành môn học'}\n"
-            f"Khoảng thời gian: từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày).\n"
+            f"Khoảng thời gian: từ {start_date.isoformat()} đến {end_date.isoformat()} (tổng cộng {total_days + 1} ngày).\n"  # noqa: E501
             "Yêu cầu: Hãy xây dựng lộ trình học tập chi tiết bằng TIẾNG VIỆT."
         )
 
@@ -348,16 +357,34 @@ class StudyPlanService:
             strict_check=False,
         )
 
-        # 4. Atomic Quota Reservation & Gemini Generation (Invariant 4 & 7)
+        # 4. Atomic Quota Reservation, Token Budget Check (§2.2) & Gemini Generation (Invariant 4 & 7)
         async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-            start_perf = py_time.perf_counter()
-            structured_plan: GeneratedPlanOutput = (
-                await self.gemini_adapter.agenerate_structured(
-                    prompt=isolated_prompt.user_content,
-                    response_schema=GeneratedPlanOutput,
-                    system_instruction=isolated_prompt.system_instruction,
-                    temperature=0.2,
+            route_to_ollama = False
+            if self.token_budget_service is not None:
+                plan_budget = get_feature_token_budget("summary")
+                est_tokens = (
+                    count_tokens(isolated_prompt.system_instruction)
+                    + count_tokens(isolated_prompt.user_content)
+                    + plan_budget.max_output_tokens
                 )
+                decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                    user_id=user_id,
+                    estimated_tokens=est_tokens,
+                    plan_code=plan_code,
+                )
+                route_to_ollama = decision.route_to_ollama
+            start_perf = py_time.perf_counter()
+            gen_kwargs: dict[str, Any] = {
+                "prompt": isolated_prompt.user_content,
+                "response_schema": GeneratedPlanOutput,
+                "system_instruction": isolated_prompt.system_instruction,
+                "temperature": 0.2,
+            }
+            if route_to_ollama:
+                gen_kwargs["route_to_ollama"] = True
+                gen_kwargs["fallback_reason"] = "budget_exceeded"
+            structured_plan: GeneratedPlanOutput = (
+                await self.gemini_adapter.agenerate_structured(**gen_kwargs)
             )
             latency_ms = int((py_time.perf_counter() - start_perf) * 1000)
 
@@ -718,11 +745,12 @@ class StudyPlanService:
 def get_study_plan_service(
     study_plan_repo: Annotated[StudyPlanRepository, Depends(get_study_plan_repo)],
     calendar_service: Annotated[CalendarService, Depends(get_calendar_service)],
-    gemini_adapter: Annotated[GeminiAdapter, Depends(get_gemini_adapter)],
+    gemini_adapter: Annotated[LLMAdapterProtocol, Depends(get_llm_client)],
     sanitizer: Annotated[PromptSanitizer, Depends(get_prompt_sanitizer)],
     quota_service: Annotated[AIQuotaService, Depends(get_quota_service)],
-    usage_logger: Annotated[AIUsageLogger, Depends(get_ai_usage_logger)],
+    usage_logger: Annotated[UsageLoggerProtocol, Depends(get_usage_logger)],
     job_repo: Annotated[JobRepository, Depends(get_job_repo)],
+    token_budget_service: Annotated[TokenBudgetService, Depends(get_token_budget_service)],
 ) -> StudyPlanService:
     """FastAPI dependency provider for StudyPlanService."""
     return StudyPlanService(
@@ -733,6 +761,7 @@ def get_study_plan_service(
         quota_service=quota_service,
         usage_logger=usage_logger,
         job_repo=job_repo,
+        token_budget_service=token_budget_service,
     )
 
 

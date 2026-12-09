@@ -1,7 +1,9 @@
 """Phase 3 tests for Tasks 3.2, 3.3, and 3.4:
 - Task 3.2: User rate limiting (`feature="question_gen"`) dual-key Lua script, refund, and `/subscriptions/quota`.
-- Task 3.3: Auto-enrichment, vector similarity deduplication, and centralized 3-tab question bank (`GET /question-banks/course/{course_id}`).
-- Task 3.4: `short_answer` support, Mode 1 (Custom 4-step), Mode 2 (Preset matrix + post-validation), and Question Bank Fallback.
+- Task 3.3: Auto-enrichment, vector similarity deduplication, and centralized 3-tab question bank (`GET
+/question-banks/course/{course_id}`).
+- Task 3.4: `short_answer` support, Mode 1 (Custom 4-step), Mode 2 (Preset matrix + post-validation), and Question
+Bank Fallback.
 """
 
 from __future__ import annotations
@@ -26,12 +28,10 @@ from app.api.v1.question_banks import router as question_banks_router
 from app.api.v1.subscriptions import router as subscriptions_router
 from app.core.security import create_access_token
 from app.main import app
-from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import (
     GeminiRateLimitError,
-    get_gemini_adapter,
 )
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.providers.usage_logger import AIUsageLogger
 from app.repositories.chapter_repo import ChapterRepository, CourseChapter, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunk, DocumentChunkRepository, get_chunk_repo
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
@@ -50,6 +50,11 @@ from app.services.quota_service import (
     get_quota_service,
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from app.services.token_budget_service import (
+    TokenBudgetDecision,
+    TokenBudgetService,
+    get_token_budget_service,
+)
 
 for r in (question_banks_router, subscriptions_router):
     if not any(getattr(route, "path", "").startswith(r.prefix) for route in app.routes):
@@ -625,7 +630,7 @@ async def test_subscriptions_quota_endpoint_returns_global_and_question_gen() ->
             )
             assert res_free.status_code == 200
             data_free = res_free.json()["data"]
-            assert data_free["limit"] == 10
+            assert data_free["limit"] == 50
             assert data_free["used"] == 1
             assert data_free["question_gen"]["feature"] == "question_gen"
             assert data_free["question_gen"]["limit"] == 5
@@ -638,7 +643,7 @@ async def test_subscriptions_quota_endpoint_returns_global_and_question_gen() ->
             )
             assert res_pro.status_code == 200
             data_pro = res_pro.json()["data"]
-            assert data_pro["limit"] == 150
+            assert data_pro["limit"] == 300
             assert data_pro["question_gen"]["limit"] == 50
     finally:
         app.dependency_overrides.clear()
@@ -671,16 +676,33 @@ async def phase3_env() -> AsyncGenerator[dict[str, Any], None]:
         side_effect=lambda texts: [[float(i + 1) / 100.0] * 768 for i in range(len(texts))]
     )
 
+    token_budget_svc = MagicMock(spec=TokenBudgetService)
+    token_budget_svc.check_and_reserve_daily_tokens = AsyncMock(
+        return_value=TokenBudgetDecision(
+            allowed=True,
+            used_tokens=0,
+            daily_budget=15000,
+            route_to_ollama=False,
+            fallback_reason="none",
+        )
+    )
+    token_budget_svc.record_daily_tokens = AsyncMock(return_value=0)
+    token_budget_svc.reconcile_actual_tokens = AsyncMock(return_value=0)
+
     app.dependency_overrides[get_user_repo] = lambda: user_repo
     app.dependency_overrides[get_course_repo] = lambda: course_repo
     app.dependency_overrides[get_document_repo] = lambda: doc_repo
     app.dependency_overrides[get_chapter_repo] = lambda: chapter_repo
     app.dependency_overrides[get_chunk_repo] = lambda: chunk_repo
     app.dependency_overrides[get_question_repo] = lambda: question_repo
-    app.dependency_overrides[get_ai_usage_logger] = lambda: usage_logger
+    from app.clients.ai_client import get_embedding_client, get_llm_client
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_usage_logger] = lambda: usage_logger
     app.dependency_overrides[get_quota_service] = lambda: quota_svc
-    app.dependency_overrides[get_gemini_adapter] = lambda: gemini
-    app.dependency_overrides[get_embedding_adapter] = lambda: emb
+    app.dependency_overrides[get_token_budget_service] = lambda: token_budget_svc
+    app.dependency_overrides[get_llm_client] = lambda: gemini
+    app.dependency_overrides[get_embedding_client] = lambda: emb
     app.dependency_overrides[get_prompt_sanitizer] = lambda: sanitizer
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -705,7 +727,9 @@ async def phase3_env() -> AsyncGenerator[dict[str, Any], None]:
 async def test_mode1_custom_4step_syllabus_injection_and_3tab_bank(
     phase3_env: dict[str, Any],
 ) -> None:
-    """Verify Mode 1 generates exact 5 MC + 2 SA + 1 Essay, injects syllabus CLOs, and populates 3-tab endpoint without quota."""
+    """Verify Mode 1 generates exact 5 MC + 2 SA + 1 Essay, injects syllabus CLOs, and populates 3-tab endpoint without
+    quota.
+    """
     client: AsyncClient = phase3_env["client"]
     user = await phase3_env["user_repo"].create_user("mode1@example.com")
     course = phase3_env["course_repo"].add_course(
@@ -867,7 +891,7 @@ async def test_vector_dedup_prevents_duplicate_course_questions(phase3_env: dict
     )
 
     res = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={
             "course_id": str(course.id),
             "num_multiple_choice": 2,
@@ -1110,7 +1134,7 @@ async def test_short_answer_in_document_gen_and_manual_add(
     )
     auth = make_auth_header(user.id)
     res_gen = await client.post(
-        "/api/v1/question-banks/generate",
+        "/api/v1/question-banks/generate?async_mode=false",
         json={
             "document_id": str(doc.id),
             "num_questions": 1,

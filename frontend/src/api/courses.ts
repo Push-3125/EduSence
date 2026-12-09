@@ -1,5 +1,7 @@
 import type {
   ChapterDetailData,
+  ChapterSummarizeRequest,
+  ChapterSummaryUpdateRequest,
   CourseActionResponse,
   CourseChapterListData,
   CourseCreateRequest,
@@ -8,6 +10,7 @@ import type {
   CourseListQueryParams,
   CourseSummaryData,
   CourseSummaryRequest,
+  CourseSummaryUpdateRequest,
   CourseUpdateRequest,
 } from '../types';
 import { requestData, requestEnvelope } from './httpClient';
@@ -103,4 +106,49 @@ export async function getCourseChapterDetail(
       method: 'GET',
     }
   );
+}
+
+export async function editCourseSummary(
+  course_id: string,
+  payload: CourseSummaryUpdateRequest
+): Promise<CourseSummaryData> {
+  return requestData<CourseSummaryData>(`/api/v1/courses/${course_id}/summary`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
+export async function summarizeCourseChapter(
+  course_id: string,
+  chapter_id: string,
+  payload?: ChapterSummarizeRequest
+): Promise<ChapterDetailData> {
+  return requestData<ChapterDetailData>(
+    `/api/v1/courses/${course_id}/chapters/${chapter_id}/summarize`,
+    {
+      method: 'POST',
+      body: payload ?? { confirm_overwrite: false },
+      timeoutMs: 120000,
+    }
+  );
+}
+
+export async function editCourseChapterSummary(
+  course_id: string,
+  chapter_id: string,
+  payload: ChapterSummaryUpdateRequest
+): Promise<ChapterDetailData> {
+  return requestData<ChapterDetailData>(
+    `/api/v1/courses/${course_id}/chapters/${chapter_id}/summary`,
+    {
+      method: 'PATCH',
+      body: payload,
+    }
+  );
+}
+
+export async function acknowledgeFinalExamPrompt(course_id: string): Promise<CourseData> {
+  return requestData<CourseData>(`/api/v1/courses/${course_id}/final-exam-prompt/ack`, {
+    method: 'POST',
+  });
 }

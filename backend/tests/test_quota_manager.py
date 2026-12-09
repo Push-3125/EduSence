@@ -155,13 +155,13 @@ def test_quota_key_formatting(quota_service: AIQuotaService, user_id: uuid.UUID)
 async def test_check_quota_zero_usage(
     quota_service: AIQuotaService, user_id: uuid.UUID
 ) -> None:
-    """Check quota for free user with 0 usage: remaining = 10, is_warning = False, can_proceed = True."""
+    """Check quota for free user with 0 usage: remaining = 50, is_warning = False, can_proceed = True."""
     status = await quota_service.check_quota(user_id=user_id, plan_code="free")
     assert status.user_id == user_id
     assert status.plan_code == "free"
-    assert status.limit == 10
+    assert status.limit == 50
     assert status.used == 0
-    assert status.remaining == 10
+    assert status.remaining == 50
     assert status.is_warning is False
     assert status.can_proceed is True
     assert status.reset_at.tzinfo == UTC
@@ -174,14 +174,14 @@ async def test_check_quota_at_warning_threshold(
     mock_redis: MockAsyncRedisClient,
     user_id: uuid.UUID,
 ) -> None:
-    """Check quota at 80% usage (8/10): is_warning = True, can_proceed = True."""
+    """Check quota at 80% usage (40/50): is_warning = True, can_proceed = True."""
     key = quota_service.get_quota_key(user_id)
-    mock_redis.store[key] = "8"
+    mock_redis.store[key] = "40"
 
     status = await quota_service.check_quota(user_id=user_id, plan_code="free")
-    assert status.limit == 10
-    assert status.used == 8
-    assert status.remaining == 2
+    assert status.limit == 50
+    assert status.used == 40
+    assert status.remaining == 10
     assert status.is_warning is True
     assert status.can_proceed is True
 
@@ -192,13 +192,13 @@ async def test_check_quota_at_100_percent_usage(
     mock_redis: MockAsyncRedisClient,
     user_id: uuid.UUID,
 ) -> None:
-    """Check quota at 100% usage (10/10): remaining = 0, is_warning = True, can_proceed = False."""
+    """Check quota at 100% usage (50/50): remaining = 0, is_warning = True, can_proceed = False."""
     key = quota_service.get_quota_key(user_id)
-    mock_redis.store[key] = "10"
+    mock_redis.store[key] = "50"
 
     status = await quota_service.check_quota(user_id=user_id, plan_code="free")
-    assert status.limit == 10
-    assert status.used == 10
+    assert status.limit == 50
+    assert status.used == 50
     assert status.remaining == 0
     assert status.is_warning is True
     assert status.can_proceed is False
@@ -210,19 +210,19 @@ async def test_check_quota_pro_plan(
     mock_redis: MockAsyncRedisClient,
     user_id: uuid.UUID,
 ) -> None:
-    """Verify Pro plan quota limit (150 requests/day)."""
+    """Verify Pro plan quota limit (300 requests/day)."""
     key = quota_service.get_quota_key(user_id)
-    mock_redis.store[key] = "119"  # < 80% of 150 (120)
+    mock_redis.store[key] = "239"  # < 80% of 300 (240)
 
     status = await quota_service.check_quota(user_id=user_id, plan_code="pro")
-    assert status.limit == 150
-    assert status.used == 119
-    assert status.remaining == 31
+    assert status.limit == 300
+    assert status.used == 239
+    assert status.remaining == 61
     assert status.is_warning is False
     assert status.can_proceed is True
 
-    # Now at 120 (exactly 80%)
-    mock_redis.store[key] = "120"
+    # Now at 240 (exactly 80%)
+    mock_redis.store[key] = "240"
     status_warn = await quota_service.check_quota(user_id=user_id, plan_code="pro")
     assert status_warn.is_warning is True
     assert status_warn.can_proceed is True
@@ -245,7 +245,7 @@ async def test_reserve_quota_success_increments_counter_and_sets_ttl(
     # First reservation
     status1 = await quota_service.reserve_quota(user_id=user_id, plan_code="free")
     assert status1.used == 1
-    assert status1.remaining == 9
+    assert status1.remaining == 49
     assert status1.can_proceed is True
     assert status1.is_warning is False
     assert mock_redis.store[key] == "1"
@@ -254,7 +254,7 @@ async def test_reserve_quota_success_increments_counter_and_sets_ttl(
     # Second reservation
     status2 = await quota_service.reserve_quota(user_id=user_id, plan_code="free")
     assert status2.used == 2
-    assert status2.remaining == 8
+    assert status2.remaining == 48
     assert mock_redis.store[key] == "2"
 
 
@@ -266,11 +266,11 @@ async def test_reserve_quota_reaches_warning_threshold(
 ) -> None:
     """Reservation reaching 80% usage flags is_warning = True."""
     key = quota_service.get_quota_key(user_id)
-    mock_redis.store[key] = "7"
+    mock_redis.store[key] = "39"
 
     status = await quota_service.reserve_quota(user_id=user_id, plan_code="free")
-    assert status.used == 8
-    assert status.remaining == 2
+    assert status.used == 40
+    assert status.remaining == 10
     assert status.is_warning is True
     assert status.can_proceed is True
 
@@ -283,14 +283,14 @@ async def test_reserve_quota_exceeding_limit_raises_error(
 ) -> None:
     """Atomic reservation exceeding limit raises QuotaExceededError."""
     key = quota_service.get_quota_key(user_id)
-    mock_redis.store[key] = "10"  # Free plan limit reached
+    mock_redis.store[key] = "50"  # Free plan limit reached
 
     with pytest.raises(QuotaExceededError) as exc_info:
         await quota_service.reserve_quota(user_id=user_id, plan_code="free")
 
-    assert "Daily AI quota of 10 requests reached" in str(exc_info.value)
+    assert "Daily AI quota of 50 requests reached" in str(exc_info.value)
     # Counter must not be incremented past limit
-    assert mock_redis.store[key] == "10"
+    assert mock_redis.store[key] == "50"
 
 
 # ===========================================================================
@@ -471,7 +471,7 @@ async def test_context_manager_quota_exceeded_blocks_execution(
 ) -> None:
     """When quota already exceeded: context manager does not execute block and raises QuotaExceededError."""
     key = quota_service.get_quota_key(user_id)
-    mock_redis.store[key] = "10"
+    mock_redis.store[key] = "50"
     block_executed = False
 
     with pytest.raises(QuotaExceededError):
@@ -479,7 +479,7 @@ async def test_context_manager_quota_exceeded_blocks_execution(
             block_executed = True
 
     assert block_executed is False
-    assert mock_redis.store[key] == "10"
+    assert mock_redis.store[key] == "50"
 
 
 @pytest.mark.asyncio
@@ -526,7 +526,7 @@ async def test_reserve_quota_with_async_mock(user_id: uuid.UUID) -> None:
     status = await service.reserve_quota(user_id=user_id, plan_code="free")
 
     assert status.used == 1
-    assert status.remaining == 9
+    assert status.remaining == 49
     assert status.can_proceed is True
     mock_redis_client.eval.assert_awaited_once()
 

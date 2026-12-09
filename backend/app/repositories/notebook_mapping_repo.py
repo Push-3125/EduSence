@@ -7,67 +7,12 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import Depends
-from sqlalchemy import (
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    String,
-    Text,
-    UniqueConstraint,
-    delete,
-    func,
-    select,
-)
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.core.database import Base, get_db
-from app.repositories.course_repo import Course
-from app.repositories.user_repo import User
-
-
-class CourseNotebookMapping(Base):
-    """Isolated 1-1 mapping between a course and a NotebookLM notebook."""
-
-    __tablename__ = "course_notebook_mappings"
-
-    course_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("courses.id", ondelete="CASCADE"),
-        primary_key=True,
-    )
-    user_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-    )
-    notebook_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    sync_status: Mapped[str] = mapped_column(
-        String(20), default="PENDING", server_default="PENDING", nullable=False
-    )
-    last_synced_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
-    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
-    )
-
-    course: Mapped[Course] = relationship("Course", lazy="select")
-    user: Mapped[User] = relationship("User", lazy="select")
-
-    __table_args__ = (
-        UniqueConstraint("notebook_id", name="uq_course_notebook_mappings_notebook_id"),
-        CheckConstraint(
-            "sync_status IN ('PENDING', 'SYNCED', 'FAILED')",
-            name="ck_course_notebook_mappings_sync_status",
-        ),
-    )
+from app.core.database import get_db
+from app.models.notebook_mapping import CourseNotebookMapping
 
 
 class NotebookMappingRepository:

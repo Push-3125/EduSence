@@ -24,6 +24,7 @@ import {
   useDashboardSubscription,
 } from './composables';
 import { getDeadlineUrgency } from './urgencyUtils';
+import WeaknessRemediationCard from '../practice/components/WeaknessRemediationCard.vue';
 import { EDUSENSE_3D_ASSETS } from '../../components/ui/edusenseAssets';
 
 const authStore = useAuthStore();
@@ -83,7 +84,7 @@ const upcomingUrgentCount = computed(() =>
 const calendarEvents = computed(() => calendarData.value?.events ?? []);
 
 const urgentEvents = computed(() =>
-  calendarEvents.value.filter((e) => e.event_type === 'assignment' || e.event_type === 'exam'),
+  calendarEvents.value.filter((e) => e.event_type === 'exam'),
 );
 const upcomingEvents = computed(() => calendarEvents.value.slice(0, 3));
 
@@ -452,7 +453,7 @@ const formatShortDate = (iso: string) =>
               v-for="ev in urgentEvents"
               v-else
               :key="ev.id"
-              :to="ev.event_type === 'exam' ? '/exams' : '/assignments'"
+              :to="ev.event_type === 'exam' ? '/exams' : '/calendar'"
               :title="getDeadlineUrgency(ev.start_time, ev.status).label"
               class="flex items-center gap-3.5 p-3.5 rounded-xl border border-[#E5E7EB] hover:border-[#7C3AED]/50 bg-[#F8FAFC]/40 hover:bg-white transition-all group"
             >
@@ -539,5 +540,8 @@ const formatShortDate = (iso: string) =>
         </div>
       </div>
     </div>
+
+    <!-- YC 9: Gợi ý ôn tập phần yếu toàn hệ thống (hiển thị mọi môn có phần yếu, Audit #45) -->
+    <WeaknessRemediationCard />
   </div>
 </template>

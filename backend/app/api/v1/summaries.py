@@ -10,28 +10,36 @@ Adheres strictly to:
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel, Field
 
-from app.core.security import get_current_active_user
-from app.providers.gemini_adapter import (
+from app.core.errors import (
     GeminiCircuitOpenError,
     GeminiRateLimitError,
     GeminiTimeoutError,
+)
+from app.core.security import get_current_active_user
+from app.schemas.summaries import (
+    DeleteSummaryResponse,
+    JobResponse,
+    SummaryCreateRequest,
+    SummaryListResponse,
+    SummaryResponse,
+    SummaryUpdateRequest,
 )
 from app.services.auth_service import UserDTO
 from app.services.summary_service import (
     DocumentNotFoundError,
     EmptyDocumentError,
+    InvalidSummaryScopeModeError,
     InvalidSummaryTypeError,
-    JobDTO,
     QuotaExceededError,
     QuotaServiceUnavailableError,
-    SummaryDTO,
+    SummaryGroundingError,
     SummaryNotFoundError,
     SummaryService,
+    SummaryServiceError,
     get_summary_service,
 )
 
@@ -41,47 +49,6 @@ router = APIRouter(prefix="/api/v1", tags=["summaries"])
 # ---------------------------------------------------------------------------
 # Schemas & Response Envelopes
 # ---------------------------------------------------------------------------
-
-
-class SummaryCreateRequest(BaseModel):
-    """Optional request body schema for creating a summary."""
-
-    summary_type: str | None = Field(
-        default=None,
-        description="Depth type of summary ('brief', 'general', 'detailed')",
-    )
-
-
-class SummaryResponse(BaseModel):
-    """Standardized API single summary response envelope."""
-
-    success: bool = True
-    data: SummaryDTO
-    message: str = "Summary generated successfully."
-
-
-class SummaryListResponse(BaseModel):
-    """Standardized API list response envelope for summaries."""
-
-    success: bool = True
-    data: list[SummaryDTO]
-    message: str = "Summaries retrieved successfully."
-
-
-class JobResponse(BaseModel):
-    """Standardized API response envelope for background jobs."""
-
-    success: bool = True
-    data: JobDTO
-    message: str = "Summary generation job queued."
-
-
-class DeleteSummaryResponse(BaseModel):
-    """Standardized API response envelope for summary deletion."""
-
-    success: bool = True
-    data: Any | None = None
-    message: str = "Summary deleted successfully."
 
 
 # ---------------------------------------------------------------------------
@@ -109,14 +76,28 @@ async def create_document_summary(
 ) -> SummaryResponse | JobResponse:
     """Generate or queue an AI-powered summary for a university study document."""
     resolved_type = (body.summary_type if body and body.summary_type else summary_type).strip().lower()
+    resolved_scope = (body.summary_scope_mode if body else "document_outline").strip().lower()
+    resolved_chapter_id = body.chapter_id if body else None
+    resolved_chapter_ids = body.chapter_ids if body else None
 
     try:
-        if async_mode:
+        effective_async = async_mode
+        if not effective_async and hasattr(summary_service, "should_auto_async"):
+            effective_async = await summary_service.should_auto_async(
+                user_id=current_user.id,
+                document_id=document_id,
+                chapter_id=resolved_chapter_id,
+                chapter_ids=resolved_chapter_ids,
+            )
+        if effective_async:
             job = await summary_service.create_async_summary_job(
                 user_id=current_user.id,
                 document_id=document_id,
                 summary_type=resolved_type,
                 plan_code=current_user.current_plan_code,
+                summary_scope_mode=resolved_scope,
+                chapter_id=resolved_chapter_id,
+                chapter_ids=resolved_chapter_ids,
             )
             response.status_code = status.HTTP_202_ACCEPTED
             return JobResponse(
@@ -130,6 +111,9 @@ async def create_document_summary(
             document_id=document_id,
             summary_type=resolved_type,
             plan_code=current_user.current_plan_code,
+            summary_scope_mode=resolved_scope,
+            chapter_id=resolved_chapter_id,
+            chapter_ids=resolved_chapter_ids,
         )
         response.status_code = status.HTTP_201_CREATED
         return SummaryResponse(
@@ -139,10 +123,14 @@ async def create_document_summary(
         )
     except DocumentNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except InvalidSummaryTypeError as exc:
+    except (InvalidSummaryTypeError, InvalidSummaryScopeModeError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except EmptyDocumentError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except SummaryGroundingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except QuotaExceededError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -218,6 +206,35 @@ async def get_summary(
         )
     except SummaryNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.patch(
+    "/summaries/{summary_id}",
+    response_model=SummaryResponse,
+    summary="Inline edit a document summary (YC 1)",
+)
+async def update_summary(
+    summary_id: uuid.UUID,
+    payload: SummaryUpdateRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    summary_service: Annotated[SummaryService, Depends(get_summary_service)],
+) -> SummaryResponse:
+    """Update a document summary directly and mark is_edited=True."""
+    try:
+        updated = await summary_service.update_summary(
+            user_id=current_user.id,
+            summary_id=summary_id,
+            content=payload.content,
+        )
+        return SummaryResponse(
+            success=True,
+            data=updated,
+            message="Summary updated successfully.",
+        )
+    except SummaryNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except SummaryServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.delete(

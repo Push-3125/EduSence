@@ -5,10 +5,16 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field, field_validator
-from pydantic_core import PydanticCustomError
 
 from app.core.security import get_current_active_user
+from app.schemas.users import (
+    AIDataConsentData,
+    AIDataConsentRequest,
+    AIDataConsentResponse,
+    ProfileData,
+    ProfileResponse,
+    UpdateProfileRequest,
+)
 from app.services.auth_service import UserDTO
 from app.services.user_service import (
     NotFoundError,
@@ -24,89 +30,6 @@ router = APIRouter(prefix="/api/v1/users", tags=["users"])
 # ---------------------------------------------------------------------------
 # Schemas
 # ---------------------------------------------------------------------------
-
-
-class ProfileData(BaseModel):
-    """Payload schema containing student profile details."""
-
-    id: uuid.UUID
-    user_id: uuid.UUID
-    email: str
-    full_name: str
-    display_name: str | None = None
-    avatar_url: str | None = None
-    phone_number: str | None = None
-    university: str | None = None
-    major: str | None = None
-    academic_year: int | None = None
-    created_at: datetime
-    updated_at: datetime
-
-
-class ProfileResponse(BaseModel):
-    """Standardized API success response envelope for profile data."""
-
-    success: bool = True
-    data: ProfileData
-    message: str = "User profile retrieved successfully."
-
-
-class UpdateProfileRequest(BaseModel):
-    """Payload schema for updating user profile and student information."""
-
-    full_name: str | None = Field(
-        default=None, max_length=150, description="Student full name (1-150 characters)"
-    )
-    display_name: str | None = Field(
-        default=None, max_length=100, description="Student display name (up to 100 characters)"
-    )
-    avatar_url: str | None = Field(
-        default=None, description="Public avatar image URL"
-    )
-    phone_number: str | None = Field(
-        default=None, max_length=20, description="Contact phone number"
-    )
-    university: str | None = Field(
-        default=None, max_length=255, description="University name"
-    )
-    major: str | None = Field(
-        default=None, max_length=255, description="Major of study"
-    )
-    academic_year: int | None = Field(
-        default=None, description="Academic year (between 1 and 10, or null)"
-    )
-
-    @field_validator("full_name")
-    @classmethod
-    def validate_full_name(cls, value: str | None) -> str | None:
-        """Ensure full name is not composed solely of whitespace."""
-        if value is not None:
-            stripped = value.strip()
-            if not stripped:
-                raise PydanticCustomError(
-                    "value_error", "Full name cannot be empty or whitespace."
-                )
-            return stripped
-        return value
-
-    @field_validator("academic_year")
-    @classmethod
-    def validate_academic_year(cls, value: int | None) -> int | None:
-        """Validate academic year is within allowable university range 1-10."""
-        if value is not None and (value < 1 or value > 10):
-            raise PydanticCustomError(
-                "value_error", "Academic year must be between 1 and 10."
-            )
-        return value
-
-    @field_validator("display_name", "phone_number", "university", "major")
-    @classmethod
-    def strip_optional_strings(cls, value: str | None) -> str | None:
-        """Strip leading/trailing whitespace from optional text attributes."""
-        if value is not None:
-            stripped = value.strip()
-            return stripped or None
-        return None
 
 
 # ---------------------------------------------------------------------------
@@ -166,16 +89,17 @@ async def _process_profile_update(
 
 
 @router.get(
-    "/profile/me",
+    "/me",
     status_code=status.HTTP_200_OK,
     response_model=ProfileResponse,
     summary="Get current user profile",
     description="Retrieve the authenticated student's full profile and university information.",
 )
 @router.get(
-    "/me",
+    "/profile/me",
     status_code=status.HTTP_200_OK,
     response_model=ProfileResponse,
+    deprecated=True,
     include_in_schema=False,
 )
 async def get_my_profile(
@@ -217,16 +141,17 @@ async def get_my_profile(
 
 
 @router.put(
-    "/profile/me",
+    "/me",
     status_code=status.HTTP_200_OK,
     response_model=ProfileResponse,
     summary="Update current user profile",
     description="Full update of authenticated student's profile information.",
 )
 @router.put(
-    "/me",
+    "/profile/me",
     status_code=status.HTTP_200_OK,
     response_model=ProfileResponse,
+    deprecated=True,
     include_in_schema=False,
 )
 async def update_my_profile_put(
@@ -244,16 +169,17 @@ async def update_my_profile_put(
 
 
 @router.patch(
-    "/profile/me",
+    "/me",
     status_code=status.HTTP_200_OK,
     response_model=ProfileResponse,
     summary="Partial update current user profile",
     description="Partial update of authenticated student's profile information.",
 )
 @router.patch(
-    "/me",
+    "/profile/me",
     status_code=status.HTTP_200_OK,
     response_model=ProfileResponse,
+    deprecated=True,
     include_in_schema=False,
 )
 async def update_my_profile_patch(
@@ -267,4 +193,60 @@ async def update_my_profile_patch(
         user_id=current_user.id,
         user_service=user_service,
         success_message="User profile updated successfully.",
+    )
+
+
+@router.get(
+    "/me/ai-consent",
+    status_code=status.HTTP_200_OK,
+    response_model=AIDataConsentResponse,
+    summary="Get student AI document processing consent status",
+)
+async def get_my_ai_consent(
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    user_service: Annotated[UserService, Depends(get_user_service)],
+) -> AIDataConsentResponse:
+    """Return whether the student has granted AI data processing consent."""
+    try:
+        consented, accepted_at = await user_service.get_ai_data_consent(current_user.id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return AIDataConsentResponse(
+        success=True,
+        data=AIDataConsentData(
+            user_id=current_user.id,
+            ai_data_consent=consented,
+            ai_consent_accepted_at=accepted_at,
+        ),
+        message="AI data consent status retrieved successfully.",
+    )
+
+
+@router.post(
+    "/me/ai-consent",
+    status_code=status.HTTP_200_OK,
+    response_model=AIDataConsentResponse,
+    summary="Record student AI document processing consent",
+)
+async def update_my_ai_consent(
+    payload: AIDataConsentRequest,
+    current_user: Annotated[UserDTO, Depends(get_current_active_user)],
+    user_service: Annotated[UserService, Depends(get_user_service)],
+) -> AIDataConsentResponse:
+    """Record or revoke student AI document processing consent."""
+    try:
+        consented, accepted_at = await user_service.set_ai_data_consent(
+            user_id=current_user.id,
+            consent=payload.ai_data_consent,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return AIDataConsentResponse(
+        success=True,
+        data=AIDataConsentData(
+            user_id=current_user.id,
+            ai_data_consent=consented,
+            ai_consent_accepted_at=accepted_at,
+        ),
+        message="AI data consent updated successfully.",
     )

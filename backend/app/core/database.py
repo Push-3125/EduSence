@@ -1,7 +1,11 @@
 """SQLAlchemy 2.0 Async database session and engine management."""
 
+import logging
+import re
 from collections.abc import AsyncGenerator
+from typing import Any
 
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -9,8 +13,18 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
+
+logger = logging.getLogger("edusense.database")
+
+KNOWN_LOCAL_EMBEDDING_DIMS: dict[str, int] = {
+    "intfloat/multilingual-e5-small": 384,
+    "intfloat/multilingual-e5-base": 768,
+    "intfloat/multilingual-e5-large": 1024,
+    "BAAI/bge-m3": 1024,
+}
 
 
 class Base(DeclarativeBase):
@@ -38,6 +52,21 @@ async_session_factory = async_sessionmaker(
 )
 
 
+def create_worker_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Create a NullPool async session factory safe for Celery prefork workers."""
+    worker_engine = create_async_engine(
+        settings.database_url,
+        poolclass=NullPool,
+        echo=False,
+    )
+    return async_sessionmaker(
+        bind=worker_engine,
+        class_=AsyncSession,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """FastAPI dependency for yielding database sessions with automatic cleanup."""
     async with async_session_factory() as session:
@@ -49,3 +78,60 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
         finally:
             await session.close()
+
+
+async def verify_db_vector_dimension(
+    target_engine: AsyncEngine,
+    expected_dimension: int | None = None,
+    *,
+    app_settings: Any = None,
+) -> None:
+    """Verify configured EMBEDDING_DIMENSION matches known model dim and PostgreSQL pgvector columns."""
+    cfg = app_settings or settings
+    target_dim = int(expected_dimension or cfg.embedding_dimension)
+
+    provider = str(cfg.embedding_provider).strip().lower()
+    if provider == "local_dense":
+        model_dim = KNOWN_LOCAL_EMBEDDING_DIMS.get(str(cfg.embedding_model))
+        if model_dim is not None and model_dim != target_dim:
+            raise RuntimeError(
+                f"CRITICAL STARTUP ERROR: Model dimension mismatch for '{cfg.embedding_model}': "
+                f"model outputs {model_dim}d but EMBEDDING_DIMENSION={target_dim}."
+            )
+
+    query = text(
+        """
+        SELECT c.relname AS table_name,
+               a.attname AS column_name,
+               format_type(a.atttypid, a.atttypmod) AS col_type
+        FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+          AND ((c.relname = 'document_chunks' AND a.attname = 'embedding')
+               OR (c.relname = 'questions' AND a.attname = 'question_embedding'))
+          AND a.attnum > 0
+          AND NOT a.attisdropped
+        """
+    )
+    async with target_engine.connect() as conn:
+        rows = (await conn.execute(query)).fetchall()
+
+    for table_name, column_name, col_type in rows:
+        match = re.search(r"vector\((\d+)\)", str(col_type))
+        if not match:
+            continue
+        db_dim = int(match.group(1))
+        if db_dim != target_dim:
+            raise RuntimeError(
+                f"CRITICAL STARTUP ERROR: Embedding dimension mismatch on {table_name}.{column_name}: "
+                f"DB has vector({db_dim}) but EMBEDDING_DIMENSION={target_dim} "
+                f"(model={cfg.embedding_model}). Run Alembic migration and re-embed first."
+            )
+
+    logger.info(
+        "Verified embedding dimensions match EMBEDDING_DIMENSION=%d (provider=%s, model=%s).",
+        target_dim,
+        cfg.embedding_provider,
+        cfg.embedding_model,
+    )

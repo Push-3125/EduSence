@@ -12,7 +12,7 @@ or attendance-management system.
 - Backend: Python with FastAPI.
 - Database: PostgreSQL with pgvector. Object storage: MinIO (the DB keeps metadata and object keys only).
 - Async/cache: Celery + Redis. Email: SMTP. Auth: JWT + RBAC (Student / Admin).
-- AI: Google Gemini (generation) + Gemini Embedding. Model names come from config, never hard-coded.
+- AI: Unified Multi-Provider Adapter (`app/providers/` shared by `AI Service` and `Background Worker`): Google Gemini Flash (configurable via env, with fallback models), DeepSeek (`deepseek-chat`), Jev AI (RAG relevance filtering & rubric grading), Local Ollama (`qwen2.5:3b`) failover, NotebookLM fallback, and local dense embeddings (`intfloat/multilingual-e5-small`, 384-dim). Model names come from config, never hard-coded.
 - Infrastructure: Docker and Docker Compose. CI/CD: GitHub Actions.
 - Testing: pytest, frontend testing tools, and API/load testing tools already adopted by the project.
 Do not replace or add to this stack without explicit approval.
@@ -45,9 +45,10 @@ Use only these commands for verification.
 
 ## 5. Architecture & Invariants
 - Keep frontend, backend, persistence, and external integrations separated per approved architecture.
-- Backend layering: `routers/` -> `services/` -> `repositories/`. Routers stay thin; no business logic or raw SQL in routers. Routers must NEVER import repositories.
+- Backend layering: `routers/` -> `services/` -> `repositories/` & `clients/` (peer modules, never import each other). Routers stay thin; no business logic or raw SQL in routers. Routers must NEVER import repositories or providers.
 - Only the repository layer touches PostgreSQL.
-- Exactly one place calls Google Gemini: the shared LLM & Embedding Adapter (`app/providers/`). Routers and worker tasks never call the Gemini SDK directly.
+- `API Backend` (`app/api/`, `app/services/`) NEVER imports `app/providers/` directly; all AI calls from `API Backend` go through `app/clients/ai_client.py` (Internal REST + `X-Internal-Service-Token`) to the isolated `AI Service` (`edusense-ai:8001`).
+- Exactly one place calls external AI SDKs: the shared `Providers` package (`app/providers/`), used exclusively by `AI Service` (`app/ai_service/`) and `Background Worker` (`app/worker/`). Routers and services never call AI SDKs directly.
 - The Web Client talks ONLY to the API Backend (REST/HTTPS + JWT). Never directly to AI Service, DB, MinIO, or payment gateway.
 - Retrieval is separate from Generation: every LLM answer must pass `GroundingChecker` before being returned.
 - Check and reserve quota before calling Gemini (atomic Redis counter); if Redis is down, fail closed.

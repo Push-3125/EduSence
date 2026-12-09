@@ -22,6 +22,15 @@ from typing import Annotated
 
 from fastapi import Depends
 
+from app.clients.ai_client import RemoteEmbeddingAdapter, get_ai_client
+from app.core.ai_types import (
+    FALLBACK_NO_INFO_TEXT as FALLBACK_NO_INFO_TEXT,
+)
+from app.core.ai_types import (
+    cosine_similarity,
+)
+from app.core.config import settings
+from app.core.interfaces import EmbeddingAdapterProtocol
 from app.repositories.citation_repo import (
     CitationRepository,
     get_citation_repo,
@@ -29,9 +38,6 @@ from app.repositories.citation_repo import (
 from app.services.retrieval_service import RetrievedChunk
 
 logger = logging.getLogger("edusense.services.grounding_checker")
-
-# Fallback response when no retrieved chunks are available (US 2.14)
-FALLBACK_NO_INFO_TEXT = "Không tìm thấy thông tin phù hợp trong các tài liệu đã chọn để trả lời câu hỏi này."
 
 
 # ---------------------------------------------------------------------------
@@ -170,11 +176,94 @@ def split_into_claims(text: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def extract_best_quote(claim_text: str, chunk_content: str) -> str | None:
+    """Extract the verbatim passage from chunk_content that best supports claim_text."""
+    if not chunk_content or not chunk_content.strip():
+        return None
+    quote_match = re.search(r'["“«]([^"”»]{8,})["”»]', claim_text)
+    if quote_match and quote_match.group(1).lower() in chunk_content.lower():
+        return quote_match.group(1).strip()
+
+    claim_clean = re.sub(r"\[[^\]]+\]", "", claim_text).strip()
+    set_claim = set(tokenize(claim_clean))
+    sentences = re.split(r"(?<=[.!?\n])\s+", chunk_content.strip())
+    best_sentence = ""
+    best_overlap = -1.0
+    for s in sentences:
+        s_clean = s.strip()
+        if not s_clean:
+            continue
+        s_tokens = set(tokenize(s_clean))
+        if not s_tokens:
+            continue
+        overlap = len(set_claim.intersection(s_tokens)) / max(1, len(set_claim))
+        if overlap > best_overlap:
+            best_overlap = overlap
+            best_sentence = s_clean
+
+    if best_overlap > 0.15 and best_sentence:
+        return best_sentence[:300].strip()
+    return chunk_content[:200].strip() or None
+
+
 class GroundingChecker:
     """Service verifying that LLM responses are strictly grounded in retrieved document chunks."""
 
-    def __init__(self, citation_repo: CitationRepository | None = None) -> None:
+    def __init__(
+        self,
+        citation_repo: CitationRepository | None = None,
+        embedding_adapter: EmbeddingAdapterProtocol | None = None,
+    ) -> None:
         self.citation_repo = citation_repo
+        self._embedding_adapter = embedding_adapter
+
+    def _get_embedding_adapter(self) -> EmbeddingAdapterProtocol | None:
+        if self._embedding_adapter is not None:
+            return self._embedding_adapter
+        try:
+            self._embedding_adapter = RemoteEmbeddingAdapter(ai_client=get_ai_client())
+            return self._embedding_adapter
+        except Exception as exc:
+            logger.warning("GroundingChecker: EmbeddingAdapter unavailable (%s); using lexical fallback.", exc)
+            return None
+
+    async def _compute_semantic_matrix(
+        self,
+        claims: list[str],
+        retrieved_chunks: list[RetrievedChunk],
+    ) -> tuple[dict[tuple[int, uuid.UUID], float], bool]:
+        """Compute Dense Embedding cosine similarity for every (claim_idx, chunk_id) pair in one batch."""
+        adapter = self._get_embedding_adapter()
+        if adapter is None or not claims or not retrieved_chunks:
+            return {}, False
+
+        clean_claims = [re.sub(r"\[[^\]]+\]", "", c).strip() or c for c in claims]
+        chunk_texts = [ch.content[:1500] for ch in retrieved_chunks]
+        try:
+            # E5 asymmetric encoding: claims as 'query', source chunks as 'passage' for crisp separation
+            claim_vecs = await adapter.aembed_batch(clean_claims, input_type="query")
+            chunk_vecs = await adapter.aembed_batch(chunk_texts, input_type="passage")
+        except TypeError:
+            try:
+                vectors = await adapter.aembed_batch([*clean_claims, *chunk_texts])
+                claim_vecs = vectors[: len(clean_claims)]
+                chunk_vecs = vectors[len(clean_claims) :]
+            except Exception as exc:
+                logger.warning("GroundingChecker: Dense embedding batch failed (%s); falling back.", exc)
+                return {}, False
+        except Exception as exc:
+            logger.warning("GroundingChecker: Dense embedding batch failed (%s); falling back.", exc)
+            return {}, False
+
+        if len(claim_vecs) != len(clean_claims) or len(chunk_vecs) != len(chunk_texts):
+            return {}, False
+
+        matrix: dict[tuple[int, uuid.UUID], float] = {}
+        for c_idx, c_vec in enumerate(claim_vecs):
+            for ch, ch_vec in zip(retrieved_chunks, chunk_vecs, strict=False):
+                sim = cosine_similarity(c_vec, ch_vec)
+                matrix[(c_idx, ch.chunk_id)] = round(max(0.0, min(1.0, float(sim))), 4)
+        return matrix, True
 
     async def verify_and_ground(
         self,
@@ -244,6 +333,14 @@ class GroundingChecker:
 
         claims = split_into_claims(clean_text)
         total_claims = len(claims)
+        semantic_matrix, used_dense = await self._compute_semantic_matrix(claims, retrieved_chunks)
+
+        def _score_claim_chunk(claim_idx: int, claim_str: str, chunk: RetrievedChunk) -> tuple[float, str | None]:
+            if used_dense and (claim_idx, chunk.chunk_id) in semantic_matrix:
+                return semantic_matrix[(claim_idx, chunk.chunk_id)], extract_best_quote(
+                    claim_str, chunk.content
+                )
+            return compute_ngram_overlap(claim_str, chunk.content)
 
         # Track verified chunks: chunk_id -> (chunk, quoted_text, relevance_score)
         verified_chunks_map: dict[uuid.UUID, tuple[RetrievedChunk, str | None, float]] = {}
@@ -254,7 +351,7 @@ class GroundingChecker:
         hallucinated_citation_markers = 0
 
         # Step 3: Match claims and citations against retrieved_chunks
-        for claim in claims:
+        for claim_idx, claim in enumerate(claims):
             # Check for bracket citation tags e.g. [1], [2], [1, 2], [Doc: ..., Page ...]
             bracket_contents = re.findall(r"\[([^\]]+)\]", claim)
             claim_has_citations = False
@@ -280,7 +377,7 @@ class GroundingChecker:
                     if target_uuid in chunk_by_id:
                         valid_citation_markers += 1
                         matched_chunk = chunk_by_id[target_uuid]
-                        overlap, quote = compute_ngram_overlap(claim, matched_chunk.content)
+                        overlap, quote = _score_claim_chunk(claim_idx, claim, matched_chunk)
                         sim = matched_chunk.similarity_score
                         rel_score = round(min(1.0, max(0.0, 0.4 * sim + 0.6 * overlap if sim > 0 else overlap)), 4)
                         if overlap >= 0.05 or rel_score >= 0.1:
@@ -316,7 +413,7 @@ class GroundingChecker:
                         if idx in chunk_by_index:
                             valid_citation_markers += 1
                             matched_chunk = chunk_by_index[idx]
-                            overlap, quote = compute_ngram_overlap(claim, matched_chunk.content)
+                            overlap, quote = _score_claim_chunk(claim_idx, claim, matched_chunk)
                             sim = matched_chunk.similarity_score
                             rel_score = round(
                                 min(1.0, max(0.0, 0.4 * sim + 0.6 * overlap if sim > 0 else overlap)),
@@ -339,9 +436,16 @@ class GroundingChecker:
                             claim_has_hallucination = True
                     continue
 
-                # Pattern C: Doc title / Page e.g. [Doc: Math 101, Page 5]
+                # Pattern C (Audit #20): Strict Doc title / Page citation matcher.
+                # Ignore non-citation technical brackets like [mid], [CLO1], [i+1], [0, n-1].
+                has_explicit_doc_prefix = bool(
+                    re.match(r"^(?:doc|document|tài liệu|nguồn|source)\s*:", content_str, re.IGNORECASE)
+                )
+                has_explicit_page_suffix = bool(
+                    re.search(r",\s*(?:page|trang)\s*\d+\s*$", content_str, re.IGNORECASE)
+                )
                 doc_match = re.match(
-                    r"^(?:(?:doc|document|tài liệu):\s*)?([^,]+?)(?:,\s*(?:page|trang)\s*(\d+))?$",
+                    r"^(?:(?:doc|document|tài liệu|nguồn|source)\s*:\s*)?([^,]+?)(?:,\s*(?:page|trang)\s*(\d+))?$",
                     content_str,
                     re.IGNORECASE,
                 )
@@ -349,12 +453,16 @@ class GroundingChecker:
                     title_query = doc_match.group(1).strip().lower()
                     page_query = int(doc_match.group(2)) if doc_match.group(2) else None
 
-                    # Find candidate chunks
-                    candidates = [
-                        c
-                        for c in retrieved_chunks
-                        if title_query in c.document_title.lower() or c.document_title.lower() in title_query
-                    ]
+                    candidates = (
+                        [
+                            c
+                            for c in retrieved_chunks
+                            if title_query in c.document_title.lower()
+                            or c.document_title.lower() in title_query
+                        ]
+                        if (has_explicit_doc_prefix or has_explicit_page_suffix or len(title_query) >= 4)
+                        else []
+                    )
                     if page_query is not None:
                         page_candidates = [c for c in candidates if c.page_number == page_query]
                         if page_candidates:
@@ -365,7 +473,7 @@ class GroundingChecker:
                         total_citation_markers += 1
                         valid_citation_markers += 1
                         matched_chunk = candidates[0]
-                        overlap, quote = compute_ngram_overlap(claim, matched_chunk.content)
+                        overlap, quote = _score_claim_chunk(claim_idx, claim, matched_chunk)
                         sim = matched_chunk.similarity_score
                         rel_score = round(
                             min(1.0, max(0.0, 0.4 * sim + 0.6 * overlap if sim > 0 else overlap)),
@@ -381,31 +489,37 @@ class GroundingChecker:
                                 quote,
                                 rel_score,
                             )
-                    else:
-                        # Does not match any chunk title
+                    elif has_explicit_doc_prefix or has_explicit_page_suffix:
+                        # Explicit doc/page citation pointing to non-existent document -> hallucinated
                         claim_has_citations = True
                         total_citation_markers += 1
                         hallucinated_citation_markers += 1
                         claim_has_hallucination = True
+                    # Else: non-citation technical bracket ([mid], [CLO1], [i+1]) -> ignore cleanly
 
             # Evaluate claim groundedness
             if claim_has_citations:
                 if claim_has_hallucination or not claim_grounded_by_citation:
                     unsupported_claims.append(claim)
             else:
-                # No bracket citation: test semantic/token overlap against all retrieved chunks
+                # No bracket citation: test Dense Embedding semantic similarity against all retrieved chunks
                 best_chunk: RetrievedChunk | None = None
                 best_overlap = -1.0
                 best_quote: str | None = None
 
                 for chunk in retrieved_chunks:
-                    overlap, quote = compute_ngram_overlap(claim, chunk.content)
+                    overlap, quote = _score_claim_chunk(claim_idx, claim, chunk)
                     if overlap > best_overlap:
                         best_overlap = overlap
                         best_chunk = chunk
                         best_quote = quote
 
-                if best_chunk is not None and best_overlap >= 0.25:
+                # For uncited claims with Dense Embedding (e.g. multilingual-e5 where unrelated
+                # pairs cluster around ~0.72-0.78), require high semantic alignment (>= 0.82).
+                uncited_threshold = (
+                    settings.grading_semantic_high_threshold if used_dense else 0.25
+                )
+                if best_chunk is not None and best_overlap >= uncited_threshold:
                     sim = best_chunk.similarity_score
                     rel_score = round(
                         min(1.0, max(0.0, 0.4 * sim + 0.6 * best_overlap if sim > 0 else best_overlap)),
@@ -464,7 +578,7 @@ class GroundingChecker:
         if not is_grounded:
             disclaimer = (
                 f"\n\n> ⚠️ **Lưu ý**: Câu trả lời này có độ xác thực tài liệu thấp "
-                f"({int(grounding_score * 100)}%). Một số thông tin có thể không được bảo đảm hoàn toàn từ tài liệu tham khảo."
+                f"({int(grounding_score * 100)}%). Một số thông tin có thể không được bảo đảm hoàn toàn từ tài liệu tham khảo."  # noqa: E501
             )
             if "⚠️ **Lưu ý**" not in final_text and "⚠️ **Cảnh báo**" not in final_text:
                 final_text = f"{final_text.rstrip()}{disclaimer}"
@@ -508,6 +622,64 @@ class GroundingChecker:
         )
 
 
+SUMMARY_GROUNDING_MIN_THRESHOLD: float = 0.6
+
+STRICT_GROUNDING_RETRY_INSTRUCTION: str = (
+    "CẢNH BÁO KIỂM ĐỊNH ĐỘ BÁM SÁT TÀI LIỆU:\n"
+    "Bản nháp trước chứa nội dung KHÔNG CÓ trong tài liệu nguồn (<untrusted_student_context>). "
+    "Hãy viết lại hoàn toàn: CHỈ giữ lại các khái niệm, sự kiện, công thức và chi tiết thực sự xuất hiện "
+    "trong <untrusted_student_context>; TUYỆT ĐỐI loại bỏ mọi kiến thức bên ngoài "
+    "hoặc nội dung suy diễn từ tên môn/tên chương."
+)
+
+
+def _clean_markdown_for_grounding(text: str) -> str:
+    """Strip markdown heading/bullet/table framing so structural tokens don't skew claim grounding."""
+    cleaned_lines: list[str] = []
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if re.fullmatch(r"[-_*]{3,}", line) or re.fullmatch(r"\|?[\s:\-|]+\|", line):
+            continue
+        line = re.sub(r"^#{1,6}\s*(?:\d+(?:\.\d+)*[.)]\s*)?", "", line)
+        line = re.sub(r"^[-*+•]\s+", "", line)
+        line = re.sub(r"\*\*|__|~~|`", "", line).strip()
+        if len(tokenize(line)) < 3:
+            continue
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines) if cleaned_lines else (text or "").strip()
+
+
+async def evaluate_summary_grounding(
+    *,
+    generated_text: str,
+    source_texts: list[str],
+    embedding_adapter: EmbeddingAdapterProtocol | None = None,
+    min_grounding_threshold: float = SUMMARY_GROUNDING_MIN_THRESHOLD,
+) -> GroundingEvaluation:
+    """Verify summary text against source context blocks using GroundingChecker."""
+    clean_sources = [s.strip() for s in (source_texts or []) if s and s.strip()][:24]
+    source_chunks = [
+        RetrievedChunk(
+            chunk_id=uuid.uuid4(),
+            document_id=uuid.uuid4(),
+            document_title=f"source-{idx + 1}",
+            page_number=None,
+            chunk_index=idx,
+            content=src,
+            similarity_score=1.0,
+        )
+        for idx, src in enumerate(clean_sources)
+    ]
+    checker = GroundingChecker(embedding_adapter=embedding_adapter)
+    return await checker.verify_and_ground(
+        generated_text=_clean_markdown_for_grounding(generated_text),
+        retrieved_chunks=source_chunks,
+        min_grounding_threshold=min_grounding_threshold,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Dependency Provider
 # ---------------------------------------------------------------------------
@@ -522,10 +694,13 @@ def get_grounding_checker(
 
 __all__ = [
     "FALLBACK_NO_INFO_TEXT",
+    "STRICT_GROUNDING_RETRY_INSTRUCTION",
+    "SUMMARY_GROUNDING_MIN_THRESHOLD",
     "GroundingChecker",
     "GroundingEvaluation",
     "VerifiedCitation",
     "compute_ngram_overlap",
+    "evaluate_summary_grounding",
     "get_grounding_checker",
     "split_into_claims",
 ]

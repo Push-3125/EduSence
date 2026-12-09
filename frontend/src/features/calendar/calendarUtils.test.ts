@@ -53,10 +53,10 @@ test('matchEventToDayAndSlot filters by exact local date and covers all day slot
     title: 'Buổi sáng',
     start_time: new Date(2026, 10, 18, 8, 0).toISOString(),
   };
-  const evLateDeadline: CalendarEventResponse = {
+  const evLateSession: CalendarEventResponse = {
     id: '2',
-    event_type: 'assignment',
-    title: 'Hạn nộp đồ án',
+    event_type: 'study_plan_item',
+    title: 'Ôn tập cuối ngày',
     start_time: new Date(2026, 10, 18, 23, 59).toISOString(),
   };
   const evNextWeek: CalendarEventResponse = {
@@ -68,7 +68,7 @@ test('matchEventToDayAndSlot filters by exact local date and covers all day slot
 
   assert.equal(matchEventToDayAndSlot(evMorning, '2026-11-18', 'morning_1'), true);
   assert.equal(matchEventToDayAndSlot(evMorning, '2026-11-18', 'evening'), false);
-  assert.equal(matchEventToDayAndSlot(evLateDeadline, '2026-11-18', 'evening'), true);
+  assert.equal(matchEventToDayAndSlot(evLateSession, '2026-11-18', 'evening'), true);
   assert.equal(matchEventToDayAndSlot(evNextWeek, '2026-11-18', 'morning_1'), false);
   assert.equal(matchEventToDayAndSlot(evNextWeek, '2026-11-25', 'morning_1'), true);
 });

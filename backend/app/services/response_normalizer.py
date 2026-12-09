@@ -1,0 +1,185 @@
+"""Response Normalizer converting Primary & NotebookLM outputs into unified EduSense format.
+
+Moved out of `app/providers/` to preserve clean unidirectional boundaries
+between `Providers` shared package and `Services`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from app.core.ai_types import (
+    NormalizedCitation as NormalizedCitation,
+)
+from app.core.ai_types import (
+    RetrievedChunk,
+)
+from app.services.grounding_checker import (
+    GroundingChecker,
+    VerifiedCitation,
+    compute_ngram_overlap,
+)
+
+
+@dataclass
+class NormalizedChatResponse:
+    """Unified chat payload produced by ResponseNormalizer."""
+
+    content: str
+    citations: list[NormalizedCitation] = field(default_factory=list)
+    provider: Literal["primary_rag", "notebooklm_fallback"] = "primary_rag"
+    verified_citations: list[VerifiedCitation] = field(default_factory=list)
+    grounding_score: float = 0.0
+
+
+def _normalize_markdown(text: str) -> str:
+    """Normalize line endings and excessive blank lines in Markdown output."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return re.sub(r"\n{3,}", "\n\n", normalized)
+
+
+class ResponseNormalizer:
+    """Normalizes Markdown content and grounds citations against retrieved document chunks."""
+
+    def __init__(self, grounding_checker: GroundingChecker | None = None) -> None:
+        self.grounding_checker = grounding_checker
+
+    def _to_normalized_citations(
+        self, verified: list[VerifiedCitation]
+    ) -> list[NormalizedCitation]:
+        """Convert GroundingChecker VerifiedCitation objects to NormalizedCitation."""
+        return [
+            NormalizedCitation(
+                chunk_id=vc.chunk_id,
+                document_id=vc.document_id,
+                document_title=vc.document_title,
+                page_number=vc.page_number,
+                excerpt=vc.quoted_text,
+                relevance_score=vc.relevance_score,
+                citation_order=vc.citation_order,
+            )
+            for vc in verified
+        ]
+
+    def _fallback_chunk_matching(
+        self,
+        text: str,
+        retrieved_chunks: list[RetrievedChunk],
+        raw_references: list[dict[str, Any]] | None = None,
+    ) -> list[VerifiedCitation]:
+        """Match NotebookLM references or answer content against authorized retrieved chunks."""
+        if not retrieved_chunks:
+            return []
+
+        ref_snippets: list[str] = []
+        if raw_references:
+            for ref in raw_references:
+                cited = ref.get("cited_text")
+                if isinstance(cited, str) and cited.strip():
+                    ref_snippets.append(cited.strip())
+
+        probe_texts = ref_snippets if ref_snippets else [text]
+        matched: dict[uuid.UUID, tuple[RetrievedChunk, str | None, float]] = {}
+
+        for probe in probe_texts:
+            for chunk in retrieved_chunks:
+                overlap, quote = compute_ngram_overlap(probe, chunk.content)
+                if overlap >= 0.15:
+                    existing = matched.get(chunk.chunk_id)
+                    if existing is None or overlap > existing[2]:
+                        matched[chunk.chunk_id] = (
+                            chunk,
+                            quote or chunk.content[:200].strip(),
+                            overlap,
+                        )
+
+        ordered = sorted(matched.values(), key=lambda item: item[2], reverse=True)
+        return [
+            VerifiedCitation(
+                citation_order=idx,
+                chunk_id=chunk.chunk_id,
+                document_id=chunk.document_id,
+                document_title=chunk.document_title,
+                page_number=chunk.page_number,
+                quoted_text=quote,
+                relevance_score=score,
+            )
+            for idx, (chunk, quote, score) in enumerate(ordered, start=1)
+        ]
+
+    async def normalize(
+        self,
+        *,
+        raw_text: str,
+        provider: Literal["primary_rag", "notebooklm_fallback"],
+        retrieved_chunks: list[RetrievedChunk],
+        raw_references: list[dict[str, Any]] | None = None,
+    ) -> NormalizedChatResponse:
+        """Normalize raw provider response into EduSense's unified content + citations schema."""
+        clean_markdown = _normalize_markdown(raw_text)
+
+        if provider == "primary_rag":
+            if self.grounding_checker is not None and retrieved_chunks:
+                grounding_eval = await self.grounding_checker.verify_and_ground(
+                    generated_text=clean_markdown,
+                    retrieved_chunks=retrieved_chunks,
+                )
+                return NormalizedChatResponse(
+                    content=grounding_eval.final_text,
+                    citations=self._to_normalized_citations(grounding_eval.verified_citations),
+                    provider=provider,
+                    verified_citations=grounding_eval.verified_citations,
+                    grounding_score=grounding_eval.grounding_score,
+                )
+            return NormalizedChatResponse(
+                content=clean_markdown,
+                citations=[],
+                provider=provider,
+                verified_citations=[],
+                grounding_score=0.0,
+            )
+
+        verified: list[VerifiedCitation] = []
+        final_content = clean_markdown
+        grounding_score = 0.0
+
+        if self.grounding_checker is not None and retrieved_chunks:
+            grounding_eval = await self.grounding_checker.verify_and_ground(
+                generated_text=clean_markdown,
+                retrieved_chunks=retrieved_chunks,
+            )
+            grounding_score = grounding_eval.grounding_score
+            verified = list(grounding_eval.verified_citations)
+            if grounding_eval.is_grounded and grounding_eval.final_text:
+                final_content = grounding_eval.final_text
+
+        if not verified and retrieved_chunks:
+            verified = await asyncio.to_thread(
+                self._fallback_chunk_matching,
+                clean_markdown,
+                retrieved_chunks,
+                raw_references,
+            )
+            if verified and grounding_score == 0.0:
+                grounding_score = round(
+                    sum(vc.relevance_score for vc in verified) / len(verified), 4
+                )
+
+        return NormalizedChatResponse(
+            content=final_content,
+            citations=self._to_normalized_citations(verified),
+            provider=provider,
+            verified_citations=verified,
+            grounding_score=grounding_score,
+        )
+
+
+__all__ = [
+    "NormalizedChatResponse",
+    "NormalizedCitation",
+    "ResponseNormalizer",
+]

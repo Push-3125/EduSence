@@ -215,6 +215,29 @@ class UserService:
             updated_at=profile.updated_at,
         )
 
+    async def get_ai_data_consent(self, user_id: uuid.UUID) -> tuple[bool, datetime | None]:
+        """Return (ai_data_consent, ai_consent_accepted_at) for the authenticated student."""
+        user = await self.user_repo.get_by_id(user_id)
+        if not user:
+            raise NotFoundError(f"User {user_id} not found.")
+        return bool(getattr(user, "ai_data_consent", False)), getattr(
+            user, "ai_consent_accepted_at", None
+        )
+
+    async def set_ai_data_consent(
+        self,
+        user_id: uuid.UUID,
+        consent: bool,
+    ) -> tuple[bool, datetime | None]:
+        """Persist explicit student AI data processing consent."""
+        user = await self.user_repo.update_ai_data_consent(user_id=user_id, consent=consent)
+        if not user:
+            raise NotFoundError(f"User {user_id} not found.")
+        from app.core.auth_cache import invalidate_cached_auth_user
+
+        await invalidate_cached_auth_user(user_id)
+        return bool(user.ai_data_consent), user.ai_consent_accepted_at
+
 
 def get_user_service(
     user_repo: Annotated[UserRepository, Depends(get_user_repo)],

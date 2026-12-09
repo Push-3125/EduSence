@@ -19,11 +19,6 @@ from httpx import ASGITransport, AsyncClient
 from app.api.v1.calendar import router as calendar_router
 from app.core.security import create_access_token, hash_password
 from app.main import app
-from app.repositories.assignment_repo import (
-    Assignment,
-    AssignmentRepository,
-    get_assignment_repo,
-)
 from app.repositories.course_repo import (
     Course,
     CourseRepository,
@@ -191,102 +186,6 @@ class FakeCourseRepository(CourseRepository):
         if status:
             matched = [c for c in matched if c.status == status]
         return matched[skip : skip + limit], len(matched)
-
-
-class FakeAssignmentRepository(AssignmentRepository):
-    """In-memory AssignmentRepository double for calendar testing."""
-
-    def __init__(self, course_repo: FakeCourseRepository) -> None:
-        self.assignments: dict[uuid.UUID, Assignment] = {}
-        self.course_repo = course_repo
-
-    async def create(
-        self,
-        course_id: uuid.UUID,
-        title: str,
-        description: str | None = None,
-        due_at: datetime | None = None,
-        priority: str = "medium",
-        status: str = "pending",
-        completed_at: datetime | None = None,
-    ) -> Assignment:
-        assignment_id = uuid.uuid4()
-        now = datetime.now(UTC)
-        assignment = Assignment(
-            id=assignment_id,
-            course_id=course_id,
-            title=title.strip(),
-            description=description.strip() if description else None,
-            due_at=due_at,
-            priority=priority,
-            status=status,
-            completed_at=completed_at,
-            created_at=now,
-            updated_at=now,
-        )
-        self.assignments[assignment_id] = assignment
-        return assignment
-
-    async def get_by_id_and_user(
-        self,
-        assignment_id: uuid.UUID,
-        user_id: uuid.UUID,
-    ) -> Assignment | None:
-        assignment = self.assignments.get(assignment_id)
-        if not assignment:
-            return None
-        course = await self.course_repo.get_by_id_and_user(assignment.course_id, user_id)
-        if not course:
-            return None
-        return assignment
-
-    async def list_by_user(
-        self,
-        user_id: uuid.UUID,
-        course_id: uuid.UUID | None = None,
-        status: str | None = None,
-        priority: str | None = None,
-        skip: int = 0,
-        limit: int = 50,
-    ) -> tuple[list[Assignment], int]:
-        user_courses = {c.id for c in await self.course_repo.list_all_by_user(user_id)}
-        matched = [
-            a for a in self.assignments.values()
-            if a.course_id in user_courses
-        ]
-        if course_id:
-            matched = [a for a in matched if a.course_id == course_id]
-        if status:
-            matched = [a for a in matched if a.status == status]
-        if priority:
-            matched = [a for a in matched if a.priority == priority]
-        return matched[skip : skip + limit], len(matched)
-
-    async def list_by_date_range(
-        self,
-        user_id: uuid.UUID,
-        from_date: datetime,
-        to_date: datetime,
-        course_id: uuid.UUID | None = None,
-    ) -> list[Assignment]:
-        user_courses = {c.id for c in await self.course_repo.list_all_by_user(user_id)}
-        from_dt = from_date if from_date.tzinfo else from_date.replace(tzinfo=UTC)
-        to_dt = to_date if to_date.tzinfo else to_date.replace(tzinfo=UTC)
-
-        matched: list[Assignment] = []
-        for a in self.assignments.values():
-            if a.course_id not in user_courses:
-                continue
-            if course_id is not None and a.course_id != course_id:
-                continue
-            if a.due_at is None:
-                continue
-            a_due = a.due_at if a.due_at.tzinfo else a.due_at.replace(tzinfo=UTC)
-            if from_dt <= a_due <= to_dt:
-                matched.append(a)
-
-        matched.sort(key=lambda a: a.due_at)  # type: ignore[arg-type, return-value]
-        return matched
 
 
 class FakeExamRepository(ExamRepository):
@@ -525,11 +424,6 @@ def fake_course_repo() -> FakeCourseRepository:
 
 
 @pytest.fixture
-def fake_assignment_repo(fake_course_repo: FakeCourseRepository) -> FakeAssignmentRepository:
-    return FakeAssignmentRepository(course_repo=fake_course_repo)
-
-
-@pytest.fixture
 def fake_exam_repo(fake_course_repo: FakeCourseRepository) -> FakeExamRepository:
     return FakeExamRepository(course_repo=fake_course_repo)
 
@@ -542,13 +436,11 @@ def fake_schedule_repo(fake_course_repo: FakeCourseRepository) -> FakeScheduleRe
 @pytest.fixture
 def calendar_service(
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_exam_repo: FakeExamRepository,
     fake_schedule_repo: FakeScheduleRepository,
 ) -> CalendarService:
     return CalendarService(
         course_repo=fake_course_repo,
-        assignment_repo=fake_assignment_repo,
         exam_repo=fake_exam_repo,
         schedule_repo=fake_schedule_repo,
     )
@@ -590,7 +482,6 @@ async def inactive_student(fake_user_repo: FakeUserRepository) -> User:
 async def client(
     fake_user_repo: FakeUserRepository,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_exam_repo: FakeExamRepository,
     fake_schedule_repo: FakeScheduleRepository,
     calendar_service: CalendarService,
@@ -598,7 +489,6 @@ async def client(
     """Test HTTP client with dependency overrides."""
     app.dependency_overrides[get_user_repo] = lambda: fake_user_repo
     app.dependency_overrides[get_course_repo] = lambda: fake_course_repo
-    app.dependency_overrides[get_assignment_repo] = lambda: fake_assignment_repo
     app.dependency_overrides[get_exam_repo] = lambda: fake_exam_repo
     app.dependency_overrides[get_schedule_repo] = lambda: fake_schedule_repo
     app.dependency_overrides[get_calendar_service] = lambda: calendar_service
@@ -624,12 +514,11 @@ def _auth_headers(user: User) -> dict[str, str]:
 async def test_service_full_aggregation_chronological_order(
     calendar_service: CalendarService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_exam_repo: FakeExamRepository,
     fake_schedule_repo: FakeScheduleRepository,
     student_a: User,
 ) -> None:
-    """Verify aggregation combines class sessions, assignments, and exams in chronological order."""
+    """Verify aggregation combines class sessions and exams in chronological order."""
     # 1. Create course
     course = await fake_course_repo.create(
         user_id=student_a.id,
@@ -662,18 +551,7 @@ async def test_service_full_aggregation_chronological_order(
         }
     ])
 
-    # 3. Create Assignment (e.g. Due on Oct 15 at 23:59)
-    assignment_dt = datetime(2026, 10, 15, 23, 59, tzinfo=UTC)
-    assignment = await fake_assignment_repo.create(
-        course_id=course.id,
-        title="Binary Tree Implementation",
-        description="Implement AVL tree in Python",
-        due_at=assignment_dt,
-        priority="high",
-        status="pending",
-    )
-
-    # 4. Create Exam (e.g. Exam on Oct 5 at 14:00)
+    # 3. Create Exam (e.g. Exam on Oct 5 at 14:00)
     exam_dt = datetime(2026, 10, 5, 14, 0, tzinfo=UTC)
     exam = await fake_exam_repo.create(
         course_id=course.id,
@@ -691,14 +569,12 @@ async def test_service_full_aggregation_chronological_order(
         to_date=end_window,
     )
 
-    assert result.total_events == 3
-    assert len(result.events) == 3
+    assert result.total_events == 2
+    assert len(result.events) == 2
 
     # Check chronological ordering:
-    # 1st: Exam (Oct 5)
-    # 2nd: Session (Oct 10)
-    # 3rd: Assignment (Oct 15)
-    e1, e2, e3 = result.events
+    # 1st: Exam (Oct 5), 2nd: Session (Oct 10)
+    e1, e2 = result.events
 
     # Event 1: Exam
     assert e1.event_type == "exam"
@@ -725,47 +601,34 @@ async def test_service_full_aggregation_chronological_order(
     assert e2.priority is None
     assert e2.description is None
 
-    # Event 3: Assignment
-    assert e3.event_type == "assignment"
-    assert e3.id == assignment.id
-    assert e3.title == "Binary Tree Implementation"
-    assert e3.course_name == "Data Structures and Algorithms"
-    assert e3.course_code == "CS201"
-    assert e3.start_time == assignment_dt
-    assert e3.end_time is None
-    assert e3.location is None
-    assert e3.status == "pending"
-    assert e3.priority == "high"
-    assert e3.description == "Implement AVL tree in Python"
-
 
 @pytest.mark.asyncio
 async def test_service_date_range_filtering(
     calendar_service: CalendarService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
+    fake_exam_repo: FakeExamRepository,
     student_a: User,
 ) -> None:
     """Verify events outside of [from_date, to_date] are excluded."""
     course = await fake_course_repo.create(user_id=student_a.id, name="Physics I")
 
     # Outside: before window
-    await fake_assignment_repo.create(
+    await fake_exam_repo.create(
         course_id=course.id,
-        title="Past Assignment",
-        due_at=datetime(2026, 9, 20, 10, 0, tzinfo=UTC),
+        title="Past Exam",
+        exam_at=datetime(2026, 9, 20, 10, 0, tzinfo=UTC),
     )
     # Inside window
-    inside_assignment = await fake_assignment_repo.create(
+    inside_exam = await fake_exam_repo.create(
         course_id=course.id,
-        title="Current Assignment",
-        due_at=datetime(2026, 10, 15, 10, 0, tzinfo=UTC),
+        title="Current Exam",
+        exam_at=datetime(2026, 10, 15, 10, 0, tzinfo=UTC),
     )
     # Outside: after window
-    await fake_assignment_repo.create(
+    await fake_exam_repo.create(
         course_id=course.id,
-        title="Future Assignment",
-        due_at=datetime(2026, 11, 5, 10, 0, tzinfo=UTC),
+        title="Future Exam",
+        exam_at=datetime(2026, 11, 5, 10, 0, tzinfo=UTC),
     )
 
     result = await calendar_service.get_aggregated_calendar(
@@ -775,15 +638,14 @@ async def test_service_date_range_filtering(
     )
 
     assert result.total_events == 1
-    assert result.events[0].id == inside_assignment.id
-    assert result.events[0].title == "Current Assignment"
+    assert result.events[0].id == inside_exam.id
+    assert result.events[0].title == "Current Exam"
 
 
 @pytest.mark.asyncio
 async def test_service_event_type_filtering(
     calendar_service: CalendarService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_exam_repo: FakeExamRepository,
     fake_schedule_repo: FakeScheduleRepository,
     student_a: User,
@@ -808,13 +670,6 @@ async def test_service_event_type_filtering(
         }
     ])
 
-    # Assignment
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="Lab Report",
-        due_at=datetime(2026, 10, 8, 12, 0, tzinfo=UTC),
-    )
-
     # Exam
     await fake_exam_repo.create(
         course_id=course.id,
@@ -822,25 +677,25 @@ async def test_service_event_type_filtering(
         exam_at=datetime(2026, 10, 12, 9, 0, tzinfo=UTC),
     )
 
-    # Request only assignment and exam (exclude class_session)
+    # Request only exam (exclude class_session)
     result = await calendar_service.get_aggregated_calendar(
         user_id=student_a.id,
         from_date=datetime(2026, 10, 1, 0, 0, tzinfo=UTC),
         to_date=datetime(2026, 10, 31, 23, 59, tzinfo=UTC),
-        event_types=["assignment", "exam"],
+        event_types=["exam"],
     )
 
-    assert result.total_events == 2
+    assert result.total_events == 1
     types = [e.event_type for e in result.events]
     assert "class_session" not in types
-    assert set(types) == {"assignment", "exam"}
+    assert set(types) == {"exam"}
 
 
 @pytest.mark.asyncio
 async def test_service_course_filter_and_unowned_course(
     calendar_service: CalendarService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
+    fake_exam_repo: FakeExamRepository,
     student_a: User,
     student_b: User,
 ) -> None:
@@ -849,15 +704,15 @@ async def test_service_course_filter_and_unowned_course(
     course2 = await fake_course_repo.create(user_id=student_a.id, name="History")
     course_b = await fake_course_repo.create(user_id=student_b.id, name="Biology")
 
-    await fake_assignment_repo.create(
+    await fake_exam_repo.create(
         course_id=course1.id,
-        title="Math Homework",
-        due_at=datetime(2026, 10, 10, 12, 0, tzinfo=UTC),
+        title="Math Exam",
+        exam_at=datetime(2026, 10, 10, 12, 0, tzinfo=UTC),
     )
-    await fake_assignment_repo.create(
+    await fake_exam_repo.create(
         course_id=course2.id,
-        title="History Essay",
-        due_at=datetime(2026, 10, 12, 12, 0, tzinfo=UTC),
+        title="History Exam",
+        exam_at=datetime(2026, 10, 12, 12, 0, tzinfo=UTC),
     )
 
     # Query course 1 only
@@ -868,7 +723,7 @@ async def test_service_course_filter_and_unowned_course(
         course_id=course1.id,
     )
     assert res.total_events == 1
-    assert res.events[0].title == "Math Homework"
+    assert res.events[0].title == "Math Exam"
 
     # Querying course belonging to Student B raises CourseNotFoundError
     with pytest.raises(CourseNotFoundError):
@@ -905,7 +760,7 @@ async def test_service_validation_invalid_event_type(
             user_id=student_a.id,
             from_date=datetime(2026, 10, 1, 0, 0, tzinfo=UTC),
             to_date=datetime(2026, 10, 31, 0, 0, tzinfo=UTC),
-            event_types=["homework"],
+            event_types=["assignment"],
         )
 
 
@@ -913,7 +768,6 @@ async def test_service_validation_invalid_event_type(
 async def test_service_tenant_isolation(
     calendar_service: CalendarService,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_exam_repo: FakeExamRepository,
     student_a: User,
     student_b: User,
@@ -921,11 +775,6 @@ async def test_service_tenant_isolation(
     """Verify Student B never sees Student A's events (Invariant 6)."""
     # Create events for Student A
     course_a = await fake_course_repo.create(user_id=student_a.id, name="Student A Course")
-    await fake_assignment_repo.create(
-        course_id=course_a.id,
-        title="Student A Assignment",
-        due_at=datetime(2026, 10, 15, 12, 0, tzinfo=UTC),
-    )
     await fake_exam_repo.create(
         course_id=course_a.id,
         title="Student A Exam",
@@ -942,29 +791,6 @@ async def test_service_tenant_isolation(
     assert len(res_b.events) == 0
 
 
-@pytest.mark.asyncio
-async def test_service_assignment_without_due_at_excluded(
-    calendar_service: CalendarService,
-    fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
-    student_a: User,
-) -> None:
-    """Verify assignments with due_at=None are omitted from calendar."""
-    course = await fake_course_repo.create(user_id=student_a.id, name="Literature")
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="Ongoing Reading Task",
-        due_at=None,
-    )
-
-    res = await calendar_service.get_aggregated_calendar(
-        user_id=student_a.id,
-        from_date=datetime(2026, 10, 1, 0, 0, tzinfo=UTC),
-        to_date=datetime(2026, 10, 31, 23, 59, tzinfo=UTC),
-    )
-    assert res.total_events == 0
-
-
 # ---------------------------------------------------------------------------
 # API Layer Tests (HTTP Integration)
 # ---------------------------------------------------------------------------
@@ -974,7 +800,6 @@ async def test_service_assignment_without_due_at_excluded(
 async def test_api_calendar_success_all_event_types(
     client: AsyncClient,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_exam_repo: FakeExamRepository,
     fake_schedule_repo: FakeScheduleRepository,
     student_a: User,
@@ -996,17 +821,7 @@ async def test_api_calendar_success_all_event_types(
         location="Hall 101",
     )
 
-    # 2. Assignment: Oct 12 at 23:59
-    assign_dt = datetime(2026, 10, 12, 23, 59, tzinfo=UTC)
-    await fake_assignment_repo.create(
-        course_id=course.id,
-        title="Kernel Patch Submission",
-        due_at=assign_dt,
-        priority="high",
-        status="pending",
-    )
-
-    # 3. Class Session: Oct 5 at 08:00
+    # 2. Class Session: Oct 5 at 08:00
     schedule = await fake_schedule_repo.create_schedule(
         course_id=course.id,
         day_of_week=0,
@@ -1039,11 +854,11 @@ async def test_api_calendar_success_all_event_types(
     assert body["message"] == "Calendar events retrieved successfully."
 
     data = body["data"]
-    assert data["total_events"] == 3
+    assert data["total_events"] == 2
     events = data["events"]
-    assert len(events) == 3
+    assert len(events) == 2
 
-    # Check order: Session (Oct 5) -> Exam (Oct 10) -> Assignment (Oct 12)
+    # Check order: Session (Oct 5) -> Exam (Oct 10)
     assert events[0]["event_type"] == "class_session"
     assert events[0]["title"] == "Operating Systems"
     assert events[0]["course_name"] == "Operating Systems"
@@ -1053,26 +868,32 @@ async def test_api_calendar_success_all_event_types(
     assert events[1]["title"] == "Midterm Exam"
     assert events[1]["location"] == "Hall 101"
 
-    assert events[2]["event_type"] == "assignment"
-    assert events[2]["title"] == "Kernel Patch Submission"
-    assert events[2]["priority"] == "high"
-
 
 @pytest.mark.asyncio
 async def test_api_calendar_event_types_filter(
     client: AsyncClient,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
     fake_exam_repo: FakeExamRepository,
+    fake_schedule_repo: FakeScheduleRepository,
     student_a: User,
 ) -> None:
     """Verify event_types query parameter filters out unrequested event types."""
     course = await fake_course_repo.create(user_id=student_a.id, name="Databases")
-    await fake_assignment_repo.create(
+    schedule = await fake_schedule_repo.create_schedule(
         course_id=course.id,
-        title="SQL Project",
-        due_at=datetime(2026, 10, 10, 12, 0, tzinfo=UTC),
+        day_of_week=0,
+        start_time=time(8, 0),
+        end_time=time(10, 0),
+        start_date=date(2026, 10, 1),
+        end_date=date(2026, 10, 31),
     )
+    await fake_schedule_repo.create_sessions_batch([
+        {
+            "schedule_id": schedule.id,
+            "starts_at": datetime(2026, 10, 10, 8, 0, tzinfo=UTC),
+            "ends_at": datetime(2026, 10, 10, 10, 0, tzinfo=UTC),
+        }
+    ])
     await fake_exam_repo.create(
         course_id=course.id,
         title="Final Exam",
@@ -1097,22 +918,22 @@ async def test_api_calendar_event_types_filter(
 async def test_api_calendar_course_id_filter(
     client: AsyncClient,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
+    fake_exam_repo: FakeExamRepository,
     student_a: User,
 ) -> None:
     """Verify course_id query parameter filters events to specific course."""
     c1 = await fake_course_repo.create(user_id=student_a.id, name="Course 1")
     c2 = await fake_course_repo.create(user_id=student_a.id, name="Course 2")
 
-    await fake_assignment_repo.create(
+    await fake_exam_repo.create(
         course_id=c1.id,
-        title="A1",
-        due_at=datetime(2026, 10, 10, 12, 0, tzinfo=UTC),
+        title="E1",
+        exam_at=datetime(2026, 10, 10, 12, 0, tzinfo=UTC),
     )
-    await fake_assignment_repo.create(
+    await fake_exam_repo.create(
         course_id=c2.id,
-        title="A2",
-        due_at=datetime(2026, 10, 11, 12, 0, tzinfo=UTC),
+        title="E2",
+        exam_at=datetime(2026, 10, 11, 12, 0, tzinfo=UTC),
     )
 
     headers = _auth_headers(student_a)
@@ -1124,7 +945,7 @@ async def test_api_calendar_course_id_filter(
     assert response.status_code == 200
     events = response.json()["data"]["events"]
     assert len(events) == 1
-    assert events[0]["title"] == "A1"
+    assert events[0]["title"] == "E1"
 
 
 @pytest.mark.asyncio
@@ -1183,16 +1004,16 @@ async def test_api_calendar_invalid_event_type_422(
 async def test_api_calendar_tenant_isolation(
     client: AsyncClient,
     fake_course_repo: FakeCourseRepository,
-    fake_assignment_repo: FakeAssignmentRepository,
+    fake_exam_repo: FakeExamRepository,
     student_a: User,
     student_b: User,
 ) -> None:
     """Verify Student B querying calendar sees 0 events from Student A."""
     course_a = await fake_course_repo.create(user_id=student_a.id, name="Secret AI Course")
-    await fake_assignment_repo.create(
+    await fake_exam_repo.create(
         course_id=course_a.id,
-        title="Top Secret Homework",
-        due_at=datetime(2026, 10, 15, 12, 0, tzinfo=UTC),
+        title="Top Secret Exam",
+        exam_at=datetime(2026, 10, 15, 12, 0, tzinfo=UTC),
     )
 
     # Bob queries

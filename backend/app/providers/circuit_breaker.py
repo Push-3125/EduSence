@@ -1,7 +1,8 @@
 """Circuit Breaker pattern implementation for EduSense external service calls.
 
-Guards external provider calls (such as Google Gemini API) against cascading failures
-and allows graceful recovery using CLOSED, OPEN, and HALF_OPEN states.
+Guards external/local provider calls (DeepSeek, Google Gemini, Local Ollama) against
+cascading failures using CLOSED, OPEN, and single-probe HALF_OPEN states (Audit #16),
+with optional Redis state sharing across Uvicorn/Celery workers.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ class CircuitState(str, enum.Enum):
 
 
 class CircuitBreakerOpenError(Exception):
-    """Raised when an operation is rejected because the circuit is OPEN."""
+    """Raised when an operation is rejected because the circuit is OPEN or probe-locked."""
 
     def __init__(
         self,
@@ -40,47 +41,56 @@ class CircuitBreakerOpenError(Exception):
 
 
 class CircuitBreaker:
-    """Thread-safe circuit breaker implementation supporting sync and async callables."""
+    """Thread-safe circuit breaker with single-probe HALF_OPEN and optional Redis sync."""
 
     def __init__(
         self,
         failure_threshold: int = 5,
         recovery_timeout: float = 30.0,
         half_open_success_threshold: int = 2,
+        *,
+        name: str | None = None,
+        use_redis: bool = False,
     ) -> None:
-        """Initialize the circuit breaker.
-
-        Args:
-            failure_threshold: Number of consecutive failures in CLOSED state before opening.
-            recovery_timeout: Seconds to wait in OPEN state before transitioning to HALF_OPEN.
-            half_open_success_threshold: Consecutive successful calls in HALF_OPEN to close circuit.
-        """
         self.failure_threshold = max(1, failure_threshold)
         self.recovery_timeout = max(0.0, float(recovery_timeout))
         self.half_open_success_threshold = max(1, half_open_success_threshold)
+        self.name = (name or "").strip().lower() or None
+        self._use_redis = bool(use_redis and self.name)
 
         self._state = CircuitState.CLOSED
         self._failure_count = 0
         self._success_count = 0
         self._last_failure_time: float | None = None
+        self._half_open_in_flight = False
         self._lock = threading.Lock()
 
+    @property
+    def _redis_open_key(self) -> str:
+        return f"edusense:cb:{self.name}:open_until"
+
+    @property
+    def _redis_probe_key(self) -> str:
+        return f"edusense:cb:{self.name}:half_open_probe"
+
     def _check_and_update_state(self) -> CircuitState:
-        """Evaluate state transitions based on time elapsed while holding self._lock."""
+        """Evaluate state transitions based on elapsed time while holding self._lock."""
         if self._state == CircuitState.OPEN and self._last_failure_time is not None:
             elapsed = time.monotonic() - self._last_failure_time
-            if elapsed > self.recovery_timeout:
+            if elapsed >= self.recovery_timeout:
                 logger.info(
-                    "Circuit breaker transitioning OPEN -> HALF_OPEN (%.1fs elapsed > %.1fs recovery timeout)",
+                    "Circuit breaker[%s] transitioning OPEN -> HALF_OPEN (%.1fs >= %.1fs)",
+                    self.name or "default",
                     elapsed,
                     self.recovery_timeout,
                 )
                 self._state = CircuitState.HALF_OPEN
                 self._success_count = 0
+                self._half_open_in_flight = False
         return self._state
 
-    def _before_call(self) -> None:
-        """Pre-execution check. Raises CircuitBreakerOpenError if the circuit is OPEN."""
+    def _before_call(self) -> bool:
+        """Pre-execution check. Returns True if caller acquired the HALF_OPEN probe slot."""
         with self._lock:
             state = self._check_and_update_state()
             if state == CircuitState.OPEN:
@@ -91,16 +101,27 @@ class CircuitBreaker:
                     f"Circuit breaker is OPEN. Calls blocked for another {retry_after:.1f}s",
                     retry_after=retry_after,
                 )
+            if state == CircuitState.HALF_OPEN:
+                # Audit #16: allow strictly ONE probe request in HALF_OPEN
+                if self._half_open_in_flight:
+                    raise CircuitBreakerOpenError(
+                        "Circuit breaker is HALF_OPEN with a probe already in flight.",
+                        retry_after=1.0,
+                    )
+                self._half_open_in_flight = True
+                return True
+            return False
 
     def _on_success(self) -> None:
         """Post-execution hook called after a successful operation."""
         with self._lock:
+            self._half_open_in_flight = False
             if self._state == CircuitState.HALF_OPEN:
                 self._success_count += 1
                 if self._success_count >= self.half_open_success_threshold:
                     logger.info(
-                        "Circuit breaker transitioning HALF_OPEN -> CLOSED (success threshold %d reached)",
-                        self.half_open_success_threshold,
+                        "Circuit breaker[%s] transitioning HALF_OPEN -> CLOSED",
+                        self.name or "default",
                     )
                     self._state = CircuitState.CLOSED
                     self._failure_count = 0
@@ -112,10 +133,12 @@ class CircuitBreaker:
     def _on_failure(self) -> None:
         """Post-execution hook called after an operation raises an unhandled exception."""
         with self._lock:
+            self._half_open_in_flight = False
             now = time.monotonic()
             if self._state == CircuitState.HALF_OPEN:
                 logger.warning(
-                    "Circuit breaker call failed in HALF_OPEN state -> transitioning back to OPEN"
+                    "Circuit breaker[%s] probe failed in HALF_OPEN -> OPEN",
+                    self.name or "default",
                 )
                 self._state = CircuitState.OPEN
                 self._last_failure_time = now
@@ -124,7 +147,8 @@ class CircuitBreaker:
                 self._failure_count += 1
                 if self._failure_count >= self.failure_threshold:
                     logger.warning(
-                        "Circuit breaker failure threshold (%d) reached -> transitioning CLOSED -> OPEN",
+                        "Circuit breaker[%s] threshold (%d) reached -> OPEN",
+                        self.name or "default",
                         self.failure_threshold,
                     )
                     self._state = CircuitState.OPEN
@@ -132,21 +156,57 @@ class CircuitBreaker:
             elif self._state == CircuitState.OPEN:
                 self._last_failure_time = now
 
+    async def _redis_before_acall(self) -> bool:
+        """Optional cross-worker Redis check for shared OPEN state and single HALF_OPEN probe."""
+        if not self._use_redis:
+            return False
+        try:
+            from app.clients.redis_client import get_redis_client
+
+            redis = get_redis_client()
+            raw_until = await redis.get(self._redis_open_key)
+            if raw_until is not None:
+                remaining = float(raw_until) - time.time()
+                if remaining > 0.0:
+                    raise CircuitBreakerOpenError(
+                        f"Circuit breaker[{self.name}] is OPEN (shared). Retry in {remaining:.1f}s",
+                        retry_after=remaining,
+                    )
+                # Recovery elapsed -> claim single cross-worker probe lock
+                acquired = await redis.set(self._redis_probe_key, "1", nx=True, ex=30)
+                if not acquired:
+                    raise CircuitBreakerOpenError(
+                        f"Circuit breaker[{self.name}] HALF_OPEN probe active on another worker.",
+                        retry_after=1.0,
+                    )
+                return True
+        except CircuitBreakerOpenError:
+            raise
+        except Exception as exc:
+            logger.debug("CircuitBreaker Redis pre-check skipped: %s", exc)
+        return False
+
+    async def _redis_sync_after(self, *, succeeded: bool, held_probe: bool) -> None:
+        """Best-effort sync of OPEN/CLOSED state back to Redis."""
+        if not self._use_redis:
+            return
+        try:
+            from app.clients.redis_client import get_redis_client
+
+            redis = get_redis_client()
+            if held_probe:
+                await redis.delete(self._redis_probe_key)
+            if succeeded and self.state == CircuitState.CLOSED:
+                await redis.delete(self._redis_open_key)
+            elif not succeeded and self.state == CircuitState.OPEN:
+                open_until = time.time() + self.recovery_timeout
+                ttl = max(5, int(self.recovery_timeout) + 60)
+                await redis.set(self._redis_open_key, f"{open_until:.3f}", ex=ttl)
+        except Exception as exc:
+            logger.debug("CircuitBreaker Redis sync skipped: %s", exc)
+
     def call(self, func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-        """Synchronously execute func with circuit breaker protection.
-
-        Args:
-            func: Target callable to execute.
-            *args: Positional arguments for func.
-            **kwargs: Keyword arguments for func.
-
-        Returns:
-            Return value of func.
-
-        Raises:
-            CircuitBreakerOpenError: If the circuit is currently OPEN.
-            Exception: Any exception raised by func (recorded as failure).
-        """
+        """Synchronously execute func with circuit breaker protection."""
         self._before_call()
         try:
             result = func(*args, **kwargs)
@@ -157,30 +217,25 @@ class CircuitBreaker:
             raise
 
     async def acall(self, coro_func: Callable[..., Awaitable[T]], *args: Any, **kwargs: Any) -> T:
-        """Asynchronously execute coro_func with circuit breaker protection.
-
-        Args:
-            coro_func: Target async callable or coroutine.
-            *args: Positional arguments for coro_func.
-            **kwargs: Keyword arguments for coro_func.
-
-        Returns:
-            Awaited return value of coro_func.
-
-        Raises:
-            CircuitBreakerOpenError: If the circuit is currently OPEN.
-            Exception: Any exception raised by coro_func (recorded as failure).
-        """
-        self._before_call()
+        """Asynchronously execute coro_func with circuit breaker protection."""
+        held_redis_probe = await self._redis_before_acall()
+        try:
+            self._before_call()
+        except Exception:
+            if held_redis_probe:
+                await self._redis_sync_after(succeeded=False, held_probe=True)
+            raise
         try:
             if inspect.iscoroutine(coro_func):
                 result = await coro_func
             else:
                 result = await coro_func(*args, **kwargs)
             self._on_success()
+            await self._redis_sync_after(succeeded=True, held_probe=held_redis_probe)
             return result
         except Exception:
             self._on_failure()
+            await self._redis_sync_after(succeeded=False, held_probe=held_redis_probe)
             raise
 
     def reset(self) -> None:
@@ -190,6 +245,7 @@ class CircuitBreaker:
             self._failure_count = 0
             self._success_count = 0
             self._last_failure_time = None
+            self._half_open_in_flight = False
 
     @property
     def state(self) -> CircuitState:
@@ -199,18 +255,15 @@ class CircuitBreaker:
 
     @property
     def failure_count(self) -> int:
-        """Return the current consecutive failure count."""
         with self._lock:
             return self._failure_count
 
     @property
     def success_count(self) -> int:
-        """Return the current consecutive success count (in HALF_OPEN state)."""
         with self._lock:
             return self._success_count
 
     @property
     def last_failure_time(self) -> float | None:
-        """Return the monotonic timestamp of the last recorded failure."""
         with self._lock:
             return self._last_failure_time

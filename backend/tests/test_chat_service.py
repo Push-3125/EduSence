@@ -4,7 +4,8 @@ Covers:
 - Invariant 2 (Layering): Routers -> Services -> Repositories.
 - Invariant 4: Gemini called exclusively via GeminiAdapter; mock isolation in tests.
 - Invariant 6: Strict Tenant Isolation (User A cannot view, update, delete, or message User B's conversations).
-- Invariant 7: Atomic Quota Reservation before LLM calls (exceeded -> 429, Redis down -> 503 fail-closed, refund on failure).
+- Invariant 7: Atomic Quota Reservation before LLM calls (exceeded -> 429, Redis down -> 503 fail-closed, refund on
+failure).
 - Telemetry: AIUsageLogger tracking tokens, latency, cost, message IDs; no prompts logged.
 - US 2.13: Multi-turn chat history preserved; response labeled is_ai_generated: True with academic disclaimer.
 - API validation & standard response envelopes ({ success: true, data: ..., message: ... }).
@@ -36,12 +37,10 @@ from app.providers.gemini_adapter import (
     GeminiAdapter,
     GeminiCircuitOpenError,
     GeminiResponse,
-    get_gemini_adapter,
 )
 from app.providers.usage_logger import (
     AIUsageLog,
     AIUsageLogger,
-    get_ai_usage_logger,
 )
 from app.repositories.chat_repo import (
     AIConversation,
@@ -513,9 +512,12 @@ async def client(
 
     app.dependency_overrides[get_user_repo] = lambda: fake_user_repo
     app.dependency_overrides[get_chat_repo] = lambda: fake_chat_repo
-    app.dependency_overrides[get_gemini_adapter] = lambda: fake_gemini_adapter
+    from app.clients.ai_client import get_llm_client
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_llm_client] = lambda: fake_gemini_adapter
     app.dependency_overrides[get_quota_service] = lambda: quota_service
-    app.dependency_overrides[get_ai_usage_logger] = lambda: fake_usage_logger
+    app.dependency_overrides[get_usage_logger] = lambda: fake_usage_logger
     app.dependency_overrides[get_chat_service] = lambda: service
 
     transport = ASGITransport(app=app)
@@ -1101,7 +1103,7 @@ async def test_api_send_message_circuit_breaker_open_returns_503(
         headers=headers,
     )
     assert res.status_code == 503
-    assert "circuit breaker" in res.json()["error"]["message"].lower() or "temporarily unavailable" in res.json()["error"]["message"].lower()
+    assert "circuit breaker" in res.json()["error"]["message"].lower() or "temporarily unavailable" in res.json()["error"]["message"].lower()  # noqa: E501
 
 
 @pytest.mark.asyncio

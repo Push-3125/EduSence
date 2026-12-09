@@ -8,6 +8,7 @@ import type {
   SubmitAttemptRequest,
 } from '../types';
 import { requestData, requestDataWithMeta } from './httpClient';
+import { downloadAuthenticatedBlob } from './downloadBlob';
 
 export async function startAttempt(bank_id: string): Promise<StartAttemptDTO> {
   return requestData<StartAttemptDTO>(`/api/v1/practice/banks/${bank_id}/attempts`, {
@@ -56,5 +57,15 @@ export async function regradeAttempt(attempt_id: string): Promise<AttemptResultD
 export async function getBankStatistics(bank_id: string): Promise<BankStatisticsDTO> {
   return requestData<BankStatisticsDTO>(`/api/v1/practice/banks/${bank_id}/statistics`, {
     method: 'GET',
+  });
+}
+
+export async function exportPracticeAttempt(
+  attempt_id: string,
+  format: 'pdf' | 'docx' = 'pdf',
+): Promise<{ filename: string; size: number }> {
+  return downloadAuthenticatedBlob(`/api/v1/practice/attempts/${attempt_id}/export`, {
+    query: { format },
+    fallbackFilename: `xem_lai_bai_lam.${format}`,
   });
 }

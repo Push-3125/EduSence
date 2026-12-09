@@ -118,7 +118,7 @@ class FakeCitationRepository:
 def make_sample_chunk(
     title: str = "Tài liệu Toán học",
     page: int = 1,
-    content: str = "Định lý Pythagore phát biểu rằng trong tam giác vuông, bình phương cạnh huyền bằng tổng bình phương hai cạnh góc vuông.",
+    content: str = "Định lý Pythagore phát biểu rằng trong tam giác vuông, bình phương cạnh huyền bằng tổng bình phương hai cạnh góc vuông.",  # noqa: E501
     similarity: float = 0.85,
     chunk_index: int = 0,
 ) -> RetrievedChunk:

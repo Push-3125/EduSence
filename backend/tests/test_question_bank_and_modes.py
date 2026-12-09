@@ -21,9 +21,7 @@ from httpx import ASGITransport, AsyncClient
 from app.api.v1.question_banks import router as question_banks_router
 from app.core.security import create_access_token
 from app.main import app
-from app.providers.embedding_adapter import get_embedding_adapter
-from app.providers.gemini_adapter import get_gemini_adapter
-from app.providers.usage_logger import AIUsageLogger, get_ai_usage_logger
+from app.providers.usage_logger import AIUsageLogger
 from app.repositories.chapter_repo import ChapterRepository, CourseChapter, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunk, DocumentChunkRepository, get_chunk_repo
 from app.repositories.course_repo import Course, CourseRepository, get_course_repo
@@ -347,6 +345,20 @@ class _QuestionRepo(QuestionRepository):
         b.questions = [q for q in self.questions.values() if q.question_bank_id == bank_id]
         return b
 
+    async def list_chapter_bank_names(
+        self,
+        user_id: uuid.UUID,
+        course_id: uuid.UUID,
+        chapter_index: int,
+    ) -> list[str]:
+        return [
+            b.name
+            for b in self.banks.values()
+            if b.user_id == user_id
+            and b.course_id == course_id
+            and b.chapter_index == chapter_index
+        ]
+
     async def add_questions(
         self,
         bank_id: uuid.UUID,
@@ -493,10 +505,13 @@ async def env() -> AsyncGenerator[dict[str, Any], None]:
     app.dependency_overrides[get_chapter_repo] = lambda: chapter_repo
     app.dependency_overrides[get_chunk_repo] = lambda: chunk_repo
     app.dependency_overrides[get_question_repo] = lambda: question_repo
-    app.dependency_overrides[get_ai_usage_logger] = lambda: _UsageLogger()
+    from app.clients.ai_client import get_embedding_client, get_llm_client
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_usage_logger] = lambda: _UsageLogger()
     app.dependency_overrides[get_quota_service] = lambda: quota_svc
-    app.dependency_overrides[get_gemini_adapter] = lambda: gemini
-    app.dependency_overrides[get_embedding_adapter] = lambda: emb
+    app.dependency_overrides[get_llm_client] = lambda: gemini
+    app.dependency_overrides[get_embedding_client] = lambda: emb
     app.dependency_overrides[get_prompt_sanitizer] = lambda: PromptSanitizer()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -523,7 +538,9 @@ async def env() -> AsyncGenerator[dict[str, Any], None]:
 async def test_mode1_course_prefixed_route_content_driven_and_default_all_embedded_docs(
     env: dict[str, Any],
 ) -> None:
-    """Mode 1 via POST /courses/{course_id}/question-banks/generate-custom defaults to all embedded docs & injects chapter concepts when has_syllabus=False."""
+    """Mode 1 via POST /courses/{course_id}/question-banks/generate-custom defaults to all embedded docs & injects
+    chapter concepts when has_syllabus=False.
+    """
     user = env["user_repo"].add_user("m1@example.com")
     course = env["course_repo"].add_course(user.id, name="Kỹ thuật phần mềm", has_syllabus=False)
     doc_emb = env["doc_repo"].add_doc(user.id, course.id, "Lecture 1", status="embedded")

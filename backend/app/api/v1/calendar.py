@@ -5,9 +5,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
 
 from app.core.security import get_current_active_user
+from app.schemas.calendar import CalendarData, CalendarEventResponse, CalendarResponse
 from app.services.auth_service import UserDTO
 from app.services.calendar_service import (
     CalendarAggregatedDTO,
@@ -26,71 +26,8 @@ router = APIRouter(prefix="/api/v1/calendar", tags=["calendar"])
 # ---------------------------------------------------------------------------
 
 
-class CalendarEventResponse(BaseModel):
-    """Schema representing an individual academic calendar event."""
-
-    id: uuid.UUID
-    event_type: str = Field(
-        ...,
-        description="Event type: 'class_session', 'assignment', 'exam', or 'study_plan_item'",
-    )
-    title: str = Field(..., description="Event title or course name")
-    course_id: uuid.UUID | None = Field(default=None, description="Associated course UUID")
-    course_name: str | None = Field(default=None, description="Associated course name")
-    course_code: str | None = Field(
-        default=None,
-        description="Course code (e.g. CS101)",
-    )
-    start_time: datetime = Field(..., description="Event start datetime (UTC)")
-    end_time: datetime | None = Field(
-        default=None,
-        description="Event end datetime (UTC) if applicable",
-    )
-    location: str | None = Field(
-        default=None,
-        description="Classroom, hall, or location URL",
-    )
-    status: str | None = Field(
-        default=None,
-        description="Event status if applicable ('scheduled', 'pending', etc.)",
-    )
-    priority: str | None = Field(
-        default=None,
-        description="Event priority if applicable ('low', 'medium', 'high')",
-    )
-    description: str | None = Field(
-        default=None,
-        description="Event description, notes, or instructions",
-    )
-    color: str | None = Field(
-        default=None,
-        description="Hex color code for calendar rendering",
-    )
-    item_type: str | None = Field(
-        default=None,
-        description="Alias for event_type",
-    )
-
-
 # Alias for compatibility if needed
 CalendarEventData = CalendarEventResponse
-
-
-class CalendarData(BaseModel):
-    """Data payload schema containing aggregated calendar events across a date range."""
-
-    from_date: datetime
-    to_date: datetime
-    total_events: int
-    events: list[CalendarEventResponse]
-
-
-class CalendarResponse(BaseModel):
-    """Standardized API response envelope for academic calendar events."""
-
-    success: bool = True
-    data: CalendarData
-    message: str = "Calendar events retrieved successfully."
 
 
 # ---------------------------------------------------------------------------
@@ -144,14 +81,14 @@ async def get_calendar(
         Query(
             description=(
                 "Optional comma-separated event types filter "
-                "(e.g. 'class_session,assignment,exam')"
+                "(e.g. 'class_session,exam,study_plan_item')"
             )
         ),
     ] = None,
 ) -> CalendarResponse:
     """Retrieve consolidated academic calendar events for the authenticated student.
 
-    Aggregates class sessions, assignment deadlines, and exams scheduled within the specified
+    Aggregates class sessions, study plan items, and exams scheduled within the specified
     date window. All events are chronologically sorted and scoped strictly to the student's
     owned courses.
 

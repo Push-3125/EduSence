@@ -38,12 +38,10 @@ from app.providers.gemini_adapter import (
     GeminiRateLimitError,
     GeminiResponse,
     GeminiTimeoutError,
-    get_gemini_adapter,
 )
 from app.providers.usage_logger import (
     AIUsageLog,
     AIUsageLogger,
-    get_ai_usage_logger,
 )
 from app.repositories.chunk_repo import (
     DocumentChunk,
@@ -240,6 +238,8 @@ class FakeSummaryRepository(SummaryRepository):
         summary_type: str,
         content: str,
         model_name: str | None = None,
+        is_edited: bool = False,
+        **_kwargs: Any,
     ) -> DocumentSummary:
         now = datetime.now(UTC)
         summary_id = uuid.uuid4()
@@ -250,6 +250,7 @@ class FakeSummaryRepository(SummaryRepository):
             summary_type=summary_type,
             content=content,
             model_name=model_name or "gemini-2.5-flash",
+            is_edited=is_edited,
             created_at=now,
             updated_at=now,
         )
@@ -369,7 +370,8 @@ class FakeGeminiAdapter:
         self.recorded_calls: list[dict[str, Any]] = []
         self.simulated_exception: Exception | None = None
         self.mock_text_response: str = (
-            "### Summary\n\nThis academic chapter examines binary search trees and heap structures."
+            "### Summary\n\nVirtual memory maps virtual addresses used by programs to physical addresses in RAM, "
+            "and page replacement algorithms such as LRU and Clock manage eviction when frames are full."
         )
 
     async def agenerate_text(
@@ -378,6 +380,7 @@ class FakeGeminiAdapter:
         system_instruction: str | None = None,
         temperature: float = 0.7,
         max_output_tokens: int | None = None,
+        **_kwargs: Any,
     ) -> GeminiResponse:
         self.recorded_calls.append(
             {
@@ -423,6 +426,7 @@ class FakeUsageLogger(AIUsageLogger):
         estimated_cost: float | Any = None,
         provider: str = "google",
         repository: Any = None,
+        **_kwargs: Any,
     ) -> AIUsageLog | None:
         record = {
             "user_id": user_id,
@@ -573,9 +577,15 @@ async def setup_environment(
     app.dependency_overrides[get_chunk_repo] = lambda: fake_chunk_repo
     app.dependency_overrides[get_summary_repo] = lambda: fake_summary_repo
     app.dependency_overrides[get_job_repo] = lambda: fake_job_repo
-    app.dependency_overrides[get_gemini_adapter] = lambda: fake_gemini
-    app.dependency_overrides[get_ai_usage_logger] = lambda: fake_logger
+    from app.clients.ai_client import get_embedding_client, get_llm_client
+    from app.services.token_budget_service import TokenBudgetService, get_token_budget_service
+    from app.services.usage_service import get_usage_logger
+
+    app.dependency_overrides[get_llm_client] = lambda: fake_gemini
+    app.dependency_overrides[get_embedding_client] = lambda: None
+    app.dependency_overrides[get_usage_logger] = lambda: fake_logger
     app.dependency_overrides[get_quota_service] = lambda: fake_quota
+    app.dependency_overrides[get_token_budget_service] = lambda: TokenBudgetService(redis_client=None)
 
     yield {
         "user_a": user_a,
@@ -693,7 +703,8 @@ async def test_async_summary_job_creation_and_polling(
     fake_job_repo: FakeJobRepository = env["fake_job_repo"]
 
     # 1. Trigger async summary job
-    with patch("app.worker.tasks.summary_tasks.generate_summary_task.delay") as mock_delay:
+    mock_queue_client = MagicMock()
+    with patch("app.clients.queue_client.get_queue_client", return_value=mock_queue_client):
         res = await client.post(
             f"/api/v1/documents/{doc_id}/summaries?async_mode=true&summary_type=general",
             headers=headers,
@@ -708,13 +719,20 @@ async def test_async_summary_job_creation_and_polling(
         assert job_data["status"] == "queued"
         assert job_data["progress_percent"] == 0
 
-        # Verify Celery delay dispatch
-        mock_delay.assert_called_once_with(
-            str(job_id),
-            str(doc_id),
-            str(env["user_a"].id),
-            "general",
-            "free",
+        # Verify QueueClient Celery dispatch
+        mock_queue_client.dispatch_task.assert_called_once_with(
+            "app.worker.tasks.summary.generate_summary",
+            args=[
+                str(job_id),
+                str(doc_id),
+                str(env["user_a"].id),
+                "general",
+                "free",
+                "document_outline",
+                None,
+                None,
+            ],
+            queue="summaries",
         )
 
     # 2. Poll job status
@@ -940,6 +958,62 @@ async def test_quota_and_circuit_breaker_errors(
     fake_gemini.simulated_exception = None
 
 
+@pytest.mark.asyncio
+async def test_summary_refunds_reserved_daily_tokens_on_llm_error(
+    client: AsyncClient,
+    setup_environment: dict[str, Any],
+) -> None:
+    """Verify reserved daily cloud tokens are refunded when LLM generation fails."""
+    from app.services.token_budget_service import (
+        TokenBudgetDecision,
+        TokenBudgetService,
+        get_token_budget_service,
+    )
+
+    class RecordingTokenBudgetService(TokenBudgetService):
+        def __init__(self) -> None:
+            super().__init__(redis_client=None)
+            self.reserved: list[int] = []
+            self.reconciled: list[tuple[int, int]] = []
+
+        async def check_and_reserve_daily_tokens(
+            self,
+            *,
+            user_id: uuid.UUID,
+            estimated_tokens: int,
+            plan_code: str = "free",
+        ) -> TokenBudgetDecision:
+            self.reserved.append(estimated_tokens)
+            return TokenBudgetDecision(allowed=True, used_tokens=estimated_tokens, daily_budget=15000)
+
+        async def reconcile_actual_tokens(
+            self,
+            *,
+            user_id: uuid.UUID,
+            estimated_tokens: int,
+            actual_tokens: int,
+        ) -> None:
+            self.reconciled.append((estimated_tokens, actual_tokens))
+
+    env = setup_environment
+    headers = {"Authorization": f"Bearer {env['token_a']}"}
+    doc_id = env["doc_a"].id
+    fake_gemini: FakeGeminiAdapter = env["fake_gemini"]
+    budget_spy = RecordingTokenBudgetService()
+    app.dependency_overrides[get_token_budget_service] = lambda: budget_spy
+
+    fake_gemini.simulated_exception = GeminiTimeoutError("Generation Timeout")
+    res = await client.post(
+        f"/api/v1/documents/{doc_id}/summaries",
+        headers=headers,
+    )
+    fake_gemini.simulated_exception = None
+
+    assert res.status_code == 504
+    assert len(budget_spy.reserved) == 1
+    assert budget_spy.reconciled == [(budget_spy.reserved[0], 0)]
+
+
 def test_celery_generate_summary_task_execution() -> None:
     """Verify Celery background task happy and failure execution paths."""
     job_id = str(uuid.uuid4())
@@ -974,11 +1048,11 @@ def test_celery_generate_summary_task_execution() -> None:
         assert result["status"] == "completed"
         assert result["summary_id"] == str(mock_summary_dto.id)
 
-        # Verify job status updates: running (20%) then completed (100%)
+        # Verify job status updates: running (10%) then completed (100%)
         assert mock_job_repo.update_job_status.call_count == 2
         calls = mock_job_repo.update_job_status.call_args_list
         assert calls[0].kwargs["status"] == "running"
-        assert calls[0].kwargs["progress_percent"] == 20
+        assert calls[0].kwargs["progress_percent"] == 10
         assert calls[1].kwargs["status"] == "completed"
         assert calls[1].kwargs["progress_percent"] == 100
 
