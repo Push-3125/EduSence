@@ -622,6 +622,64 @@ class GroundingChecker:
         )
 
 
+SUMMARY_GROUNDING_MIN_THRESHOLD: float = 0.6
+
+STRICT_GROUNDING_RETRY_INSTRUCTION: str = (
+    "CẢNH BÁO KIỂM ĐỊNH ĐỘ BÁM SÁT TÀI LIỆU:\n"
+    "Bản nháp trước chứa nội dung KHÔNG CÓ trong tài liệu nguồn (<untrusted_student_context>). "
+    "Hãy viết lại hoàn toàn: CHỈ giữ lại các khái niệm, sự kiện, công thức và chi tiết thực sự xuất hiện "
+    "trong <untrusted_student_context>; TUYỆT ĐỐI loại bỏ mọi kiến thức bên ngoài "
+    "hoặc nội dung suy diễn từ tên môn/tên chương."
+)
+
+
+def _clean_markdown_for_grounding(text: str) -> str:
+    """Strip markdown heading/bullet/table framing so structural tokens don't skew claim grounding."""
+    cleaned_lines: list[str] = []
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if re.fullmatch(r"[-_*]{3,}", line) or re.fullmatch(r"\|?[\s:\-|]+\|", line):
+            continue
+        line = re.sub(r"^#{1,6}\s*(?:\d+(?:\.\d+)*[.)]\s*)?", "", line)
+        line = re.sub(r"^[-*+•]\s+", "", line)
+        line = re.sub(r"\*\*|__|~~|`", "", line).strip()
+        if len(tokenize(line)) < 3:
+            continue
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines) if cleaned_lines else (text or "").strip()
+
+
+async def evaluate_summary_grounding(
+    *,
+    generated_text: str,
+    source_texts: list[str],
+    embedding_adapter: EmbeddingAdapterProtocol | None = None,
+    min_grounding_threshold: float = SUMMARY_GROUNDING_MIN_THRESHOLD,
+) -> GroundingEvaluation:
+    """Verify summary text against source context blocks using GroundingChecker."""
+    clean_sources = [s.strip() for s in (source_texts or []) if s and s.strip()][:24]
+    source_chunks = [
+        RetrievedChunk(
+            chunk_id=uuid.uuid4(),
+            document_id=uuid.uuid4(),
+            document_title=f"source-{idx + 1}",
+            page_number=None,
+            chunk_index=idx,
+            content=src,
+            similarity_score=1.0,
+        )
+        for idx, src in enumerate(clean_sources)
+    ]
+    checker = GroundingChecker(embedding_adapter=embedding_adapter)
+    return await checker.verify_and_ground(
+        generated_text=_clean_markdown_for_grounding(generated_text),
+        retrieved_chunks=source_chunks,
+        min_grounding_threshold=min_grounding_threshold,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Dependency Provider
 # ---------------------------------------------------------------------------
@@ -636,10 +694,13 @@ def get_grounding_checker(
 
 __all__ = [
     "FALLBACK_NO_INFO_TEXT",
+    "STRICT_GROUNDING_RETRY_INSTRUCTION",
+    "SUMMARY_GROUNDING_MIN_THRESHOLD",
     "GroundingChecker",
     "GroundingEvaluation",
     "VerifiedCitation",
     "compute_ngram_overlap",
+    "evaluate_summary_grounding",
     "get_grounding_checker",
     "split_into_claims",
 ]

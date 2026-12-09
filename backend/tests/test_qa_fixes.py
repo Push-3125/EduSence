@@ -72,8 +72,8 @@ async def test_generate_course_summary_redis_lock_conflict_409() -> None:
 
 
 @pytest.mark.asyncio
-async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() -> None:
-    """CourseSummaryService computes new_ch_indices = sorted(updated - old) before upserting."""
+async def test_course_summary_preserves_existing_chapters_and_never_creates_phantom_chapters() -> None:
+    """CourseSummaryService preserves existing course_chapters and never creates phantom chapters."""
     course_id = uuid.uuid4()
     user_id = uuid.uuid4()
     doc_id = uuid.uuid4()
@@ -109,10 +109,9 @@ async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() 
     )
 
     chapter_repo = AsyncMock()
-    # Old chapters had indices {1, 2}; new summary produces chapters 1, 2, 3 -> new_ch_indices = [3]
     chapter_repo.list_by_course.return_value = [
-        SimpleNamespace(chapter_index=1),
-        SimpleNamespace(chapter_index=2),
+        SimpleNamespace(chapter_index=1, title="Real Ch 1", short_description="", key_topics=[]),
+        SimpleNamespace(chapter_index=2, title="Real Ch 2", short_description="", key_topics=[]),
     ]
     chapter_repo.get_by_course_and_index.return_value = None
 
@@ -129,9 +128,9 @@ async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() 
         return_value=GeneratedCourseSummary(
             overview="Tổng quan OS",
             chapters=[
-                ChapterItem(chapter_index=1, title="Ch 1", description="D1", key_topics=[]),
-                ChapterItem(chapter_index=2, title="Ch 2", description="D2", key_topics=[]),
-                ChapterItem(chapter_index=3, title="Ch 3", description="D3", key_topics=[]),
+                ChapterItem(chapter_index=1, title="AI Renamed 1", description="D1", key_topics=[]),
+                ChapterItem(chapter_index=2, title="AI Renamed 2", description="D2", key_topics=[]),
+                ChapterItem(chapter_index=3, title="Phantom Ch 3", description="D3", key_topics=[]),
             ],
             key_concepts=[],
         )
@@ -161,10 +160,9 @@ async def test_course_summary_captures_old_chapters_and_passes_new_ch_indices() 
         force_refresh=True,
     )
 
-    upserted_indices = [
-        call.kwargs["chapter_index"] for call in chapter_repo.upsert_chapter.await_args_list
-    ]
-    assert upserted_indices == [1, 2, 3]
+    chapter_repo.upsert_chapter.assert_not_awaited()
+    saved_chapters = summary_repo.upsert_summary.await_args.kwargs["chapters"]
+    assert [c["title"] for c in saved_chapters] == ["Real Ch 1", "Real Ch 2"]
 
 
 @pytest.mark.asyncio

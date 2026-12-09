@@ -42,7 +42,11 @@ from app.repositories.summary_repo import (
 )
 from app.services.batch_summary_service import BatchSummaryService
 from app.services.clo_service import build_sanitized_clo_context
-from app.services.confidence_service import compute_generation_confidence
+from app.services.confidence_service import classify_confidence_level
+from app.services.grounding_checker import (
+    STRICT_GROUNDING_RETRY_INSTRUCTION,
+    evaluate_summary_grounding,
+)
 from app.services.quota_service import (
     AIQuotaService,
     QuotaExceededError,
@@ -74,6 +78,7 @@ __all__ = [
     "QuotaExceededError",
     "QuotaServiceUnavailableError",
     "SummaryDTO",
+    "SummaryGroundingError",
     "SummaryNotFoundError",
     "SummaryService",
     "SummaryServiceError",
@@ -87,21 +92,29 @@ VALID_SUMMARY_SCOPE_MODES: set[str] = {
     "document_outline",
 }
 
+_STRICT_DOC_GROUNDING_RULE = (
+    "CHỈ ĐƯỢC SỬ DỤNG thông tin thực sự có trong khối <untrusted_student_context>; "
+    "TUYỆT ĐỐI KHÔNG dùng kiến thức bên ngoài hay bịa đặt nội dung không có trong tài liệu."
+)
+
 SUMMARY_SYSTEM_INSTRUCTIONS: dict[str, str] = {
     "brief": (
         "Bạn là chuyên gia sư phạm của hệ thống EduSense. Hãy viết bản tóm tắt ngắn gọn, trọng tâm "
-        "(1-2 đoạn khái quát kèm 3-5 ý cốt lõi) bằng tiếng Việt học thuật.\n\n"
+        "(1-2 đoạn khái quát kèm 3-5 ý cốt lõi) bằng tiếng Việt học thuật.\n"
+        f"{_STRICT_DOC_GROUNDING_RULE}\n\n"
         f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
     ),
     "general": (
         "Bạn là chuyên gia sư phạm của hệ thống EduSense. Hãy viết bản tóm tắt tổng quan rõ ràng, "
-        "cân đối theo cấu trúc: Tổng quan, Các chủ đề trọng tâm và Kết luận tổng hợp bằng tiếng Việt học thuật.\n\n"
+        "cân đối theo cấu trúc: Tổng quan, Các chủ đề trọng tâm và Kết luận tổng hợp bằng tiếng Việt học thuật.\n"
+        f"{_STRICT_DOC_GROUNDING_RULE}\n\n"
         f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
     ),
     "detailed": (
         "Bạn là chuyên gia sư phạm của hệ thống EduSense. Hãy viết bản tóm tắt chuyên sâu theo từng mục, "
         "giải thích rõ định nghĩa, công thức/nguyên lý, ví dụ và điểm quan trọng cần ghi nhớ khi ôn thi "
-        "bằng tiếng Việt học thuật.\n\n"
+        "bằng tiếng Việt học thuật.\n"
+        f"{_STRICT_DOC_GROUNDING_RULE}\n\n"
         f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
     ),
 }
@@ -134,6 +147,10 @@ class EmptyDocumentError(SummaryServiceError):
 
 class SummaryNotFoundError(SummaryServiceError):
     """Raised when requested summary does not exist or user lacks ownership."""
+
+
+class SummaryGroundingError(SummaryServiceError):
+    """Raised when generated document summary fails grounding verification."""
 
 
 class JobNotFoundError(SummaryServiceError):
@@ -441,18 +458,59 @@ class SummaryService:
                 or "gemini-text"
             )
 
-            # Audit #18: real confidence score via Dense Embedding
+            # Grounding gate BEFORE persistence (Invariant 5)
             conf_score: float | None = None
             conf_level: str | None = None
             if self.embedding_adapter is not None and summary_content.strip():
-                conf = await compute_generation_confidence(
+                grounding_eval = await evaluate_summary_grounding(
                     generated_text=summary_content,
-                    source_chunks=packed[:10],
+                    source_texts=packed,
                     embedding_adapter=self.embedding_adapter,
-                    feature="summary",
                 )
-                conf_score = conf.score
-                conf_level = conf.level
+                if not grounding_eval.is_grounded:
+                    logger.warning(
+                        "Document summary failed initial grounding (score=%.4f); retrying strictly.",
+                        grounding_eval.grounding_score,
+                    )
+                    strict_sys = f"{isolated_prompt.system_instruction}\n\n{STRICT_GROUNDING_RETRY_INSTRUCTION}"
+                    retry_resp = await self.gemini_adapter.agenerate_text(
+                        prompt=isolated_prompt.user_content,
+                        system_instruction=strict_sys,
+                        max_output_tokens=budget.max_output_tokens,
+                        route_to_ollama=route_to_ollama,
+                    )
+                    retry_content = retry_resp.text if hasattr(retry_resp, "text") else str(retry_resp)
+                    retry_eval = await evaluate_summary_grounding(
+                        generated_text=retry_content,
+                        source_texts=packed,
+                        embedding_adapter=self.embedding_adapter,
+                    )
+                    if retry_eval.grounding_score >= grounding_eval.grounding_score:
+                        summary_content = retry_content
+                        response = retry_resp
+                        grounding_eval = retry_eval
+
+                conf_score = grounding_eval.grounding_score
+                conf_level = classify_confidence_level(grounding_eval.grounding_score)
+                if not grounding_eval.is_grounded:
+                    latency_ms = int((time.monotonic() - start_time) * 1000)
+                    await self.usage_logger.log_ai_call(
+                        user_id=user_id,
+                        feature="summary",
+                        model_name=model_name,
+                        prompt_tokens=getattr(response, "prompt_tokens", 0) or 0,
+                        completion_tokens=getattr(response, "completion_tokens", 0) or 0,
+                        total_tokens=getattr(response, "total_tokens", 0) or 0,
+                        latency_ms=latency_ms,
+                        request_status="failed",
+                        error_message=f"grounding_failed:{conf_score:.4f}",
+                        confidence_score=conf_score,
+                        confidence_level="low",
+                    )
+                    raise SummaryGroundingError(
+                        "Bản tóm tắt tài liệu do AI tạo ra chưa bám sát nội dung gốc nên hệ thống không lưu. "
+                        "Vui lòng thử lại."
+                    )
 
             await self.usage_logger.log_ai_call(
                 user_id=user_id,

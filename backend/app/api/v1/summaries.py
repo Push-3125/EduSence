@@ -36,6 +36,7 @@ from app.services.summary_service import (
     InvalidSummaryTypeError,
     QuotaExceededError,
     QuotaServiceUnavailableError,
+    SummaryGroundingError,
     SummaryNotFoundError,
     SummaryService,
     SummaryServiceError,
@@ -126,6 +127,10 @@ async def create_document_summary(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except EmptyDocumentError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except SummaryGroundingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except QuotaExceededError as exc:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,

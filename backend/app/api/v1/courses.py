@@ -35,6 +35,7 @@ from app.services.auth_service import UserDTO
 from app.services.chapter_service import (
     ChapterCourseNotFoundError,
     ChapterEditedConflictError,
+    ChapterGroundingError,
     ChapterNotFoundError,
     ChapterService,
     ChapterServiceError,
@@ -55,6 +56,7 @@ from app.services.course_summary_service import (
     CourseSummaryDTO,
     CourseSummaryEditedConflictError,
     CourseSummaryError,
+    CourseSummaryGroundingError,
     CourseSummaryLockConflictError,
     CourseSummaryService,
     InvalidCourseSummaryScopeModeError,
@@ -562,6 +564,10 @@ async def generate_course_summary(
             status_code=status.HTTP_504_GATEWAY_TIMEOUT,
             detail="AI generation timed out. Please try again.",
         ) from exc
+    except CourseSummaryGroundingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except CourseSummaryError as exc:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
 
@@ -727,6 +733,10 @@ async def summarize_course_chapter(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Quota service temporarily unavailable (fail-closed).",
         ) from exc
+    except ChapterGroundingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except ChapterServiceError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
@@ -770,6 +780,10 @@ async def edit_course_chapter_summary(
         )
     except (ChapterCourseNotFoundError, ChapterNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ChapterGroundingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     except ChapterServiceError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

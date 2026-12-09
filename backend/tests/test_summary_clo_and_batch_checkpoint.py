@@ -22,7 +22,9 @@ from app.services.batch_summary_service import (
 )
 from app.services.chapter_service import (
     ChapterEditedConflictError,
+    ChapterGroundingError,
     ChapterService,
+    ChapterServiceError,
     GeneratedChapterContent,
 )
 from app.services.clo_service import (
@@ -31,7 +33,9 @@ from app.services.clo_service import (
     filter_valid_clo_codes,
 )
 from app.services.course_summary_service import (
+    ChapterItem,
     CourseNotFoundError,
+    CourseSummaryGroundingError,
     CourseSummaryService,
     GeneratedCourseSummary,
     InvalidCourseSummaryScopeModeError,
@@ -437,3 +441,220 @@ async def test_summary_service_blocks_full_document_mode() -> None:
             document_id=uuid.uuid4(),
             summary_scope_mode="full_document",
         )
+
+
+@pytest.mark.asyncio
+async def test_course_summary_grounding_gate_retries_and_blocks_hallucination() -> None:
+    """CourseSummaryService retries once strictly and refuses to persist ungrounded output."""
+    user_id = uuid.uuid4()
+    course_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    course = SimpleNamespace(id=course_id, user_id=user_id, name="Trí tuệ nhân tạo", has_syllabus=False, syllabus_clos=[])  # noqa: E501
+    doc = SimpleNamespace(
+        id=doc_id, title="Bài 1: BST", original_file_name="bst.pdf", created_at=datetime.now(UTC)
+    )
+    real_ch = _FakeChapter(
+        course_id=course_id,
+        user_id=user_id,
+        source_document_id=doc_id,
+        chapter_index=1,
+        title="Bài 1: Cây nhị phân tìm kiếm (BST)",
+        status="pending",
+    )
+
+    course_repo = MagicMock()
+    course_repo.get_by_id = AsyncMock(return_value=course)
+    doc_repo = MagicMock()
+    doc_repo.list_documents = AsyncMock(return_value=([doc], 1))
+    chunk_repo = MagicMock()
+    chunk_repo.get_text_chunks_by_document = AsyncMock(
+        return_value=[SimpleNamespace(chunk_index=0, content="Cây nhị phân tìm kiếm BST hỗ trợ tìm kiếm O(log n).")]
+    )
+    chapter_repo = MagicMock()
+    chapter_repo.list_by_course = AsyncMock(return_value=[real_ch])
+    chapter_repo.upsert_chapter = AsyncMock()
+    summary_repo = MagicMock()
+    summary_repo.get_by_course_id = AsyncMock(return_value=None)
+    summary_repo.upsert_summary = AsyncMock()
+    usage_logger = MagicMock()
+    usage_logger.log_ai_call = AsyncMock()
+
+    prompts_seen: list[str] = []
+
+    async def _hallucinating_llm(prompt, response_schema, system_instruction="", **kwargs):
+        prompts_seen.append(system_instruction)
+        return GeneratedCourseSummary(
+            overview="Môn học cung cấp kiến thức về học sâu CNN. Thuật toán lan truyền ngược cập nhật trọng số.",
+            chapters=[
+                ChapterItem(chapter_index=1, title="Chương 1: AI", description="AI tổng quan"),
+                ChapterItem(chapter_index=2, title="Chương 2: Học sâu", description="CNN và MLP"),
+            ],
+            key_concepts=[],
+        )
+
+    gemini = MagicMock()
+    gemini.model = "mock-llm"
+    gemini.agenerate_structured = AsyncMock(side_effect=_hallucinating_llm)
+
+    # Orthogonal vectors -> cosine similarity = 0.0 -> guaranteed grounding failure
+    low_embed = MagicMock()
+    low_embed.aembed_batch = AsyncMock(
+        side_effect=lambda texts, input_type="query": (
+            [[1.0, 0.0, 0.0] for _ in texts] if input_type == "query" else [[0.0, 1.0, 0.0] for _ in texts]
+        )
+    )
+
+    class _Quota:
+        def reserve(self, **kwargs):
+            class _Ctx:
+                async def __aenter__(self_inner): return None
+                async def __aexit__(self_inner, *a): return False
+            return _Ctx()
+
+    svc = CourseSummaryService(
+        course_repo=course_repo,
+        document_repo=doc_repo,
+        chunk_repo=chunk_repo,
+        summary_repo=summary_repo,
+        gemini_adapter=gemini,
+        usage_logger=usage_logger,
+        quota_service=_Quota(),  # type: ignore[arg-type]
+        sanitizer=PromptSanitizer(),
+        chapter_repo=chapter_repo,
+        embedding_adapter=low_embed,
+    )
+
+    with pytest.raises(CourseSummaryGroundingError):
+        await svc.generate_or_update_summary(
+            user_id=user_id,
+            course_id=course_id,
+            summary_scope_mode="document_outline",
+            force_refresh=True,
+        )
+
+    assert len(prompts_seen) == 2
+    assert "TUYỆT ĐỐI KHÔNG dùng kiến thức bên ngoài" in prompts_seen[0]
+    assert "CẢNH BÁO KIỂM ĐỊNH ĐỘ BÁM SÁT" in prompts_seen[1]
+    summary_repo.upsert_summary.assert_not_awaited()
+    chapter_repo.upsert_chapter.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_chapter_summarize_blocks_unbounded_sibling_preserves_title_and_gates_grounding() -> None:
+    """ChapterService blocks unbounded sibling chapters, keeps real title, and gates ungrounded output."""
+    user_id = uuid.uuid4()
+    course_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    course = SimpleNamespace(id=course_id, user_id=user_id, name="Trí tuệ nhân tạo", has_syllabus=False, syllabus_clos=[])  # noqa: E501
+
+    real_ch = _FakeChapter(
+        course_id=course_id,
+        user_id=user_id,
+        source_document_id=doc_id,
+        chapter_index=1,
+        title="Bài 1: Cây nhị phân tìm kiếm (BST)",
+        start_chunk_index=0,
+        end_chunk_index=0,
+        status="pending",
+    )
+    phantom_ch = _FakeChapter(
+        course_id=course_id,
+        user_id=user_id,
+        source_document_id=doc_id,
+        chapter_index=2,
+        title="Chương 2: Học sâu (ảo)",
+        start_chunk_index=None,
+        end_chunk_index=None,
+        status="pending",
+    )
+
+    class _ChapterRepo:
+        async def get_by_course_and_id(self, course_id, chapter_id, user_id):
+            return real_ch if chapter_id == real_ch.id else (phantom_ch if chapter_id == phantom_ch.id else None)
+
+        async def list_by_source_document(self, source_document_id, user_id):
+            return [real_ch, phantom_ch]
+
+        async def update(self, target, **kwargs):
+            for k, v in kwargs.items():
+                setattr(target, k, v)
+            return target
+
+    course_repo = MagicMock()
+    course_repo.get_by_id_and_user = AsyncMock(return_value=course)
+    chunk_repo = MagicMock()
+    chunk_repo.get_text_chunks_by_document = AsyncMock(
+        return_value=[SimpleNamespace(chunk_index=0, page_number=1, content="Cây nhị phân tìm kiếm BST lưu khóa nhỏ ở nhánh trái.")]  # noqa: E501
+    )
+
+    # 1. Phantom chapter with no chunk range & sibling chapter on same doc must be rejected before LLM
+    llm_fail_if_called = MagicMock()
+    llm_fail_if_called.agenerate_structured = AsyncMock(side_effect=AssertionError("Must not call LLM for unbounded sibling!"))  # noqa: E501
+    svc_block = ChapterService(
+        course_repo=course_repo,
+        chapter_repo=_ChapterRepo(),  # type: ignore[arg-type]
+        chunk_repo=chunk_repo,
+        gemini_adapter=llm_fail_if_called,
+        sanitizer=PromptSanitizer(),
+    )
+    with pytest.raises(ChapterServiceError, match="phạm vi đoạn văn bản"):
+        await svc_block.summarize_chapter(user_id=user_id, course_id=course_id, chapter_id=phantom_ch.id)
+
+    # 2. Grounding gate blocks hallucinated chapter summary & restores status='pending'
+    hallucinating_llm = MagicMock()
+    hallucinating_llm.model = "mock-llm"
+    hallucinating_llm.agenerate_structured = AsyncMock(
+        return_value=GeneratedChapterContent(
+            title="AI Đổi Tên Chương",
+            short_description="Học sâu.",
+            detailed_summary="Mạng nơ-ron tích chập CNN trích xuất đặc trưng ảnh. Lan truyền ngược tối ưu trọng số.",
+            key_topics=["CNN"],
+            key_concepts=[],
+        )
+    )
+    low_embed = MagicMock()
+    low_embed.aembed_batch = AsyncMock(
+        side_effect=lambda texts, input_type="query": (
+            [[1.0, 0.0, 0.0] for _ in texts] if input_type == "query" else [[0.0, 1.0, 0.0] for _ in texts]
+        )
+    )
+    svc_gate = ChapterService(
+        course_repo=course_repo,
+        chapter_repo=_ChapterRepo(),  # type: ignore[arg-type]
+        chunk_repo=chunk_repo,
+        gemini_adapter=hallucinating_llm,
+        sanitizer=PromptSanitizer(),
+        embedding_adapter=low_embed,
+    )
+    with pytest.raises(ChapterGroundingError):
+        await svc_gate.summarize_chapter(user_id=user_id, course_id=course_id, chapter_id=real_ch.id)
+    assert real_ch.status == "pending"
+    assert real_ch.detailed_summary == ""
+
+    # 3. Grounded chapter summary passes AND preserves original chapter title
+    grounded_embed = MagicMock()
+    grounded_embed.aembed_batch = AsyncMock(
+        side_effect=lambda texts, input_type="query": [[1.0, 0.0, 0.0] for _ in texts]
+    )
+    grounded_llm = MagicMock()
+    grounded_llm.model = "mock-llm"
+    grounded_llm.agenerate_structured = AsyncMock(
+        return_value=GeneratedChapterContent(
+            title="AI Cố Tình Đổi Tên",
+            short_description="Giới thiệu BST.",
+            detailed_summary="Cây nhị phân tìm kiếm BST lưu khóa nhỏ hơn nút gốc ở nhánh trái.",
+            key_topics=["BST"],
+            key_concepts=[],
+        )
+    )
+    svc_ok = ChapterService(
+        course_repo=course_repo,
+        chapter_repo=_ChapterRepo(),  # type: ignore[arg-type]
+        chunk_repo=chunk_repo,
+        gemini_adapter=grounded_llm,
+        sanitizer=PromptSanitizer(),
+        embedding_adapter=grounded_embed,
+    )
+    res = await svc_ok.summarize_chapter(user_id=user_id, course_id=course_id, chapter_id=real_ch.id)
+    assert res.status == "ready"
+    assert res.title == "Bài 1: Cây nhị phân tìm kiếm (BST)"

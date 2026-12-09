@@ -48,7 +48,11 @@ from app.repositories.course_summary_repo import (
 from app.repositories.document_repo import DocumentRepository, get_document_repo
 from app.services.chapter_service import CONTENT_DRIVEN_STATUS_MESSAGE
 from app.services.clo_service import build_sanitized_clo_context, sanitize_clo_text
-from app.services.confidence_service import compute_generation_confidence
+from app.services.confidence_service import classify_confidence_level
+from app.services.grounding_checker import (
+    STRICT_GROUNDING_RETRY_INSTRUCTION,
+    evaluate_summary_grounding,
+)
 from app.services.quota_service import (
     AIQuotaService,
     QuotaError,
@@ -102,6 +106,10 @@ class CourseSummaryEditedConflictError(CourseSummaryError):
 
 class InvalidCourseSummaryScopeModeError(CourseSummaryError):
     """Raised when an invalid or disallowed scope mode (e.g. 'full_document') is requested."""
+
+
+class CourseSummaryGroundingError(CourseSummaryError):
+    """Raised when generated course summary fails document grounding verification."""
 
 
 # ---------------------------------------------------------------------------
@@ -458,6 +466,10 @@ class CourseSummaryService:
             "Bạn là chuyên gia sư phạm của hệ thống EduSense (nền tảng tự học dành cho học viên).\n"
             f"{scope_guidance}\n"
             "QUY TẮC BẮT BUỘC:\n"
+            "- CHỈ ĐƯỢC SỬ DỤNG thông tin thực sự có trong khối <untrusted_student_context>. "
+            "TUYỆT ĐỐI KHÔNG dùng kiến thức bên ngoài hay tự suy diễn giáo trình/chương mục dựa theo tên môn học.\n"
+            "- Nếu tài liệu trong ngữ cảnh chỉ bao phủ một phần nhỏ hoặc khác chủ đề với tên môn học, "
+            "CHỈ tóm tắt đúng nội dung có thật trong tài liệu; không tự bịa thêm chủ đề hoặc chương không xuất hiện trong tài liệu.\n"  # noqa: E501
             "- Chỉ tóm tắt NỘI DUNG KIẾN THỨC CHUYÊN MÔN; TUYỆT ĐỐI KHÔNG đưa thông tin hành chính (mã môn, tín chỉ, giờ giảng, tỷ lệ điểm).\n"  # noqa: E501
             "- Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, hãy bám sát và chỉ dẫn chiếu đúng mã CLO có trong danh sách đó.\n"  # noqa: E501
             "- Trả về JSON với: 'overview', 'chapters' (chapter_index >= 1, title, description, key_topics), 'key_concepts' (concept, definition, chapter_index).\n"  # noqa: E501
@@ -467,7 +479,11 @@ class CourseSummaryService:
         )
         isolated_prompt = self.sanitizer.build_isolated_prompt(
             system_base=system_base,
-            user_query=f"Tổng hợp kiến thức cho môn học '{safe_course_name}' theo chế độ '{clean_scope}'.",
+            user_query=(
+                f"Dựa DUY NHẤT vào nội dung tài liệu trong ngữ cảnh được cung cấp "
+                f"(nhãn tham chiếu môn học: '{safe_course_name}'), hãy tổng hợp theo chế độ '{clean_scope}'. "
+                f"Không bổ sung bất kỳ kiến thức hay chương mục nào ngoài tài liệu."
+            ),
             retrieved_contexts=contexts,
         )
 
@@ -485,12 +501,13 @@ class CourseSummaryService:
             route_to_ollama = decision.route_to_ollama
 
         start_time = time.monotonic()
-        async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+
+        async def _call_course_llm(system_inst: str) -> GeneratedCourseSummary:
             try:
-                generated: GeneratedCourseSummary = await self.gemini_adapter.agenerate_structured(
+                return await self.gemini_adapter.agenerate_structured(
                     prompt=isolated_prompt.user_content,
                     response_schema=GeneratedCourseSummary,
-                    system_instruction=isolated_prompt.system_instruction,
+                    system_instruction=system_inst,
                     route_to_ollama=route_to_ollama,
                 )
             except (QuotaError, TokenBudgetUnavailableError, GeminiAdapterError):
@@ -499,20 +516,8 @@ class CourseSummaryService:
                 logger.error("Course summary generation failed via LLM: %s", exc)
                 raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
 
-        latency_ms = int((time.monotonic() - start_time) * 1000)
-        chapters_data = [c.model_dump() for c in (generated.chapters or [])]
-        concepts_data = [k.model_dump() for k in (generated.key_concepts or [])]
-        overview_text = (generated.overview or f"Tổng quan kiến thức môn học {course.name}").strip()
-
-        if not chapters_data:
-            chapters_data = [
-                {
-                    "chapter_index": 1,
-                    "title": f"Chương 1: Kiến thức trọng tâm môn {course.name}",
-                    "description": "Các nội dung cơ bản và ứng dụng thực tiễn của môn học.",
-                    "key_topics": ["Khái niệm chung"],
-                }
-            ]
+        async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
+            generated = await _call_course_llm(isolated_prompt.system_instruction)
 
         adapter_model = getattr(self.gemini_adapter, "model", None)
         resolved_model = (
@@ -521,18 +526,94 @@ class CourseSummaryService:
             else "gemini-structured"
         )
 
-        # Audit #18: real Dense Embedding confidence score
+        # Grounding gate BEFORE persistence (Invariant 5): check overview (+ legacy chapters) against source chunks
         conf_score: float | None = None
         conf_level: str | None = None
-        if self.embedding_adapter is not None and overview_text:
-            conf = await compute_generation_confidence(
-                generated_text=overview_text,
-                source_chunks=packed_contexts[:10],
+
+        def _build_grounding_payload(gen: GeneratedCourseSummary) -> str:
+            parts = [(gen.overview or "").strip()]
+            if not existing_chapters:
+                for ch in gen.chapters or []:
+                    desc = (ch.description or "").strip()
+                    if desc:
+                        parts.append(desc)
+            return "\n".join(p for p in parts if p)
+
+        if self.embedding_adapter is not None and (generated.overview or "").strip():
+            grounding_eval = await evaluate_summary_grounding(
+                generated_text=_build_grounding_payload(generated),
+                source_texts=packed_contexts,
                 embedding_adapter=self.embedding_adapter,
-                feature="course_summary",
             )
-            conf_score = conf.score
-            conf_level = conf.level
+            if not grounding_eval.is_grounded:
+                logger.warning(
+                    "Course summary failed initial grounding (score=%.4f, unsupported=%d); retrying strictly.",
+                    grounding_eval.grounding_score,
+                    len(grounding_eval.unsupported_claims),
+                )
+                strict_sys = f"{isolated_prompt.system_instruction}\n\n{STRICT_GROUNDING_RETRY_INSTRUCTION}"
+                retry_generated = await _call_course_llm(strict_sys)
+                retry_eval = await evaluate_summary_grounding(
+                    generated_text=_build_grounding_payload(retry_generated),
+                    source_texts=packed_contexts,
+                    embedding_adapter=self.embedding_adapter,
+                )
+                if retry_eval.grounding_score >= grounding_eval.grounding_score:
+                    generated = retry_generated
+                    grounding_eval = retry_eval
+
+            conf_score = grounding_eval.grounding_score
+            conf_level = classify_confidence_level(grounding_eval.grounding_score)
+            if not grounding_eval.is_grounded:
+                latency_ms = int((time.monotonic() - start_time) * 1000)
+                await self.usage_logger.log_ai_call(
+                    user_id=user_id,
+                    feature="course_summary",
+                    model_name=resolved_model,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    total_tokens=0,
+                    latency_ms=latency_ms,
+                    request_status="failed",
+                    error_message=f"grounding_failed:{conf_score:.4f}",
+                    confidence_score=conf_score,
+                    confidence_level="low",
+                )
+                raise CourseSummaryGroundingError(
+                    "Nội dung AI tạo ra chưa bám sát tài liệu nguồn của môn học nên hệ thống không lưu. "
+                    "Vui lòng kiểm tra lại tài liệu đã tải lên hoặc thử tóm tắt lại."
+                )
+
+        latency_ms = int((time.monotonic() - start_time) * 1000)
+        chapters_data = [c.model_dump() for c in (generated.chapters or [])]
+        concepts_data = [k.model_dump() for k in (generated.key_concepts or [])]
+        overview_text = (generated.overview or f"Tổng quan nội dung tài liệu môn học {course.name}").strip()
+
+        # Preserve real course_chapters structure in document_outline instead of letting AI invent/rename chapters
+        if clean_scope == "document_outline" and existing_chapters:
+            chapters_data = [
+                {
+                    "chapter_index": ch.chapter_index,
+                    "title": getattr(ch, "title", None) or f"Chương {ch.chapter_index}",
+                    "description": getattr(ch, "short_description", None) or "",
+                    "key_topics": list(getattr(ch, "key_topics", None) or []),
+                }
+                for ch in existing_chapters
+            ]
+        elif not chapters_data:
+            fallback_title = (
+                sorted_docs[0].title
+                if sorted_docs and getattr(sorted_docs[0], "title", None)
+                else "Chương 1: Nội dung tài liệu"
+            )
+            chapters_data = [
+                {
+                    "chapter_index": 1,
+                    "title": fallback_title,
+                    "description": "",
+                    "key_topics": [],
+                }
+            ]
 
         # Audit #40: When generating chapter_cluster or chapter_current while a course document_outline
         # already exists, NEVER overwrite course_summaries.overview in DB — return the scoped synthesis DTO directly.
@@ -557,7 +638,7 @@ class CourseSummaryService:
 
         # Sync chapters ONLY for document_outline when course_chapters has no chapters yet,
         # and NEVER overwrite manually edited chapters (YC 1 / QĐ #8 Phương án A)!
-        if self.chapter_repo is not None and clean_scope == "document_outline":
+        if self.chapter_repo is not None and clean_scope == "document_outline" and not existing_chapters:
             for pos, chap in enumerate(chapters_data, start=1):
                 chap_idx = int(chap.get("chapter_index") or pos)
                 existing_ch = await self.chapter_repo.get_by_course_and_index(
@@ -682,6 +763,7 @@ __all__ = [
     "CourseNotFoundError",
     "CourseSummaryEditedConflictError",
     "CourseSummaryError",
+    "CourseSummaryGroundingError",
     "CourseSummaryLockConflictError",
     "CourseSummaryService",
     "GeneratedCourseSummary",

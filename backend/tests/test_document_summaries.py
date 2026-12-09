@@ -370,7 +370,8 @@ class FakeGeminiAdapter:
         self.recorded_calls: list[dict[str, Any]] = []
         self.simulated_exception: Exception | None = None
         self.mock_text_response: str = (
-            "### Summary\n\nThis academic chapter examines binary search trees and heap structures."
+            "### Summary\n\nVirtual memory maps virtual addresses used by programs to physical addresses in RAM, "
+            "and page replacement algorithms such as LRU and Clock manage eviction when frames are full."
         )
 
     async def agenerate_text(
@@ -576,11 +577,12 @@ async def setup_environment(
     app.dependency_overrides[get_chunk_repo] = lambda: fake_chunk_repo
     app.dependency_overrides[get_summary_repo] = lambda: fake_summary_repo
     app.dependency_overrides[get_job_repo] = lambda: fake_job_repo
-    from app.clients.ai_client import get_llm_client
+    from app.clients.ai_client import get_embedding_client, get_llm_client
     from app.services.token_budget_service import TokenBudgetService, get_token_budget_service
     from app.services.usage_service import get_usage_logger
 
     app.dependency_overrides[get_llm_client] = lambda: fake_gemini
+    app.dependency_overrides[get_embedding_client] = lambda: None
     app.dependency_overrides[get_usage_logger] = lambda: fake_logger
     app.dependency_overrides[get_quota_service] = lambda: fake_quota
     app.dependency_overrides[get_token_budget_service] = lambda: TokenBudgetService(redis_client=None)

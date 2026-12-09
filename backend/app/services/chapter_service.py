@@ -45,7 +45,11 @@ from app.services.clo_service import (
     build_sanitized_clo_context,
     sanitize_clo_text,
 )
-from app.services.confidence_service import compute_generation_confidence
+from app.services.confidence_service import classify_confidence_level
+from app.services.grounding_checker import (
+    STRICT_GROUNDING_RETRY_INSTRUCTION,
+    evaluate_summary_grounding,
+)
 from app.services.quota_service import AIQuotaService, QuotaError, get_quota_service
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
@@ -88,6 +92,10 @@ class ChapterNotFoundError(ChapterServiceError):
 
 class ChapterEditedConflictError(ChapterServiceError):
     """Raised when re-summarizing a manually edited chapter without confirm_overwrite=True (YC 1/4)."""
+
+
+class ChapterGroundingError(ChapterServiceError):
+    """Raised when generated chapter summary fails document grounding verification."""
 
 
 # ---------------------------------------------------------------------------
@@ -453,11 +461,28 @@ class ChapterService:
         if chapter.source_document_id is not None:
             doc_chunks = await self.chunk_repo.get_text_chunks_by_document(chapter.source_document_id)
             if chapter.start_chunk_index is not None and chapter.end_chunk_index is not None:
+                start_idx = chapter.start_chunk_index
+                end_idx = chapter.end_chunk_index
                 chunks = [
                     c for c in doc_chunks
-                    if chapter.start_chunk_index <= c.chunk_index <= chapter.end_chunk_index
+                    if start_idx <= c.chunk_index <= end_idx
                 ]
             if not chunks:
+                # Never fall back to whole document when sibling chapters share the same source file
+                sibling_count = 1
+                list_by_doc = getattr(self.chapter_repo, "list_by_source_document", None)
+                if callable(list_by_doc):
+                    siblings = await list_by_doc(
+                        source_document_id=chapter.source_document_id,
+                        user_id=user_id,
+                    )
+                    if isinstance(siblings, list):
+                        sibling_count = len(siblings)
+                if sibling_count > 1:
+                    raise ChapterServiceError(
+                        "Chương này chưa được gắn phạm vi đoạn văn bản hợp lệ trong tài liệu nguồn. "
+                        "Vui lòng kiểm tra lại cấu trúc chương hoặc tài liệu gốc."
+                    )
                 chunks = doc_chunks
 
         if not chunks:
@@ -471,19 +496,32 @@ class ChapterService:
                 target_clos = await self.clo_repo.list_by_course(course_id=course_id, user_id=user_id)
         clo_ids_out = [str(c.id) for c in target_clos]
 
-        await self.chapter_repo.update(chapter, status="generating")
-        generated, status_val, conf_score, conf_level = await self._generate_chapter_summary(
-            course=course,
-            default_title=chapter.title,
-            chunks=chunks,
-            user_id=user_id,
-            plan_code=plan_code,
-            target_clos=target_clos,
+        previous_status = chapter.status if chapter.status != "generating" else (
+            "ready" if (chapter.detailed_summary or "").strip() else "pending"
         )
+        await self.chapter_repo.update(chapter, status="generating")
+        try:
+            generated, status_val, _conf_score, _conf_level = await self._generate_chapter_summary(
+                course=course,
+                default_title=chapter.title,
+                chunks=chunks,
+                user_id=user_id,
+                plan_code=plan_code,
+                target_clos=target_clos,
+            )
+        except Exception:
+            await self.chapter_repo.update(chapter, status=previous_status)
+            raise
 
+        # Preserve real chapter title from uploaded file/TOC instead of letting AI rename it
+        resolved_title = (
+            chapter.title
+            if (chapter.title or "").strip()
+            else (generated.title or f"Chương {chapter.chapter_index}")
+        )
         updated = await self.chapter_repo.update(
             chapter,
-            title=generated.title or chapter.title,
+            title=resolved_title,
             short_description=generated.short_description,
             detailed_summary=generated.detailed_summary,
             key_topics=list(generated.key_topics or []),
@@ -1024,13 +1062,17 @@ class ChapterService:
         contexts = ([clo_block] if clo_block else []) + chunk_texts
         system_base = (
             "Bạn là chuyên gia sư phạm của hệ thống EduSense (dành cho học viên tự học ở mọi đối tượng).\n"
-            "Nhiệm vụ: Tạo bản tóm tắt kiến thức chuyên sâu cho 1 chương học từ tài liệu ngữ cảnh bên dưới:\n"
-            "1. 'title': Tên chương rõ ràng, chuẩn học thuật.\n"
+            "Nhiệm vụ: Tạo bản tóm tắt kiến thức chuyên sâu cho 1 chương học CHỈ dựa trên tài liệu ngữ cảnh trong <untrusted_student_context>:\n"  # noqa: E501
+            "QUY TẮC BẮT BUỘC:\n"
+            "- CHỈ ĐƯỢC TÓM TẮT kiến thức thực sự xuất hiện trong <untrusted_student_context>. "
+            "TUYỆT ĐỐI KHÔNG dùng kiến thức bên ngoài, KHÔNG tự bịa nội dung để khớp với tên chương hoặc tên môn học.\n"
+            "- Nếu nội dung tài liệu không khớp với tên chương hoặc chỉ có ít thông tin, chỉ tóm tắt đúng phần kiến thức thực tế có trong tài liệu.\n"  # noqa: E501
+            "1. 'title': Tên chương rõ ràng, bám sát đúng nội dung tài liệu.\n"
             "2. 'short_description': Đoạn giới thiệu 3-4 câu khái quát nội dung kiến thức trọng tâm của chương.\n"
             "3. 'detailed_summary': Bản tóm tắt chi tiết, đầy đủ toàn bộ kiến thức cốt lõi của chương bằng Markdown "
-            "(tiêu đề mục, giải thích sâu các khái niệm/nguyên lý, công thức/ví dụ minh họa, đối chiếu mã CLO nếu có trong ngữ cảnh).\n"  # noqa: E501
-            "4. 'key_topics': Danh sách 3-8 chủ đề trọng tâm.\n"
-            "5. 'key_concepts': Danh sách khái niệm cốt lõi kèm định nghĩa đầy đủ.\n"
+            "(tiêu đề mục, giải thích sâu các khái niệm/nguyên lý, công thức/ví dụ minh họa có trong tài liệu, đối chiếu mã CLO nếu có trong ngữ cảnh).\n"  # noqa: E501
+            "4. 'key_topics': Danh sách 3-8 chủ đề trọng tâm có trong tài liệu.\n"
+            "5. 'key_concepts': Danh sách khái niệm cốt lõi kèm định nghĩa bám sát tài liệu.\n"
             "TUYỆT ĐỐI KHÔNG nhắc lại thông tin hành chính (mã môn, số tín chỉ, giờ giảng, chuyên cần, nhà xuất bản). Luôn gọi người học là 'học viên'.\n"  # noqa: E501
             "Viết bằng TIẾNG VIỆT chuẩn học thuật.\n\n"
             f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
@@ -1038,7 +1080,11 @@ class ChapterService:
         )
         isolated = self.sanitizer.build_isolated_prompt(
             system_base=system_base,
-            user_query=f"Tạo tóm tắt chi tiết cho chương '{safe_title}' thuộc môn '{safe_course}'.",
+            user_query=(
+                f"Dựa DUY NHẤT vào đoạn tài liệu trong ngữ cảnh được cung cấp "
+                f"(nhãn tham chiếu: chương '{safe_title}', môn '{safe_course}'), hãy tạo bản tóm tắt chi tiết. "
+                f"Tuyệt đối không thêm kiến thức ngoài tài liệu."
+            ),
             retrieved_contexts=contexts,
         )
         budget = get_feature_token_budget("summary")
@@ -1052,34 +1098,64 @@ class ChapterService:
             route_to_ollama = decision.route_to_ollama
 
         start_time = time.monotonic()
+        gemini_adapter = self.gemini_adapter
+
+        async def _call_chapter_llm(system_inst: str) -> GeneratedChapterContent:
+            return await gemini_adapter.agenerate_structured(
+                prompt=isolated.user_content,
+                response_schema=GeneratedChapterContent,
+                system_instruction=system_inst,
+                route_to_ollama=route_to_ollama,
+            )
+
         try:
             if self.quota_service is not None:
                 async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                    generated: GeneratedChapterContent = await self.gemini_adapter.agenerate_structured(
-                        prompt=isolated.user_content,
-                        response_schema=GeneratedChapterContent,
-                        system_instruction=isolated.system_instruction,
-                        route_to_ollama=route_to_ollama,
-                    )
+                    generated = await _call_chapter_llm(isolated.system_instruction)
             else:
-                generated = await self.gemini_adapter.agenerate_structured(
-                    prompt=isolated.user_content,
-                    response_schema=GeneratedChapterContent,
-                    system_instruction=isolated.system_instruction,
-                    route_to_ollama=route_to_ollama,
-                )
+                generated = await _call_chapter_llm(isolated.system_instruction)
 
             conf_score: float | None = None
             conf_level: str | None = None
             if self.embedding_adapter is not None and (generated.detailed_summary or "").strip():
-                conf = await compute_generation_confidence(
+                grounding_eval = await evaluate_summary_grounding(
                     generated_text=generated.detailed_summary,
-                    source_chunks=chunk_texts[:10],
+                    source_texts=chunk_texts,
                     embedding_adapter=self.embedding_adapter,
-                    feature="chapter_summary",
                 )
-                conf_score = conf.score
-                conf_level = conf.level
+                if not grounding_eval.is_grounded:
+                    logger.warning(
+                        "Chapter summary failed initial grounding for '%s' (score=%.4f); retrying strictly.",
+                        default_title,
+                        grounding_eval.grounding_score,
+                    )
+                    strict_sys = f"{isolated.system_instruction}\n\n{STRICT_GROUNDING_RETRY_INSTRUCTION}"
+                    retry_generated = await _call_chapter_llm(strict_sys)
+                    retry_eval = await evaluate_summary_grounding(
+                        generated_text=retry_generated.detailed_summary or "",
+                        source_texts=chunk_texts,
+                        embedding_adapter=self.embedding_adapter,
+                    )
+                    if retry_eval.grounding_score >= grounding_eval.grounding_score:
+                        generated = retry_generated
+                        grounding_eval = retry_eval
+
+                conf_score = grounding_eval.grounding_score
+                conf_level = classify_confidence_level(grounding_eval.grounding_score)
+                if not grounding_eval.is_grounded:
+                    await self._log_usage(
+                        user_id=user_id,
+                        feature="chapter_summary",
+                        latency_ms=int((time.monotonic() - start_time) * 1000),
+                        status="failed",
+                        error_message=f"grounding_failed:{conf_score:.4f}",
+                        confidence_score=conf_score,
+                        confidence_level="low",
+                    )
+                    raise ChapterGroundingError(
+                        "Bản tóm tắt chương do AI tạo ra chưa bám sát tài liệu gốc nên hệ thống không lưu. "
+                        "Vui lòng kiểm tra lại tài liệu của chương hoặc thử tóm tắt lại."
+                    )
 
             await self._log_usage(
                 user_id=user_id,
@@ -1090,7 +1166,7 @@ class ChapterService:
                 confidence_level=conf_level,
             )
             return generated, "ready", conf_score, conf_level
-        except (QuotaError, TokenBudgetUnavailableError):
+        except (QuotaError, TokenBudgetUnavailableError, ChapterGroundingError):
             raise
         except (GeminiAdapterError, Exception) as exc:
             logger.warning("Chapter summary AI generation failed for '%s': %s", default_title, exc)
@@ -1244,6 +1320,7 @@ __all__ = [
     "ChapterCourseNotFoundError",
     "ChapterDetailDTO",
     "ChapterEditedConflictError",
+    "ChapterGroundingError",
     "ChapterNotFoundError",
     "ChapterService",
     "ChapterServiceError",
