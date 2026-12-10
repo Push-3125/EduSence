@@ -55,6 +55,29 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 
+def _rate_limit_key(scope: str, identifier: str) -> str:
+    digest = hashlib.sha256(identifier.strip().lower().encode("utf-8")).hexdigest()[:32]
+    return f"edusense:auth_rl:{scope}:{digest}"
+
+
+def _rate_limit_429_response(
+    retry_after: int,
+    message: str = "Too many requests. Please try again later.",
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        headers={"Retry-After": str(retry_after)},
+        content={
+            "success": False,
+            "error": {
+                "code": "RATE_LIMIT_EXCEEDED",
+                "message": message,
+                "retry_after": retry_after,
+            },
+        },
+    )
+
+
 async def _check_redis_rate_limit(
     *,
     scope: str,
@@ -62,11 +85,13 @@ async def _check_redis_rate_limit(
     limit: int,
     window_seconds: int,
 ) -> JSONResponse | None:
-    """Increment Redis counter for (scope, identifier); return 429 JSONResponse if limit exceeded."""
+    """Increment Redis counter for (scope, identifier); return 429 JSONResponse if limit exceeded.
+
+    Fail-open with warning log if Redis is unavailable so auth is not globally locked out.
+    """
     if not identifier:
         return None
-    digest = hashlib.sha256(identifier.strip().lower().encode("utf-8")).hexdigest()[:32]
-    key = f"edusense:auth_rl:{scope}:{digest}"
+    key = _rate_limit_key(scope, identifier)
     try:
         redis = get_redis_client()
         count = int(await redis.incr(key))
@@ -75,21 +100,56 @@ async def _check_redis_rate_limit(
         if count > limit:
             ttl = int(await redis.ttl(key))
             retry_after = ttl if ttl > 0 else window_seconds
-            return JSONResponse(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                headers={"Retry-After": str(retry_after)},
-                content={
-                    "success": False,
-                    "error": {
-                        "code": "RATE_LIMIT_EXCEEDED",
-                        "message": "Too many requests. Please try again later.",
-                        "retry_after": retry_after,
-                    },
-                },
-            )
+            return _rate_limit_429_response(retry_after)
     except Exception as exc:
         logger.warning("Auth rate-limit Redis check unavailable for scope=%s: %s", scope, exc)
     return None
+
+
+async def _is_redis_rate_limited(
+    *,
+    scope: str,
+    identifier: str,
+    limit: int,
+    window_seconds: int,
+) -> JSONResponse | None:
+    """Read-only Redis rate-limit check (used for failed-only login throttling). Fail-open on Redis error."""
+    if not identifier:
+        return None
+    key = _rate_limit_key(scope, identifier)
+    try:
+        redis = get_redis_client()
+        raw_count = await redis.get(key)
+        count = int(raw_count) if raw_count is not None else 0
+        if count >= limit:
+            ttl = int(await redis.ttl(key))
+            retry_after = ttl if ttl > 0 else window_seconds
+            return _rate_limit_429_response(
+                retry_after,
+                message="Too many failed login attempts. Please try again later.",
+            )
+    except Exception as exc:
+        logger.warning("Auth failed-login Redis check unavailable for scope=%s: %s", scope, exc)
+    return None
+
+
+async def _record_redis_rate_limit_hit(
+    *,
+    scope: str,
+    identifier: str,
+    window_seconds: int,
+) -> None:
+    """Increment Redis counter for a failed attempt (fail-open on Redis error)."""
+    if not identifier:
+        return
+    key = _rate_limit_key(scope, identifier)
+    try:
+        redis = get_redis_client()
+        count = int(await redis.incr(key))
+        if count == 1:
+            await redis.expire(key, window_seconds)
+    except Exception as exc:
+        logger.warning("Auth failed-login Redis increment unavailable for scope=%s: %s", scope, exc)
 
 
 # ---------------------------------------------------------------------------
@@ -167,12 +227,18 @@ async def register(
     client_ip = get_client_ip(request)
     if client_ip:
         rl = await _check_redis_rate_limit(
-            scope="register_ip", identifier=client_ip, limit=10, window_seconds=900
+            scope="register_ip",
+            identifier=client_ip,
+            limit=settings.auth_register_max_per_ip,
+            window_seconds=settings.auth_register_window_seconds,
         )
         if rl is not None:
             return rl
     rl_email = await _check_redis_rate_limit(
-        scope="register_email", identifier=payload.email, limit=5, window_seconds=900
+        scope="register_email",
+        identifier=payload.email,
+        limit=settings.auth_register_max_per_email,
+        window_seconds=settings.auth_register_window_seconds,
     )
     if rl_email is not None:
         return rl_email
@@ -245,8 +311,11 @@ async def login(
     user_agent = request.headers.get("user-agent")
     ip_address = get_client_ip(request)
     if ip_address:
-        rl_ip = await _check_redis_rate_limit(
-            scope="login_ip", identifier=ip_address, limit=30, window_seconds=900
+        rl_ip = await _is_redis_rate_limited(
+            scope="login_ip",
+            identifier=ip_address,
+            limit=settings.auth_login_max_failures_per_ip,
+            window_seconds=settings.auth_login_window_seconds,
         )
         if rl_ip is not None:
             return rl_ip
@@ -293,6 +362,12 @@ async def login(
             },
         )
     except InvalidCredentialsError as exc:
+        if ip_address:
+            await _record_redis_rate_limit_hit(
+                scope="login_ip",
+                identifier=ip_address,
+                window_seconds=settings.auth_login_window_seconds,
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
@@ -584,6 +659,12 @@ async def google_callback(
             detail=str(exc),
         ) from exc
     except InvalidCredentialsError as exc:
+        if ip_address:
+            await _record_redis_rate_limit_hit(
+                scope="login_ip",
+                identifier=ip_address,
+                window_seconds=settings.auth_login_window_seconds,
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(exc),
@@ -605,9 +686,28 @@ async def google_callback(
 )
 async def verify_otp(
     payload: VerifyOtpRequest,
+    request: Request,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
-) -> RegisterResponse:
+) -> RegisterResponse | JSONResponse:
     """Verify the 6-digit email verification OTP."""
+    client_ip = get_client_ip(request)
+    if client_ip:
+        rl_ip = await _check_redis_rate_limit(
+            scope="verify_otp_ip",
+            identifier=client_ip,
+            limit=settings.auth_verify_otp_max_per_ip,
+            window_seconds=settings.auth_verify_otp_window_seconds,
+        )
+        if rl_ip is not None:
+            return rl_ip
+    rl_email = await _check_redis_rate_limit(
+        scope="verify_otp_email",
+        identifier=payload.email,
+        limit=settings.auth_verify_otp_max_per_email,
+        window_seconds=settings.auth_verify_otp_window_seconds,
+    )
+    if rl_email is not None:
+        return rl_email
     try:
         user_dto = await auth_service.verify_registration_otp(
             email=payload.email,
@@ -684,12 +784,18 @@ async def request_password_reset(
     client_ip = get_client_ip(request)
     if client_ip:
         rl_ip = await _check_redis_rate_limit(
-            scope="pwd_reset_req_ip", identifier=client_ip, limit=10, window_seconds=3600
+            scope="pwd_reset_req_ip",
+            identifier=client_ip,
+            limit=settings.auth_pwd_reset_req_max_per_ip,
+            window_seconds=settings.auth_pwd_reset_req_window_seconds,
         )
         if rl_ip is not None:
             return rl_ip
     rl_email = await _check_redis_rate_limit(
-        scope="pwd_reset_req_email", identifier=payload.email, limit=3, window_seconds=3600
+        scope="pwd_reset_req_email",
+        identifier=payload.email,
+        limit=settings.auth_pwd_reset_req_max_per_email,
+        window_seconds=settings.auth_pwd_reset_req_window_seconds,
     )
     if rl_email is not None:
         return rl_email
@@ -734,12 +840,18 @@ async def confirm_password_reset(
     client_ip = get_client_ip(request)
     if client_ip:
         rl_ip = await _check_redis_rate_limit(
-            scope="pwd_reset_confirm_ip", identifier=client_ip, limit=10, window_seconds=900
+            scope="pwd_reset_confirm_ip",
+            identifier=client_ip,
+            limit=settings.auth_pwd_reset_confirm_max_per_ip,
+            window_seconds=settings.auth_pwd_reset_confirm_window_seconds,
         )
         if rl_ip is not None:
             return rl_ip
     rl_email = await _check_redis_rate_limit(
-        scope="pwd_reset_confirm_email", identifier=payload.email, limit=5, window_seconds=900
+        scope="pwd_reset_confirm_email",
+        identifier=payload.email,
+        limit=settings.auth_pwd_reset_confirm_max_per_email,
+        window_seconds=settings.auth_pwd_reset_confirm_window_seconds,
     )
     if rl_email is not None:
         return rl_email

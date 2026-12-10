@@ -61,6 +61,23 @@ class Settings(BaseSettings):
         default="127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", alias="FORWARDED_ALLOW_IPS"
     )
 
+    # Auth Rate Limiting (NAT-safe defaults; configurable via env — A4 / V-RL-2)
+    auth_login_max_failures_per_email: int = Field(default=5, alias="AUTH_LOGIN_MAX_FAILURES_PER_EMAIL")
+    auth_login_max_failures_per_ip: int = Field(default=50, alias="AUTH_LOGIN_MAX_FAILURES_PER_IP")
+    auth_login_window_seconds: int = Field(default=900, alias="AUTH_LOGIN_WINDOW_SECONDS")
+    auth_register_max_per_ip: int = Field(default=20, alias="AUTH_REGISTER_MAX_PER_IP")
+    auth_register_max_per_email: int = Field(default=5, alias="AUTH_REGISTER_MAX_PER_EMAIL")
+    auth_register_window_seconds: int = Field(default=3600, alias="AUTH_REGISTER_WINDOW_SECONDS")
+    auth_pwd_reset_req_max_per_ip: int = Field(default=20, alias="AUTH_PWD_RESET_REQ_MAX_PER_IP")
+    auth_pwd_reset_req_max_per_email: int = Field(default=3, alias="AUTH_PWD_RESET_REQ_MAX_PER_EMAIL")
+    auth_pwd_reset_req_window_seconds: int = Field(default=3600, alias="AUTH_PWD_RESET_REQ_WINDOW_SECONDS")
+    auth_pwd_reset_confirm_max_per_ip: int = Field(default=20, alias="AUTH_PWD_RESET_CONFIRM_MAX_PER_IP")
+    auth_pwd_reset_confirm_max_per_email: int = Field(default=5, alias="AUTH_PWD_RESET_CONFIRM_MAX_PER_EMAIL")
+    auth_pwd_reset_confirm_window_seconds: int = Field(default=900, alias="AUTH_PWD_RESET_CONFIRM_WINDOW_SECONDS")
+    auth_verify_otp_max_per_ip: int = Field(default=20, alias="AUTH_VERIFY_OTP_MAX_PER_IP")
+    auth_verify_otp_max_per_email: int = Field(default=5, alias="AUTH_VERIFY_OTP_MAX_PER_EMAIL")
+    auth_verify_otp_window_seconds: int = Field(default=900, alias="AUTH_VERIFY_OTP_WINDOW_SECONDS")
+
     # CORS
     cors_origins: list[str] | str = Field(
         default=["http://localhost:5173", "http://127.0.0.1:5173"],

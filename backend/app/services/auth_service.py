@@ -245,12 +245,13 @@ class AuthService:
 
         identifier_hash = hash_token(clean_email)
 
-        # 1. Rate Limiting Check (NFR04)
+        # 1. Rate Limiting Check (NFR04 — per-email failed-only lockout, configurable via env)
         if self.audit_repo is not None:
+            window_mins = max(1, int(settings.auth_login_window_seconds) // 60)
             remaining_seconds = await self.audit_repo.get_lockout_remaining_seconds(
                 identifier_hash=identifier_hash,
-                max_failures=5,
-                window_minutes=15,
+                max_failures=max(1, int(settings.auth_login_max_failures_per_email)),
+                window_minutes=window_mins,
             )
             if remaining_seconds > 0:
                 raise RateLimitExceededError(
