@@ -305,11 +305,16 @@ def test_scan_upcoming_exams_in_2_days(
         session = AsyncMock()
         yield session
 
+    enqueued: list[dict[str, object]] = []
+    fake_queue = MagicMock()
+    fake_queue.enqueue_email = MagicMock(side_effect=lambda **kw: (enqueued.append(kw), "t-1")[1])
+
     with patch("app.worker.tasks.reminder_tasks.async_session_factory", side_effect=mock_async_session), \
          patch("app.worker.tasks.reminder_tasks.ExamRepository", return_value=fake_exam_repo), \
-         patch("app.worker.tasks.reminder_tasks.NotificationRepository", return_value=fake_notif_repo):
+         patch("app.worker.tasks.reminder_tasks.NotificationRepository", return_value=fake_notif_repo), \
+         patch("app.worker.tasks.reminder_tasks.get_queue_client", return_value=fake_queue):
 
-        result = scan_upcoming_exam_reminders(days_ahead=3)
+        result = scan_upcoming_exam_reminders(days_ahead=3, run_key="run_exam_2d_1")
 
     assert result["status"] == "completed"
     assert result["scanned"] == 1
@@ -328,14 +333,13 @@ def test_scan_upcoming_exams_in_2_days(
     assert notif.deduplication_key == f"exam:{exam.id}:{exam_date_str}"
     assert notif.target_url == "/exams"
 
-    # Verify email sent
-    email_svc = get_email_service()
-    assert len(email_svc.sent_emails) == 1
-    email = email_svc.sent_emails[0]
+    # Verify email enqueued asynchronously onto emails queue
+    assert len(enqueued) == 1
+    email = enqueued[0]
     assert email["to_email"] == "student@university.edu.vn"
-    assert "Midterm Examination" in email["subject"]
-    assert "Hall A-101" in email["body_text"]
-    assert "90 minutes" in email["body_text"]
+    assert "Midterm Examination" in str(email["subject"])
+    assert "Hall A-101" in str(email["body_text"])
+    assert "90 minutes" in str(email["body_text"])
 
 
 def test_scan_upcoming_exams_in_14_days(
@@ -394,22 +398,26 @@ def test_scan_upcoming_exams_deduplication_prevents_second_send(
         session = AsyncMock()
         yield session
 
+    enqueued: list[dict[str, object]] = []
+    fake_queue = MagicMock()
+    fake_queue.enqueue_email = MagicMock(side_effect=lambda **kw: (enqueued.append(kw), "t-1")[1])
+
     with patch("app.worker.tasks.reminder_tasks.async_session_factory", side_effect=mock_async_session), \
          patch("app.worker.tasks.reminder_tasks.ExamRepository", return_value=fake_exam_repo), \
-         patch("app.worker.tasks.reminder_tasks.NotificationRepository", return_value=fake_notif_repo):
+         patch("app.worker.tasks.reminder_tasks.NotificationRepository", return_value=fake_notif_repo), \
+         patch("app.worker.tasks.reminder_tasks.get_queue_client", return_value=fake_queue):
 
-        # First run: sends email
-        run1 = scan_upcoming_exam_reminders(days_ahead=3)
+        # First run: enqueues email
+        run1 = scan_upcoming_exam_reminders(days_ahead=3, run_key="run_dedup_1")
         assert run1["sent"] == 1
         assert run1["skipped"] == 0
 
-        # Second run: deduplication prevents duplicate send
-        run2 = scan_upcoming_exam_reminders(days_ahead=3)
+        # Second run (different run_key): DB deduplication prevents duplicate send
+        run2 = scan_upcoming_exam_reminders(days_ahead=3, run_key="run_dedup_2")
         assert run2["sent"] == 0
         assert run2["skipped"] == 1
 
-    email_svc = get_email_service()
-    assert len(email_svc.sent_emails) == 1  # Only 1 email sent in total
+    assert len(enqueued) == 1  # Only 1 email enqueued in total
     assert len(fake_notif_repo.notifications) == 1
 
 

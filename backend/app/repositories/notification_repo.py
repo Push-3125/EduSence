@@ -52,6 +52,32 @@ class NotificationRepository:
         await self.session.flush()
         return notification
 
+    async def list_existing_dedup_keys(
+        self,
+        *,
+        channel: str,
+        deduplication_keys: list[str],
+    ) -> set[tuple[uuid.UUID, str]]:
+        """Batch-fetch existing (user_id, deduplication_key) pairs in a single IN query (P3.6)."""
+        if not deduplication_keys:
+            return set()
+        if not hasattr(self, "session") or self.session is None:
+            # In-memory test subclass fallback
+            notifications = getattr(self, "notifications", [])
+            key_set = set(deduplication_keys)
+            return {
+                (n.user_id, str(n.deduplication_key))
+                for n in notifications
+                if getattr(n, "channel", None) == channel
+                and getattr(n, "deduplication_key", None) in key_set
+            }
+        stmt = select(Notification.user_id, Notification.deduplication_key).where(
+            Notification.channel == channel,
+            Notification.deduplication_key.in_(deduplication_keys),
+        )
+        rows = (await self.session.execute(stmt)).all()
+        return {(row[0], str(row[1])) for row in rows if row[1] is not None}
+
     async def exists_by_dedup_key(
         self,
         user_id: uuid.UUID,

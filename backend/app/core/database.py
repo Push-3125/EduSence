@@ -59,6 +59,25 @@ def create_worker_session_factory() -> async_sessionmaker[AsyncSession]:
 
 _worker_engine: AsyncEngine | None = None
 _worker_session_factory: async_sessionmaker[AsyncSession] | None = None
+_worker_event_loop_id: int | None = None
+
+
+def set_worker_event_loop_id(loop_id: int | None) -> None:
+    """Record active Celery worker child event-loop id (called by worker/async_runner.py)."""
+    global _worker_event_loop_id
+    _worker_event_loop_id = loop_id
+
+
+def is_running_in_worker_loop() -> bool:
+    """Return True when the current running asyncio loop belongs to a Celery worker child."""
+    import asyncio
+
+    if _worker_event_loop_id is None:
+        return False
+    try:
+        return id(asyncio.get_running_loop()) == _worker_event_loop_id
+    except RuntimeError:
+        return False
 
 
 def get_worker_engine() -> AsyncEngine:

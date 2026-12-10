@@ -464,10 +464,11 @@ def test_deadline_scanner_includes_study_plans_and_downgrade_key_is_deterministi
         return_value=[(item, plan, "student@dtu.edu.vn")]
     )
     fake_notif_repo = MagicMock()
+    fake_notif_repo.list_existing_dedup_keys = AsyncMock(return_value=set())
     fake_notif_repo.exists_by_dedup_key = AsyncMock(return_value=False)
     fake_notif_repo.create = AsyncMock()
-    fake_email = MagicMock()
-    fake_email.send_email = MagicMock(return_value=True)
+    fake_queue = MagicMock()
+    fake_queue.enqueue_email = MagicMock(return_value="email-task-1")
 
     @asynccontextmanager
     async def _fake_session() -> Any:
@@ -505,11 +506,11 @@ def test_deadline_scanner_includes_study_plans_and_downgrade_key_is_deterministi
                 "app.worker.tasks.reminder_tasks.NotificationRepository",
                 return_value=fake_notif_repo,
             ),
-            patch("app.worker.tasks.reminder_tasks.get_email_service", return_value=fake_email),
+            patch("app.worker.tasks.reminder_tasks.get_queue_client", return_value=fake_queue),
         ):
             res = scan_upcoming_study_plan_reminders(days_ahead=2, run_key="test_sp_scan_1")
         assert res == {"status": "completed", "scanned": 1, "sent": 1, "skipped": 0}
-        fake_email.send_email.assert_called_once()
+        fake_queue.enqueue_email.assert_called_once()
         fake_notif_repo.create.assert_awaited_once()
     finally:
         set_idempotency_guard(None)

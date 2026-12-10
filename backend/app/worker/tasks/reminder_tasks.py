@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
+from app.clients.queue_client import get_queue_client
 from app.core.database import create_worker_session_factory
 
 async_session_factory = create_worker_session_factory()
@@ -81,7 +82,7 @@ def scan_upcoming_exam_reminders(
         async with async_session_factory() as session:
             exam_repo = ExamRepository(session)
             notif_repo = NotificationRepository(session)
-            email_svc = get_email_service()
+            queue_client = get_queue_client()
 
             now = datetime.now(UTC)
             max_exam = now + timedelta(days=days_ahead)
@@ -94,6 +95,8 @@ def scan_upcoming_exam_reminders(
             sent_count = 0
             skipped_count = 0
 
+            # Batch-fetch existing dedup keys in ONE IN query to avoid N+1 (P3.6 [M5])
+            keyed_records: list[tuple[Any, Any, str, datetime, str]] = []
             for exam, course, user_email in records:
                 exam_dt = (
                     exam.exam_at
@@ -101,14 +104,25 @@ def scan_upcoming_exam_reminders(
                     else exam.exam_at.replace(tzinfo=UTC)
                 )
                 dedup_key = f"exam:{exam.id}:{exam_dt.date()}"
+                keyed_records.append((exam, course, user_email, exam_dt, dedup_key))
 
-                # Deduplication check: only 1 reminder email per exam per scheduled date
-                already_sent = await notif_repo.exists_by_dedup_key(
-                    user_id=course.user_id,
+            existing_pairs: set[tuple[Any, str]] = set()
+            if keyed_records and hasattr(notif_repo, "list_existing_dedup_keys"):
+                existing_pairs = await notif_repo.list_existing_dedup_keys(
                     channel="email",
-                    deduplication_key=dedup_key,
+                    deduplication_keys=[k for *_r, k in keyed_records],
                 )
-                if already_sent:
+            elif keyed_records:
+                for _exam, course, _email, _dt, dedup_key in keyed_records:
+                    if await notif_repo.exists_by_dedup_key(
+                        user_id=course.user_id,
+                        channel="email",
+                        deduplication_key=dedup_key,
+                    ):
+                        existing_pairs.add((course.user_id, dedup_key))
+
+            for exam, course, user_email, exam_dt, dedup_key in keyed_records:
+                if (course.user_id, dedup_key) in existing_pairs:
                     skipped_count += 1
                     continue
 
@@ -136,35 +150,42 @@ def scan_upcoming_exam_reminders(
                     f"<p>Best regards,<br>EduSense Team</p>"
                 )
 
-                email_sent = email_svc.send_email(
-                    to_email=user_email,
-                    subject=subject,
-                    body_text=body_text,
-                    body_html=body_html,
+                # Persist & commit dedup record BEFORE enqueueing async email (no SMTP inside DB TX)
+                await notif_repo.create(
+                    user_id=course.user_id,
+                    notification_type="exam_reminder",
+                    category="exams",
+                    title=f"Exam Reminder: {exam.title}",
+                    content=f"Exam '{exam.title}' for {course.name} is scheduled on {exam_str}.",
+                    channel="email",
+                    deduplication_key=dedup_key,
+                    target_url="/exams",
+                    status="sent",
+                    sent_at=datetime.now(UTC),
                 )
+                await session.commit()
+                existing_pairs.add((course.user_id, dedup_key))
 
-                if email_sent:
-                    await notif_repo.create(
-                        user_id=course.user_id,
+                try:
+                    queue_client.enqueue_email(
+                        to_email=user_email,
+                        subject=subject,
+                        body_text=body_text,
+                        body_html=body_html,
+                        user_id=str(course.user_id),
                         notification_type="exam_reminder",
                         category="exams",
-                        title=f"Exam Reminder: {exam.title}",
-                        content=f"Exam '{exam.title}' for {course.name} is scheduled on {exam_str}.",
-                        channel="email",
                         deduplication_key=dedup_key,
-                        target_url="/exams",
-                        status="sent",
-                        sent_at=datetime.now(UTC),
                     )
                     sent_count += 1
-                else:
+                except Exception as exc:
                     logger.error(
-                        "Failed to send exam reminder email to %s for exam %s",
+                        "Failed to enqueue exam reminder email to %s for exam %s: %s",
                         user_email,
                         exam.id,
+                        exc,
                     )
 
-            await session.commit()
             return {
                 "status": "completed",
                 "scanned": scanned_count,
@@ -210,7 +231,7 @@ def scan_upcoming_study_plan_reminders(
         async with async_session_factory() as session:
             plan_repo = StudyPlanRepository(session)
             notif_repo = NotificationRepository(session)
-            email_svc = get_email_service()
+            queue_client = get_queue_client()
 
             now = datetime.now(UTC)
             max_due = now + timedelta(days=days_ahead)
@@ -223,6 +244,7 @@ def scan_upcoming_study_plan_reminders(
             sent_count = 0
             skipped_count = 0
 
+            keyed_records: list[tuple[Any, Any, str, datetime, str]] = []
             for item, plan, user_email in records:
                 due_dt = (
                     item.scheduled_start
@@ -230,12 +252,25 @@ def scan_upcoming_study_plan_reminders(
                     else item.scheduled_start.replace(tzinfo=UTC)
                 )
                 dedup_key = f"study_plan_item:{item.id}:{due_dt.date()}"
-                already_sent = await notif_repo.exists_by_dedup_key(
-                    user_id=plan.user_id,
+                keyed_records.append((item, plan, user_email, due_dt, dedup_key))
+
+            existing_pairs: set[tuple[Any, str]] = set()
+            if keyed_records and hasattr(notif_repo, "list_existing_dedup_keys"):
+                existing_pairs = await notif_repo.list_existing_dedup_keys(
                     channel="email",
-                    deduplication_key=dedup_key,
+                    deduplication_keys=[k for *_r, k in keyed_records],
                 )
-                if already_sent:
+            elif keyed_records:
+                for _item, plan, _email, _dt, dedup_key in keyed_records:
+                    if await notif_repo.exists_by_dedup_key(
+                        user_id=plan.user_id,
+                        channel="email",
+                        deduplication_key=dedup_key,
+                    ):
+                        existing_pairs.add((plan.user_id, dedup_key))
+
+            for item, plan, user_email, due_dt, dedup_key in keyed_records:
+                if (plan.user_id, dedup_key) in existing_pairs:
                     skipped_count += 1
                     continue
 
@@ -255,34 +290,41 @@ def scan_upcoming_study_plan_reminders(
                     f"<p>Stay on track!<br>EduSense Team</p>"
                 )
 
-                email_sent = email_svc.send_email(
-                    to_email=user_email,
-                    subject=subject,
-                    body_text=body_text,
-                    body_html=body_html,
+                await notif_repo.create(
+                    user_id=plan.user_id,
+                    notification_type="study_plan_reminder",
+                    category="study_plans",
+                    title=f"Study Plan Reminder: {item.title}",
+                    content=f"Study task '{item.title}' in '{plan.name}' is due at {due_str}.",
+                    channel="email",
+                    deduplication_key=dedup_key,
+                    target_url="/study-plans",
+                    status="sent",
+                    sent_at=datetime.now(UTC),
                 )
-                if email_sent:
-                    await notif_repo.create(
-                        user_id=plan.user_id,
+                await session.commit()
+                existing_pairs.add((plan.user_id, dedup_key))
+
+                try:
+                    queue_client.enqueue_email(
+                        to_email=user_email,
+                        subject=subject,
+                        body_text=body_text,
+                        body_html=body_html,
+                        user_id=str(plan.user_id),
                         notification_type="study_plan_reminder",
                         category="study_plans",
-                        title=f"Study Plan Reminder: {item.title}",
-                        content=f"Study task '{item.title}' in '{plan.name}' is due at {due_str}.",
-                        channel="email",
                         deduplication_key=dedup_key,
-                        target_url="/study-plans",
-                        status="sent",
-                        sent_at=datetime.now(UTC),
                     )
                     sent_count += 1
-                else:
+                except Exception as exc:
                     logger.error(
-                        "Failed to send study plan reminder email to %s for item %s",
+                        "Failed to enqueue study plan reminder email to %s for item %s: %s",
                         user_email,
                         item.id,
+                        exc,
                     )
 
-            await session.commit()
             return {
                 "status": "completed",
                 "scanned": scanned_count,

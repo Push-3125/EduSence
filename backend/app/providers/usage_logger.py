@@ -62,7 +62,11 @@ from app.core.ai_types import (
 from app.core.ai_types import (
     sanitize_error_message as sanitize_error_message,
 )
-from app.core.database import async_session_factory, get_worker_session_factory
+from app.core.database import (
+    async_session_factory,
+    get_worker_session_factory,
+    is_running_in_worker_loop,
+)
 from app.core.interfaces import TokenBudgetProtocol
 from app.repositories.ai_usage_repo import (
     VALID_REQUEST_STATUSES,
@@ -323,10 +327,8 @@ async def auto_persist_adapter_usage(
         return None
     try:
         redis_client = get_redis_client()
-        from app.worker.async_runner import is_worker_process
-
         session_factory = (
-            get_worker_session_factory() if is_worker_process() else async_session_factory
+            get_worker_session_factory() if is_running_in_worker_loop() else async_session_factory
         )
         async with session_factory() as session:
             usage_logger = AIUsageLogger(

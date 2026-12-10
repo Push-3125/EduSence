@@ -1132,7 +1132,11 @@ class DocumentService:
 
         async def _commit_progress() -> None:
             if session is not None and hasattr(session, "commit"):
-                await session.commit()
+                import inspect
+
+                res = session.commit()
+                if inspect.isawaitable(res):
+                    await res
 
         if document.status == "pending" and has_real_session and hasattr(self.document_repo, "claim_for_processing"):
             claimed = await self.document_repo.claim_for_processing(

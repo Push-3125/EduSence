@@ -40,9 +40,12 @@ def is_worker_process() -> bool:
 def get_worker_loop() -> asyncio.AbstractEventLoop:
     """Return the persistent event loop for the current worker process."""
     global _worker_loop
+    from app.core.database import set_worker_event_loop_id
+
     if _worker_loop is None or _worker_loop.is_closed():
         _worker_loop = asyncio.new_event_loop()
         asyncio.set_event_loop(_worker_loop)
+    set_worker_event_loop_id(id(_worker_loop))
     return _worker_loop
 
 
@@ -93,8 +96,11 @@ async def _shutdown_worker_resources() -> None:
 def _on_worker_process_init(**_kwargs: Any) -> None:
     """Initialize a dedicated event loop right after Celery forks a worker child."""
     global _worker_loop
+    from app.core.database import set_worker_event_loop_id
+
     _worker_loop = asyncio.new_event_loop()
     asyncio.set_event_loop(_worker_loop)
+    set_worker_event_loop_id(id(_worker_loop))
     logger.debug("Initialized Celery worker child event loop.")
 
 
@@ -102,6 +108,8 @@ def _on_worker_process_init(**_kwargs: Any) -> None:
 def _on_worker_process_shutdown(**_kwargs: Any) -> None:
     """Dispose worker DB engine + async clients and close the child event loop."""
     global _worker_loop
+    from app.core.database import set_worker_event_loop_id
+
     if _worker_loop is not None and not _worker_loop.is_closed():
         try:
             _worker_loop.run_until_complete(_shutdown_worker_resources())
@@ -110,6 +118,7 @@ def _on_worker_process_shutdown(**_kwargs: Any) -> None:
         finally:
             _worker_loop.close()
     _worker_loop = None
+    set_worker_event_loop_id(None)
 
 
 __all__ = [
