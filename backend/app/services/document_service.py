@@ -411,29 +411,12 @@ class DocumentService:
             CourseNotFoundError: If course_id does not exist or belong to user_id.
             DocumentServiceError: If storage upload fails.
         """
-        # 1. Extract file payload
-        orig_filename: str
-        file_bytes: bytes
-        raw_content_type: str | None = None
-
-        if isinstance(file, UploadFile):
-            orig_filename = file.filename or "document"
-            raw_content_type = file.content_type
-            file_bytes = await file.read()
-        elif isinstance(file, tuple):
-            orig_filename, file_bytes, raw_content_type = file
-        elif hasattr(file, "read"):
-            orig_filename = getattr(file, "filename", None) or "document"
-            raw_content_type = getattr(file, "content_type", None)
-            res = file.read()
-            if inspect.isawaitable(res):
-                file_bytes = await res
-            else:
-                file_bytes = res
-        else:
-            raise DocumentValidationError("Invalid file upload payload format.")
-
-        # 2. Validate file size (plan entitlement cap vs absolute system cap)
+        # 1. Resolve file size cap and read payload in bounded 1 MiB chunks (P4.2 [H5])
+        from app.core.upload_utils import (
+            UploadFileTooLargeError,
+            read_upload_file_limited,
+            verify_file_magic_bytes,
+        )
         from app.services.plan_entitlements import (
             PlanLimitExceededError,
             get_plan_entitlements,
@@ -443,9 +426,39 @@ class DocumentService:
             plan_code, session=getattr(self.document_repo, "session", None)
         )
         abs_max_size_mb = int(settings.max_document_size_mb)
+        abs_max_bytes = abs_max_size_mb * 1024 * 1024
         plan_max_size_mb = min(entitlements.max_file_mb, abs_max_size_mb)
+
+        orig_filename: str
+        file_bytes: bytes
+        raw_content_type: str | None = None
+
+        if isinstance(file, UploadFile):
+            orig_filename = file.filename or "document"
+            raw_content_type = file.content_type
+            try:
+                file_bytes = await read_upload_file_limited(file, max_bytes=abs_max_bytes)
+            except UploadFileTooLargeError as exc:
+                raise FileTooLargeError(
+                    f"File size exceeds maximum allowed limit of {abs_max_size_mb} MB."
+                ) from exc
+        elif isinstance(file, tuple):
+            orig_filename, file_bytes, raw_content_type = file
+        elif hasattr(file, "read"):
+            orig_filename = getattr(file, "filename", None) or "document"
+            raw_content_type = getattr(file, "content_type", None)
+            try:
+                file_bytes = await read_upload_file_limited(file, max_bytes=abs_max_bytes)
+            except UploadFileTooLargeError as exc:
+                raise FileTooLargeError(
+                    f"File size exceeds maximum allowed limit of {abs_max_size_mb} MB."
+                ) from exc
+        else:
+            raise DocumentValidationError("Invalid file upload payload format.")
+
+        # 2. Validate file size (plan entitlement cap vs absolute system cap)
         file_size = len(file_bytes)
-        if file_size > abs_max_size_mb * 1024 * 1024:
+        if file_size > abs_max_bytes:
             raise FileTooLargeError(
                 f"File size ({file_size / (1024 * 1024):.2f} MB) exceeds maximum allowed limit of {abs_max_size_mb} MB."
             )
@@ -461,8 +474,12 @@ class DocumentService:
         if file_size == 0:
             raise DocumentValidationError("Uploaded file cannot be empty (0 bytes).")
 
-        # 3. Validate file type (PDF, Word, PPTX, PNG, JPEG, WEBP)
+        # 3. Validate file type (extension/MIME + authentic binary magic bytes)
         canonical_mime = validate_file_type(orig_filename, raw_content_type)
+        try:
+            verify_file_magic_bytes(orig_filename, file_bytes)
+        except ValueError as exc:
+            raise UnsupportedFileTypeError(str(exc)) from exc
 
         # 3b. Validate page/slide count BEFORE uploading to MinIO (Audit #26 + P99-04)
         detected_pages = await asyncio.to_thread(

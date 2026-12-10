@@ -167,23 +167,15 @@ def validate_attempt_file_payload(
 
     expected_mime = ALLOWED_ATTEMPT_EXTENSIONS[ext]
 
-    # Inspect genuine binary magic bytes
-    if ext == ".pdf":
-        if not file_bytes.startswith(b"%PDF-"):
-            raise UnsupportedFileTypeError("Nội dung tệp không phải định dạng PDF hợp lệ.")
-        return "application/pdf"
-    elif ext == ".png":
-        if not file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise UnsupportedFileTypeError("Nội dung tệp không phải định dạng PNG hợp lệ.")
-        return "image/png"
-    elif ext in (".jpg", ".jpeg"):
-        if not (file_bytes.startswith(b"\xff\xd8\xff") or file_bytes[:2] == b"\xff\xd8"):
-            raise UnsupportedFileTypeError("Nội dung tệp không phải định dạng JPEG hợp lệ.")
-        return "image/jpeg"
-    elif ext == ".docx":
-        if not file_bytes.startswith(b"PK\x03\x04"):
-            raise UnsupportedFileTypeError("Nội dung tệp không phải định dạng DOCX hợp lệ.")
-        return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    # Inspect genuine binary magic bytes (P4.2 [H5])
+    if ext in (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".docx", ".pptx"):
+        from app.core.upload_utils import verify_file_magic_bytes
+
+        try:
+            verify_file_magic_bytes(filename, file_bytes)
+        except ValueError as exc:
+            raise UnsupportedFileTypeError(str(exc)) from exc
+        return expected_mime
     else:
         # Plain text, markdown, or source code
         if b"\x00" in file_bytes:

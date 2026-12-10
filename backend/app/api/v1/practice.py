@@ -324,7 +324,15 @@ async def upload_attempt_file(
 ) -> AttemptFileUploadResponse:
     """Attach a student file submission to an in_progress practice question."""
     try:
-        file_bytes = await file.read()
+        from app.core.upload_utils import UploadFileTooLargeError, read_upload_file_limited
+        from app.services.practice_service import MAX_ATTEMPT_FILE_SIZE_BYTES
+
+        try:
+            file_bytes = await read_upload_file_limited(
+                file, max_bytes=MAX_ATTEMPT_FILE_SIZE_BYTES
+            )
+        except UploadFileTooLargeError as exc:
+            raise FileTooLargeError(str(exc)) from exc
         dto = await practice_service.upload_attempt_file(
             user_id=current_user.id,
             attempt_id=attempt_id,

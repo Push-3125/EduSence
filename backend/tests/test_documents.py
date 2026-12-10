@@ -654,7 +654,14 @@ async def test_service_upload_default_title(
     document_service: DocumentService,
     student_a: User,
 ) -> None:
-    file_payload = ("chapter_notes.docx", b"PK\x03\x04 fake docx bytes", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")  # noqa: E501
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("word/document.xml", "<w:document/>")
+    file_payload = ("chapter_notes.docx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")  # noqa: E501
     dto = await document_service.upload_document(
         user_id=student_a.id,
         file=file_payload,
@@ -775,8 +782,15 @@ async def test_api_upload_valid_pdf_success(
 @pytest.mark.asyncio
 async def test_api_upload_valid_docx_success(client: AsyncClient, student_a: User) -> None:
     headers = make_auth_headers(student_a.id)
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("word/document.xml", "<w:document/>")
     files = {
-        "file": ("essay.docx", b"PK\x03\x04 dummy docx bytes", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),  # noqa: E501
+        "file": ("essay.docx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),  # noqa: E501
     }
     resp = await client.post("/api/v1/documents/upload", files=files, headers=headers)
     assert resp.status_code == 201
