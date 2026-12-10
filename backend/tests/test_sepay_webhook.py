@@ -1541,7 +1541,9 @@ async def test_postgres_concurrency_two_sessions_same_code() -> None:
             payment_repo = PaymentRepository(session)
             service = PaymentService(payment_repo=payment_repo, settings_obj=test_settings)
             order = await service.create_payment_qr(user_id=user_id, plan_code="pro")
+            await session.commit()
             ref_code = order.reference_code
+            order_amount = order.amount_vnd
         barrier = asyncio.Barrier(2)
         base_id = secrets.randbelow(800000) + 100000
         async def call_worker(worker_id: int):
@@ -1555,12 +1557,14 @@ async def test_postgres_concurrency_two_sessions_same_code() -> None:
                     "transactionDate": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
                     "accountNumber": test_settings.sepay_account_number or "0359791713",
                     "transferType": "in",
-                    "transferAmount": 50000,
+                    "transferAmount": order_amount,
                     "content": ref_code,
                 }
-                return await srv.process_sepay_webhook(
+                res = await srv.process_sepay_webhook(
                     payload=payload, auth_header="Apikey test_key_barrier_service"
                 )
+                await worker_session.commit()
+                return res
         res1, res2 = await asyncio.gather(call_worker(1), call_worker(2))
         assert (res1.success or res2.success) is True
         assert (res1.processed or res2.processed) is True
@@ -1624,8 +1628,10 @@ async def test_postgres_concurrency_underpaid_and_full_payment_parallel() -> Non
             payment_repo = PaymentRepository(session)
             service = PaymentService(payment_repo=payment_repo, settings_obj=test_settings)
             order = await service.create_payment_qr(user_id=user_id, plan_code="pro")
+            await session.commit()
             ref_code = order.reference_code
             tx_id = order.payment_id
+            order_amount = order.amount_vnd
         barrier = asyncio.Barrier(2)
         id_underpaid = secrets.randbelow(800000) + 100000
         id_full = secrets.randbelow(800000) + 900000
@@ -1633,18 +1639,22 @@ async def test_postgres_concurrency_underpaid_and_full_payment_parallel() -> Non
             await barrier.wait()
             async with session_factory() as session:
                 srv = PaymentService(payment_repo=PaymentRepository(session), settings_obj=test_settings)
-                return await srv.process_sepay_webhook(
+                res = await srv.process_sepay_webhook(
                     payload={"id": id_underpaid, "transferType": "in", "transferAmount": 20000, "content": ref_code},
                     auth_header="Apikey test_key_barrier_race",
                 )
+                await session.commit()
+                return res
         async def worker_full():
             await barrier.wait()
             async with session_factory() as session:
                 srv = PaymentService(payment_repo=PaymentRepository(session), settings_obj=test_settings)
-                return await srv.process_sepay_webhook(
-                    payload={"id": id_full, "transferType": "in", "transferAmount": 50000, "content": ref_code},
+                res = await srv.process_sepay_webhook(
+                    payload={"id": id_full, "transferType": "in", "transferAmount": order_amount, "content": ref_code},
                     auth_header="Apikey test_key_barrier_race",
                 )
+                await session.commit()
+                return res
         _r1, _r2 = await asyncio.gather(worker_underpaid(), worker_full())
         # Verify final transaction status is 'completed'
         async with session_factory() as session:
@@ -1705,9 +1715,10 @@ async def test_postgres_cumulative_subscription_duration() -> None:
             order1 = await service.create_payment_qr(user_id=user_id, plan_code="pro")
             sepay_id1 = secrets.randbelow(800000) + 100000
             await service.process_sepay_webhook(
-                payload={"id": sepay_id1, "transferType": "in", "transferAmount": 50000, "content": order1.reference_code},  # noqa: E501
+                payload={"id": sepay_id1, "transferType": "in", "transferAmount": order1.amount_vnd, "content": order1.reference_code},  # noqa: E501
                 auth_header="Apikey test_key_duration",
             )
+            await session.commit()
         async with session_factory() as session:
             repo = PaymentRepository(session)
             tx1 = await repo.get_transaction(user_id, order1.payment_id)
@@ -1723,9 +1734,10 @@ async def test_postgres_cumulative_subscription_duration() -> None:
             order2 = await service.create_payment_qr(user_id=user_id, plan_code="pro")
             sepay_id2 = secrets.randbelow(800000) + 200000
             await service.process_sepay_webhook(
-                payload={"id": sepay_id2, "transferType": "in", "transferAmount": 50000, "content": order2.reference_code},  # noqa: E501
+                payload={"id": sepay_id2, "transferType": "in", "transferAmount": order2.amount_vnd, "content": order2.reference_code},  # noqa: E501
                 auth_header="Apikey test_key_duration",
             )
+            await session.commit()
         async with session_factory() as session:
             repo = PaymentRepository(session)
             tx2 = await repo.get_transaction(user_id, order2.payment_id)
@@ -2477,10 +2489,12 @@ async def test_concurrent_two_orders_same_user_stack_ends_at_real_postgres() -> 
                 amount_vnd=int(pro_plan.price_vnd),
                 reference_code=f"EDU{secrets.token_hex(4).upper()}",
             )
+            await session.commit()
             order1_id = tx_ord1.id
             order2_id = tx_ord2.id
             ref1 = tx_ord1.reference_code
             ref2 = tx_ord2.reference_code
+            plan_amount = int(pro_plan.price_vnd)
 
         barrier = asyncio.Barrier(2)
         id1 = secrets.randbelow(800000) + 100000
@@ -2497,13 +2511,14 @@ async def test_concurrent_two_orders_same_user_stack_ends_at_real_postgres() -> 
                         payload = {
                             "id": sepay_id,
                             "transferType": "in",
-                            "transferAmount": 50000,
+                            "transferAmount": plan_amount,
                             "content": ref_code,
                             "transactionDate": now.strftime("%Y-%m-%d %H:%M:%S"),
                         }
                         res = await srv.process_sepay_webhook(
                             payload=payload, auth_header="Apikey test_key_conc_two_orders"
                         )
+                        await session.commit()
                         if not res.processed:
                             raise RuntimeError(f"Retry needed: status={res.status}, outcome={res.outcome}")
                         return res
