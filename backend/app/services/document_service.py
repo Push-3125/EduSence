@@ -601,11 +601,15 @@ class DocumentService:
             if inspect.isawaitable(commit_res):
                 await commit_res
 
-        # 10. Dispatch Celery worker task for asynchronous text extraction, chunking, and embedding
+        # 10. Dispatch Celery worker task via TaskQueueClient (P6.1 [H18])
         try:
-            from app.worker.tasks.document_tasks import ingest_document_task
+            from app.clients.queue_client import get_queue_client
 
-            ingest_document_task.delay(str(document.id), str(user_id))
+            await asyncio.to_thread(
+                get_queue_client().enqueue_document_ingestion,
+                str(document.id),
+                str(user_id),
+            )
         except Exception as exc:
             logger.warning("Celery dispatch exception (e.g. running in eager/test mode): %s", exc)
 
@@ -911,9 +915,13 @@ class DocumentService:
             logger.warning("Failed to reset idempotency lock on retry: %s", exc)
 
         try:
-            from app.worker.tasks.document_tasks import ingest_document_task
+            from app.clients.queue_client import get_queue_client
 
-            ingest_document_task.delay(str(document.id), str(user_id))
+            await asyncio.to_thread(
+                get_queue_client().enqueue_document_ingestion,
+                str(document.id),
+                str(user_id),
+            )
         except Exception as exc:
             logger.warning("Celery dispatch exception on retry: %s", exc)
 

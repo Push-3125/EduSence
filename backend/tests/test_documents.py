@@ -324,7 +324,7 @@ class FakeStorageClient(MinIOStorageClient):
 @pytest.fixture(autouse=True)
 def _disable_live_celery_dispatch():
     """Prevent unit tests from publishing synthetic UUID tasks to live Redis."""
-    with patch("app.worker.tasks.document_tasks.ingest_document_task.delay") as mock_delay:
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_document_ingestion") as mock_delay:
         yield mock_delay
 
 
@@ -1034,7 +1034,7 @@ async def test_upload_document_dispatches_ingest_document_task(
     from unittest.mock import patch
 
     file_payload = ("rag_notes.pdf", b"%PDF-1.4 sample content", "application/pdf")
-    with patch("app.worker.tasks.document_tasks.ingest_document_task.delay") as mock_delay:
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_document_ingestion") as mock_delay:
         dto = await document_service.upload_document(
             user_id=student_a.id,
             file=file_payload,

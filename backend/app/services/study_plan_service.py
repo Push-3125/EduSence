@@ -124,57 +124,10 @@ class GeneratedPlanOutput(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Data Transfer Objects (DTOs)
+# Data Transfer Objects (DTOs — canonical definitions in app.schemas)
 # ---------------------------------------------------------------------------
 
-
-class StudyPlanItemDTO(BaseModel):
-    """Decoupled Data Transfer Object for a study plan item."""
-
-    id: uuid.UUID
-    study_plan_id: uuid.UUID
-    course_id: uuid.UUID | None = None
-    title: str
-    description: str | None = None
-    scheduled_start: datetime
-    scheduled_end: datetime | None = None
-    status: str = "pending"
-    completed_at: datetime | None = None
-    accepted_at: datetime | None = None
-    display_order: int = 0
-    created_at: datetime
-    updated_at: datetime
-
-    model_config = {"from_attributes": True}
-
-    @classmethod
-    def from_orm(cls, obj: Any) -> StudyPlanItemDTO:
-        """Create DTO from ORM model or mapping."""
-        return cls.model_validate(obj)
-
-
-class StudyPlanDTO(BaseModel):
-    """Decoupled Data Transfer Object for a full study plan."""
-
-    id: uuid.UUID
-    user_id: uuid.UUID
-    name: str
-    description: str | None = None
-    start_date: date
-    end_date: date
-    status: str = "draft"
-    generated_by_ai: bool = False
-    created_at: datetime
-    updated_at: datetime
-    items: list[StudyPlanItemDTO] = Field(default_factory=list)
-
-    model_config = {"from_attributes": True}
-
-    @classmethod
-    def from_orm(cls, obj: Any) -> StudyPlanDTO:
-        """Create DTO from ORM model or mapping."""
-        return cls.model_validate(obj)
-
+from app.schemas.study_plans import StudyPlanDTO, StudyPlanItemDTO
 
 # ---------------------------------------------------------------------------
 # Service Implementation

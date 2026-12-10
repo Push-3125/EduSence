@@ -20,10 +20,10 @@ import time
 import uuid
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any
 
 from fastapi import Depends
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 from app.clients.ai_client import (
     RemoteJevAdapter,
@@ -143,25 +143,14 @@ class InvalidSubmissionError(GradingServiceError):
 # ---------------------------------------------------------------------------
 
 
-class RubricCriterionGrade(BaseModel):
-    """Itemized evaluation grade and comment for a specific rubric criterion."""
-
-    criterion_name: str = Field(
-        ...,
-        description="Name of the rubric criterion (e.g. Content Accuracy, Completeness, Structure).",
-    )
-    max_points: float = Field(
-        ...,
-        description="Maximum possible points for this criterion.",
-    )
-    awarded_points: float = Field(
-        ...,
-        description="Points awarded for this criterion (must be between 0 and max_points).",
-    )
-    comment: str = Field(
-        ...,
-        description="Evaluation feedback and suggestions for improvement.",
-    )
+from app.schemas.practice import (
+    AnswerResultDTO,
+    AnswerSubmissionDTO,
+    AttemptFileDTO,
+    AttemptResultDTO,
+    PracticeAttemptStatus,
+    RubricCriterionGrade,
+)
 
 
 class EssayGradingResult(BaseModel):
@@ -201,170 +190,8 @@ class JevFeedbackOnlyResult(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Domain Data Transfer Objects (DTOs)
+# Domain Data Transfer Objects (DTOs — canonical definitions in app.schemas.practice)
 # ---------------------------------------------------------------------------
-
-
-class AttemptFileDTO(BaseModel):
-    """DTO representing an uploaded attempt file (NR-04)."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    attempt_id: uuid.UUID
-    question_id: uuid.UUID
-    user_id: uuid.UUID
-    file_name: str
-    file_type: str
-    file_size_bytes: int
-    created_at: datetime
-    download_url: str | None = None
-
-
-class AnswerSubmissionDTO(BaseModel):
-    """DTO representing a single student answer submitted for grading."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    question_id: uuid.UUID
-    answer_text: str = ""
-
-
-class AnswerResultDTO(BaseModel):
-    """DTO representing an evaluated answer result for a single question."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    attempt_id: uuid.UUID
-    question_id: uuid.UUID
-    question_type: str | None = None
-    question_content: str | None = None
-    answer_text: str | None = None
-    score: float | None = None
-    max_score: float | None = None
-    feedback: str | None = None
-    rationale: str | None = None
-    rubric_breakdown: list[dict[str, Any]] | list[RubricCriterionGrade] | None = None
-    reference_answer: str | None = None
-    grader_model: str | None = None
-    confidence_score: float | None = None
-    confidence_level: str | None = None
-    confidence_breakdown: dict[str, Any] | None = None
-    grading_tier: str | None = None
-    semantic_similarity: float | None = None
-    needs_review: bool = False
-    cited_chunk_ids: list[str] | None = None
-    graded_at: datetime | None = None
-    files: list[AttemptFileDTO] = Field(default_factory=list)
-
-    @classmethod
-    def from_orm_model(
-        cls,
-        obj: PracticeAnswerResult,
-        files: list[AttemptFileDTO] | None = None,
-    ) -> AnswerResultDTO:
-        """Create DTO from PracticeAnswerResult ORM entity."""
-        q_type = obj.question.question_type if obj.question else None
-        q_content = obj.question.content if obj.question else None
-        raw_conf = getattr(obj, "confidence_score", None)
-        raw_sim = getattr(obj, "semantic_similarity", None)
-        return cls(
-            id=obj.id,
-            attempt_id=obj.attempt_id,
-            question_id=obj.question_id,
-            question_type=q_type,
-            question_content=q_content,
-            answer_text=obj.answer_text,
-            score=float(obj.score) if obj.score is not None else None,
-            max_score=float(obj.max_score) if obj.max_score is not None else None,
-            feedback=obj.feedback,
-            rationale=obj.rationale,
-            rubric_breakdown=obj.rubric_breakdown,
-            reference_answer=obj.reference_answer,
-            grader_model=obj.grader_model,
-            confidence_score=float(raw_conf) if raw_conf is not None else None,
-            confidence_level=getattr(obj, "confidence_level", None),
-            confidence_breakdown=getattr(obj, "confidence_breakdown", None),
-            grading_tier=getattr(obj, "grading_tier", None),
-            semantic_similarity=float(raw_sim) if raw_sim is not None else None,
-            needs_review=bool(getattr(obj, "needs_review", False)),
-            cited_chunk_ids=getattr(obj, "cited_chunk_ids", None),
-            graded_at=obj.graded_at,
-            files=files or [],
-        )
-
-
-PracticeAttemptStatus = Literal[
-    "in_progress",
-    "submitted",
-    "grading",
-    "graded",
-    "failed",
-    "grading_failed",
-    "pending_regrade",
-]
-
-
-class AttemptResultDTO(BaseModel):
-    """DTO representing the overall practice attempt status and scores."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    user_id: uuid.UUID
-    question_bank_id: uuid.UUID
-    status: PracticeAttemptStatus
-    total_score: float | None = None
-    max_score: float | None = None
-    percentage: float | None = None
-    started_at: datetime
-    submitted_at: datetime | None = None
-    graded_at: datetime | None = None
-    results: list[AnswerResultDTO] = Field(default_factory=list)
-
-    @classmethod
-    def from_orm_model(cls, obj: PracticeAttempt) -> AttemptResultDTO:
-        """Create DTO from PracticeAttempt ORM entity."""
-        tot = float(obj.total_score) if obj.total_score is not None else None
-        mx = float(obj.max_score) if obj.max_score is not None else None
-        pct = (
-            round((tot / mx) * 100, 2)
-            if tot is not None and mx is not None and mx > 0
-            else None
-        )
-        raw_files = getattr(obj, "files", None) or []
-        files_by_q: dict[uuid.UUID, list[AttemptFileDTO]] = {}
-        for f in raw_files:
-            dto = AttemptFileDTO(
-                id=f.id,
-                attempt_id=f.attempt_id,
-                question_id=f.question_id,
-                user_id=f.user_id,
-                file_name=f.file_name,
-                file_type=f.file_type,
-                file_size_bytes=f.file_size_bytes,
-                created_at=f.created_at,
-                download_url=f"/api/v1/practice/attempts/{f.attempt_id}/files/{f.id}/download",
-            )
-            files_by_q.setdefault(f.question_id, []).append(dto)
-
-        return cls(
-            id=obj.id,
-            user_id=obj.user_id,
-            question_bank_id=obj.question_bank_id,
-            status=cast(PracticeAttemptStatus, obj.status),
-            total_score=tot,
-            max_score=mx,
-            percentage=pct,
-            started_at=obj.started_at,
-            submitted_at=obj.submitted_at,
-            graded_at=obj.graded_at,
-            results=[
-                AnswerResultDTO.from_orm_model(r, files=files_by_q.get(r.question_id, []))
-                for r in (obj.results or [])
-            ],
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -1546,18 +1373,19 @@ class GradingService:
                 status="grading",
             )
 
-            # 5. Dispatch background task
+            # 5. Dispatch background task via TaskQueueClient (P6.1 [H18])
             try:
-                from app.worker.tasks.practice_tasks import grade_essay_attempt_task
+                from app.clients.queue_client import get_queue_client
 
                 grading_token = (
                     updated_attempt.submitted_at.isoformat()
                     if updated_attempt.submitted_at
                     else datetime.now(UTC).isoformat()
                 )
-                grade_essay_attempt_task.delay(
-                    attempt_id_str=str(attempt.id),
-                    user_id_str=str(user_id),
+                await asyncio.to_thread(
+                    get_queue_client().enqueue_practice_grading,
+                    attempt_id=str(attempt.id),
+                    user_id=str(user_id),
                     plan_code=plan_code,
                     grading_token=grading_token,
                 )
@@ -1993,18 +1821,19 @@ class GradingService:
             key=str(attempt.id), task_name="practice_essay_grading"
         )
 
-        # Dispatch background task
+        # Dispatch background task via TaskQueueClient (P6.1 [H18])
         try:
-            from app.worker.tasks.practice_tasks import grade_essay_attempt_task
+            from app.clients.queue_client import get_queue_client
 
             grading_token = (
                 updated_attempt.submitted_at.isoformat()
                 if updated_attempt.submitted_at
                 else datetime.now(UTC).isoformat()
             )
-            grade_essay_attempt_task.delay(
-                attempt_id_str=str(attempt.id),
-                user_id_str=str(user_id),
+            await asyncio.to_thread(
+                get_queue_client().enqueue_practice_grading,
+                attempt_id=str(attempt.id),
+                user_id=str(user_id),
                 plan_code=plan_code,
                 grading_token=grading_token,
             )

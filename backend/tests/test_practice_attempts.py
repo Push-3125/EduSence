@@ -541,7 +541,7 @@ class MockGeminiAdapter(GeminiAdapter):
 def _disable_live_celery_dispatch():
     """Prevent unit tests from publishing synthetic tasks to live Redis."""
     from unittest.mock import patch
-    with patch("app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay") as mock_delay:
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_practice_grading") as mock_delay:
         yield mock_delay
 
 

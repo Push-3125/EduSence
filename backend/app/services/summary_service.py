@@ -16,11 +16,9 @@ import inspect
 import logging
 import time
 import uuid
-from datetime import datetime
-from typing import Annotated, Any, Awaitable, Callable
+from typing import Annotated, Awaitable, Callable
 
 from fastapi import Depends
-from pydantic import BaseModel, ConfigDict, Field
 
 from app.clients.ai_client import get_embedding_client, get_llm_client
 from app.core.config import settings
@@ -34,9 +32,8 @@ from app.repositories.chapter_repo import ChapterRepository, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.clo_repo import CLORepository, get_clo_repo
 from app.repositories.document_repo import DocumentRepository, get_document_repo
-from app.repositories.job_repo import BackgroundJob, JobRepository, get_job_repo
+from app.repositories.job_repo import JobRepository, get_job_repo
 from app.repositories.summary_repo import (
-    DocumentSummary,
     SummaryRepository,
     get_summary_repo,
 )
@@ -158,86 +155,11 @@ class JobNotFoundError(SummaryServiceError):
 
 
 # ---------------------------------------------------------------------------
-# Domain Data Transfer Objects (DTOs)
+# Domain Data Transfer Objects (DTOs — canonical definitions in app.schemas)
 # ---------------------------------------------------------------------------
 
-
-class SummaryDTO(BaseModel):
-    """Data Transfer Object representing a document summary."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    document_id: uuid.UUID
-    user_id: uuid.UUID
-    summary_type: str
-    content: str
-    model_name: str | None = None
-    is_edited: bool = False
-    clo_ids: list[str] = Field(default_factory=list)
-    summary_scope_mode: str = "document_outline"
-    total_batches: int = 1
-    created_at: datetime
-    updated_at: datetime
-
-    @classmethod
-    def from_orm(cls, summary: DocumentSummary, *, total_batches: int = 1) -> SummaryDTO:
-        return cls(
-            id=summary.id,
-            document_id=summary.document_id,
-            user_id=summary.user_id,
-            summary_type=summary.summary_type,
-            content=summary.content,
-            model_name=summary.model_name,
-            is_edited=bool(getattr(summary, "is_edited", False)),
-            clo_ids=[str(c) for c in (getattr(summary, "clo_ids", None) or [])],
-            summary_scope_mode=getattr(summary, "summary_scope_mode", None) or "document_outline",
-            total_batches=total_batches,
-            created_at=summary.created_at,
-            updated_at=summary.updated_at,
-        )
-
-
-class JobDTO(BaseModel):
-    """Data Transfer Object representing a background job with Map-Reduce progress (YC 2)."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    user_id: uuid.UUID | None = None
-    job_type: str = "document_summarization"
-    status: str
-    progress_percent: int = 0
-    completed_batches: int = 0
-    total_batches: int = 0
-    current_stage: str | None = None
-    result_payload: dict[str, Any] | None = None
-    error_code: str | None = None
-    error_message: str | None = None
-    queued_at: datetime | None = None
-    started_at: datetime | None = None
-    completed_at: datetime | None = None
-
-    @classmethod
-    def from_orm(cls, job: BackgroundJob) -> JobDTO:
-        payload = job.result_payload if isinstance(job.result_payload, dict) else {}
-        return cls(
-            id=job.id,
-            user_id=job.user_id,
-            job_type=job.job_type,
-            status=job.api_status,
-            progress_percent=job.progress_percent,
-            completed_batches=int(payload.get("completed_batches", 0) or 0),
-            total_batches=int(payload.get("total_batches", 0) or 0),
-            current_stage=payload.get("current_stage"),
-            result_payload=job.result_payload,
-            error_code=job.error_code,
-            error_message=job.error_message,
-            queued_at=job.queued_at,
-            started_at=job.started_at,
-            completed_at=job.completed_at,
-        )
-
+from app.schemas.jobs import JobDTO
+from app.schemas.summaries import SummaryDTO
 
 # ---------------------------------------------------------------------------
 # Summary Service Implementation

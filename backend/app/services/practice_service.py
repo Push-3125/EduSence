@@ -11,17 +11,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from datetime import datetime
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated
 
 from fastapi import Depends
-from pydantic import BaseModel, ConfigDict, Field
 
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
 from app.repositories.chapter_repo import ChapterRepository, get_chapter_repo
 from app.repositories.practice_repo import (
-    PracticeAttempt,
     PracticeRepository,
     get_practice_repo,
 )
@@ -39,7 +36,6 @@ from app.services.grading_service import (
     AttemptResultDTO,
     GradingService,
     InvalidSubmissionError,
-    PracticeAttemptStatus,
     QuestionBankNotFoundError,
     QuotaExceededError,
     QuotaServiceUnavailableError,
@@ -195,155 +191,14 @@ def validate_attempt_file_payload(
 
 
 # ---------------------------------------------------------------------------
-# Domain Data Transfer Objects (DTOs)
+# Domain Data Transfer Objects (DTOs — canonical definitions in app.schemas.practice)
 # ---------------------------------------------------------------------------
 
-
-class StartAttemptDTO(BaseModel):
-    """DTO representing a newly initialized practice attempt."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    attempt_id: uuid.UUID
-    bank_id: uuid.UUID
-    bank_name: str
-    status: str
-    started_at: datetime
-    max_score: float
-    question_count: int
-
-
-class AttemptDetailDTO(BaseModel):
-    """DTO representing detailed practice attempt with questions and graded results."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    id: uuid.UUID
-    user_id: uuid.UUID
-    bank_id: uuid.UUID
-    bank_name: str
-    status: PracticeAttemptStatus
-    total_score: float | None = None
-    max_score: float
-    percentage: float | None = None
-    started_at: datetime
-    submitted_at: datetime | None = None
-    graded_at: datetime | None = None
-    questions: list[PracticeQuestionDTO] = Field(default_factory=list)
-    results: list[AnswerResultDTO] = Field(default_factory=list)
-    files: list[AttemptFileDTO] = Field(default_factory=list)
-
-    @classmethod
-    def from_orm_model(
-        cls, obj: PracticeAttempt, bank_name: str | None = None
-    ) -> AttemptDetailDTO:
-        """Create AttemptDetailDTO from PracticeAttempt ORM model."""
-        resolved_bank_name = bank_name or (
-            obj.bank.name if getattr(obj, "bank", None) else ""
-        )
-        raw_effective = getattr(obj.bank, "effective_questions", None) if getattr(obj, "bank", None) else None
-        if isinstance(raw_effective, list):
-            bank_questions = raw_effective
-        elif getattr(obj, "bank", None) and getattr(obj.bank, "questions", None):
-            bank_questions = list(obj.bank.questions)
-        else:
-            bank_questions = []
-        practice_questions = [
-            PracticeQuestionDTO.from_orm(q) for q in bank_questions
-        ]
-
-        raw_files = getattr(obj, "files", None) or []
-        attempt_files = [
-            AttemptFileDTO(
-                id=f.id,
-                attempt_id=f.attempt_id,
-                question_id=f.question_id,
-                user_id=f.user_id,
-                file_name=f.file_name,
-                file_type=f.file_type,
-                file_size_bytes=f.file_size_bytes,
-                created_at=f.created_at,
-                download_url=f"/api/v1/practice/attempts/{f.attempt_id}/files/{f.id}/download",
-            )
-            for f in raw_files
-        ]
-        files_by_q: dict[uuid.UUID, list[AttemptFileDTO]] = {}
-        for af in attempt_files:
-            files_by_q.setdefault(af.question_id, []).append(af)
-
-        raw_results = getattr(obj, "results", None) or []
-        if raw_results:
-            results = [
-                AnswerResultDTO.from_orm_model(r, files=files_by_q.get(r.question_id, []))
-                for r in raw_results
-            ]
-        elif bank_questions:
-            q_cnt = len(bank_questions)
-            max_per_q = (
-                round(float(obj.max_score or 10.0) / q_cnt, 2)
-                if q_cnt > 0
-                else 0.0
-            )
-            results = [
-                AnswerResultDTO(
-                    id=uuid.uuid4(),
-                    attempt_id=obj.id,
-                    question_id=q.id,
-                    question_type=q.question_type,
-                    question_content=q.content,
-                    answer_text=None,
-                    score=None,
-                    max_score=max_per_q,
-                    feedback=None,
-                    rationale=None,
-                    rubric_breakdown=None,
-                    reference_answer=None,
-                    grader_model=None,
-                    graded_at=None,
-                    files=files_by_q.get(q.id, []),
-                )
-                for q in bank_questions
-            ]
-        else:
-            results = []
-
-        tot = float(obj.total_score) if obj.total_score is not None else None
-        mx = float(obj.max_score) if obj.max_score is not None else 10.0
-        pct = (
-            round((tot / mx) * 100, 2)
-            if tot is not None and mx > 0
-            else None
-        )
-        return cls(
-            id=obj.id,
-            user_id=obj.user_id,
-            bank_id=obj.question_bank_id,
-            bank_name=resolved_bank_name,
-            status=cast(PracticeAttemptStatus, obj.status),
-            total_score=tot,
-            max_score=mx,
-            percentage=pct,
-            started_at=obj.started_at,
-            submitted_at=obj.submitted_at,
-            graded_at=obj.graded_at,
-            questions=practice_questions,
-            results=results,
-            files=attempt_files,
-        )
-
-
-class BankStatisticsDTO(BaseModel):
-    """DTO representing aggregate performance metrics for a question bank."""
-
-    model_config = ConfigDict(from_attributes=True)
-
-    bank_id: uuid.UUID
-    total_attempts: int
-    completed_attempts: int
-    average_score: float
-    highest_score: float
-    max_possible_score: float
-
+from app.schemas.practice import (
+    AttemptDetailDTO,
+    BankStatisticsDTO,
+    StartAttemptDTO,
+)
 
 # ---------------------------------------------------------------------------
 # Practice Service Implementation

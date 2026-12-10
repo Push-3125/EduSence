@@ -82,9 +82,9 @@ async def test_health_checks_do_not_leak_raw_exception_messages() -> None:
     mock_redis.ping = AsyncMock(side_effect=RuntimeError(leaked_secret))
 
     with (
-        patch("app.api.health.async_session_factory", return_value=mock_cm),
-        patch("app.api.health.get_redis_client", return_value=mock_redis),
-        patch("app.api.health._check_minio_sync", side_effect=RuntimeError(leaked_secret)),
+        patch("app.repositories.health_repo.async_session_factory", return_value=mock_cm),
+        patch("app.services.health_service.get_redis_client", return_value=mock_redis),
+        patch("app.services.health_service._check_minio_sync", side_effect=RuntimeError(leaked_secret)),
     ):
         db_res = await check_database()
         redis_res = await check_redis()

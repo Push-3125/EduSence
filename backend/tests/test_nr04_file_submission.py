@@ -878,7 +878,7 @@ async def test_submit_attempt_with_file_and_empty_text_grades_successfully(test_
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # Submit attempt: answer_text is EMPTY for the essay question!
-        with patch("app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay"):
+        with patch("app.clients.queue_client.TaskQueueClient.enqueue_practice_grading"):
             resp = await client.post(
                 f"/api/v1/practice/attempts/{attempt.id}/submit",
                 headers={"Authorization": f"Bearer {token}"},

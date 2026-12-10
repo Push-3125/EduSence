@@ -470,7 +470,7 @@ async def test_document_upload_blocks_free_25mb_and_allows_pro_25mb() -> None:
     assert exc_info.value.max_value == 20
     storage.upload_file.assert_not_called()
 
-    with patch("app.worker.tasks.document_tasks.ingest_document_task.delay"):
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_document_ingestion"):
         dto = await svc.upload_document(
             user_id=user_id,
             file=("big.png", payload_25mb, "image/png"),

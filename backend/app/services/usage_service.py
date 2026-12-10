@@ -13,7 +13,6 @@ from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import Depends
-from pydantic import BaseModel, Field
 
 from app.core.ai_types import (
     calculate_cost,
@@ -40,33 +39,11 @@ logger = logging.getLogger("edusense.services.usage")
 _FREE_PROVIDERS = frozenset({"ollama", "local_ollama", "degraded", "notebooklm"})
 
 
-class FeatureUsageItemDTO(BaseModel):
-    feature: str
-    total_requests: int = 0
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    total_tokens: int = 0
-    estimated_cost: float = 0.0
-
-
-class ProviderUsageItemDTO(BaseModel):
-    provider: str
-    total_requests: int = 0
-    total_tokens: int = 0
-    estimated_cost: float = 0.0
-
-
-class UserUsageSummaryDTO(BaseModel):
-    window_days: int = 30
-    total_requests: int = 0
-    total_prompt_tokens: int = 0
-    total_completion_tokens: int = 0
-    total_tokens: int = 0
-    estimated_cost: float = 0.0
-    daily_tokens_used: int = 0
-    daily_token_budget: int = 15000
-    by_feature: list[FeatureUsageItemDTO] = Field(default_factory=list)
-    by_provider: list[ProviderUsageItemDTO] = Field(default_factory=list)
+from app.schemas.usage import (
+    FeatureUsageItemDTO,
+    ProviderUsageItemDTO,
+    UserUsageSummaryDTO,
+)
 
 
 class UsageService:

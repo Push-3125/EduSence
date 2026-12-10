@@ -475,7 +475,7 @@ async def test_nr02_essay_submission_queues_background_grading_202() -> None:
         ),
     ]
 
-    with patch("app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay") as mock_delay:
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_practice_grading") as mock_delay:
         result: AttemptResultDTO = await grading_service.grade_attempt(
             user_id=user_id,
             attempt_id=attempt.id,
@@ -489,8 +489,8 @@ async def test_nr02_essay_submission_queues_background_grading_202() -> None:
         # Celery task dispatched with proper IDs and grading_token
         mock_delay.assert_called_once()
         call_kwargs = mock_delay.call_args.kwargs
-        assert call_kwargs["attempt_id_str"] == str(attempt.id)
-        assert call_kwargs["user_id_str"] == str(user_id)
+        assert call_kwargs["attempt_id"] == str(attempt.id)
+        assert call_kwargs["user_id"] == str(user_id)
         assert call_kwargs["plan_code"] == "free"
         assert call_kwargs.get("grading_token") is not None
 
@@ -585,7 +585,7 @@ async def test_nr02_background_grading_completion_and_notification() -> None:
     attempt = await practice_repo.create_attempt(user_id=user_id, question_bank_id=bank.id)
 
     # Initial submit -> 'grading'
-    with patch("app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay"):
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_practice_grading"):
         await grading_service.grade_attempt(
             user_id=user_id,
             attempt_id=attempt.id,
@@ -751,7 +751,7 @@ async def test_nr02_dispatch_task_failure_marks_grading_failed_and_notifies() ->
 
     with (
         patch(
-            "app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay",
+            "app.clients.queue_client.TaskQueueClient.enqueue_practice_grading",
             side_effect=RuntimeError("Redis connection refused"),
         ),
         pytest.raises(RuntimeError),
@@ -797,7 +797,7 @@ async def test_nr02_regrade_failed_attempt_succeeds_202() -> None:
     attempt = await practice_repo.create_attempt(user_id=user_id, question_bank_id=bank.id)
     attempt.status = "grading_failed"
 
-    with patch("app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay") as mock_delay:
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_practice_grading") as mock_delay:
         regrade_dto = await grading_service.regrade_attempt(
             user_id=user_id,
             attempt_id=attempt.id,
@@ -806,8 +806,8 @@ async def test_nr02_regrade_failed_attempt_succeeds_202() -> None:
         assert regrade_dto.status == "grading"
         mock_delay.assert_called_once()
         call_kwargs = mock_delay.call_args.kwargs
-        assert call_kwargs["attempt_id_str"] == str(attempt.id)
-        assert call_kwargs["user_id_str"] == str(user_id)
+        assert call_kwargs["attempt_id"] == str(attempt.id)
+        assert call_kwargs["user_id"] == str(user_id)
         assert call_kwargs["plan_code"] == "free"
         assert call_kwargs.get("grading_token") is not None
 
@@ -897,7 +897,7 @@ async def test_nr02_regrade_idempotency_allows_rerun_and_completes_to_graded() -
         sanitizer=PromptSanitizer(),
     )
 
-    with patch("app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay"):
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_practice_grading"):
         regrade_dto = await grading_service.regrade_attempt(
             user_id=user_id,
             attempt_id=attempt.id,
@@ -1011,7 +1011,7 @@ async def test_nr02_delayed_stale_worker_cannot_overwrite_regraded_attempt() -> 
     assert attempt.status == "grading_failed"
 
     # 3. Student triggers regrade -> status 'grading', token_run2
-    with patch("app.worker.tasks.practice_tasks.grade_essay_attempt_task.delay"):
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_practice_grading"):
         regrade_dto = await grading_service.regrade_attempt(user_id=user_id, attempt_id=attempt.id)
         assert regrade_dto.status == "grading"
 

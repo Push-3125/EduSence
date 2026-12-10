@@ -627,7 +627,7 @@ async def test_document_role_upload_explicit_and_auto_detection(
     course = await fake_course_repo.create(user_id=student_a.id, name="Giải tích 1")
     headers = make_auth_headers(student_a.id)
 
-    with patch("app.worker.tasks.document_tasks.ingest_document_task.delay"):
+    with patch("app.clients.queue_client.TaskQueueClient.enqueue_document_ingestion"):
         # Explicit roles
         res_lec = await client.post(
             "/api/v1/documents/upload",

@@ -120,7 +120,7 @@ def test_check_minio_sync_uses_singleton_storage_client() -> None:
 
     fake_storage = MagicMock()
     fake_storage.client.bucket_exists.return_value = True
-    with patch("app.api.health.get_storage_client", return_value=fake_storage):
+    with patch("app.services.health_service.get_storage_client", return_value=fake_storage):
         res = _check_minio_sync()
         assert res == {"status": "ok"}
         fake_storage.client.bucket_exists.assert_called_once()

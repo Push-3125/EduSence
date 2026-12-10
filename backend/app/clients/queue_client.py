@@ -136,15 +136,19 @@ class TaskQueueClient:
         user_id: str,
         plan_code: str = "free",
         queue: str = "default",
+        grading_token: str | None = None,
     ) -> str:
         """Enqueue asynchronous practice attempt grading job."""
+        task_kwargs: dict[str, Any] = {
+            "attempt_id_str": str(attempt_id),
+            "user_id_str": str(user_id),
+            "plan_code": plan_code,
+        }
+        if grading_token is not None:
+            task_kwargs["grading_token"] = grading_token
         return self.dispatch_task(
             "app.worker.tasks.practice.grade_essay_attempt",
-            kwargs={
-                "attempt_id_str": str(attempt_id),
-                "user_id_str": str(user_id),
-                "plan_code": plan_code,
-            },
+            kwargs=task_kwargs,
             queue=queue,
         )
 

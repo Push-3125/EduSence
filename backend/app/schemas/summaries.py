@@ -3,11 +3,48 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.services.summary_service import JobDTO, SummaryDTO
+from app.schemas.jobs import JobDTO
+
+
+class SummaryDTO(BaseModel):
+    """Data Transfer Object representing a document summary."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    document_id: uuid.UUID
+    user_id: uuid.UUID
+    summary_type: str
+    content: str
+    model_name: str | None = None
+    is_edited: bool = False
+    clo_ids: list[str] = Field(default_factory=list)
+    summary_scope_mode: str = "document_outline"
+    total_batches: int = 1
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def from_orm(cls, summary: Any, *, total_batches: int = 1) -> SummaryDTO:
+        return cls(
+            id=summary.id,
+            document_id=summary.document_id,
+            user_id=summary.user_id,
+            summary_type=summary.summary_type,
+            content=summary.content,
+            model_name=summary.model_name,
+            is_edited=bool(getattr(summary, "is_edited", False)),
+            clo_ids=[str(c) for c in (getattr(summary, "clo_ids", None) or [])],
+            summary_scope_mode=getattr(summary, "summary_scope_mode", None) or "document_outline",
+            total_batches=total_batches,
+            created_at=summary.created_at,
+            updated_at=summary.updated_at,
+        )
 
 
 class SummaryCreateRequest(BaseModel):
