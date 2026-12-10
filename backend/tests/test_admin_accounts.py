@@ -1081,5 +1081,6 @@ async def test_payment_repo_override_user_subscription_model() -> None:
     assert sub.user_id == user_id
     assert sub.plan_id == plan.id
     assert sub.status == "active"
-    mock_session.commit.assert_awaited_once()
+    mock_session.flush.assert_awaited()
+    mock_session.commit.assert_not_awaited()
     mock_session.refresh.assert_awaited_once()

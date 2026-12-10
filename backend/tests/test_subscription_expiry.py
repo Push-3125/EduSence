@@ -592,7 +592,7 @@ async def test_real_payment_repo_batch_downgrade_subscription_success() -> None:
 
     assert success is True
     assert mock_sub.status == "expired"
-    assert mock_session.commit.called
+    assert mock_session.flush.called
 
 
 @pytest.mark.asyncio

@@ -1175,8 +1175,13 @@ async def test_sql_tag_repository_statements() -> None:
     items = await repo.list_tags_by_user(user_id=user_id)
     assert items == [(tag, 3)]
 
-    # 4. tag_document creates DocumentTag
-    mock_session.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+    # 4. tag_document atomically inserts/retrieves DocumentTag via ON CONFLICT DO NOTHING (P5.7)
+    from app.models.tag import DocumentTag
+
+    expected_doc_tag = DocumentTag(document_id=doc_id, tag_id=tag_id, user_id=user_id)
+    mock_session.execute.return_value = MagicMock(
+        scalar_one=MagicMock(return_value=expected_doc_tag)
+    )
     doc_tag = await repo.tag_document(user_id=user_id, document_id=doc_id, tag_id=tag_id)
     assert doc_tag.document_id == doc_id
     assert doc_tag.tag_id == tag_id
