@@ -1,6 +1,7 @@
 """Health check and readiness verification endpoints."""
 
 import asyncio
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Response, status
@@ -10,6 +11,9 @@ from app.clients.redis_client import get_redis_client
 from app.clients.storage_client import get_storage_client
 from app.core.config import settings
 from app.core.database import async_session_factory
+from app.core.logging import get_correlation_id
+
+logger = logging.getLogger("edusense.api.health")
 
 router = APIRouter(tags=["health"])
 
@@ -25,11 +29,14 @@ async def check_database() -> dict[str, Any]:
                 row = result.scalar_one_or_none()
                 if row == 1:
                     return {"status": "ok"}
-                return {"status": "error", "message": f"Unexpected query result: {row}"}
+                logger.warning("Database readiness check returned unexpected result: %r", row)
+                return {"status": "error", "message": "Database unavailable"}
     except TimeoutError:
-        return {"status": "error", "message": f"Database timed out after {CHECK_TIMEOUT_SECONDS}s"}
+        logger.warning("Database readiness check timed out after %ss", CHECK_TIMEOUT_SECONDS)
+        return {"status": "error", "message": "Database timed out"}
     except Exception as exc:
-        return {"status": "error", "message": str(exc)}
+        logger.warning("Database readiness check failed: %s", exc)
+        return {"status": "error", "message": "Database unavailable"}
 
 
 async def check_redis() -> dict[str, Any]:
@@ -39,11 +46,14 @@ async def check_redis() -> dict[str, Any]:
             pong = await get_redis_client().ping()
             if pong:
                 return {"status": "ok"}
-            return {"status": "error", "message": "Redis PING returned False"}
+            logger.warning("Redis readiness check PING returned False")
+            return {"status": "error", "message": "Redis unavailable"}
     except TimeoutError:
-        return {"status": "error", "message": f"Redis timed out after {CHECK_TIMEOUT_SECONDS}s"}
+        logger.warning("Redis readiness check timed out after %ss", CHECK_TIMEOUT_SECONDS)
+        return {"status": "error", "message": "Redis timed out"}
     except Exception as exc:
-        return {"status": "error", "message": str(exc)}
+        logger.warning("Redis readiness check failed: %s", exc)
+        return {"status": "error", "message": "Redis unavailable"}
 
 
 def _check_minio_sync() -> dict[str, Any]:
@@ -58,9 +68,11 @@ async def check_minio() -> dict[str, Any]:
         async with asyncio.timeout(CHECK_TIMEOUT_SECONDS):
             return await asyncio.to_thread(_check_minio_sync)
     except TimeoutError:
-        return {"status": "error", "message": f"MinIO timed out after {CHECK_TIMEOUT_SECONDS}s"}
+        logger.warning("MinIO readiness check timed out after %ss", CHECK_TIMEOUT_SECONDS)
+        return {"status": "error", "message": "Storage timed out"}
     except Exception as exc:
-        return {"status": "error", "message": str(exc)}
+        logger.warning("MinIO readiness check failed: %s", exc)
+        return {"status": "error", "message": "Storage unavailable"}
 
 
 @router.get("/health", status_code=status.HTTP_200_OK)
@@ -92,6 +104,7 @@ async def health_readiness(response: Response) -> dict[str, Any]:
         return {
             "status": "unhealthy",
             "app": settings.app_name,
+            "correlation_id": get_correlation_id(),
             "checks": checks,
         }
 

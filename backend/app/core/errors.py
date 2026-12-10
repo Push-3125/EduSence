@@ -2,7 +2,7 @@
 
 import inspect
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -242,22 +242,43 @@ class ErrorEnvelope(BaseModel):
     error: ErrorDetail
 
 
+def _sanitize_validation_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:
+    """Strip echoed raw user inputs and stringify ctx values in 422 validation errors (P4.5 [M1])."""
+    sanitized: list[dict[str, Any]] = []
+    for err in errors:
+        item = dict(err) if isinstance(err, dict) else {"msg": str(err)}
+        item.pop("input", None)
+        ctx = item.get("ctx")
+        if isinstance(ctx, dict):
+            item["ctx"] = {k: str(v) for k, v in ctx.items()}
+        elif ctx is not None:
+            item["ctx"] = str(ctx)
+        sanitized.append(item)
+    return sanitized
+
+
 def create_error_response(
     status_code: int,
     code: str,
     message: str,
     details: Any = None,
+    *,
+    headers: dict[str, str] | None = None,
+    correlation_id: str | None = None,
 ) -> JSONResponse:
     """Construct a standardized JSONResponse with ErrorEnvelope structure."""
+    error_body: dict[str, Any] = {
+        "code": code,
+        "message": message,
+        "details": details,
+    }
+    if correlation_id is not None:
+        error_body["correlation_id"] = correlation_id
     payload = {
         "success": False,
-        "error": {
-            "code": code,
-            "message": message,
-            "details": details,
-        },
+        "error": error_body,
     }
-    return JSONResponse(status_code=status_code, content=payload)
+    return JSONResponse(status_code=status_code, content=payload, headers=headers)
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -265,14 +286,19 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(_: Request, exc: StarletteHTTPException) -> JSONResponse:
+        from app.core.logging import get_correlation_id
+
         code = f"HTTP_{exc.status_code}"
         message = exc.detail if isinstance(exc.detail, str) else "HTTP Exception"
         details = exc.detail if not isinstance(exc.detail, str) else None
+        cid = get_correlation_id() if exc.status_code >= 500 else None
         return create_error_response(
             status_code=exc.status_code,
             code=code,
             message=message,
             details=details,
+            headers=dict(exc.headers) if exc.headers else None,
+            correlation_id=cid,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -281,7 +307,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             code="VALIDATION_ERROR",
             message="Request input validation failed.",
-            details=exc.errors(),
+            details=_sanitize_validation_errors(exc.errors()),
         )
 
     @app.exception_handler(NotebookLMQuotaError)
@@ -392,10 +418,13 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(_: Request, exc: Exception) -> JSONResponse:
+        from app.core.logging import get_correlation_id
+
         logger.exception("Unhandled server error: %s", exc)
         return create_error_response(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             code="INTERNAL_SERVER_ERROR",
             message="An unexpected internal server error occurred.",
             details=None,
+            correlation_id=get_correlation_id(),
         )

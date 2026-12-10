@@ -1,5 +1,6 @@
 """Courses CRUD API router for academic study management (US 2.5)."""
 
+import logging
 import uuid
 from typing import Annotated, Any
 
@@ -67,6 +68,8 @@ from app.services.quota_service import (
     QuotaExceededError,
     QuotaServiceUnavailableError,
 )
+
+logger = logging.getLogger("edusense.api.courses")
 
 router = APIRouter(prefix="/api/v1/courses", tags=["courses"])
 
@@ -569,7 +572,11 @@ async def generate_course_summary(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
     except CourseSummaryError as exc:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+        logger.exception("Course summary generation failed for course %s: %s", course_id, exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to generate course summary. Please try again later.",
+        ) from exc
 
     return CourseSummaryResponse(
         success=True,

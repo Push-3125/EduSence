@@ -1,5 +1,6 @@
 """Documents API router for university study document uploads and management (US 2.10)."""
 
+import logging
 import uuid
 from typing import Annotated, Literal
 
@@ -40,6 +41,8 @@ from app.services.document_service import (
     UnsupportedFileTypeError,
     get_document_service,
 )
+
+logger = logging.getLogger("edusense.api.documents")
 
 router = APIRouter(prefix="/api/v1/documents", tags=["documents"])
 
@@ -159,9 +162,10 @@ async def upload_document(
             detail=str(exc),
         ) from exc
     except DocumentServiceError as exc:
+        logger.exception("Document upload failed: %s", exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(exc),
+            detail="Failed to process document upload. Please try again later.",
         ) from exc
 
     return DocumentResponse(
@@ -336,9 +340,10 @@ async def retry_document(
             detail="Document not found.",
         ) from exc
     except DocumentServiceError as exc:
+        logger.exception("Document ingestion retry failed for %s: %s", document_id, exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(exc),
+            detail="Failed to retry document processing. Please try again later.",
         ) from exc
 
     return DocumentResponse(
