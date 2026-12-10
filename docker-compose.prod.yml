@@ -1,3 +1,4 @@
+# DEPRECATED — dùng docker-compose.azure.yml
 # ==============================================================================
 # EduSense Production Multi-Node Docker Compose (3 Ubuntu 24.04 LTS Servers — Deployment View §4.5 Fig. 14)
 #
