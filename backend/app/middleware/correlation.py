@@ -7,6 +7,7 @@ and edusense-ai) and attaches latency_ms to structured JSON logs.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -20,6 +21,8 @@ from app.core.logging import (
 )
 
 logger = logging.getLogger("edusense.http")
+
+_CORRELATION_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
 class CorrelationIDMiddleware:
@@ -38,7 +41,9 @@ class CorrelationIDMiddleware:
         incoming_cid: str | None = None
         for k, v in scope.get("headers", ()):
             if k.lower() == header_key:
-                incoming_cid = v.decode("latin-1", errors="ignore").strip()
+                candidate = v.decode("latin-1", errors="ignore").strip()
+                if _CORRELATION_ID_RE.fullmatch(candidate):
+                    incoming_cid = candidate
                 break
 
         cid = set_correlation_id(incoming_cid)
