@@ -195,15 +195,64 @@ Container `edusense-ngrok` đang chạy và mở đường hầm tới `http://b
 
 ---
 
-## 8. Kết quả chạy bộ test cuối cùng
+## 8. Kết quả chạy bộ test cuối cùng (sau Prompt C)
 
 | Môi trường / Công cụ | Lệnh thực thi | Kết quả |
 |---|---|---|
-| **Backend — Windows host (`pytest`)** | `cd backend; python -m pytest -q --tb=short` | **`1,248 passed, 2 failed, 11 skipped`** (2 fail duy nhất là `ModuleNotFoundError: reportlab` ở `test_export_pdf_and_docx.py` do Windows host không cài `reportlab`; 9 test `@pytest.mark.postgres` skip khi không có `TEST_DATABASE_URL`) |
-| **Backend — Linux Python 3.12 (`pytest` + Postgres + Redis)** | `docker run --rm --network edusense_internal_net -v "${PWD}:/repo:ro" -w /repo/backend ... edusence-backend ... pytest` | **`1,259 passed, 0 failed, 2 skipped`** (gồm **2/2 `reportlab`** PASS và **10/10 `@pytest.mark.postgres`** PASS sau `V-LNX-1` & `V-LNX-2`) |
-| **Backend — Ruff Lint** | `cd backend; ruff check app/ tests/` | **`All checks passed!`** (0 lỗi) |
+| **Backend — Windows host (`pytest`)** | `cd backend; python -m pytest -q --tb=short` | **`1,270 passed, 2 failed, 14 skipped`** (2 fail duy nhất là `ModuleNotFoundError: reportlab` ở `test_export_pdf_and_docx.py` do Windows host không cài `reportlab`; 12 test `@pytest.mark.postgres` skip khi không có `TEST_DATABASE_URL`) |
+| **Backend — Linux Python 3.12 (`pytest` + Postgres 16 / pgvector 0.8.7 + Redis)** | `docker compose run --rm --no-deps -u root -v "${PWD}:/repo:ro" -w /repo/backend -e APP_ENV=test backend sh -c '... pytest -q --tb=short'` | **`1,284 passed, 0 failed, 2 skipped`** (gồm **2/2 `reportlab`** PASS và **13/13 `@pytest.mark.postgres`** PASS gồm cả `R-2`, `R-4`, `R-12`, SePay concurrency, và demo seed) |
+| **Backend — Ruff Lint** | `cd backend; ruff check app/ tests/ scripts/run_migrations.py` | **`All checks passed!`** (0 lỗi) |
 | **Frontend — Type Check** | `cd frontend; npm.cmd run lint` (`vue-tsc --noEmit`) | **PASS** (exit 0) |
 | **Frontend — Unit Tests** | `cd frontend; npm.cmd test` | **PASS** (exit 0) |
-| **Frontend — Production Build** | `cd frontend; npm.cmd run build` | **PASS** (`built in 2.49s`, exit 0) |
+| **Frontend — Production Build** | `cd frontend; npm.cmd run build` | **PASS** (`built in 2.14s`, exit 0) |
 | **Env Drift Check** | `python scripts/check_env_drift.py` | **PASS** (`OK: No required env drift detected.` — 142 Settings keys, 160 `.env.example`, 152 `docker-compose.azure.yml`) |
 | **Azure Compose Validation** | `docker compose -f docker-compose.azure.yml --env-file .env.example config -q` | **PASS** (exit 0) |
+
+---
+
+## 9. Kết quả review (Prompt C — xử lý `docs/audit/review-report.md`)
+
+Tất cả 14 phát hiện từ `docs/audit/review-report.md` đã được xử lý theo thứ tự `Critical → High → Medium → Low` trên nhánh `fix/audit-verify`:
+- **11 mục ĐÃ SỬA** (`R-1`–`R-8`, `R-10`–`R-12`, gồm cả 2 mục `PLAUSIBLE` là `R-11` & `R-12` đã tái hiện xác nhận bằng test thật trước khi vá).
+- **1 mục ĐÃ XỬ LÝ TỪ PROMPT A** (`R-9` trùng với `V-RL-2`).
+- **2 mục Low HOÃN** (`R-13`, `R-14`) theo đúng quy tắc Prompt C (vượt quá ~10 dòng hoặc chạm luồng thanh toán/auth).
+
+| ID | Mức độ | Độ tin | Trạng thái | Commit | Test tái hiện & Xác minh |
+|---|---|---|---|---|---|
+| **R-1** | Critical | CONFIRMED | **ĐÃ SỬA** | `b1f2f8e` | `tests/test_audit_r1_payment_retry_hmac.py` (fail `retried=0` với `Missing X-SePay-Signature` → pass sau khi truyền `_skip_auth=True` trong `payment_tasks.py:90`); xác minh sống trên Docker với chế độ HMAC + PostgreSQL thật (`r1_retry_retried=1`, `r1_user_plan=pro`, `r1_event_status=processed`). |
+| **R-2** | Critical | CONFIRMED | **ĐÃ SỬA** | `5953aa6`, `abbe4da` | `tests/test_audit_r2_webhook_savepoint.py` (3 unit test + 1 live `@pytest.mark.postgres` test): cô lập Phase 2 trong `session.begin_nested()`, kiểm tra `rowcount == 0` trong `PaymentRepository.update_webhook_event_status`; xác minh sống trên Docker (`r2_ledger_persisted=True` với `status='needs_review', outcome='invalid_payload'`). |
+| **R-3** | High | CONFIRMED | **ĐÃ SỬA** | `5f89aa6` | `tests/test_audit_r3_reconcile_tx_isolation.py` (fail khi lỗi ở User B rollback Pro của User A → pass sau khi snapshot và `session.commit()` / `rollback()` độc lập từng giao dịch trong `PaymentService.reconcile_sepay_transactions`). |
+| **R-4** | High | CONFIRMED | **ĐÃ SỬA** | `41925d4`, `abbe4da` | `tests/test_audit_r4_otp_commit_and_ratelimit.py` (3 unit test + 1 live `@pytest.mark.postgres` test): commit `attempt_count` & khóa token trước khi ném `InvalidTokenError` ở `verify_registration_otp` & `reset_password`, thêm Redis rate limit cho `POST /api/v1/auth/resend-otp`; xác minh sống trên Docker (`wrong_otp=[400]*5`, `db_attempt_count=5`, `db_locked=True`, `resend_otp=[200,200,200,429,429]`). |
+| **R-5** | High | CONFIRMED | **ĐÃ SỬA** | `3be0ba5` | `tests/test_audit_r5_hnsw_iterative_scan.py`: bọc `SET LOCAL hnsw.iterative_scan = relaxed_order` bằng `session.begin_nested()` + `try/except` trong `chunk_repo.py` và ghim `pgvector/pgvector:0.8.7-pg16` trong `docker-compose.yml` & `docker-compose.azure.yml`; xác minh container `edusense-postgres` chạy `pgvector=0.8.7`. |
+| **R-6** | High | CONFIRMED | **ĐÃ SỬA** | `d661abf` | `tests/test_audit_r6_downgrade_rollback.py`: gọi `await session.rollback()` ở đầu khối `except Exception:` trong `downgrade_task.py` trước khi `mark_status(..., "FAILED")` + `commit()`. |
+| **R-7** | Medium | CONFIRMED | **ĐÃ SỬA** | `6b6fe58` | `tests/test_audit_r7_rationale_embeddings.py`: bổ sung `QuestionRepository.get_question_embeddings_map` (1 batch `IN` query) và nạp sẵn/truyền `question_embedding` vào `_build_question_rationale` để khôi phục tra cứu vector trích dẫn nguồn trong rationale bài chấm. |
+| **R-8** | Medium | CONFIRMED | **ĐÃ SỬA** | `ac7958a`, `85f5fc6` | `tests/test_audit_r8_post_commit_auth_cache.py`: tạo `EduSenseAsyncSession(AsyncSession)` (dùng chung cho API + Worker) chỉ xóa Redis auth cache sau khi `super().commit()` thành công (hủy khi rollback), giữ tương thích `AsyncMock` và qua kiểm tra ranh giới AST; xác minh sống trên Docker (`/auth/me` thấy ngay `current_plan_code='pro'` sau webhook). |
+| **R-9** | Medium | CONFIRMED | **ĐÃ XỬ LÝ Ở `V-RL-2`** | `7eeafc2` | Đã xử lý và kiểm chứng ở Prompt A (`V-RL-2` — `tests/test_audit_v_rl_2_rate_limit_caddy.py`): `login_ip` chỉ tăng khi `InvalidCredentialsError`, ngưỡng mặc định `50/15 phút/IP` cấu hình qua env. |
+| **R-10** | Medium | CONFIRMED | **ĐÃ SỬA** | `cc8bdc8` | `tests/test_audit_r10_grounded_token_refund.py`: chỉ hoàn `reserved_est_tokens` khi lần gọi LLM đầu thất bại (không hoàn về 0 nếu strict retry lỗi sau khi lần 1 đã tốn token), đối soát phần dư khi ném `ChapterGroundingError`, và truyền thống nhất `token_budget_service` vào `AIUsageLogger` trong `document_tasks.py`, `plan_tasks.py`, `practice_tasks.py`, `question_tasks.py`. |
+| **R-11** | Medium | PLAUSIBLE → **CONFIRMED** | **ĐÃ SỬA** | `fb6991d` | `tests/test_audit_r11_worker_session_factory.py` (tái hiện 2/2 fail khi chạy trong worker loop): chọn `get_worker_session_factory()` khi `is_running_in_worker_loop()` cho `TokenBudgetService._maybe_emit_quota_warning` và `plan_entitlements.py`. |
+| **R-12** | Medium | PLAUSIBLE → **CONFIRMED** | **ĐÃ SỬA** | `e171289` | `tests/test_audit_r12_concurrent_index_validity.py` (2 unit test + 1 live `@pytest.mark.postgres` test tái hiện hành vi `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS` bỏ qua im lặng index `INVALID`): không sửa migration `0022` đã apply; bổ sung `verify_concurrent_indexes_valid()` trong `backend/scripts/run_migrations.py` để fail ồn ào nếu còn `pg_index.indisvalid = false`. Xác minh trên Docker: `invalid_indexes=[]`. |
+| **R-13** | Low | CONFIRMED | **HOÃN** | — | Mức `Low`, sửa 9 file worker (>10 dòng) và chạm `payment_tasks.py`/`downgrade_task.py` (luồng thanh toán) → hoãn theo quy tắc Prompt C. |
+| **R-14** | Low | CONFIRMED | **HOÃN** | — | Mức `Low`, chạm `backend/app/api/v1/auth.py` (luồng auth OAuth; không ảnh hưởng production `APP_ENV=production`) → hoãn theo quy tắc Prompt C. |
+
+### Xác minh lại các luồng sống A3 bị ảnh hưởng sau Prompt C (local Docker)
+- **A3a — Thanh toán SePay (cả 2 chế độ API Key & HMAC + R-1 + R-2 + R-8):** **PASS**
+  - Chế độ API Key (trên container `edusense-backend` đang chạy): sai auth → `401`; Phase 2 `PaymentValidationError` (`transferType="bad_dir"`) → `200` `needs_review` và bản ghi `payment_webhook_events` **vẫn tồn tại trong PostgreSQL** (`outcome='invalid_payload'`, xác nhận R-2); thanh toán hợp lệ → `200` `processed=True`, replay lần 2 idempotent, `subscriptions=1 active`, và `GET /api/v1/auth/me` lập tức trả `current_plan_code='pro'` (xác nhận R-8).
+  - Chế độ HMAC (`SEPAY_WEBHOOK_SECRET` cấu hình): hạ cấp `Apikey` → bị chặn `401`; chữ ký `X-SePay-Signature` + `X-SePay-Timestamp` hợp lệ → `200` `processed=True`, replay `200`, `current_plan_code='pro'`; chạy thật `_async_scan_and_retry_webhook_events()` với event `failed` không có header chữ ký dưới chế độ HMAC → `retried=1`, `event.status='processed'`, `user.current_plan_code='pro'` (xác nhận R-1).
+- **A3b — Xác thực OTP & Rate Limit (R-4):** **PASS**
+  - Gửi 5 lần sai `/verify-otp` qua HTTP thật (`[400, 400, 400, 400, 400]`) → truy vấn trực tiếp PostgreSQL xác nhận `attempt_count = 5` và `consumed_at IS NOT NULL` (không còn bị `get_db()` rollback về `0`); gửi liên tiếp `/resend-otp` → `[200, 200, 200, 429, 429]`.
+- **Hạ tầng & DB (R-5, R-12):** **PASS**
+  - `GET /health` → `200 OK`; `pg_extension` xác nhận `vector = 0.8.7`; `pg_index` xác nhận `0` index ở trạng thái `INVALID`.
+
+---
+
+## 10. Kết luận cuối cùng
+
+> **Sẵn sàng merge vào `main`: CÓ** — Toàn bộ lỗi Critical (`R-1`, `R-2`), High (`R-3`–`R-6`) và Medium (`R-7`–`R-12`) từ kiểm toán và review độc lập đã được vá kèm test tái hiện; full test suite trên Linux Python 3.12 (live PostgreSQL 16 / pgvector 0.8.7 + Redis 7.4) đạt **`1,284 passed, 0 failed, 2 skipped`**, Ruff lint 0 lỗi, Frontend lint/test/build PASS, Env Drift 0, Azure Compose hợp lệ, và toàn bộ luồng thanh toán SePay (HMAC + API Key + retry + savepoint + post-commit cache) lẫn OTP lockout đã chạy thông suốt trên Docker cục bộ.
+
+**Danh sách việc còn lại (thuộc mục "Việc của người" trước & sau khi deploy):**
+1. **Trước khi merge:** Xem mục 6 ("Cần người quyết định giữ hay revert" — không có thay đổi thừa cần revert vì `N6` không sửa `Caddyfile`).
+2. **Thử webhook SePay trên portal qua ngrok:** Dán `https://chaffless-emersyn-academically.ngrok-free.dev/api/v1/payments/sepay/webhook` vào SePay Portal, bấm **"Gửi thử"** → xác nhận HTTP `200 OK` (và tùy chọn giả lập 1 giao dịch cho đơn QR tạo từ UI).
+3. **Khớp cấu hình SePay trong `.env.azure`:** Ghi rõ chọn chế độ **HMAC** (`SEPAY_WEBHOOK_SECRET` đặt giá trị thật, khuyến nghị) hoặc **API Key** (`SEPAY_API_KEY` đặt giá trị thật, để trống `SEPAY_WEBHOOK_SECRET`) để tránh từ chối giao dịch thật trên production.
+4. **Merge & Deploy lên Azure:** Merge `fix/audit-verify` vào `main` và push; thực hiện checklist mục 7 của `docs/audit/final-report.md` (**backup `pg_dump` trước**, kiểm tra trùng `payment_transactions.reference_code` trước migration `0022`, kéo image `pgvector/pgvector:0.8.7-pg16`, kiểm tra `.env.azure` khớp `P2.7`, đổi mật khẩu admin demo trên Azure nếu chưa đổi, deploy).
+5. **Sau khi deploy:** Đổi URL webhook trên SePay Portal sang URL production và bấm **"Gửi thử"**; đăng nhập thử từ máy thật và kiểm tra log backend xác nhận IP ghi nhận là IP thật (không phải `172.x.x.x`); kiểm tra nhanh các luồng đăng nhập, quên mật khẩu, upload PDF, chat RAG, thanh toán và trang admin.
+6. **Nợ kỹ thuật nhỏ đã hoãn (`Low`):** `R-13` (cache `async_session_factory` ở module-level trong 9 file worker + `email_tasks.py:147`) và `R-14` (`APP_ENV=local` HTTP cho Google OAuth cookie) có thể xử lý sau bảo vệ.
