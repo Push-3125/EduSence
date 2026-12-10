@@ -21,7 +21,6 @@ from app.core.ai_types import (
 )
 from app.core.interfaces import LLMAdapterProtocol
 from app.providers.gemini_adapter import get_gemini_adapter
-from app.providers.usage_logger import auto_persist_adapter_usage
 from app.services.confidence_service import (
     RAG_CAUTION_WARNING,
     compute_rag_confidence,
@@ -117,17 +116,8 @@ class GenerationModule:
             disclaimer = RAG_CAUTION_WARNING
             answer_text = evaluation.final_text or llm_resp.text
 
-        await auto_persist_adapter_usage(
-            model_name=llm_resp.model,
-            prompt_tokens=llm_resp.prompt_tokens,
-            completion_tokens=llm_resp.completion_tokens,
-            total_tokens=llm_resp.total_tokens,
-            latency_ms=latency_ms,
-            provider_used=llm_resp.provider_used,
-            fallback_reason=llm_resp.fallback_reason,
-            confidence_score=conf.score,
-            confidence_level=conf.level,
-        )
+        # Usage persistence + daily token accounting already ran once inside
+        # GeminiAdapter.agenerate_text() — do not double-persist here (P1.4 [H10]).
 
         return AnswerResult(
             status=status_label,

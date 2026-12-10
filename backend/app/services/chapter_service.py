@@ -54,6 +54,7 @@ from app.services.quota_service import AIQuotaService, QuotaError, get_quota_ser
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
+    consume_reserved_daily_tokens,
     count_tokens,
     fit_contexts_to_token_budget,
     get_feature_token_budget,
@@ -1090,12 +1091,27 @@ class ChapterService:
         budget = get_feature_token_budget("summary")
 
         route_to_ollama = False
+        reserved_est_tokens = 0
         if self.token_budget_service is not None:
             est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens  # noqa: E501
             decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                 user_id=user_id, estimated_tokens=est, plan_code=plan_code
             )
             route_to_ollama = decision.route_to_ollama
+            if not route_to_ollama:
+                reserved_est_tokens = est
+
+        async def _refund_reserved_tokens() -> None:
+            nonlocal reserved_est_tokens
+            if self.token_budget_service is not None and reserved_est_tokens > 0:
+                to_refund = reserved_est_tokens
+                reserved_est_tokens = 0
+                consume_reserved_daily_tokens(user_id)
+                await self.token_budget_service.reconcile_actual_tokens(
+                    user_id=user_id,
+                    estimated_tokens=to_refund,
+                    actual_tokens=0,
+                )
 
         start_time = time.monotonic()
         gemini_adapter = self.gemini_adapter
@@ -1167,8 +1183,10 @@ class ChapterService:
             )
             return generated, "ready", conf_score, conf_level
         except (QuotaError, TokenBudgetUnavailableError, ChapterGroundingError):
+            await _refund_reserved_tokens()
             raise
         except (GeminiAdapterError, Exception) as exc:
+            await _refund_reserved_tokens()
             logger.warning("Chapter summary AI generation failed for '%s': %s", default_title, exc)
             await self._log_usage(
                 user_id=user_id,

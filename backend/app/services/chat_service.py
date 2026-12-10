@@ -1239,12 +1239,13 @@ class ChatService:
                 route_to_ollama = False
                 if self.token_budget_service is not None:
                     rag_budget = get_feature_token_budget("chat")
+                    pre_chunks_list = pre_retrieved[1] if pre_retrieved is not None else []
                     est_rag_tokens = (
                         count_tokens(effective_system_instruction or "")
                         + count_tokens(effective_query)
                         + sum(
                             count_tokens(getattr(c, "content", ""))
-                            for c in (pre_retrieved or [])
+                            for c in pre_chunks_list
                         )
                         + rag_budget.max_output_tokens
                     )
