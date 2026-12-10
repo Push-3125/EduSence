@@ -44,7 +44,7 @@ class UpdateProfileRequest(BaseModel):
         default=None, max_length=100, description="Student display name (up to 100 characters)"
     )
     avatar_url: str | None = Field(
-        default=None, description="Public avatar image URL"
+        default=None, max_length=2048, description="Public HTTPS avatar image URL"
     )
     phone_number: str | None = Field(
         default=None, max_length=20, description="Contact phone number"
@@ -81,6 +81,25 @@ class UpdateProfileRequest(BaseModel):
                 "value_error", "Academic year must be between 1 and 10."
             )
         return value
+
+    @field_validator("avatar_url")
+    @classmethod
+    def validate_avatar_url(cls, value: str | None) -> str | None:
+        """Allow only HTTPS avatar URLs with a valid host (P4.7 [L1])."""
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            return None
+        from urllib.parse import urlsplit
+
+        parsed = urlsplit(stripped)
+        if parsed.scheme.lower() != "https" or not parsed.netloc:
+            raise PydanticCustomError(
+                "value_error",
+                "Avatar URL must use the https:// scheme with a valid host.",
+            )
+        return stripped
 
     @field_validator("display_name", "phone_number", "university", "major")
     @classmethod
