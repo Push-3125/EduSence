@@ -16,7 +16,7 @@ from app.services.chapter_service import ChapterService
 from app.services.chat_service import ChatService, PrimaryRAGProvider
 from app.services.course_summary_service import CourseSummaryError, CourseSummaryService
 from app.services.sanitizer import PromptSanitizer
-from app.services.token_budget_service import count_tokens
+from app.services.token_budget_service import count_tokens, get_feature_token_budget
 
 
 class _FakeQuotaService:
@@ -61,13 +61,13 @@ async def test_p1_4_chat_service_estimates_rag_chunk_tokens_from_pre_retrieved_t
             document_title="Lecture 1",
             chunk_index=i,
             page_number=i + 1,
-            content=f"Detailed distributed consensus algorithm content block number {i} " * 8,
+            content=f"Detailed distributed consensus algorithm content block number {i} " * 150,
             similarity_score=0.88,
         )
         for i in range(3)
     ]
     expected_chunk_tokens = sum(count_tokens(c.content) for c in chunks)
-    assert expected_chunk_tokens > 30
+    assert expected_chunk_tokens > 3000
 
     conv = SimpleNamespace(
         id=conv_id,
@@ -154,7 +154,8 @@ async def test_p1_4_chat_service_estimates_rag_chunk_tokens_from_pre_retrieved_t
     )
 
     assert len(token_budget.reserved) == 1
-    base_without_chunks = count_tokens("Explain consensus") + 2000
+    chat_budget = get_feature_token_budget("chat")
+    base_without_chunks = count_tokens("Explain consensus") + chat_budget.max_output_tokens
     assert token_budget.reserved[0] >= base_without_chunks + expected_chunk_tokens
 
 

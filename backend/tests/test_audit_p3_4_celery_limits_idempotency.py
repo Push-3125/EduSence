@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -51,9 +52,11 @@ def test_p3_4_idempotency_guard_atomic_acquire_single_winner() -> None:
         def __init__(self) -> None:
             self._lock = threading.Lock()
             self._store: dict[str, str] = {}
+            self.eval_calls = 0
 
         def eval(self, _script: str, _numkeys: int, key: str, new_val: str, _ttl: int) -> int:
             with self._lock:
+                self.eval_calls += 1
                 cur = self._store.get(key)
                 if cur is None or cur.upper() in ("PENDING", "FAILED"):
                     self._store[key] = new_val
@@ -68,6 +71,8 @@ def test_p3_4_idempotency_guard_atomic_acquire_single_winner() -> None:
                 return True
 
         def get(self, key: str) -> str | None:
+            # Yield between GET and SET to expose non-atomic TOCTOU windows deterministically
+            time.sleep(0.01)
             with self._lock:
                 return self._store.get(key)
 
@@ -93,6 +98,7 @@ def test_p3_4_idempotency_guard_atomic_acquire_single_winner() -> None:
 
     assert results.count(True) == 1, f"Expected exactly 1 winner, got {results}"
     assert results.count(False) == 7
+    assert redis.eval_calls == 8
 
 
 @pytest.mark.asyncio
