@@ -402,21 +402,55 @@ class RemoteLLMAdapter:
         mime_type: str,
         prompt: str | None = None,
     ) -> str:
-        """Synchronous wrapper calling AI Service `/internal/v1/generate` (image_ocr mode)."""
+        """Synchronous wrapper calling AI Service `/internal/v1/generate` (image_ocr mode).
+
+        Uses a dedicated synchronous `httpx.Client` (never shares an `httpx.AsyncClient`
+        across event loops, P3.10 [H16]).
+        """
+        encoded = base64.b64encode(image_bytes).decode("ascii")
+        payload = {
+            "mode": "image_ocr",
+            "image_base64": encoded,
+            "mime_type": mime_type,
+            "prompt": prompt or "",
+            "enforce_quota": False,
+        }
+        headers = self._ai_client._build_headers()
+
+        # In production (no custom ASGI async transport), use a clean synchronous httpx.Client.
+        if self._ai_client._transport is None:
+            with httpx.Client(
+                base_url=self._ai_client.base_url,
+                timeout=httpx.Timeout(self._ai_client.timeout_seconds),
+            ) as sync_client:
+                resp = sync_client.post("/internal/v1/generate", json=payload, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+                return str(data.get("text") or "")
+
+        # In-process ASGI test transport fallback: create an isolated short-lived AsyncClient
+        # inside the temporary loop so the parent loop's AsyncClient is never touched cross-loop.
+        async def _isolated_asgi_call() -> str:
+            async with httpx.AsyncClient(
+                base_url=self._ai_client.base_url,
+                timeout=httpx.Timeout(self._ai_client.timeout_seconds),
+                transport=self._ai_client._transport,
+            ) as temp_client:
+                resp = await temp_client.post("/internal/v1/generate", json=payload, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+                return str(data.get("text") or "")
+
         try:
-            loop = asyncio.get_running_loop()
+            running = asyncio.get_running_loop()
         except RuntimeError:
-            loop = None
-        if loop and loop.is_running():
+            running = None
+        if running and running.is_running():
             from concurrent.futures import ThreadPoolExecutor
 
             with ThreadPoolExecutor(max_workers=1) as ex:
-                return ex.submit(
-                    lambda: asyncio.run(
-                        self.aextract_text_from_image(image_bytes, mime_type, prompt)
-                    )
-                ).result()
-        return asyncio.run(self.aextract_text_from_image(image_bytes, mime_type, prompt))
+                return ex.submit(lambda: asyncio.run(_isolated_asgi_call())).result()
+        return asyncio.run(_isolated_asgi_call())
 
 
 class RemoteEmbeddingAdapter:
