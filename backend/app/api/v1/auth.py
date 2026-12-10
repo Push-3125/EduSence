@@ -4,13 +4,14 @@ import hashlib
 import ipaddress
 import logging
 import re
+import secrets
 from typing import Annotated
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from app.clients.redis_client import get_redis_client
+from app.clients.redis_client import REDIS_ERRORS, get_redis_client
 from app.core.config import settings
 from app.core.security import InvalidTokenError, get_current_active_user
 from app.schemas.auth import (
@@ -481,6 +482,11 @@ async def get_me(
     )
 
 
+OAUTH_STATE_COOKIE_NAME = "edusense_oauth_state"
+OAUTH_STATE_REDIS_PREFIX = "oauth:google:state:"
+OAUTH_STATE_TTL_SECONDS = 600
+
+
 @router.get(
     "/google/url",
     status_code=status.HTTP_200_OK,
@@ -489,22 +495,52 @@ async def get_me(
     description="Generates Google OAuth 2.0 authorization URL for student social login.",
 )
 async def get_google_auth_url(
+    request: Request,
+    response: Response,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
-    state: str | None = None,
 ) -> GoogleLoginUrlResponse:
-    """Generate Google OAuth 2.0 authorization URL."""
+    """Generate Google OAuth 2.0 authorization URL with server-issued Login CSRF state (P4.3 [H6])."""
+    oauth_state = secrets.token_urlsafe(32)
     try:
-        url = auth_service.generate_google_auth_url(state=state)
-        return GoogleLoginUrlResponse(
-            success=True,
-            data=GoogleLoginUrlData(url=url),
-            message="Google OAuth authorization URL generated successfully.",
-        )
+        url = auth_service.generate_google_auth_url(state=oauth_state)
     except AuthServiceError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+    try:
+        redis = get_redis_client()
+        await redis.set(
+            f"{OAUTH_STATE_REDIS_PREFIX}{oauth_state}",
+            "1",
+            ex=OAUTH_STATE_TTL_SECONDS,
+        )
+    except REDIS_ERRORS as exc:
+        logger.warning("Failed to persist Google OAuth state in Redis: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service is temporarily unavailable. Please try again.",
+        ) from exc
+
+    is_secure = (
+        settings.app_env.lower() not in ("development", "test")
+        or request.url.scheme == "https"
+    )
+    response.set_cookie(
+        key=OAUTH_STATE_COOKIE_NAME,
+        value=oauth_state,
+        max_age=OAUTH_STATE_TTL_SECONDS,
+        httponly=True,
+        secure=is_secure,
+        samesite="lax",
+        path="/api/v1/auth/google",
+    )
+    return GoogleLoginUrlResponse(
+        success=True,
+        data=GoogleLoginUrlData(url=url),
+        message="Google OAuth authorization URL generated successfully.",
+    )
 
 
 @router.get(
@@ -564,11 +600,42 @@ async def google_callback_redirect(
 async def google_callback(
     payload: GoogleAuthRequest,
     request: Request,
+    response: Response,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> TokenResponse:
-    """Authenticate student via Google OAuth code exchange."""
+    """Authenticate student via Google OAuth code exchange with CSRF state verification (P4.3 [H6])."""
     user_agent = request.headers.get("user-agent")
     ip_address = get_client_ip(request)
+
+    payload_state = (payload.state or "").strip()
+    cookie_state = (request.cookies.get(OAUTH_STATE_COOKIE_NAME) or "").strip()
+    response.delete_cookie(key=OAUTH_STATE_COOKIE_NAME, path="/api/v1/auth/google")
+
+    if (
+        not payload_state
+        or not cookie_state
+        or not secrets.compare_digest(payload_state, cookie_state)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or missing Google OAuth state.",
+        )
+
+    try:
+        redis = get_redis_client()
+        consumed = await redis.delete(f"{OAUTH_STATE_REDIS_PREFIX}{payload_state}")
+    except REDIS_ERRORS as exc:
+        logger.warning("Failed to verify Google OAuth state in Redis: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service is temporarily unavailable. Please try again.",
+        ) from exc
+
+    if not consumed:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Expired or already-used Google OAuth state.",
+        )
 
     try:
         token_dto = await auth_service.authenticate_google_user(

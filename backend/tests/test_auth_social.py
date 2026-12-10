@@ -545,9 +545,21 @@ async def test_authenticate_google_user_network_error(auth_service: AuthService)
 # ---------------------------------------------------------------------------
 
 
+async def _issue_oauth_state(client: AsyncClient) -> str:
+    """Issue a valid server-side Google OAuth state (stores Redis key + sets HttpOnly cookie)."""
+    from urllib.parse import parse_qs, urlparse
+
+    resp = await client.get("/api/v1/auth/google/url")
+    assert resp.status_code == 200
+    url = resp.json()["data"]["url"]
+    parsed = parse_qs(urlparse(url).query)
+    assert "state" in parsed and parsed["state"][0]
+    return parsed["state"][0]
+
+
 @pytest.mark.asyncio
 async def test_api_get_google_url_success(client: AsyncClient) -> None:
-    """GET /api/v1/auth/google/url returns 200 with valid authorization URL."""
+    """GET /api/v1/auth/google/url returns 200 with server-issued state and HttpOnly cookie."""
     response = await client.get("/api/v1/auth/google/url")
 
     assert response.status_code == 200
@@ -558,16 +570,70 @@ async def test_api_get_google_url_success(client: AsyncClient) -> None:
     assert "https://accounts.google.com/o/oauth2/v2/auth?" in url
     assert f"client_id={settings.google_client_id}" in url
     assert "scope=openid%20email%20profile" in url
+    assert "state=" in url
+    set_cookie = response.headers.get("set-cookie", "")
+    assert "edusense_oauth_state=" in set_cookie
+    assert "httponly" in set_cookie.lower()
+    assert "samesite=lax" in set_cookie.lower()
 
 
 @pytest.mark.asyncio
-async def test_api_get_google_url_with_state(client: AsyncClient) -> None:
-    """GET /api/v1/auth/google/url?state=test_csrf propagates state into URL."""
-    response = await client.get("/api/v1/auth/google/url?state=test_csrf_token_123")
+async def test_api_get_google_url_ignores_client_supplied_state(client: AsyncClient) -> None:
+    """GET /api/v1/auth/google/url always generates a fresh server-side state (ignores query state)."""
+    response = await client.get("/api/v1/auth/google/url?state=attacker_fixed_state")
 
     assert response.status_code == 200
-    payload = response.json()
-    assert "state=test_csrf_token_123" in payload["data"]["url"]
+    url = response.json()["data"]["url"]
+    assert "attacker_fixed_state" not in url
+    assert "state=" in url
+
+
+@pytest.mark.asyncio
+async def test_api_google_callback_valid_state_missing_cookie_rejected_400(
+    client: AsyncClient,
+) -> None:
+    """Login CSRF protection (P4.3): valid Redis state without matching browser cookie -> 400."""
+    valid_state = await _issue_oauth_state(client)
+    client.cookies.clear()
+
+    response = await client.post(
+        "/api/v1/auth/google/callback",
+        json={"code": "valid-auth-code-123", "state": valid_state},
+    )
+    assert response.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_api_google_callback_replay_state_rejected_400(
+    client: AsyncClient,
+) -> None:
+    """Single-use state (P4.3): reusing the same state + cookie a second time -> 400."""
+    valid_state = await _issue_oauth_state(client)
+    mock_client = create_mock_google_client(
+        userinfo_payload={
+            "sub": "2099",
+            "email": "replay.user@university.edu",
+            "email_verified": True,
+            "name": "Replay User",
+        }
+    )
+
+    with patch("httpx.AsyncClient") as mock_async_client_cls:
+        mock_async_client_cls.return_value.__aenter__.return_value = mock_client
+
+        first = await client.post(
+            "/api/v1/auth/google/callback",
+            json={"code": "valid-auth-code-123", "state": valid_state},
+        )
+        assert first.status_code == 200
+
+        # Re-attach cookie manually and attempt replay with the same state
+        client.cookies.set("edusense_oauth_state", valid_state)
+        second = await client.post(
+            "/api/v1/auth/google/callback",
+            json={"code": "valid-auth-code-123", "state": valid_state},
+        )
+        assert second.status_code == 400
 
 
 @pytest.mark.asyncio
@@ -575,6 +641,7 @@ async def test_api_google_callback_new_user_success_200(
     client: AsyncClient, fake_repo: FakeSocialUserRepository
 ) -> None:
     """POST /api/v1/auth/google/callback provisions new user and returns JWT pair."""
+    valid_state = await _issue_oauth_state(client)
     mock_client = create_mock_google_client(
         userinfo_payload={
             "sub": "2001",
@@ -590,7 +657,7 @@ async def test_api_google_callback_new_user_success_200(
 
         response = await client.post(
             "/api/v1/auth/google/callback",
-            json={"code": "valid-auth-code-123", "state": "valid-state"},
+            json={"code": "valid-auth-code-123", "state": valid_state},
         )
 
     assert response.status_code == 200
@@ -614,6 +681,7 @@ async def test_api_google_callback_existing_user_success_200(
     client: AsyncClient, existing_user: User
 ) -> None:
     """POST /api/v1/auth/google/callback logs in existing user and verifies email."""
+    valid_state = await _issue_oauth_state(client)
     mock_client = create_mock_google_client(
         userinfo_payload={
             "sub": "2002",
@@ -629,7 +697,7 @@ async def test_api_google_callback_existing_user_success_200(
 
         response = await client.post(
             "/api/v1/auth/google/callback",
-            json={"code": "valid-auth-code"},
+            json={"code": "valid-auth-code", "state": valid_state},
         )
 
     assert response.status_code == 200
@@ -644,6 +712,7 @@ async def test_api_google_callback_inactive_user_forbidden_403(
     client: AsyncClient, inactive_user: User
 ) -> None:
     """POST /api/v1/auth/google/callback returns HTTP 403 Forbidden for inactive account."""
+    valid_state = await _issue_oauth_state(client)
     mock_client = create_mock_google_client(
         userinfo_payload={
             "sub": "2003",
@@ -658,7 +727,7 @@ async def test_api_google_callback_inactive_user_forbidden_403(
 
         response = await client.post(
             "/api/v1/auth/google/callback",
-            json={"code": "valid-auth-code"},
+            json={"code": "valid-auth-code", "state": valid_state},
         )
 
     assert response.status_code == 403
@@ -671,6 +740,7 @@ async def test_api_google_callback_inactive_user_forbidden_403(
 @pytest.mark.asyncio
 async def test_api_google_callback_token_error_bad_request_400(client: AsyncClient) -> None:
     """POST /api/v1/auth/google/callback returns HTTP 400 when Google rejects authorization code."""
+    valid_state = await _issue_oauth_state(client)
     mock_client = create_mock_google_client(
         token_status=400,
         token_payload={"error": "invalid_grant", "error_description": "Malformed auth code"},
@@ -681,7 +751,7 @@ async def test_api_google_callback_token_error_bad_request_400(client: AsyncClie
 
         response = await client.post(
             "/api/v1/auth/google/callback",
-            json={"code": "bad-code"},
+            json={"code": "bad-code", "state": valid_state},
         )
 
     assert response.status_code == 400
@@ -694,6 +764,7 @@ async def test_api_google_callback_token_error_bad_request_400(client: AsyncClie
 @pytest.mark.asyncio
 async def test_api_google_callback_unverified_email_bad_request_400(client: AsyncClient) -> None:
     """POST /api/v1/auth/google/callback returns HTTP 400 when Google email is unverified."""
+    valid_state = await _issue_oauth_state(client)
     mock_client = create_mock_google_client(
         userinfo_payload={
             "sub": "2004",
@@ -708,7 +779,7 @@ async def test_api_google_callback_unverified_email_bad_request_400(client: Asyn
 
         response = await client.post(
             "/api/v1/auth/google/callback",
-            json={"code": "valid-code"},
+            json={"code": "valid-code", "state": valid_state},
         )
 
     assert response.status_code == 400

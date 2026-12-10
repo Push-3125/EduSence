@@ -20,6 +20,7 @@ export interface RequestOptions {
   skipAuthRefresh?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
+  credentials?: RequestCredentials;
 }
 
 let isRefreshing = false;
@@ -186,6 +187,7 @@ async function executeRawRequest(
     response = await fetch(`${getApiBaseUrl()}${fullPath}`, {
       method,
       headers,
+      credentials: options.credentials,
       signal: controller ? controller.signal : options.signal,
       body:
         options.body === undefined

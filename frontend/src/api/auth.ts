@@ -119,6 +119,7 @@ export async function getGoogleAuthUrl(params?: { state?: string | null }): Prom
     query: { state: params?.state },
     requiresAuth: false,
     skipAuthRefresh: true,
+    credentials: 'include',
   });
 }
 
@@ -147,6 +148,7 @@ export async function googleCallback(payload: GoogleAuthRequest): Promise<TokenR
     body: payload,
     requiresAuth: false,
     skipAuthRefresh: true,
+    credentials: 'include',
   });
   tokenStorage.setTokens({
     access_token: data.access_token,
