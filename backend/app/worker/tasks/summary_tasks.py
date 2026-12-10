@@ -41,7 +41,7 @@ from app.services.sanitizer import get_prompt_sanitizer
 from app.services.summary_service import SummaryService
 from app.services.token_budget_service import TokenBudgetService
 from app.worker.async_runner import run_async
-from app.worker.celery_app import celery_app
+from app.worker.celery_app import TRANSIENT_TASK_EXCEPTIONS, celery_app
 from app.worker.idempotency import idempotent_task
 
 logger = logging.getLogger("edusense.worker.summaries")
@@ -60,6 +60,11 @@ _RETRYABLE_AI_ERRORS = (
     bind=True,
     max_retries=3,
     default_retry_delay=30,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=900,
+    time_limit=960,
 )
 @idempotent_task(task_name="document_summarization", key_param="job_id")
 def generate_summary_task(

@@ -30,7 +30,7 @@ from app.services.quota_service import get_quota_service
 from app.services.sanitizer import get_prompt_sanitizer
 from app.services.study_plan_service import StudyPlanService
 from app.worker.async_runner import run_async
-from app.worker.celery_app import celery_app
+from app.worker.celery_app import TRANSIENT_TASK_EXCEPTIONS, celery_app
 from app.worker.idempotency import idempotent_task
 
 logger = logging.getLogger("edusense.worker.plan_tasks")
@@ -49,6 +49,11 @@ def _run_async(coro_fn: Any) -> Any:
     bind=True,
     max_retries=2,
     default_retry_delay=30,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=300,
+    time_limit=360,
 )
 @idempotent_task(task_name="study_plan_generation", key_param="job_id")
 def generate_study_plan_task(

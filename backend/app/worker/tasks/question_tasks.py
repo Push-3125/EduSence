@@ -19,7 +19,7 @@ from app.repositories.course_repo import CourseRepository
 from app.repositories.notification_repo import NotificationRepository
 from app.repositories.question_repo import QuestionRepository
 from app.worker.async_runner import run_async
-from app.worker.celery_app import celery_app
+from app.worker.celery_app import TRANSIENT_TASK_EXCEPTIONS, celery_app
 from app.worker.idempotency import idempotent_task
 
 logger = logging.getLogger(__name__)
@@ -66,6 +66,11 @@ def _cosine_similarity(vec_a: Sequence[float] | Any, vec_b: Sequence[float] | An
     bind=True,
     max_retries=2,
     default_retry_delay=60,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=300,
+    time_limit=360,
 )
 @idempotent_task(
     task_name="consolidate_course_questions",
@@ -209,6 +214,11 @@ async def _run_consolidation(course_id_str: str, user_id_str: str) -> dict[str, 
     bind=True,
     max_retries=2,
     default_retry_delay=60,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=900,
+    time_limit=960,
 )
 @idempotent_task(
     task_name="generate_course_assessments",
@@ -931,6 +941,11 @@ async def _run_generate_question_bank(
     bind=True,
     max_retries=2,
     default_retry_delay=15,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=600,
+    time_limit=660,
 )
 @idempotent_task(
     key_param="job_id",

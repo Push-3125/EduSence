@@ -7,6 +7,7 @@ import logging
 import uuid
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 from app.core.config import settings
@@ -16,7 +17,7 @@ async_session_factory = create_worker_session_factory()
 from app.repositories.payment_repo import PaymentRepository
 from app.services.payment_service import PaymentService
 from app.worker.async_runner import run_async
-from app.worker.celery_app import celery_app
+from app.worker.celery_app import TRANSIENT_TASK_EXCEPTIONS, celery_app
 from app.worker.idempotency import idempotent_task
 
 logger = logging.getLogger("edusense.worker.payments")
@@ -38,7 +39,8 @@ def _extract_payment_sweep_key(*args: Any, **kwargs: Any) -> str:
             arg.startswith(("sweep_", "test_", "run_")) or len(arg) > 0
         ):
             return arg
-    return f"payment_sweep_{uuid.uuid4().hex}"
+    now = datetime.now(UTC)
+    return f"payment_sweep:{now.strftime('%Y-%m-%d-%H')}:{now.minute // 5:02d}"
 
 
 async def _async_scan_and_retry_webhook_events(limit: int = 50) -> dict[str, Any]:
@@ -115,6 +117,11 @@ async def _async_scan_and_retry_webhook_events(limit: int = 50) -> dict[str, Any
     bind=True,
     max_retries=3,
     default_retry_delay=60,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=180,
+    time_limit=240,
 )
 @idempotent_task(
     task_type="payment_webhook_sweep",
@@ -137,7 +144,8 @@ def _extract_reconcile_key(*args: Any, **kwargs: Any) -> str:
     for arg in args:
         if isinstance(arg, str) and len(arg) > 0:
             return arg
-    return f"payment_reconcile_{uuid.uuid4().hex}"
+    now = datetime.now(UTC)
+    return f"payment_reconcile:{now.strftime('%Y-%m-%d-%H')}:{now.minute // 15:02d}"
 
 
 async def _async_reconcile_sepay_transactions(lookback_hours: int = 24) -> dict[str, Any]:
@@ -153,6 +161,11 @@ async def _async_reconcile_sepay_transactions(lookback_hours: int = 24) -> dict[
     bind=True,
     max_retries=3,
     default_retry_delay=60,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=240,
+    time_limit=300,
 )
 @idempotent_task(
     task_type="payment_reconciliation",

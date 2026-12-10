@@ -2,9 +2,12 @@
 
 import logging
 
+import httpx
 from celery import Celery  # type: ignore
 from celery.schedules import crontab  # type: ignore
 from celery.signals import before_task_publish, task_postrun, task_prerun  # type: ignore
+from redis.exceptions import RedisError
+from sqlalchemy.exc import OperationalError
 
 from app.core.config import settings
 from app.core.logging import (
@@ -23,6 +26,17 @@ logger.info(
     "Celery application initialized (effective APP_ENV='%s', PAYMENTS_ENABLED=%s)",
     settings.app_env,
     settings.payments_enabled,
+)
+
+# Shared transient exception tuple for Celery autoretry_for (P3.4 [H15])
+TRANSIENT_TASK_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    ConnectionError,
+    TimeoutError,
+    OSError,
+    OperationalError,
+    RedisError,
+    httpx.TimeoutException,
+    httpx.TransportError,
 )
 
 # Initialize Celery application for EduSense background tasks
@@ -51,6 +65,8 @@ celery_app.conf.update(
     ),
     task_default_queue="default",
     task_track_started=True,
+    task_soft_time_limit=1200,
+    task_time_limit=1260,
     broker_connection_retry_on_startup=True,
     task_routes={
         "app.worker.tasks.document.*": {"queue": "documents"},

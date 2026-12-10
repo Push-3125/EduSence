@@ -31,7 +31,7 @@ from app.services.document_service import DocumentService
 from app.services.extraction_service import get_extraction_service
 from app.services.sanitizer import get_prompt_sanitizer
 from app.worker.async_runner import run_async
-from app.worker.celery_app import celery_app
+from app.worker.celery_app import TRANSIENT_TASK_EXCEPTIONS, celery_app
 from app.worker.idempotency import idempotent_task
 
 logger = logging.getLogger("edusense.worker.documents")
@@ -44,6 +44,11 @@ async_session_factory = create_worker_session_factory()
     bind=True,
     max_retries=3,
     default_retry_delay=60,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=900,
+    time_limit=960,
 )
 @idempotent_task(task_name="document_ingestion", key_param="document_id")
 def ingest_document_task(
@@ -201,6 +206,8 @@ def _stuck_scan_key(*args: Any, stale_minutes: int | None = None, **_kwargs: Any
 @celery_app.task(
     name="app.worker.tasks.document_tasks.reembed_missing_vectors_task",
     queue="documents",
+    soft_time_limit=1200,
+    time_limit=1260,
 )
 @idempotent_task(
     key_param=_reembed_missing_key,
@@ -264,6 +271,8 @@ async def _scan_stuck_document_tasks_async(
 @celery_app.task(
     name="app.worker.tasks.document_tasks.scan_stuck_document_tasks",
     queue="documents",
+    soft_time_limit=120,
+    time_limit=180,
 )
 @idempotent_task(
     key_param=_stuck_scan_key,

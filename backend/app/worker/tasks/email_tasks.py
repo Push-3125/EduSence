@@ -103,6 +103,8 @@ async def _record_email_notification(
     bind=True,
     max_retries=3,
     default_retry_delay=30,
+    soft_time_limit=60,
+    time_limit=120,
 )
 @idempotent_task(
     key_param=_build_email_dedup_key,

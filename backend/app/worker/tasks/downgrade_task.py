@@ -19,7 +19,7 @@ from app.repositories.job_repo import TaskIdempotencyRepository
 from app.repositories.notification_repo import NotificationRepository
 from app.repositories.payment_repo import PaymentRepository
 from app.worker.async_runner import run_async
-from app.worker.celery_app import celery_app
+from app.worker.celery_app import TRANSIENT_TASK_EXCEPTIONS, celery_app
 from app.worker.idempotency import idempotent_task
 
 async_session_factory = create_worker_session_factory()
@@ -51,6 +51,11 @@ def _extract_downgrade_scan_key(*args: Any, **kwargs: Any) -> str:
     bind=True,
     max_retries=3,
     default_retry_delay=60,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=180,
+    time_limit=240,
 )
 @idempotent_task(
     task_type="subscription_downgrade_scan",

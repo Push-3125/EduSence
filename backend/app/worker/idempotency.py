@@ -110,7 +110,35 @@ class IdempotencyGuard:
         """
         full_key = self.resolve_key(key, task_name)
         try:
-            # 1. Attempt atomic SET NX EX lock acquisition
+            # 1. Atomic acquire via Redis Lua script (eliminates TOCTOU on PENDING/FAILED -> IN_PROGRESS).
+            # Falls back to SET NX + check only for minimal in-memory test fakes without .eval().
+            if hasattr(self.redis, "eval"):
+                lua_script = (
+                    "local cur = redis.call('GET', KEYS[1])\n"
+                    "if not cur then\n"
+                    "  redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))\n"
+                    "  return 1\n"
+                    "end\n"
+                    "local norm = string.upper(cur)\n"
+                    "if norm == 'PENDING' or norm == 'FAILED' then\n"
+                    "  redis.call('SET', KEYS[1], ARGV[1], 'EX', tonumber(ARGV[2]))\n"
+                    "  return 1\n"
+                    "end\n"
+                    "return 0\n"
+                )
+                result = self.redis.eval(
+                    lua_script,
+                    1,
+                    full_key,
+                    IdempotencyStatus.IN_PROGRESS.value,
+                    int(ttl_seconds),
+                )
+                if int(result or 0) == 1:
+                    return True
+                logger.info("Task key '%s' already IN_PROGRESS/COMPLETED. Skipping execution.", full_key)
+                return False
+
+            # Fallback for unit-test stub Redis without eval()
             acquired = self.redis.set(
                 full_key,
                 IdempotencyStatus.IN_PROGRESS.value,
@@ -120,33 +148,19 @@ class IdempotencyGuard:
             if acquired:
                 return True
 
-            # 2. Key exists: inspect current status
             raw_val = self.redis.get(full_key)
             if raw_val is None:
-                # Key expired immediately after SET NX
-                retry_acquired = self.redis.set(
-                    full_key,
-                    IdempotencyStatus.IN_PROGRESS.value,
-                    nx=True,
-                    ex=ttl_seconds,
+                return bool(
+                    self.redis.set(
+                        full_key,
+                        IdempotencyStatus.IN_PROGRESS.value,
+                        nx=True,
+                        ex=ttl_seconds,
+                    )
                 )
-                return bool(retry_acquired)
 
             status = _normalize_status(raw_val)
-
-            if status == IdempotencyStatus.COMPLETED.value:
-                logger.info("Task key '%s' is already COMPLETED. Skipping execution.", full_key)
-                return False
-
-            if status == IdempotencyStatus.IN_PROGRESS.value:
-                logger.warning(
-                    "Task key '%s' is currently IN_PROGRESS. Blocking duplicate execution.",
-                    full_key,
-                )
-                return False
-
             if status in (IdempotencyStatus.PENDING.value, IdempotencyStatus.FAILED.value):
-                # Transition pending task or allow retry for failed task
                 self.redis.set(full_key, IdempotencyStatus.IN_PROGRESS.value, ex=ttl_seconds)
                 return True
 

@@ -25,7 +25,7 @@ from app.repositories.notification_repo import NotificationRepository
 from app.repositories.study_plan_repo import StudyPlanRepository
 from app.services.email_service import get_email_service
 from app.worker.async_runner import run_async
-from app.worker.celery_app import celery_app
+from app.worker.celery_app import TRANSIENT_TASK_EXCEPTIONS, celery_app
 from app.worker.idempotency import idempotent_task
 
 logger = logging.getLogger("edusense.worker.reminders")
@@ -45,13 +45,18 @@ def _extract_exam_reminder_key(*args: Any, **kwargs: Any) -> str:
     for arg in args:
         if isinstance(arg, str) and arg.startswith(("run_", "test_", "job_")):
             return arg
-    return f"exam_scan_{uuid.uuid4().hex}"
+    return f"exam_scan:{datetime.now(UTC).strftime('%Y-%m-%d')}"
 
 
 @celery_app.task(
     name="app.worker.tasks.reminder_tasks.scan_upcoming_exam_reminders",
     max_retries=3,
     default_retry_delay=60,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=180,
+    time_limit=240,
 )
 @idempotent_task(
     task_name="scan_upcoming_exam_reminders",
@@ -184,6 +189,11 @@ def _extract_study_plan_reminder_key(*args: Any, **kwargs: Any) -> str:
     name="app.worker.tasks.reminder_tasks.scan_upcoming_study_plan_reminders",
     max_retries=3,
     default_retry_delay=60,
+    autoretry_for=TRANSIENT_TASK_EXCEPTIONS,
+    retry_backoff=True,
+    retry_jitter=True,
+    soft_time_limit=180,
+    time_limit=240,
 )
 @idempotent_task(
     task_name="scan_upcoming_study_plan_reminders",

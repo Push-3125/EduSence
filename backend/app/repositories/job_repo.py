@@ -272,40 +272,45 @@ class TaskIdempotencyRepository:
         task_type: str,
         stale_seconds: int = 3600,
     ) -> bool:
-        """Atomically claim idempotency_key in PostgreSQL; allows retry on FAILED or stale PROCESSING."""
-        stmt = select(TaskIdempotency).where(TaskIdempotency.idempotency_key == idempotency_key)
-        existing = (await self.session.execute(stmt)).scalar_one_or_none()
-        now = datetime.now(UTC)
+        """Atomically claim idempotency_key via INSERT ... ON CONFLICT DO UPDATE WHERE stale/failed RETURNING."""
+        from datetime import timedelta
 
-        if existing is None:
-            record = TaskIdempotency(
+        from sqlalchemy import and_, or_
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+        now = datetime.now(UTC)
+        stale_cutoff = now - timedelta(seconds=stale_seconds)
+
+        stmt = (
+            pg_insert(TaskIdempotency)
+            .values(
                 idempotency_key=idempotency_key,
                 task_type=task_type[:50],
                 state="in_progress",
                 started_at=now,
                 updated_at=now,
             )
-            self.session.add(record)
-            await self.session.flush()
-            return True
-
-        if existing.state == "done":
-            return False
-
-        if existing.state == "in_progress":
-            updated = existing.updated_at or existing.started_at
-            if updated is not None:
-                if updated.tzinfo is None:
-                    updated = updated.replace(tzinfo=UTC)
-                if (now - updated).total_seconds() < stale_seconds:
-                    return False
-
-        existing.state = "in_progress"
-        existing.started_at = now
-        existing.finished_at = None
-        existing.updated_at = now
-        await self.session.flush()
-        return True
+            .on_conflict_do_update(
+                index_elements=[TaskIdempotency.idempotency_key],
+                set_={
+                    "state": "in_progress",
+                    "started_at": now,
+                    "finished_at": None,
+                    "updated_at": now,
+                },
+                where=or_(
+                    TaskIdempotency.state == "failed",
+                    and_(
+                        TaskIdempotency.state == "in_progress",
+                        TaskIdempotency.updated_at < stale_cutoff,
+                    ),
+                ),
+            )
+            .returning(TaskIdempotency.id)
+        )
+        res = await self.session.execute(stmt)
+        claimed_id = res.scalar_one_or_none()
+        return claimed_id is not None
 
     async def mark_status(
         self,
