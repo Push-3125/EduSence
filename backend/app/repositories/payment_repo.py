@@ -75,7 +75,7 @@ class PaymentRepository:
             status="pending",
         )
         self.session.add(transaction)
-        await self.session.commit()
+        await self.session.flush()
         await self.session.refresh(transaction)
         await self.session.refresh(subscription)
         return transaction, subscription
@@ -343,10 +343,9 @@ class PaymentRepository:
         )
 
         try:
-            await self.session.commit()
+            await self.session.flush()
             await self.session.refresh(transaction)
         except IntegrityError:
-            await self.session.rollback()
             raise
         await invalidate_cached_auth_user(transaction.user_id)
         return transaction
@@ -386,7 +385,7 @@ class PaymentRepository:
             .values(**values_dict)
         )
         res = await self.session.execute(stmt)
-        await self.session.commit()
+        await self.session.flush()
         return int(getattr(res, "rowcount", 0) or 0)
 
     async def get_total_received_amount_for_transaction(
@@ -426,7 +425,7 @@ class PaymentRepository:
             )
         )
         await self.session.execute(stmt)
-        await self.session.commit()
+        await self.session.flush()
 
     async def get_stale_or_pending_webhook_events(
         self, lock_timeout_seconds: int = 300, limit: int = 50
@@ -483,7 +482,7 @@ class PaymentRepository:
             )
         )
         await self.session.execute(insert_stmt)
-        await self.session.commit()
+        await self.session.flush()
 
         # Fetch existing or newly created row
         fetch_stmt = (
@@ -539,7 +538,7 @@ class PaymentRepository:
         )
         res = await self.session.execute(stmt)
         claimed = res.scalar_one_or_none()
-        await self.session.commit()
+        await self.session.flush()
         return claimed
 
     async def update_webhook_event_status(
@@ -574,10 +573,7 @@ class PaymentRepository:
             .values(**values_dict)
         )
         await self.session.execute(stmt)
-        if status in ["processed", "ignored", "needs_review", "failed"]:
-            await self.session.commit()
-        else:
-            await self.session.flush()
+        await self.session.flush()
 
     async def notify_admins_for_review(
         self,
@@ -591,45 +587,45 @@ class PaymentRepository:
 
         # Find all active admin user IDs
         try:
-            admin_stmt = (
-                select(User.id)
-                .join(User.roles)
-                .where(Role.name == "admin", User.is_active.is_(True))
-            )
-            admin_res = await self.session.execute(admin_stmt)
-            admin_ids = list(admin_res.scalars().all())
-
-            if not admin_ids:
-                return []
-
-            now = datetime.now(UTC)
-            title = "Cần tra soát giao dịch thanh toán"
-            ref_text = reference_code if reference_code else "Không xác định"
-            content = (
-                f"Giao dịch SePay {sepay_transaction_id} (mã đơn {ref_text}, "
-                f"{transfer_amount:,.0f} VND) cần tra soát. Lý do: {review_reason}."
-            )
-
-            for admin_id in admin_ids:
-                notif = Notification(
-                    id=uuid.uuid4(),
-                    user_id=admin_id,
-                    notification_type="payment_review",
-                    category="payments",
-                    title=title,
-                    content=content,
-                    channel="in_app",
-                    target_url="/admin/stats",
-                    status="sent",
-                    created_at=now,
-                    updated_at=now,
+            async with self.session.begin_nested():
+                admin_stmt = (
+                    select(User.id)
+                    .join(User.roles)
+                    .where(Role.name == "admin", User.is_active.is_(True))
                 )
-                self.session.add(notif)
+                admin_res = await self.session.execute(admin_stmt)
+                admin_ids = list(admin_res.scalars().all())
 
-            await self.session.commit()
+                if not admin_ids:
+                    return []
+
+                now = datetime.now(UTC)
+                title = "Cần tra soát giao dịch thanh toán"
+                ref_text = reference_code if reference_code else "Không xác định"
+                content = (
+                    f"Giao dịch SePay {sepay_transaction_id} (mã đơn {ref_text}, "
+                    f"{transfer_amount:,.0f} VND) cần tra soát. Lý do: {review_reason}."
+                )
+
+                for admin_id in admin_ids:
+                    notif = Notification(
+                        id=uuid.uuid4(),
+                        user_id=admin_id,
+                        notification_type="payment_review",
+                        category="payments",
+                        title=title,
+                        content=content,
+                        channel="in_app",
+                        target_url="/admin/stats",
+                        status="sent",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                    self.session.add(notif)
+
+                await self.session.flush()
             return admin_ids
         except Exception:
-            await self.session.rollback()
             logger.exception(
                 "Failed to dispatch admin review notification (sepay_transaction_id=%s)",
                 sepay_transaction_id,
@@ -711,7 +707,7 @@ class PaymentRepository:
             .values(current_plan_code="free", updated_at=now)
         )
 
-        await self.session.commit()
+        await self.session.flush()
         await self.session.refresh(subscription)
         await invalidate_cached_auth_user(user_id)
         return subscription
@@ -755,7 +751,7 @@ class PaymentRepository:
                 .values(current_plan_code="free", updated_at=now)
             )
 
-        await self.session.commit()
+        await self.session.flush()
         await self.session.refresh(subscription)
         await invalidate_cached_auth_user(user_id)
         return subscription
@@ -824,7 +820,7 @@ class PaymentRepository:
                 .values(current_plan_code="free", updated_at=now)
             )
 
-        await self.session.commit()
+        await self.session.flush()
         await invalidate_cached_auth_user(user_id)
         return True
 
@@ -882,7 +878,7 @@ class PaymentRepository:
             )
         )
 
-        await self.session.commit()
+        await self.session.flush()
         if sub:
             await self.session.refresh(sub)
         await invalidate_cached_auth_user(user_id)

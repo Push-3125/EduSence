@@ -5,6 +5,8 @@ from typing import Annotated
 
 from fastapi import Depends
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -73,21 +75,27 @@ class TagRepository:
         return result.scalar_one_or_none()
 
     async def get_or_create_tag(self, user_id: uuid.UUID, name: str) -> Tag:
-        """Retrieve existing tag by normalized name or create a new one.
-
-        Args:
-            user_id: Authenticated user UUID.
-            name: Tag name.
-
-        Returns:
-            Existing or newly created Tag instance.
-        """
+        """Atomically insert or retrieve a tag by normalized name without check-then-act race (P5.7 [M6])."""
         clean_name = name.strip()
         normalized = clean_name.lower()
-        existing = await self.get_tag_by_normalized_name(user_id, normalized)
-        if existing:
-            return existing
-        return await self.create_tag(user_id=user_id, name=clean_name)
+        bind = getattr(self.session, "bind", None)
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "postgresql")
+        insert_fn = sqlite_insert if dialect_name == "sqlite" else pg_insert
+        stmt = (
+            insert_fn(Tag)
+            .values(
+                id=uuid.uuid4(),
+                user_id=user_id,
+                name=clean_name,
+                normalized_name=normalized,
+            )
+            .on_conflict_do_nothing(index_elements=["user_id", "normalized_name"])
+        )
+        await self.session.execute(stmt)
+        await self.session.flush()
+        tag = await self.get_tag_by_normalized_name(user_id, normalized)
+        assert tag is not None
+        return tag
 
     async def list_tags_by_user(self, user_id: uuid.UUID) -> list[tuple[Tag, int]]:
         """List all tags belonging to user alongside their document counts.
@@ -142,32 +150,28 @@ class TagRepository:
     async def tag_document(
         self, user_id: uuid.UUID, document_id: uuid.UUID, tag_id: uuid.UUID
     ) -> DocumentTag:
-        """Attach a tag to a document enforcing user ownership.
+        """Atomically attach a tag to a document without check-then-act race (P5.7 [M6])."""
+        bind = getattr(self.session, "bind", None)
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "postgresql")
+        insert_fn = sqlite_insert if dialect_name == "sqlite" else pg_insert
+        insert_stmt = (
+            insert_fn(DocumentTag)
+            .values(
+                document_id=document_id,
+                tag_id=tag_id,
+                user_id=user_id,
+            )
+            .on_conflict_do_nothing(index_elements=["document_id", "tag_id"])
+        )
+        await self.session.execute(insert_stmt)
+        await self.session.flush()
 
-        Args:
-            user_id: Authenticated user UUID.
-            document_id: Document UUID.
-            tag_id: Tag UUID.
-
-        Returns:
-            DocumentTag association instance.
-        """
         stmt = select(DocumentTag).where(
             DocumentTag.document_id == document_id,
             DocumentTag.tag_id == tag_id,
             DocumentTag.user_id == user_id,
         )
-        existing = (await self.session.execute(stmt)).scalar_one_or_none()
-        if existing:
-            return existing
-
-        doc_tag = DocumentTag(
-            document_id=document_id,
-            tag_id=tag_id,
-            user_id=user_id,
-        )
-        self.session.add(doc_tag)
-        await self.session.flush()
+        doc_tag = (await self.session.execute(stmt)).scalar_one()
         return doc_tag
 
     async def untag_document(

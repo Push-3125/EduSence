@@ -1842,6 +1842,8 @@ class StatementCaptureSession:
         return mock_result
     async def commit(self):
         pass
+    async def flush(self):
+        pass
     async def rollback(self):
         pass
 @pytest.mark.asyncio

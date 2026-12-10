@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import uuid
 from collections.abc import Callable, Coroutine
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
@@ -84,6 +81,7 @@ async def _async_scan_and_retry_webhook_events(limit: int = 50) -> dict[str, Any
                     transfer_amount=event.transfer_amount,
                     review_reason="max_retries_exceeded",
                 )
+                await session.commit()
                 max_retried_count += 1
                 continue
 
@@ -95,6 +93,7 @@ async def _async_scan_and_retry_webhook_events(limit: int = 50) -> dict[str, Any
                     headers=event.filtered_headers,
                     received_at=event.created_at,
                 )
+                await session.commit()
                 retried_count += 1
                 logger.info(
                     "Retried webhook event %s result: status=%s, outcome=%s",
@@ -103,6 +102,7 @@ async def _async_scan_and_retry_webhook_events(limit: int = 50) -> dict[str, Any
                     res.outcome,
                 )
             except Exception as exc:
+                await session.rollback()
                 logger.error("Error retrying webhook event %s: %s", event.id, exc)
 
     return {
@@ -153,7 +153,9 @@ async def _async_reconcile_sepay_transactions(lookback_hours: int = 24) -> dict[
     async with async_session_factory() as session:
         repo = PaymentRepository(session)
         service = PaymentService(payment_repo=repo, settings_obj=settings)
-        return await service.reconcile_sepay_transactions(lookback_hours=lookback_hours)
+        res = await service.reconcile_sepay_transactions(lookback_hours=lookback_hours)
+        await session.commit()
+        return res
 
 
 @celery_app.task(

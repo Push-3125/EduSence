@@ -573,7 +573,7 @@ async def test_repository_update_item_status_and_bulk() -> None:
     )
 
     mock_session = AsyncMock()
-    mock_session.commit = AsyncMock()
+    mock_session.flush = AsyncMock()
     mock_session.refresh = AsyncMock()
 
     # Mock execute for get_item (scalar_one_or_none)
@@ -590,7 +590,7 @@ async def test_repository_update_item_status_and_bulk() -> None:
     assert updated is not None
     assert updated.status == "accepted"
     assert updated.accepted_at is not None
-    mock_session.commit.assert_called()
+    mock_session.flush.assert_called()
 
     # 2. Complete item
     updated_complete = await repo.update_item_status(

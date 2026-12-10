@@ -50,7 +50,7 @@ class StudyPlanRepository:
             status=status,
         )
         self.session.add(plan)
-        await self.session.commit()
+        await self.session.flush()
         set_committed_value(plan, "items", [])
         return plan
 
@@ -111,7 +111,7 @@ class StudyPlanRepository:
         if plan is None:
             return False
         await self.session.delete(plan)
-        await self.session.commit()
+        await self.session.flush()
         return True
 
     async def add_items(
@@ -123,7 +123,7 @@ class StudyPlanRepository:
             item = StudyPlanItem(study_plan_id=plan_id, **data)
             self.session.add(item)
             created_items.append(item)
-        await self.session.commit()
+        await self.session.flush()
         return created_items
 
     async def get_item(
@@ -169,7 +169,7 @@ class StudyPlanRepository:
         elif status == "completed" and item.completed_at is None:
             item.completed_at = now
 
-        await self.session.commit()
+        await self.session.flush()
         await self.session.refresh(item)
         return item
 
@@ -212,7 +212,7 @@ class StudyPlanRepository:
             upd_stmt = upd_stmt.where(StudyPlanItem.id.in_(item_ids))
 
         res = await self.session.execute(upd_stmt)
-        await self.session.commit()
+        await self.session.flush()
         return int(getattr(res, "rowcount", 0) or 0)
 
     async def list_accepted_items_in_range(

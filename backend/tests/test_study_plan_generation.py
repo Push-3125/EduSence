@@ -671,7 +671,7 @@ async def test_study_plan_repository_with_mock_session() -> None:
     )
     assert created.name == "Calculus Prep"
     assert mock_session.add.call_count >= 1
-    assert mock_session.commit.call_count >= 1
+    assert mock_session.flush.call_count >= 1
 
     # 2. get_plan
     fetched = await repo.get_plan(user_id=user_id, plan_id=plan_id)

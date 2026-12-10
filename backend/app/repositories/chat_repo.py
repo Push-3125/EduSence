@@ -53,7 +53,7 @@ class ChatRepository:
             conversation_type=conversation_type,
         )
         self.session.add(conversation)
-        await self.session.commit()
+        await self.session.flush()
         await self.session.refresh(conversation)
         set_committed_value(conversation, "messages", [])
         return conversation
@@ -166,7 +166,7 @@ class ChatRepository:
 
         conversation.title = title.strip()
         conversation.updated_at = datetime.now(UTC)
-        await self.session.commit()
+        await self.session.flush()
         await self.session.refresh(conversation)
         return conversation
 
@@ -191,7 +191,7 @@ class ChatRepository:
             return False
 
         await self.session.delete(conversation)
-        await self.session.commit()
+        await self.session.flush()
         return True
 
     async def delete_empty_conversations(
@@ -208,7 +208,7 @@ class ChatRepository:
             cutoff = datetime.now(UTC) - timedelta(seconds=min_age_seconds)
             stmt = stmt.where(AIConversation.created_at < cutoff)
         res = await self.session.execute(stmt)
-        await self.session.commit()
+        await self.session.flush()
         return int(getattr(res, "rowcount", 0) or 0)
 
     async def add_message(
@@ -263,7 +263,7 @@ class ChatRepository:
         )
         await self.session.execute(stmt)
 
-        await self.session.commit()
+        await self.session.flush()
         await self.session.refresh(message)
         return message
 

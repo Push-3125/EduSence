@@ -9,6 +9,7 @@ from typing import Annotated
 from fastapi import Depends
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -41,19 +42,24 @@ class NotebookMappingRepository:
         notebook_id: str | None = None,
         sync_status: str = "PENDING",
     ) -> CourseNotebookMapping:
-        """Return existing mapping for (course_id, user_id) or create a new PENDING record."""
-        existing = await self.get_by_course_id(course_id=course_id, user_id=user_id)
-        if existing is not None:
-            return existing
-
-        mapping = CourseNotebookMapping(
-            course_id=course_id,
-            user_id=user_id,
-            notebook_id=notebook_id,
-            sync_status=sync_status,
+        """Atomically insert or retrieve mapping for (course_id, user_id) without check-then-act race (P5.7)."""
+        bind = getattr(self.session, "bind", None)
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "postgresql")
+        insert_fn = sqlite_insert if dialect_name == "sqlite" else pg_insert
+        stmt = (
+            insert_fn(CourseNotebookMapping)
+            .values(
+                course_id=course_id,
+                user_id=user_id,
+                notebook_id=notebook_id,
+                sync_status=sync_status,
+            )
+            .on_conflict_do_nothing(index_elements=["course_id"])
         )
-        self.session.add(mapping)
+        await self.session.execute(stmt)
         await self.session.flush()
+        mapping = await self.get_by_course_id(course_id=course_id, user_id=user_id)
+        assert mapping is not None
         return mapping
 
     async def upsert_mapping(
