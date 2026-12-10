@@ -94,9 +94,9 @@ async def invalidate_cached_auth_user(
     """Evict a user's cached UserDTO after DB commit (or immediately if outside a transaction) (R-8)."""
     if (
         session is not None
-        and getattr(session, "_supports_post_commit_invalidation", False)
+        and getattr(session, "_supports_post_commit_invalidation", False) is True
         and callable(getattr(session, "in_transaction", None))
-        and session.in_transaction()
+        and session.in_transaction() is True
     ):
         pending = session.info.setdefault(PENDING_AUTH_CACHE_INVALIDATIONS_KEY, set())
         pending.add(user_id)
