@@ -1,0 +1,15 @@
+# EduSense Post-Audit Verification Progress (Prompt A)
+
+| Mục | Trạng thái | Commit | Ghi chú ngắn |
+|---|---|---|---|
+| A0 | ĐÃ XONG | — | Đã push sao lưu `origin/fix/audit-phase-6` (exit 0) và tạo nhánh `fix/audit-verify` từ `fix/audit-phase-6` |
+| A1 | ĐÃ XONG | `6f989e8` | Chạy cả 34 file `test_audit_*.py` trên `pre-audit-fixes`: 25 file `FAIL đúng lỗi`, 9 file `KHÔNG CHẠY ĐƯỢC` (đã trích bằng chứng dòng code cũ), siết lại 2 sub-test yếu (`P1.4` chunk tokens & `P3.4` Lua guard) xác nhận fail trên code cũ / pass trên code mới; phát hiện `N6` (`Caddyfile` `max_size 60MB`) đã có sẵn → `KHÔNG TÁI HIỆN`; đã gỡ worktree `../edusense-old` |
+| A2 | ĐÃ XONG | `7ec2cb5`, `0558c96` | Chạy pytest trên container Linux Python 3.12 (`edusence-backend` + Postgres `edusense_test` + Redis): sửa `V-LNX-1` (4 test concurrency SePay thiếu `session.commit()` UoW & giá 99k) và `V-LNX-2` (4 test demo seed live Postgres sau `P1.2`) → **1,259 passed, 0 failed, 2 skipped** (gồm 2/2 `reportlab` và 10/10 `@pytest.mark.postgres`) |
+| A3a | ĐÃ XONG | — | Đối chiếu tài liệu `developer.sepay.vn` khớp 100%; kiểm thử sống cả 2 chế độ HMAC (hạ cấp `401`, sai mã, thiếu tiền, đủ tiền `EDUE89D9AE9`, replay idempotent) và API Key (`EDUF9D63561`); xác minh commit DB qua kết nối `psql` độc lập (`P5.7` UoW) |
+| A3b | ĐÃ XONG | — | Dựng Mailpit tạm (`SMTP_TLS=false`): quên mật khẩu → nhận OTP trên Mailpit → reset mật khẩu → login mới `200`, refresh token cũ `401` (`P4.8`), 5 lần sai khóa OTP; đã xóa container Mailpit tạm & `docker-compose.override.yml` |
+| A3c | ĐÃ XONG | — | Luồng học tập đầy đủ: upload PDF → `embedded` → chat RAG `200` → list conversations (`P5.4`) → document/course summary (`P6.6` gồm cả abstain `422` & grounded `200/201`) → tạo đề → làm bài → chấm điểm `graded` (`P5.3` `lazy="raise"`, 0 `MissingGreenlet`) |
+| A3d (`V-E2E-1`) | ĐÃ XONG | `a154ea8` | 4 endpoint admin `200`, xóa admin khác `403` (`P1.9`); phát hiện & sửa lỗi thật `V-E2E-1` (`500 ForeignKeyViolationError` ở `fk_audit_events_target` khi xóa student) bằng `target_user_id=None`, rebuild & xác nhận `200` + `audit_security_events` ghi đúng XFF IP `203.0.113.42` |
+| A3e (`V-OCR-1`) | ĐÃ XONG | `bd94248` | Thêm `ScannedPDFNotSupportedError` → `status=failed`, `processing_error_code=SCANNED_PDF_NOT_SUPPORTED` + thông điệp tiếng Việt trên Backend & Frontend; xác minh thật trên Docker |
+| A4 (`V-RL-2`) | ĐÃ XONG | `7eeafc2` | Xác nhận `Dockerfile` có `--proxy-headers --forwarded-allow-ips` & uvicorn 0.34 hỗ trợ CIDR; đưa toàn bộ 15 ngưỡng rate limit ra biến env (0 drift), login chỉ đếm lần sai (5/email, 50/IP), register 20/giờ/IP, thêm rate limit `verify-otp`, fail-open khi Redis lỗi |
+| A5 | ĐÃ XONG | `3e4bec5` | Sửa thống kê `docs/audit/final-report.md` (tách 5 mục `P0.1`–`P0.5` khỏi 53 mục sửa lỗi, đổi `N6` sang `KHÔNG TÁI HIỆN`, gắn liên kết `docs/audit/verification-report.md`) |
+| A6 | ĐÃ XONG | — | Hoàn tất bộ test cuối cùng (Windows + Linux + Frontend + Ruff + Env Drift + Azure Compose) và viết báo cáo duy nhất `docs/audit/verification-report.md` |
