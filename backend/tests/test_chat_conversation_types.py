@@ -11,6 +11,7 @@ if str(BACKEND_DIR) not in sys.path:
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from app.core.config import settings
 from app.core.database import engine
 from app.core.seed_demo import run_demo_seed
 from app.main import app
@@ -18,8 +19,11 @@ from app.main import app
 
 @pytest.mark.postgres
 @pytest.mark.asyncio
-async def test_chat_conversation_types_contract() -> None:
+async def test_chat_conversation_types_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify backend enforces general|rag and accepts valid requests while rejecting course_qa."""
+    monkeypatch.setattr(settings, "seed_demo_data", True)
+    monkeypatch.setattr(settings, "demo_student_password", "Secret123!")
+    monkeypatch.setattr(settings, "demo_admin_password", "Secret123!")
     await engine.dispose()
     try:
         try:
