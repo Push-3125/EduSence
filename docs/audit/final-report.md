@@ -1,18 +1,20 @@
 # Báo cáo tổng kết sửa lỗi sau kiểm toán — EduSense (Chế độ liền mạch)
 
-> **Nhánh thực hiện:** `fix/audit-phase-6` (chuỗi nhánh kế tiếp `main` → `fix/audit-phase-1` → `fix/audit-phase-2` → `fix/audit-phase-3` → `fix/audit-phase-4` → `fix/audit-phase-5` → `fix/audit-phase-6`)  
+> **Nhánh thực hiện:** `fix/audit-phase-6` (chuỗi nhánh kế tiếp `main` → `fix/audit-phase-1` → `fix/audit-phase-2` → `fix/audit-phase-3` → `fix/audit-phase-4` → `fix/audit-phase-5` → `fix/audit-phase-6`; nhánh xác minh bổ sung: `fix/audit-verify`)  
 > **Tag quay lui:** `pre-audit-fixes` (`8cc316c`) · `pre-refactor` (`5867040`)  
-> **Phạm vi môi trường:** 100% thực thi trên máy cục bộ và `docker-compose.yml` local — **tuyệt đối không truy cập Azure, không đọc/in/commit `.env` hay `.env.azure`, chưa merge về `main` và chưa push lên remote**.
+> **Phạm vi môi trường:** 100% thực thi trên máy cục bộ và `docker-compose.yml` local — **tuyệt đối không truy cập Azure, không đọc/in/commit `.env` hay `.env.azure`, chưa merge về `main` và chưa push lên remote**.  
+> **Xác minh hậu kiểm toán:** Đã được xác minh bởi `docs/audit/verification-report.md`.
 
 ---
 
 ## 1. Tóm tắt tổng quan
 
-| Nhóm trạng thái | Số lượng mục (`P0.x` – `P6.x`) | Danh sách chi tiết |
+| Nhóm hạng mục | Số lượng | Danh sách chi tiết |
 |---|---|---|
-| **ĐÃ SỬA** | **50 mục** | `P0.1`–`P0.5`, `P1.1`–`P1.10`, `P2.1`–`P2.7`, `P3.1`–`P3.11`, `P3.13`, `P4.2`–`P4.8`, `P5.1`–`P5.8`, `P6.1`–`P6.6` |
-| **KHÔNG TÁI HIỆN** | **0 mục** | — |
-| **HOÃN (theo mặc định mục 0b)** | **3 mục** | `P3.12` (OCR PDF scan), `P4.1` (bật chặn `ai_data_consent`), `P6.7` (tách 2 God service) |
+| **Phần 0 — Chuẩn bị (tách riêng)** | **5 mục** | `P0.1`–`P0.5` (snapshot/tag, baseline, kiểm tra môi trường — không gộp vào số mục sửa lỗi) |
+| **Phần 1–6 — ĐÃ SỬA** | **50 / 53 mục** | `P1.1`–`P1.10` (10), `P2.1`–`P2.7` (7), `P3.1`–`P3.11` & `P3.13` (12), `P4.2`–`P4.8` (7), `P5.1`–`P5.8` (8), `P6.1`–`P6.6` (6) |
+| **Phần 1–6 — HOÃN (theo mặc định 0b)** | **3 / 53 mục** | `P3.12` (OCR PDF scan — đã bổ sung thông báo lỗi `SCANNED_PDF_NOT_SUPPORTED` ở `V-OCR-1`), `P4.1` (bật chặn `ai_data_consent`), `P6.7` (tách 2 God service) |
+| **KHÔNG TÁI HIỆN (mức ID Phụ lục A)** | **1 ID** | `N6` (`deploy/azure/Caddyfile` đã có `request_body { max_size 60MB }` từ trước ở `pre-audit-fixes:deploy/azure/Caddyfile:4-6`; `P4.2` vẫn **ĐÃ SỬA** cho `[H5]` magic bytes + chunked reader) |
 | **Cổng kiểm tra (Phase Gates)** | **7/7 ĐẠT** | `P1-GATE`, `P2-GATE`, `P3-GATE`, `P4-GATE`, `P5-GATE`, `P6-GATE`, `P7-FINAL` |
 
 - **Độ phủ kiểm thử Backend (`pytest`):** tăng từ **`1143 passed, 2 failed, 11 skipped`** (baseline `docs/audit/baseline.txt`) lên **`1243 passed, 2 failed, 11 skipped`** (**+100 test mới**, **0 regression**). Hai test fail cố hữu là `tests/test_export_pdf_and_docx.py` do Python host Windows chưa cài `reportlab` (đã có trong `backend/requirements.txt` khi build Docker).
@@ -37,18 +39,18 @@
 | **H7** | `change_password` không thu hồi session, Argon2 blocking, access token cũ còn sống | `P1.8`, `P4.8` | **ĐÃ SỬA** | `31338a5`, `6588968` | `tests/test_audit_p1_8_change_password_and_argon2.py`, `tests/test_audit_p4_8_token_invalidation.py`, smoke test live (`401` cho token cũ) |
 | **H8** | Prompt injection, bypass sanitizer ở NotebookLM | `P4.4` | **ĐÃ SỬA** | `31677f4` | `tests/test_audit_p4_4_prompt_injection.py` (kèm benchmark 20 câu học thuật 0% false positive) |
 | **H9** | `GroundingChecker` loopback HTTP trong AI Service | `P3.7` | **ĐÃ SỬA** | `d6bfafe` | `tests/test_audit_p3_7_ai_service_local_embedding.py` |
-| **H10** | Ghi usage 2 lần, cộng trùng token; pool sai ở worker | `P1.4`, `P3.3` | **ĐÃ SỬA** | `7f91069`, `6bb542b` | `tests/test_audit_p1_4_tokens_quota.py`, `tests/test_audit_p3_3_worker_engine.py` |
+| **H10** | Ghi usage 2 lần, cộng trùng token; pool sai ở worker | `P1.4`, `P3.3` | **ĐÃ SỬA** | `7f91069`, `6bb542b`, `6f989e8` | `tests/test_audit_p1_4_tokens_quota.py` (đã siết test ở A1), `tests/test_audit_p3_3_worker_engine.py` |
 | **H11** | Transaction dài suốt document ingestion | `P3.5` | **ĐÃ SỬA** | `24360bb` | `tests/test_audit_p3_5_ingestion_tx.py` |
 | **H12** | Blocking MinIO/extract trong `async def` | `P5.6` | **ĐÃ SỬA** | `bc4f979` | `tests/test_audit_p5_6_async_io.py` (AST guardrail) |
 | **H13** | Thiếu GIN, `hnsw.iterative_scan`, index hot-path | `P5.2` | **ĐÃ SỬA** | `239103d` | Migration `0022_add_search_hotpath_indexes`, `EXPLAIN` xác nhận Index/Bitmap Scan, `alembic downgrade -1` & `upgrade head` |
 | **H14** | Eager-loading chồng chéo `PracticeAttempt` / `QuestionBank` | `P5.3` | **ĐÃ SỬA** | `15a9540` | `tests/test_audit_p5_3_eager_loading.py` |
 | **H15** | Sai tên task `handle_summarize`, thiếu time limit, retry vô hiệu, idempotency Beat | `P1.5`, `P3.4` | **ĐÃ SỬA** | `78614fb`, `a1ab24b`, `fba6c77` | `tests/test_audit_p1_5_celery_task_registry.py`, `tests/test_audit_p3_4_celery_limits_idempotency.py` |
-| **H16** | Race `TaskIdempotencyRepository.acquire`, cross-loop `AIRequestClient` | `P3.4`, `P3.10` | **ĐÃ SỬA** | `a1ab24b`, `ed2e4cc` | `tests/test_audit_p3_4_celery_limits_idempotency.py`, `tests/test_audit_p3_10_sync_image_ocr_loop.py` |
+| **H16** | Race `TaskIdempotencyRepository.acquire`, cross-loop `AIRequestClient` | `P3.4`, `P3.10` | **ĐÃ SỬA** | `a1ab24b`, `ed2e4cc`, `6f989e8` | `tests/test_audit_p3_4_celery_limits_idempotency.py` (đã siết Lua atomic test ở A1), `tests/test_audit_p3_10_sync_image_ocr_loop.py` |
 | **H17** | Token RAG chunk = 0; thiếu `httpx` trong `requirements.txt` | `P1.4`, `P1.10` | **ĐÃ SỬA** | `7f91069`, `be01771` | `tests/test_audit_p1_4_tokens_quota.py`, Docker build `requirements.txt` |
 | **H18** | Vi phạm layering (`health.py`, `TaskQueueClient`, `schemas/` → `services/`) | `P6.1` | **ĐÃ SỬA** | `7adfa9f` | `tests/test_audit_p6_1_architecture_layers.py` (AST guardrail) |
 | **M1** | Lộ `str(exc)` và Pydantic `"input"`; rơi `exc.headers` | `P4.5` | **ĐÃ SỬA** | `bb606c9` | `tests/test_audit_p4_5_error_sanitization.py` |
 | **M2** | Header injection `Content-Disposition`; `X-Correlation-ID` gây 500 | `P4.6`, `P1.6` | **ĐÃ SỬA** | `962bfb7`, `80c8663` | `tests/test_audit_p4_6_content_disposition.py`, `tests/test_audit_p1_6_correlation_id.py` |
-| **M3** | SePay HMAC downgrade; admin xóa admin; IP audit; `enforce_quota=False`, `image_base64` | `P1.3`, `P1.9`, `P3.8` | **ĐÃ SỬA** | `abd1efb`, `9f3826f`, `419944d` | `tests/test_audit_p1_3_sepay_webhook_auth.py`, `tests/test_audit_p1_9_admin_delete_and_ip.py`, `tests/test_audit_p3_8_quota_default_and_image_limit.py` |
+| **M3** | SePay HMAC downgrade; admin xóa admin; IP audit; `enforce_quota=False`, `image_base64` | `P1.3`, `P1.9`, `P3.8` | **ĐÃ SỬA** | `abd1efb`, `9f3826f`, `419944d`, `a154ea8` | `tests/test_audit_p1_3_sepay_webhook_auth.py`, `tests/test_audit_p1_9_admin_delete_and_ip.py` (kèm `V-E2E-1` sửa FK `target_user_id=None`), `tests/test_audit_p3_8_quota_default_and_image_limit.py` |
 | **M4** | 10 `AsyncEngine` không dispose; rò rỉ pool HTTP/Redis; CB thừa round-trip | `P3.3`, `P3.9` | **ĐÃ SỬA** | `6bb542b`, `29a5fbb`, `fba6c77` | `tests/test_audit_p3_3_worker_engine.py`, `tests/test_audit_p3_9_circuit_breaker_and_pools.py` |
 | **M5** | N+1 reminder; upsert CLO/Weakness; batch query; `list_conversations` | `P3.6`, `P5.5`, `P5.4` | **ĐÃ SỬA** | `22b99b2`, `b6af82c`, `68518e2` | `tests/test_audit_p3_6_reminder_batch_and_queue.py`, `tests/test_audit_p5_5_batch_queries.py`, `tests/test_audit_p5_4_chat_list_query.py` |
 | **M6** | Repo tự `commit()`; index trùng | `P5.7`, `P5.2` | **ĐÃ SỬA** | `e019a9c`, `4034916`, `239103d` | `tests/test_audit_p5_7_transactions.py`, `tests/test_sepay_webhook.py` |
@@ -96,7 +98,7 @@
 | **N3** | Image dùng `:latest` | `P2.2` | **ĐÃ SỬA** | `0b4817f` | 0 chuỗi `:latest` trong `docker-compose.azure.yml` |
 | **N4** | Hai bản code khác nhau | `P0.1` | **ĐÃ SỬA** | `8cc316c` | Snapshot commit + tag `pre-audit-fixes` |
 | **N5** | Đường OCR PDF scan có thể hỏng | `P3.12` | **HOÃN** | — | Xác minh PDF scan trả 0 ký tự; ghi 3 phương án ở mục 4 bên dưới |
-| **N6** | Caddy chưa giới hạn kích thước request body | `P4.2` | **ĐÃ SỬA** | `cd0e243` | Xác nhận `deploy/azure/Caddyfile` đã có `request_body { max_size 60MB }` |
+| **N6** | Caddy chưa giới hạn kích thước request body | `P4.2` | **KHÔNG TÁI HIỆN** | — | `git show pre-audit-fixes:deploy/azure/Caddyfile` (dòng 4–6) đã có sẵn `request_body { max_size 60MB }`; 0 thay đổi mã nguồn ở `Caddyfile` (phần `[H5]` của `P4.2` vẫn **ĐÃ SỬA**) |
 | **N7** | Chưa xác minh login/register có rate limit | `P1.1` | **ĐÃ SỬA** | `b71442b` | Redis rate limit IP/email cho register, login và password-reset |
 
 ---
