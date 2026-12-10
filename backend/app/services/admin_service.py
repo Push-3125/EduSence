@@ -47,6 +47,10 @@ class AdminActionError(AdminServiceError):
     """Raised when an admin action violates business rules (e.g. self-suspension)."""
 
 
+class AdminForbiddenActionError(AdminServiceError):
+    """Raised when an admin attempts a forbidden action (e.g. deleting an admin account)."""
+
+
 # ---------------------------------------------------------------------------
 # DTOs
 # ---------------------------------------------------------------------------
@@ -492,6 +496,15 @@ class AdminUserService:
         target = await self.user_repo.get_by_id(student_id)
         if target is None:
             raise AdminUserNotFoundError(f"User '{student_id}' not found.")
+
+        target_roles = {
+            str(getattr(r, "name", "")).strip().lower()
+            for r in (getattr(target, "roles", None) or [])
+        }
+        if "admin" in target_roles or (target_roles and "student" not in target_roles):
+            raise AdminForbiddenActionError(
+                "Administrators can only delete student accounts; admin accounts cannot be deleted."
+            )
 
         deleted = await self.user_repo.delete_user(student_id)
         if not deleted:

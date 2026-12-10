@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from app.api.v1.auth import get_client_ip
 from app.core.security import get_current_active_user
 from app.schemas.admin_users import (
     OverrideStudentPlanRequest,
@@ -19,6 +20,7 @@ from app.schemas.admin_users import (
 )
 from app.services.admin_service import (
     AdminActionError,
+    AdminForbiddenActionError,
     AdminUserNotFoundError,
     AdminUserService,
     StudentDetailDTO,
@@ -210,7 +212,7 @@ async def update_student_status(
 
     On suspension, active refresh sessions are revoked immediately and an audit event is logged.
     """
-    ip_address = request.client.host if request.client else None
+    ip_address = get_client_ip(request)
     user_agent = request.headers.get("user-agent")
 
     try:
@@ -255,7 +257,7 @@ async def override_student_plan(
     request: Request,
 ) -> StudentDetailResponse:
     """Manually assign or override a student's subscription plan with audit logging."""
-    ip_address = request.client.host if request.client else None
+    ip_address = get_client_ip(request)
     user_agent = request.headers.get("user-agent")
 
     try:
@@ -298,7 +300,7 @@ async def delete_student_account(
     admin_service: Annotated[AdminUserService, Depends(get_admin_user_service)],
 ) -> dict[str, object]:
     """Permanently delete a student account and record an audit security event."""
-    ip_address = request.client.host if request.client else None
+    ip_address = get_client_ip(request)
     user_agent = request.headers.get("user-agent")
     try:
         await admin_service.delete_student(
@@ -309,6 +311,8 @@ async def delete_student_account(
         )
     except AdminUserNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except AdminForbiddenActionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except AdminActionError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

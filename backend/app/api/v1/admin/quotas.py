@@ -14,6 +14,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.api.v1.admin.users import require_admin
+from app.api.v1.auth import get_client_ip
 from app.schemas.admin_quotas import (
     AIAnalyticsData,
     AIAnalyticsResponse,
@@ -107,7 +108,7 @@ async def update_quota_policy(
     request: Request,
 ) -> QuotaPolicySingleResponse:
     """Update daily AI request/token quotas and threshold for a plan code with audit logging."""
-    ip_address = request.client.host if request.client else None
+    ip_address = get_client_ip(request)
     user_agent = request.headers.get("user-agent")
 
     try:
