@@ -157,6 +157,7 @@ def scan_and_downgrade_expired_subscriptions(
                             sub_id,
                         )
                 except Exception:
+                    await session.rollback()
                     if use_pg_idempotency:
                         await idemp_repo.mark_status(idempotency_key=pg_key, status="FAILED")
                         await session.commit()
