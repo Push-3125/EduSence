@@ -540,8 +540,15 @@ async def _execute_course_assessments(
             for ch in chapters
         ]
 
+        from app.clients.redis_client import get_redis_client
+        from app.services.token_budget_service import TokenBudgetService
+
+        token_budget_service = TokenBudgetService(redis_client=get_redis_client())
         gemini_adapter = get_gemini_adapter()
-        usage_logger = AIUsageLogger(repository=usage_repo)
+        usage_logger = AIUsageLogger(
+            repository=usage_repo,
+            token_budget_service=token_budget_service,
+        )
         sanitizer = get_prompt_sanitizer()
         quota_service = get_quota_service()
         question_service = QuestionGenerationService(
@@ -854,12 +861,19 @@ async def _run_generate_question_bank(
         await session.commit()
 
         try:
+            from app.clients.redis_client import get_redis_client
+            from app.services.token_budget_service import TokenBudgetService
+
+            token_budget_service = TokenBudgetService(redis_client=get_redis_client())
             service = QuestionGenerationService(
                 question_repo=QuestionRepository(session),
                 document_repo=DocumentRepository(session),
                 chunk_repo=DocumentChunkRepository(session),
                 gemini_adapter=get_gemini_adapter(),
-                usage_logger=AIUsageLogger(AIUsageRepository(session)),
+                usage_logger=AIUsageLogger(
+                    AIUsageRepository(session),
+                    token_budget_service=token_budget_service,
+                ),
                 course_repo=CourseRepository(session),
                 chapter_repo=ChapterRepository(session),
                 clo_repo=CLORepository(session),

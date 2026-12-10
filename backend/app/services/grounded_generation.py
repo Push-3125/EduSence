@@ -93,14 +93,17 @@ async def run_grounded_generation(
                 actual_tokens=0,
             )
 
+    initial_llm_succeeded = False
     try:
         if quota_service is not None:
             async with quota_service.reserve(user_id=user_id, plan_code=plan_code):
                 await _reserve_tokens()
                 result = await generate_fn(system_instruction, route_to_ollama)
+                initial_llm_succeeded = True
         else:
             await _reserve_tokens()
             result = await generate_fn(system_instruction, route_to_ollama)
+            initial_llm_succeeded = True
 
         grounding_eval: GroundingEvaluation | None = None
         conf_score: float | None = None
@@ -142,7 +145,10 @@ async def run_grounded_generation(
             route_to_ollama=route_to_ollama,
         )
     except Exception:
-        await _refund_tokens()
+        # Only refund reserved tokens when the initial LLM call itself failed;
+        # once initial_llm_succeeded is True, real tokens were consumed (R-10).
+        if not initial_llm_succeeded:
+            await _refund_tokens()
         raise
 
 

@@ -50,6 +50,7 @@ from app.services.quota_service import AIQuotaService, QuotaError, get_quota_ser
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
+    consume_reserved_daily_tokens,
     fit_contexts_to_token_budget,
     get_feature_token_budget,
     get_token_budget_service,
@@ -1123,6 +1124,15 @@ class ChapterService:
                     confidence_score=conf_score,
                     confidence_level="low",
                 )
+                # Ensure reserved tokens are never stranded if usage_logger lacks token_budget_service (R-10).
+                if self.token_budget_service is not None:
+                    leftover_reserved = consume_reserved_daily_tokens(user_id)
+                    if leftover_reserved > 0:
+                        await self.token_budget_service.reconcile_actual_tokens(
+                            user_id=user_id,
+                            estimated_tokens=leftover_reserved,
+                            actual_tokens=0,
+                        )
                 raise ChapterGroundingError(
                     "Bản tóm tắt chương do AI tạo ra chưa bám sát tài liệu gốc nên hệ thống không lưu. "
                     "Vui lòng kiểm tra lại tài liệu của chương hoặc thử tóm tắt lại."

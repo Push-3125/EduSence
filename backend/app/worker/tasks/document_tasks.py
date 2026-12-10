@@ -106,8 +106,11 @@ def ingest_document_task(
                     and isinstance(processed_doc.course_id, uuid.UUID)
                     and doc_role in ("syllabus", "textbook", "lecture")
                 ):
+                    from app.clients.redis_client import get_redis_client
                     from app.repositories.clo_repo import CLORepository
+                    from app.services.token_budget_service import TokenBudgetService
 
+                    token_budget_service = TokenBudgetService(redis_client=get_redis_client())
                     chapter_service = ChapterService(
                         course_repo=course_repo,
                         chapter_repo=ChapterRepository(session),
@@ -115,8 +118,12 @@ def ingest_document_task(
                         summary_repo=CourseSummaryRepository(session),
                         clo_repo=CLORepository(session),
                         gemini_adapter=get_gemini_adapter(),
-                        usage_logger=AIUsageLogger(repository=AIUsageRepository(session)),
+                        usage_logger=AIUsageLogger(
+                            repository=AIUsageRepository(session),
+                            token_budget_service=token_budget_service,
+                        ),
                         sanitizer=get_prompt_sanitizer(),
+                        token_budget_service=token_budget_service,
                     )
                     try:
                         # QĐ #8 Phương án A: dựng khung chương 'pending' (0 token tóm tắt chi tiết) + trích CLO syllabus

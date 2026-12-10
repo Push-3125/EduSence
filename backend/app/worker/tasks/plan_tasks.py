@@ -89,11 +89,15 @@ def generate_study_plan_task(
             gemini_adapter = get_gemini_adapter()
             sanitizer = get_prompt_sanitizer()
             quota_service = get_quota_service()
-            usage_repo = AIUsageRepository(session)
-            usage_logger = AIUsageLogger(repository=usage_repo)
-
             from app.clients.redis_client import get_redis_client
             from app.services.token_budget_service import TokenBudgetService
+
+            token_budget_service = TokenBudgetService(redis_client=get_redis_client())
+            usage_repo = AIUsageRepository(session)
+            usage_logger = AIUsageLogger(
+                repository=usage_repo,
+                token_budget_service=token_budget_service,
+            )
 
             service = StudyPlanService(
                 study_plan_repo=study_plan_repo,
@@ -102,7 +106,7 @@ def generate_study_plan_task(
                 sanitizer=sanitizer,
                 quota_service=quota_service,
                 usage_logger=usage_logger,
-                token_budget_service=TokenBudgetService(redis_client=get_redis_client()),
+                token_budget_service=token_budget_service,
             )
 
             # Mark running

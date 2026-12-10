@@ -99,16 +99,20 @@ def grade_essay_attempt_task(
                 chunk_repo=DocumentChunkRepository(session),
                 embedding_adapter=embedding_adapter,
             )
-            usage_logger = AIUsageLogger(repository=usage_repo)
+            from app.clients.redis_client import get_redis_client
+            from app.services.token_budget_service import TokenBudgetService
+
+            token_budget_service = TokenBudgetService(redis_client=get_redis_client())
+            usage_logger = AIUsageLogger(
+                repository=usage_repo,
+                token_budget_service=token_budget_service,
+            )
             quota_service = get_quota_service()
             sanitizer = get_prompt_sanitizer()
             weakness_service = WeaknessService(
                 weakness_repo=WeaknessRepository(session),
                 study_plan_repo=StudyPlanRepository(session),
             )
-
-            from app.clients.redis_client import get_redis_client
-            from app.services.token_budget_service import TokenBudgetService
 
             grading_service = GradingService(
                 practice_repo=practice_repo,
@@ -122,7 +126,7 @@ def grade_essay_attempt_task(
                 retrieval_service=retrieval_service,
                 embedding_adapter=embedding_adapter,
                 weakness_service=weakness_service,
-                token_budget_service=TokenBudgetService(redis_client=get_redis_client()),
+                token_budget_service=token_budget_service,
             )
 
             try:
