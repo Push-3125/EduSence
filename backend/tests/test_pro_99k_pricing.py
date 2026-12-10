@@ -426,7 +426,7 @@ async def test_grading_deterministic_only_consumes_zero_quota() -> None:
 @pytest.mark.asyncio
 async def test_document_upload_blocks_free_25mb_and_allows_pro_25mb() -> None:
     user_id = uuid.uuid4()
-    payload_25mb = b"x" * (25 * 1024 * 1024)
+    payload_25mb = b"\x89PNG\r\n\x1a\n" + b"x" * (25 * 1024 * 1024 - 8)
 
     doc_repo = MagicMock()
     doc_repo.session = None

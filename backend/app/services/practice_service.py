@@ -174,7 +174,10 @@ def validate_attempt_file_payload(
         try:
             verify_file_magic_bytes(filename, file_bytes)
         except ValueError as exc:
-            raise UnsupportedFileTypeError(str(exc)) from exc
+            label = ext.lstrip(".").upper()
+            raise UnsupportedFileTypeError(
+                f"Nội dung tệp không phải định dạng {label} hợp lệ ({exc})."
+            ) from exc
         return expected_mime
     else:
         # Plain text, markdown, or source code
