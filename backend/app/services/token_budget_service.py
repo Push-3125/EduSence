@@ -455,7 +455,11 @@ class TokenBudgetService:
         if limit <= 0 or used < int(limit * 0.8):
             return
         try:
-            from app.core.database import async_session_factory
+            from app.core.database import (
+                async_session_factory,
+                get_worker_session_factory,
+                is_running_in_worker_loop,
+            )
             from app.repositories.notification_repo import NotificationRepository
             from app.services.notification_service import NotificationService
 
@@ -467,7 +471,12 @@ class TokenBudgetService:
                 )
                 return
 
-            async with async_session_factory() as session:
+            session_factory = (
+                get_worker_session_factory()
+                if is_running_in_worker_loop()
+                else async_session_factory
+            )
+            async with session_factory() as session:
                 svc = NotificationService(NotificationRepository(session))
                 created = await svc.notify_ai_quota_warning(
                     user_id=user_id,

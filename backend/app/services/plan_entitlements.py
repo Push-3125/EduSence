@@ -200,7 +200,14 @@ async def get_cached_quota_policy(
         if session is not None:
             policy = await QuotaPolicyRepository(session).get_by_plan_code(norm)
         else:
-            async with async_session_factory() as db_session:
+            from app.core.database import get_worker_session_factory, is_running_in_worker_loop
+
+            session_factory = (
+                get_worker_session_factory()
+                if is_running_in_worker_loop()
+                else async_session_factory
+            )
+            async with session_factory() as db_session:
                 policy = await QuotaPolicyRepository(db_session).get_by_plan_code(norm)
         if policy is not None:
             resolved = CachedQuotaPolicy(
@@ -285,7 +292,14 @@ async def get_all_plan_entitlements(
                     "plan_entitlements"
                 )
             else:
-                async with async_session_factory() as db_session:
+                from app.core.database import get_worker_session_factory, is_running_in_worker_loop
+
+                session_factory = (
+                    get_worker_session_factory()
+                    if is_running_in_worker_loop()
+                    else async_session_factory
+                )
+                async with session_factory() as db_session:
                     raw_map = await QuotaPolicyRepository(db_session).get_system_setting_json(
                         "plan_entitlements"
                     )
