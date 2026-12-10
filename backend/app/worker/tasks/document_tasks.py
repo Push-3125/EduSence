@@ -32,7 +32,6 @@ from app.services.extraction_service import get_extraction_service
 from app.services.sanitizer import get_prompt_sanitizer
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
-from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
 
 logger = logging.getLogger("edusense.worker.documents")
 
@@ -123,24 +122,6 @@ def ingest_document_task(
                             document_id,
                         )
                 await session.commit()
-                if (
-                    processed_doc.status == "embedded"
-                    and isinstance(processed_doc.course_id, uuid.UUID)
-                    and settings.notebooklm_fallback_enabled
-                ):
-                    try:
-                        enqueue_notebooklm_sync(
-                            course_id=processed_doc.course_id,
-                            document_id=processed_doc.id,
-                            action="upsert",
-                            user_id=resolved_user_uuid,
-                            idempotency_suffix=uuid.uuid4().hex[:12],
-                        )
-                    except Exception:
-                        logger.warning(
-                            "Failed to enqueue NotebookLM sync after ingestion for document %s",
-                            document_id,
-                        )
                 return processed_doc.status
             except Exception:
                 await session.commit()

@@ -380,28 +380,9 @@ class DocumentService:
         user_id: uuid.UUID,
         notebook_source_id: str | None = None,
     ) -> None:
-        """Best-effort enqueue of NotebookLM sync task without failing primary document ops."""
-        if course_id is None or not settings.notebooklm_fallback_enabled:
-            return
-        try:
-            from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
-
-            sync_action: Literal["upsert", "delete"] = "delete" if action == "delete" else "upsert"
-            enqueue_notebooklm_sync(
-                course_id=course_id,
-                document_id=document_id,
-                action=sync_action,
-                user_id=user_id,
-                idempotency_suffix=uuid.uuid4().hex[:12],
-                notebook_source_id=notebook_source_id,
-            )
-        except Exception as exc:
-            logger.warning(
-                "NotebookLM sync dispatch exception for document '%s' (action=%s): %s",
-                document_id,
-                action,
-                exc,
-            )
+        """No-op: background NotebookLM sync Celery task was removed in P3.1 [R2.1]."""
+        del course_id, document_id, action, user_id, notebook_source_id
+        return None
 
     async def upload_document(
         self,

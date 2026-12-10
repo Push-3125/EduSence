@@ -781,13 +781,8 @@ async def test_degradation_scenario_3_not_synced_dispatches_priority_9_and_refun
     assert harness["quota_service"].refund_count == 1
 
 
-def test_enqueue_notebooklm_sync_uses_priority_9(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify enqueue_notebooklm_sync passes priority=9 to Celery apply_async."""
-    mock_apply = MagicMock()
-    monkeypatch.setattr(
-        "app.worker.tasks.notebook_tasks.sync_course_document_to_notebooklm_task.apply_async",
-        mock_apply,
-    )
+def test_enqueue_notebooklm_sync_is_disabled_noop() -> None:
+    """P3.1 [R2.1]: Background NotebookLM sync task was removed; enqueue helper is a no-op."""
     cid = uuid.uuid4()
     uid = uuid.uuid4()
     ok = enqueue_notebooklm_sync(
@@ -797,10 +792,7 @@ def test_enqueue_notebooklm_sync_uses_priority_9(monkeypatch: pytest.MonkeyPatch
         high_priority=True,
         idempotency_suffix="urgent1",
     )
-    assert ok is True
-    mock_apply.assert_called_once()
-    assert mock_apply.call_args.kwargs["priority"] == 9
-    assert mock_apply.call_args.kwargs["kwargs"]["course_id"] == str(cid)
+    assert ok is False
 
 
 # ---------------------------------------------------------------------------
@@ -971,12 +963,7 @@ async def test_notebook_sync_delete_succeeds_after_db_row_deleted_and_on_course_
     )
     doc_repo_moved.update_notebook_sync_status.assert_not_awaited()
 
-    # Case 3: enqueue_notebooklm_sync forwards notebook_source_id to apply_async
-    mock_apply = MagicMock()
-    monkeypatch.setattr(
-        "app.worker.tasks.notebook_tasks.sync_course_document_to_notebooklm_task.apply_async",
-        mock_apply,
-    )
+    # Case 3: P3.1 [R2.1] background sync task removed -> enqueue_notebooklm_sync returns False
     ok = enqueue_notebooklm_sync(
         course_id=old_course_id,
         document_id=doc_id,
@@ -984,5 +971,4 @@ async def test_notebook_sync_delete_succeeds_after_db_row_deleted_and_on_course_
         user_id=user_id,
         notebook_source_id="src-old-course",
     )
-    assert ok is True
-    assert mock_apply.call_args.kwargs["kwargs"]["notebook_source_id"] == "src-old-course"
+    assert ok is False

@@ -103,7 +103,6 @@ from app.services.token_budget_service import (
     get_token_budget_service,
 )
 from app.services.usage_service import get_usage_logger
-from app.worker.tasks.notebook_tasks import enqueue_notebooklm_sync
 
 logger = logging.getLogger("edusense.services.chat")
 
@@ -351,7 +350,7 @@ class ChatService:
         self.notification_repo = notification_repo
         self.user_repo = user_repo
         self.email_service = email_service
-        self.sync_dispatcher = sync_dispatcher or enqueue_notebooklm_sync
+        self.sync_dispatcher = sync_dispatcher
         self.token_budget_service = token_budget_service
 
     async def _verify_course_access(
