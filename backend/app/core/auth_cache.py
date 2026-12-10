@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from app.clients.redis_client import get_redis_client
+from app.clients.redis_client import REDIS_ERRORS, get_redis_client
+from app.core.config import settings
 
 if TYPE_CHECKING:
     from app.services.auth_service import UserDTO
@@ -23,6 +25,7 @@ logger = logging.getLogger("edusense.core.auth_cache")
 
 AUTH_USER_CACHE_PREFIX = "cache:auth:user:"
 AUTH_USER_CACHE_TTL_SECONDS = 60
+TOKEN_INVALID_BEFORE_PREFIX = "token_invalid_before:"
 
 
 def _build_key(user_id: uuid.UUID) -> str:
@@ -90,10 +93,47 @@ async def invalidate_cached_auth_user(user_id: uuid.UUID) -> None:
         logger.debug("Auth cache invalidation skipped for %s: %s", user_id, exc)
 
 
+async def set_token_invalid_before(
+    user_id: uuid.UUID,
+    *,
+    ttl_seconds: int | None = None,
+) -> float:
+    """Record a cutoff timestamp so all prior access tokens for user_id are rejected (P4.8 [H7]).
+
+    Fail-open with warning if Redis is unavailable (access token TTL is bounded to 15 min).
+    """
+    cutoff = time.time() + 0.001
+    ttl = ttl_seconds or max(int(settings.access_token_expire_minutes) * 60 + 60, 60)
+    try:
+        client = get_redis_client()
+        await client.set(f"{TOKEN_INVALID_BEFORE_PREFIX}{user_id}", f"{cutoff:.6f}", ex=ttl)
+        await client.delete(_build_key(user_id))
+    except REDIS_ERRORS as exc:
+        # Fail-open per P4.8 policy: access token expires naturally within 15 minutes.
+        logger.warning("Redis unavailable setting token_invalid_before for %s: %s", user_id, exc)
+    return cutoff
+
+
+async def is_token_invalidated(user_id: uuid.UUID, token_issued_at: float) -> bool:
+    """Return True if user_id has a revocation cutoff strictly newer than token_issued_at."""
+    try:
+        raw = await get_redis_client().get(f"{TOKEN_INVALID_BEFORE_PREFIX}{user_id}")
+        if not raw:
+            return False
+        return token_issued_at < float(raw)
+    except (*REDIS_ERRORS, ValueError, TypeError) as exc:
+        # Fail-open with warning when Redis is unavailable (P4.8 default policy).
+        logger.warning("Redis unavailable checking token_invalid_before for %s: %s", user_id, exc)
+        return False
+
+
 __all__ = [
     "AUTH_USER_CACHE_PREFIX",
     "AUTH_USER_CACHE_TTL_SECONDS",
+    "TOKEN_INVALID_BEFORE_PREFIX",
     "get_cached_auth_user",
     "invalidate_cached_auth_user",
+    "is_token_invalidated",
     "set_cached_auth_user",
+    "set_token_invalid_before",
 ]

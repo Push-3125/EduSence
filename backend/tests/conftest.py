@@ -71,6 +71,7 @@ class _IsolatedAuthRateLimitRedis:
 
 @pytest.fixture(autouse=True)
 def _isolate_auth_rate_limit_redis(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Provide a fresh per-test Redis counter for auth router rate limiting."""
+    """Provide a fresh per-test Redis stub for auth rate limiting and token invalidation."""
     fake_redis = _IsolatedAuthRateLimitRedis()
     monkeypatch.setattr("app.api.v1.auth.get_redis_client", lambda: fake_redis)
+    monkeypatch.setattr("app.core.auth_cache.get_redis_client", lambda: fake_redis)

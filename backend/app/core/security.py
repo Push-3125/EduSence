@@ -288,6 +288,7 @@ def create_access_token(
     expires_delta: timedelta | None = None,
     secret_key: str | None = None,
     algorithm: str | None = None,
+    issued_at: datetime | None = None,
 ) -> str:
     """Create a signed JWT access token.
 
@@ -297,6 +298,7 @@ def create_access_token(
         expires_delta: Optional custom lifespan (defaults to settings.access_token_expire_minutes).
         secret_key: Optional override for signing key (defaults to settings.secret_key).
         algorithm: Optional override for signing algorithm (defaults to settings.algorithm).
+        issued_at: Optional explicit UTC issuance timestamp (defaults to now).
 
     Returns:
         Encoded and signed JWT string.
@@ -304,7 +306,7 @@ def create_access_token(
     key = secret_key or settings.secret_key
     algo = algorithm or settings.algorithm
 
-    now = datetime.now(UTC)
+    now = issued_at or datetime.now(UTC)
     delta = expires_delta or timedelta(minutes=settings.access_token_expire_minutes)
     expire = now + delta
 
@@ -312,13 +314,14 @@ def create_access_token(
         "sub": str(subject),
         "type": TOKEN_TYPE_ACCESS,
         "iat": int(now.timestamp()),
+        "iat_us": int(now.timestamp() * 1_000_000),
         "exp": int(expire.timestamp()),
         "jti": str(uuid.uuid4()),
     }
 
     if extra_claims:
         for claim_key, claim_val in extra_claims.items():
-            if claim_key not in ("sub", "type", "iat", "exp", "jti"):
+            if claim_key not in ("sub", "type", "iat", "iat_us", "exp", "jti"):
                 payload[claim_key] = claim_val
 
     return jwt.encode(payload, key, algorithm=algo)
@@ -501,10 +504,29 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         ) from exc
 
+    # Reject access tokens issued prior to a password change, reset, or suspension (P4.8 [H7])
+    from app.core.auth_cache import (
+        get_cached_auth_user,
+        is_token_invalidated,
+        set_cached_auth_user,
+    )
+
+    raw_iat_us = payload.get("iat_us")
+    if isinstance(raw_iat_us, (int, float)):
+        token_issued_at = float(raw_iat_us) / 1_000_000.0
+    else:
+        raw_iat = payload.get("iat", 0)
+        token_issued_at = float(raw_iat) if isinstance(raw_iat, (int, float)) else 0.0
+
+    if await is_token_invalidated(user_uuid, token_issued_at):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked. Please log in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     use_cache = type(user_repo) is UserRepository and hasattr(user_repo, "session")
     if use_cache:
-        from app.core.auth_cache import get_cached_auth_user, set_cached_auth_user
-
         cached_user = await get_cached_auth_user(user_uuid)
         if cached_user is not None:
             return cached_user

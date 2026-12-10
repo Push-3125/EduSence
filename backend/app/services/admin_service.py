@@ -357,11 +357,17 @@ class AdminUserService:
         await self.user_repo.update_user_status(student_id, is_active)
 
         if not is_active:
-            # Revoke all active sessions on suspension
+            # Revoke all active sessions and invalidate existing access tokens on suspension (P4.8 [H7])
             await self.user_repo.revoke_all_user_sessions(student_id)
+            from app.core.auth_cache import set_token_invalid_before
+
+            await set_token_invalid_before(student_id)
             event_type = "account_suspended"
             severity = "warning"
         else:
+            from app.core.auth_cache import invalidate_cached_auth_user
+
+            await invalidate_cached_auth_user(student_id)
             event_type = "account_activated"
             severity = "info"
 

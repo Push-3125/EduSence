@@ -701,6 +701,11 @@ class AuthService:
         await self.user_repo.update_user_password(user.id, new_hash)
         await self.user_repo.revoke_all_user_sessions(user.id)
 
+        from app.core.auth_cache import set_token_invalid_before
+
+        cutoff = await set_token_invalid_before(user.id)
+        new_issued_at = datetime.fromtimestamp(max(datetime.now(UTC).timestamp(), cutoff + 0.001), tz=UTC)
+
         role_name = user.roles[0].name if user.roles else "student"
         profile_name = user.profile.full_name if user.profile else user.email
 
@@ -708,6 +713,7 @@ class AuthService:
             subject=str(user.id),
             extra_claims={"role": role_name, "email": user.email},
             expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
+            issued_at=new_issued_at,
         )
         refresh_token = create_refresh_token(
             subject=str(user.id),
@@ -893,8 +899,11 @@ class AuthService:
         if consume_all is not None:
             await consume_all(user.id, "password_reset")
 
-        # 7. Revoke all active refresh sessions for the user across all devices
+        # 7. Revoke all active refresh sessions and invalidate existing access tokens (P4.8 [H7])
         await self.user_repo.revoke_all_user_sessions(user.id)
+        from app.core.auth_cache import set_token_invalid_before
+
+        await set_token_invalid_before(user.id)
 
 
 def get_auth_service(
