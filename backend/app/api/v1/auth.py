@@ -745,9 +745,29 @@ async def verify_otp(
 )
 async def resend_otp(
     payload: ResendOtpRequest,
+    request: Request,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
-) -> ResendOtpResponse:
+) -> ResendOtpResponse | JSONResponse:
     """Resend a new 6-digit email verification OTP."""
+    client_ip = get_client_ip(request)
+    if client_ip:
+        rl_ip = await _check_redis_rate_limit(
+            scope="resend_otp_ip",
+            identifier=client_ip,
+            limit=settings.auth_pwd_reset_req_max_per_ip,
+            window_seconds=settings.auth_pwd_reset_req_window_seconds,
+        )
+        if rl_ip is not None:
+            return rl_ip
+    rl_email = await _check_redis_rate_limit(
+        scope="resend_otp_email",
+        identifier=payload.email,
+        limit=settings.auth_pwd_reset_req_max_per_email,
+        window_seconds=settings.auth_pwd_reset_req_window_seconds,
+    )
+    if rl_email is not None:
+        return rl_email
+
     _found, otp = await auth_service.resend_registration_otp(email=payload.email)
     if otp:
         _dispatch_otp_email(

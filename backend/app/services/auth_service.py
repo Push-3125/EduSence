@@ -1,6 +1,7 @@
 """Authentication service handling registration, login, refresh sessions, and credential lifecycle."""
 
 import asyncio
+import inspect
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -764,6 +765,15 @@ class AuthService:
         )
         return otp
 
+    async def _commit_otp_attempt_state(self) -> None:
+        """Persist OTP attempt_count/lockout before raising InvalidTokenError (get_db rolls back 400s)."""
+        session = getattr(self.user_repo, "session", None)
+        commit_fn = getattr(session, "commit", None)
+        if callable(commit_fn):
+            res = commit_fn()
+            if inspect.isawaitable(res):
+                await res
+
     async def verify_registration_otp(self, email: str, otp: str) -> UserDTO:
         """Verify 6-digit registration OTP and mark user email as verified."""
         clean_email = email.lower().strip() if email else ""
@@ -788,7 +798,15 @@ class AuthService:
             if latest_fn is not None:
                 latest_token = await latest_fn(user.id, "email_verification")
                 if latest_token is not None:
-                    await self.user_repo.increment_token_attempts(latest_token.id)
+                    new_attempts = await self.user_repo.increment_token_attempts(latest_token.id)
+                    current_attempts = (
+                        int(new_attempts)
+                        if isinstance(new_attempts, int)
+                        else int(getattr(latest_token, "attempt_count", 0) or 0)
+                    )
+                    if current_attempts >= 5:
+                        await self.user_repo.consume_verification_token(latest_token.id)
+                    await self._commit_otp_attempt_state()
             raise InvalidTokenError("Mã OTP không hợp lệ hoặc đã hết hạn.")
 
         await self.user_repo.mark_email_verified(user.id)
@@ -872,6 +890,7 @@ class AuthService:
 
         if int(getattr(active_token, "attempt_count", 0) or 0) >= 5:
             await self.user_repo.consume_verification_token(active_token.id)
+            await self._commit_otp_attempt_state()
             raise InvalidTokenError("Invalid or expired password reset token.")
 
         if not secrets.compare_digest(active_token.token_hash, token_h):
@@ -883,6 +902,7 @@ class AuthService:
             )
             if current_attempts >= 5:
                 await self.user_repo.consume_verification_token(active_token.id)
+            await self._commit_otp_attempt_state()
             raise InvalidTokenError("Invalid or expired password reset token.")
 
         # 4. Hash new password with Argon2id off the asyncio event loop
