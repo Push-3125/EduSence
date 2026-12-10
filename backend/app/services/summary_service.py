@@ -16,7 +16,7 @@ import inspect
 import logging
 import time
 import uuid
-from typing import Annotated, Awaitable, Callable
+from typing import Annotated, Any, Awaitable, Callable
 
 from fastapi import Depends
 
@@ -39,11 +39,7 @@ from app.repositories.summary_repo import (
 )
 from app.services.batch_summary_service import BatchSummaryService
 from app.services.clo_service import build_sanitized_clo_context
-from app.services.confidence_service import classify_confidence_level
-from app.services.grounding_checker import (
-    STRICT_GROUNDING_RETRY_INSTRUCTION,
-    evaluate_summary_grounding,
-)
+from app.services.grounded_generation import run_grounded_generation
 from app.services.quota_service import (
     AIQuotaService,
     QuotaExceededError,
@@ -53,7 +49,6 @@ from app.services.quota_service import (
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
-    consume_reserved_daily_tokens,
     count_tokens,
     fit_contexts_to_token_budget,
     get_feature_token_budget,
@@ -336,42 +331,30 @@ class SummaryService:
             )
 
             start_time = time.monotonic()
-            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                # Audit #4: fail-closed daily token budget check (never swallow TokenBudgetUnavailableError)
-                route_to_ollama = False
-                reserved_est_tokens = 0
-                if self.token_budget_service is not None:
-                    est_tokens = (
-                        count_tokens(isolated_prompt.system_instruction)
-                        + count_tokens(isolated_prompt.user_content)
-                        + budget.max_output_tokens
-                    )
-                    decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                        user_id=user_id,
-                        estimated_tokens=est_tokens,
-                        plan_code=plan_code,
-                    )
-                    route_to_ollama = decision.route_to_ollama
-                    if not route_to_ollama:
-                        reserved_est_tokens = est_tokens
 
-                try:
-                    response = await self.gemini_adapter.agenerate_text(
-                        prompt=isolated_prompt.user_content,
-                        system_instruction=isolated_prompt.system_instruction,
-                        max_output_tokens=budget.max_output_tokens,
-                        route_to_ollama=route_to_ollama,
-                    )
-                except Exception:
-                    if self.token_budget_service is not None and reserved_est_tokens > 0:
-                        consume_reserved_daily_tokens(user_id)
-                        await self.token_budget_service.reconcile_actual_tokens(
-                            user_id=user_id,
-                            estimated_tokens=reserved_est_tokens,
-                            actual_tokens=0,
-                        )
-                    raise
+            async def _generate_doc_summary(system_inst: str, route_ollama: bool) -> Any:
+                return await self.gemini_adapter.agenerate_text(
+                    prompt=isolated_prompt.user_content,
+                    system_instruction=system_inst,
+                    max_output_tokens=budget.max_output_tokens,
+                    route_to_ollama=route_ollama,
+                )
 
+            outcome = await run_grounded_generation(
+                user_id=user_id,
+                plan_code=plan_code,
+                system_instruction=isolated_prompt.system_instruction,
+                user_content=isolated_prompt.user_content,
+                max_output_tokens=budget.max_output_tokens,
+                source_texts=packed,
+                generate_fn=_generate_doc_summary,
+                extract_text_fn=lambda resp: resp.text if hasattr(resp, "text") else str(resp),
+                token_budget_service=self.token_budget_service,
+                quota_service=self.quota_service,
+                embedding_adapter=self.embedding_adapter,
+                log_label="Document summary",
+            )
+            response = outcome.result
             latency_ms = int((time.monotonic() - start_time) * 1000)
             summary_content = response.text if hasattr(response, "text") else str(response)
             model_name = str(
@@ -379,60 +362,27 @@ class SummaryService:
                 or getattr(self.gemini_adapter, "model", "gemini-text")
                 or "gemini-text"
             )
+            conf_score = outcome.confidence_score
+            conf_level = outcome.confidence_level
 
-            # Grounding gate BEFORE persistence (Invariant 5)
-            conf_score: float | None = None
-            conf_level: str | None = None
-            if self.embedding_adapter is not None and summary_content.strip():
-                grounding_eval = await evaluate_summary_grounding(
-                    generated_text=summary_content,
-                    source_texts=packed,
-                    embedding_adapter=self.embedding_adapter,
+            if outcome.grounding_eval is not None and not outcome.grounding_eval.is_grounded:
+                await self.usage_logger.log_ai_call(
+                    user_id=user_id,
+                    feature="summary",
+                    model_name=model_name,
+                    prompt_tokens=getattr(response, "prompt_tokens", 0) or 0,
+                    completion_tokens=getattr(response, "completion_tokens", 0) or 0,
+                    total_tokens=getattr(response, "total_tokens", 0) or 0,
+                    latency_ms=latency_ms,
+                    request_status="failed",
+                    error_message=f"grounding_failed:{(conf_score or 0.0):.4f}",
+                    confidence_score=conf_score,
+                    confidence_level="low",
                 )
-                if not grounding_eval.is_grounded:
-                    logger.warning(
-                        "Document summary failed initial grounding (score=%.4f); retrying strictly.",
-                        grounding_eval.grounding_score,
-                    )
-                    strict_sys = f"{isolated_prompt.system_instruction}\n\n{STRICT_GROUNDING_RETRY_INSTRUCTION}"
-                    retry_resp = await self.gemini_adapter.agenerate_text(
-                        prompt=isolated_prompt.user_content,
-                        system_instruction=strict_sys,
-                        max_output_tokens=budget.max_output_tokens,
-                        route_to_ollama=route_to_ollama,
-                    )
-                    retry_content = retry_resp.text if hasattr(retry_resp, "text") else str(retry_resp)
-                    retry_eval = await evaluate_summary_grounding(
-                        generated_text=retry_content,
-                        source_texts=packed,
-                        embedding_adapter=self.embedding_adapter,
-                    )
-                    if retry_eval.grounding_score >= grounding_eval.grounding_score:
-                        summary_content = retry_content
-                        response = retry_resp
-                        grounding_eval = retry_eval
-
-                conf_score = grounding_eval.grounding_score
-                conf_level = classify_confidence_level(grounding_eval.grounding_score)
-                if not grounding_eval.is_grounded:
-                    latency_ms = int((time.monotonic() - start_time) * 1000)
-                    await self.usage_logger.log_ai_call(
-                        user_id=user_id,
-                        feature="summary",
-                        model_name=model_name,
-                        prompt_tokens=getattr(response, "prompt_tokens", 0) or 0,
-                        completion_tokens=getattr(response, "completion_tokens", 0) or 0,
-                        total_tokens=getattr(response, "total_tokens", 0) or 0,
-                        latency_ms=latency_ms,
-                        request_status="failed",
-                        error_message=f"grounding_failed:{conf_score:.4f}",
-                        confidence_score=conf_score,
-                        confidence_level="low",
-                    )
-                    raise SummaryGroundingError(
-                        "Bản tóm tắt tài liệu do AI tạo ra chưa bám sát nội dung gốc nên hệ thống không lưu. "
-                        "Vui lòng thử lại."
-                    )
+                raise SummaryGroundingError(
+                    "Bản tóm tắt tài liệu do AI tạo ra chưa bám sát nội dung gốc nên hệ thống không lưu. "
+                    "Vui lòng thử lại."
+                )
 
             await self.usage_logger.log_ai_call(
                 user_id=user_id,

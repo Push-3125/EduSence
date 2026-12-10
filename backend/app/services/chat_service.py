@@ -1095,6 +1095,76 @@ class ChatService:
             gate_decision="caution",
         )
 
+    async def _finalize_abstain_reply(
+        self,
+        *,
+        user_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        content: str,
+        provider_name: str,
+        model_name: str,
+        retrieval_score: float,
+        latency_ms: int,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+    ) -> ChatResponseDTO:
+        """Persist, log, and format an abstained RAG reply (shared across pre-gate and provider abstain)."""
+        abstain_conf = compute_rag_confidence(
+            retrieval_score=retrieval_score,
+            grounding_score=0.0,
+            gate_decision="abstain",
+            cited_count=0,
+        )
+        assistant_msg = await self._persist_message(
+            conversation_id=conversation_id,
+            role="assistant",
+            content=content,
+            model_name=model_name,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            latency_ms=latency_ms,
+            confidence_score=abstain_conf.score,
+            confidence_level=abstain_conf.level,
+            confidence_breakdown=abstain_conf.breakdown,
+            gate_decision="abstain",
+        )
+        await self._log_chat_usage(
+            user_id=user_id,
+            feature="rag",
+            model_name=model_name,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            latency_ms=latency_ms,
+            request_status="success",
+            conversation_id=conversation_id,
+            message_id=assistant_msg.id,
+            confidence_score=abstain_conf.score,
+            confidence_level=abstain_conf.level,
+            confidence_breakdown=abstain_conf.breakdown,
+        )
+        return ChatResponseDTO(
+            message=_to_message_dto(
+                assistant_msg,
+                citations=[],
+                provider=provider_name,
+                confidence_score=abstain_conf.score,
+                confidence_level=abstain_conf.level,
+                confidence_breakdown=abstain_conf.breakdown,
+                gate_decision="abstain",
+            ),
+            is_ai_generated=True,
+            disclaimer="AI-Generated response based on document retrieval.",
+            provider=provider_name,
+            citations=[],
+            degraded=False,
+            confidence_score=abstain_conf.score,
+            confidence_level=abstain_conf.level,
+            confidence_breakdown=abstain_conf.breakdown,
+            gate_decision="abstain",
+        )
+
     async def _send_rag_message(
         self,
         user_id: uuid.UUID,
@@ -1186,59 +1256,14 @@ class ChatService:
             pre_gate, pre_retrieval_score = evaluate_rag_retrieval_gate(pre_chunks)
             if not has_ctx or not pre_chunks or pre_gate == "abstain":
                 abstain_latency = int((time.perf_counter() - pre_start) * 1000)
-                abstain_conf = compute_rag_confidence(
-                    retrieval_score=pre_retrieval_score,
-                    grounding_score=0.0,
-                    gate_decision="abstain",
-                    cited_count=0,
-                )
-                assistant_msg = await self._persist_message(
-                    conversation_id=conversation_id,
-                    role="assistant",
-                    content=FALLBACK_NO_INFO_TEXT,
-                    model_name="edusense-rag-retrieval",
-                    prompt_tokens=0,
-                    completion_tokens=0,
-                    latency_ms=abstain_latency,
-                    confidence_score=abstain_conf.score,
-                    confidence_level=abstain_conf.level,
-                    confidence_breakdown=abstain_conf.breakdown,
-                    gate_decision="abstain",
-                )
-                await self._log_chat_usage(
+                return await self._finalize_abstain_reply(
                     user_id=user_id,
-                    feature="rag",
-                    model_name="edusense-rag-retrieval",
-                    prompt_tokens=0,
-                    completion_tokens=0,
-                    total_tokens=0,
-                    latency_ms=abstain_latency,
-                    request_status="success",
                     conversation_id=conversation_id,
-                    message_id=assistant_msg.id,
-                    confidence_score=abstain_conf.score,
-                    confidence_level=abstain_conf.level,
-                    confidence_breakdown=abstain_conf.breakdown,
-                )
-                return ChatResponseDTO(
-                    message=_to_message_dto(
-                        assistant_msg,
-                        citations=[],
-                        provider="primary_rag",
-                        confidence_score=abstain_conf.score,
-                        confidence_level=abstain_conf.level,
-                        confidence_breakdown=abstain_conf.breakdown,
-                        gate_decision="abstain",
-                    ),
-                    is_ai_generated=True,
-                    disclaimer="AI-Generated response based on document retrieval.",
-                    provider="primary_rag",
-                    citations=[],
-                    degraded=False,
-                    confidence_score=abstain_conf.score,
-                    confidence_level=abstain_conf.level,
-                    confidence_breakdown=abstain_conf.breakdown,
-                    gate_decision="abstain",
+                    content=FALLBACK_NO_INFO_TEXT,
+                    provider_name="primary_rag",
+                    model_name="edusense-rag-retrieval",
+                    retrieval_score=pre_retrieval_score,
+                    latency_ms=abstain_latency,
                 )
 
         try:
@@ -1276,6 +1301,8 @@ class ChatService:
                     provider, (PrimaryRAGProvider, FailoverChatProvider)
                 ):
                     gen_kwargs["pre_retrieved"] = pre_retrieved
+                    if pre_gate is not None:
+                        gen_kwargs["pre_gate_result"] = (pre_gate, pre_retrieval_score)
                 if route_to_ollama and isinstance(
                     provider, (PrimaryRAGProvider, FailoverChatProvider)
                 ):
@@ -1285,60 +1312,17 @@ class ChatService:
                 total_latency_ms = int((time.perf_counter() - start_time) * 1000)
 
                 if not provider_result.has_relevant_context:
-                    abstain_score = getattr(provider_result, "retrieval_score", 0.0)
-                    abstain_conf = compute_rag_confidence(
-                        retrieval_score=abstain_score,
-                        grounding_score=0.0,
-                        gate_decision="abstain",
-                        cited_count=0,
-                    )
-                    assistant_msg = await self._persist_message(
-                        conversation_id=conversation_id,
-                        role="assistant",
-                        content=provider_result.raw_text,
-                        model_name=provider_result.model_name,
-                        prompt_tokens=provider_result.prompt_tokens,
-                        completion_tokens=provider_result.completion_tokens,
-                        latency_ms=total_latency_ms,
-                        confidence_score=abstain_conf.score,
-                        confidence_level=abstain_conf.level,
-                        confidence_breakdown=abstain_conf.breakdown,
-                        gate_decision="abstain",
-                    )
-                    await self._log_chat_usage(
+                    return await self._finalize_abstain_reply(
                         user_id=user_id,
-                        feature="rag",
+                        conversation_id=conversation_id,
+                        content=provider_result.raw_text,
+                        provider_name=provider_result.provider,
                         model_name=provider_result.model_name,
+                        retrieval_score=getattr(provider_result, "retrieval_score", 0.0),
+                        latency_ms=total_latency_ms,
                         prompt_tokens=provider_result.prompt_tokens,
                         completion_tokens=provider_result.completion_tokens,
                         total_tokens=provider_result.total_tokens,
-                        latency_ms=total_latency_ms,
-                        request_status="success",
-                        conversation_id=conversation_id,
-                        message_id=assistant_msg.id,
-                        confidence_score=abstain_conf.score,
-                        confidence_level=abstain_conf.level,
-                        confidence_breakdown=abstain_conf.breakdown,
-                    )
-                    return ChatResponseDTO(
-                        message=_to_message_dto(
-                            assistant_msg,
-                            citations=[],
-                            provider=provider_result.provider,
-                            confidence_score=abstain_conf.score,
-                            confidence_level=abstain_conf.level,
-                            confidence_breakdown=abstain_conf.breakdown,
-                            gate_decision="abstain",
-                        ),
-                        is_ai_generated=True,
-                        disclaimer="AI-Generated response based on document retrieval.",
-                        provider=provider_result.provider,
-                        citations=[],
-                        degraded=False,
-                        confidence_score=abstain_conf.score,
-                        confidence_level=abstain_conf.level,
-                        confidence_breakdown=abstain_conf.breakdown,
-                        gate_decision="abstain",
                     )
 
                 normalized = await self.response_normalizer.normalize(

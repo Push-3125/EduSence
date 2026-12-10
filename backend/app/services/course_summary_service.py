@@ -48,11 +48,7 @@ from app.repositories.course_summary_repo import (
 from app.repositories.document_repo import DocumentRepository, get_document_repo
 from app.services.chapter_service import CONTENT_DRIVEN_STATUS_MESSAGE
 from app.services.clo_service import build_sanitized_clo_context, sanitize_clo_text
-from app.services.confidence_service import classify_confidence_level
-from app.services.grounding_checker import (
-    STRICT_GROUNDING_RETRY_INSTRUCTION,
-    evaluate_summary_grounding,
-)
+from app.services.grounded_generation import run_grounded_generation
 from app.services.quota_service import (
     AIQuotaService,
     QuotaError,
@@ -61,8 +57,6 @@ from app.services.quota_service import (
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
-    consume_reserved_daily_tokens,
-    count_tokens,
     fit_contexts_to_token_budget,
     get_feature_token_budget,
     get_token_budget_service,
@@ -502,60 +496,21 @@ class CourseSummaryService:
         )
 
         budget = get_feature_token_budget("course_summary")
-        route_to_ollama = False
-        reserved_est_tokens = 0
-        if self.token_budget_service is not None:
-            est_tokens = (
-                count_tokens(isolated_prompt.system_instruction)
-                + count_tokens(isolated_prompt.user_content)
-                + budget.max_output_tokens
-            )
-            decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                user_id=user_id, estimated_tokens=est_tokens, plan_code=plan_code
-            )
-            route_to_ollama = decision.route_to_ollama
-            if not route_to_ollama:
-                reserved_est_tokens = est_tokens
-
         start_time = time.monotonic()
 
-        async def _call_course_llm(system_inst: str) -> GeneratedCourseSummary:
+        async def _call_course_llm(system_inst: str, route_ollama: bool) -> GeneratedCourseSummary:
             try:
                 return await self.gemini_adapter.agenerate_structured(
                     prompt=isolated_prompt.user_content,
                     response_schema=GeneratedCourseSummary,
                     system_instruction=system_inst,
-                    route_to_ollama=route_to_ollama,
+                    route_to_ollama=route_ollama,
                 )
             except (QuotaError, TokenBudgetUnavailableError, GeminiAdapterError):
                 raise
             except Exception as exc:
                 logger.error("Course summary generation failed via LLM: %s", exc)
                 raise CourseSummaryError(f"Không thể tạo tóm tắt môn học qua AI: {exc}") from exc
-
-        try:
-            async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                generated = await _call_course_llm(isolated_prompt.system_instruction)
-        except Exception:
-            if self.token_budget_service is not None and reserved_est_tokens > 0:
-                consume_reserved_daily_tokens(user_id)
-                await self.token_budget_service.reconcile_actual_tokens(
-                    user_id=user_id,
-                    estimated_tokens=reserved_est_tokens,
-                    actual_tokens=0,
-                )
-            raise
-
-        adapter_model = getattr(self.gemini_adapter, "model", None)
-        resolved_model = (
-            adapter_model
-            if isinstance(adapter_model, str) and adapter_model.strip()
-            else "gemini-structured"
-        )
-
-        # Grounding gate BEFORE persistence (Invariant 5): check overview (+ legacy chapters) against source chunks
-        conf_score: float | None = None
-        conf_level: str | None = None
 
         def _build_grounding_payload(gen: GeneratedCourseSummary) -> str:
             parts = [(gen.overview or "").strip()]
@@ -566,50 +521,50 @@ class CourseSummaryService:
                         parts.append(desc)
             return "\n".join(p for p in parts if p)
 
-        if self.embedding_adapter is not None and (generated.overview or "").strip():
-            grounding_eval = await evaluate_summary_grounding(
-                generated_text=_build_grounding_payload(generated),
-                source_texts=packed_contexts,
-                embedding_adapter=self.embedding_adapter,
-            )
-            if not grounding_eval.is_grounded:
-                logger.warning(
-                    "Course summary failed initial grounding (score=%.4f, unsupported=%d); retrying strictly.",
-                    grounding_eval.grounding_score,
-                    len(grounding_eval.unsupported_claims),
-                )
-                strict_sys = f"{isolated_prompt.system_instruction}\n\n{STRICT_GROUNDING_RETRY_INSTRUCTION}"
-                retry_generated = await _call_course_llm(strict_sys)
-                retry_eval = await evaluate_summary_grounding(
-                    generated_text=_build_grounding_payload(retry_generated),
-                    source_texts=packed_contexts,
-                    embedding_adapter=self.embedding_adapter,
-                )
-                if retry_eval.grounding_score >= grounding_eval.grounding_score:
-                    generated = retry_generated
-                    grounding_eval = retry_eval
+        outcome = await run_grounded_generation(
+            user_id=user_id,
+            plan_code=plan_code,
+            system_instruction=isolated_prompt.system_instruction,
+            user_content=isolated_prompt.user_content,
+            max_output_tokens=budget.max_output_tokens,
+            source_texts=packed_contexts,
+            generate_fn=_call_course_llm,
+            extract_text_fn=_build_grounding_payload,
+            token_budget_service=self.token_budget_service,
+            quota_service=self.quota_service,
+            embedding_adapter=self.embedding_adapter,
+            log_label="Course summary",
+        )
+        generated = outcome.result
+        conf_score = outcome.confidence_score
+        conf_level = outcome.confidence_level
 
-            conf_score = grounding_eval.grounding_score
-            conf_level = classify_confidence_level(grounding_eval.grounding_score)
-            if not grounding_eval.is_grounded:
-                latency_ms = int((time.monotonic() - start_time) * 1000)
-                await self.usage_logger.log_ai_call(
-                    user_id=user_id,
-                    feature="course_summary",
-                    model_name=resolved_model,
-                    prompt_tokens=0,
-                    completion_tokens=0,
-                    total_tokens=0,
-                    latency_ms=latency_ms,
-                    request_status="failed",
-                    error_message=f"grounding_failed:{conf_score:.4f}",
-                    confidence_score=conf_score,
-                    confidence_level="low",
-                )
-                raise CourseSummaryGroundingError(
-                    "Nội dung AI tạo ra chưa bám sát tài liệu nguồn của môn học nên hệ thống không lưu. "
-                    "Vui lòng kiểm tra lại tài liệu đã tải lên hoặc thử tóm tắt lại."
-                )
+        adapter_model = getattr(self.gemini_adapter, "model", None)
+        resolved_model = (
+            adapter_model
+            if isinstance(adapter_model, str) and adapter_model.strip()
+            else "gemini-structured"
+        )
+
+        if outcome.grounding_eval is not None and not outcome.grounding_eval.is_grounded:
+            latency_ms = int((time.monotonic() - start_time) * 1000)
+            await self.usage_logger.log_ai_call(
+                user_id=user_id,
+                feature="course_summary",
+                model_name=resolved_model,
+                prompt_tokens=0,
+                completion_tokens=0,
+                total_tokens=0,
+                latency_ms=latency_ms,
+                request_status="failed",
+                error_message=f"grounding_failed:{(conf_score or 0.0):.4f}",
+                confidence_score=conf_score,
+                confidence_level="low",
+            )
+            raise CourseSummaryGroundingError(
+                "Nội dung AI tạo ra chưa bám sát tài liệu nguồn của môn học nên hệ thống không lưu. "
+                "Vui lòng kiểm tra lại tài liệu đã tải lên hoặc thử tóm tắt lại."
+            )
 
         latency_ms = int((time.monotonic() - start_time) * 1000)
         chapters_data = [c.model_dump() for c in (generated.chapters or [])]

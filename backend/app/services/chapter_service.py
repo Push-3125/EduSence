@@ -45,17 +45,11 @@ from app.services.clo_service import (
     build_sanitized_clo_context,
     sanitize_clo_text,
 )
-from app.services.confidence_service import classify_confidence_level
-from app.services.grounding_checker import (
-    STRICT_GROUNDING_RETRY_INSTRUCTION,
-    evaluate_summary_grounding,
-)
+from app.services.grounded_generation import run_grounded_generation
 from app.services.quota_service import AIQuotaService, QuotaError, get_quota_service
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
-    consume_reserved_daily_tokens,
-    count_tokens,
     fit_contexts_to_token_budget,
     get_feature_token_budget,
     get_token_budget_service,
@@ -1089,89 +1083,50 @@ class ChapterService:
             retrieved_contexts=contexts,
         )
         budget = get_feature_token_budget("summary")
-
-        route_to_ollama = False
-        reserved_est_tokens = 0
-        if self.token_budget_service is not None:
-            est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens  # noqa: E501
-            decision = await self.token_budget_service.check_and_reserve_daily_tokens(
-                user_id=user_id, estimated_tokens=est, plan_code=plan_code
-            )
-            route_to_ollama = decision.route_to_ollama
-            if not route_to_ollama:
-                reserved_est_tokens = est
-
-        async def _refund_reserved_tokens() -> None:
-            nonlocal reserved_est_tokens
-            if self.token_budget_service is not None and reserved_est_tokens > 0:
-                to_refund = reserved_est_tokens
-                reserved_est_tokens = 0
-                consume_reserved_daily_tokens(user_id)
-                await self.token_budget_service.reconcile_actual_tokens(
-                    user_id=user_id,
-                    estimated_tokens=to_refund,
-                    actual_tokens=0,
-                )
-
         start_time = time.monotonic()
         gemini_adapter = self.gemini_adapter
 
-        async def _call_chapter_llm(system_inst: str) -> GeneratedChapterContent:
+        async def _call_chapter_llm(system_inst: str, route_ollama: bool) -> GeneratedChapterContent:
             return await gemini_adapter.agenerate_structured(
                 prompt=isolated.user_content,
                 response_schema=GeneratedChapterContent,
                 system_instruction=system_inst,
-                route_to_ollama=route_to_ollama,
+                route_to_ollama=route_ollama,
             )
 
         try:
-            if self.quota_service is not None:
-                async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
-                    generated = await _call_chapter_llm(isolated.system_instruction)
-            else:
-                generated = await _call_chapter_llm(isolated.system_instruction)
+            outcome = await run_grounded_generation(
+                user_id=user_id,
+                plan_code=plan_code,
+                system_instruction=isolated.system_instruction,
+                user_content=isolated.user_content,
+                max_output_tokens=budget.max_output_tokens,
+                source_texts=chunk_texts,
+                generate_fn=_call_chapter_llm,
+                extract_text_fn=lambda gen: gen.detailed_summary or "",
+                token_budget_service=self.token_budget_service,
+                quota_service=self.quota_service,
+                embedding_adapter=self.embedding_adapter,
+                log_label=f"Chapter summary '{default_title}'",
+            )
+            generated = outcome.result
+            conf_score = outcome.confidence_score
+            conf_level = outcome.confidence_level
 
-            conf_score: float | None = None
-            conf_level: str | None = None
-            if self.embedding_adapter is not None and (generated.detailed_summary or "").strip():
-                grounding_eval = await evaluate_summary_grounding(
-                    generated_text=generated.detailed_summary,
-                    source_texts=chunk_texts,
-                    embedding_adapter=self.embedding_adapter,
+            if outcome.grounding_eval is not None and not outcome.grounding_eval.is_grounded:
+                await self._log_usage(
+                    user_id=user_id,
+                    feature="chapter_summary",
+                    latency_ms=int((time.monotonic() - start_time) * 1000),
+                    status="failed",
+                    error_message=f"grounding_failed:{(conf_score or 0.0):.4f}",
+                    confidence_score=conf_score,
+                    confidence_level="low",
                 )
-                if not grounding_eval.is_grounded:
-                    logger.warning(
-                        "Chapter summary failed initial grounding for '%s' (score=%.4f); retrying strictly.",
-                        default_title,
-                        grounding_eval.grounding_score,
-                    )
-                    strict_sys = f"{isolated.system_instruction}\n\n{STRICT_GROUNDING_RETRY_INSTRUCTION}"
-                    retry_generated = await _call_chapter_llm(strict_sys)
-                    retry_eval = await evaluate_summary_grounding(
-                        generated_text=retry_generated.detailed_summary or "",
-                        source_texts=chunk_texts,
-                        embedding_adapter=self.embedding_adapter,
-                    )
-                    if retry_eval.grounding_score >= grounding_eval.grounding_score:
-                        generated = retry_generated
-                        grounding_eval = retry_eval
-
-                conf_score = grounding_eval.grounding_score
-                conf_level = classify_confidence_level(grounding_eval.grounding_score)
-                if not grounding_eval.is_grounded:
-                    await self._log_usage(
-                        user_id=user_id,
-                        feature="chapter_summary",
-                        latency_ms=int((time.monotonic() - start_time) * 1000),
-                        status="failed",
-                        error_message=f"grounding_failed:{conf_score:.4f}",
-                        confidence_score=conf_score,
-                        confidence_level="low",
-                    )
-                    raise ChapterGroundingError(
-                        "Bản tóm tắt chương do AI tạo ra chưa bám sát tài liệu gốc nên hệ thống không lưu. "
-                        "Vui lòng kiểm tra lại tài liệu của chương hoặc thử tóm tắt lại."
-                    )
+                raise ChapterGroundingError(
+                    "Bản tóm tắt chương do AI tạo ra chưa bám sát tài liệu gốc nên hệ thống không lưu. "
+                    "Vui lòng kiểm tra lại tài liệu của chương hoặc thử tóm tắt lại."
+                )
 
             await self._log_usage(
                 user_id=user_id,
@@ -1183,10 +1138,8 @@ class ChapterService:
             )
             return generated, "ready", conf_score, conf_level
         except (QuotaError, TokenBudgetUnavailableError, ChapterGroundingError):
-            await _refund_reserved_tokens()
             raise
         except (GeminiAdapterError, Exception) as exc:
-            await _refund_reserved_tokens()
             logger.warning("Chapter summary AI generation failed for '%s': %s", default_title, exc)
             await self._log_usage(
                 user_id=user_id,

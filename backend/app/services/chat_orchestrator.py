@@ -266,6 +266,7 @@ class PrimaryRAGProvider(ChatProviderInterface):
         document_ids: list[uuid.UUID] | None = None,
         system_instruction: str | None = None,
         pre_retrieved: tuple[bool, list[RetrievedChunk]] | None = None,
+        pre_gate_result: tuple[RagGateDecision, float] | None = None,
         route_to_ollama: bool = False,
     ) -> ChatProviderResult:
         """Execute vector retrieval + LLM generation with 3-5 turn context injection."""
@@ -301,7 +302,10 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 document_ids=document_ids,
             )
 
-        gate_decision, retrieval_score = evaluate_rag_retrieval_gate(chunks)
+        if pre_gate_result is not None:
+            gate_decision, retrieval_score = pre_gate_result
+        else:
+            gate_decision, retrieval_score = evaluate_rag_retrieval_gate(chunks)
 
         if not has_context or not chunks or gate_decision == "abstain":
             return ChatProviderResult(
@@ -381,6 +385,7 @@ class FailoverChatProvider(ChatProviderInterface):
         document_ids: list[uuid.UUID] | None = None,
         system_instruction: str | None = None,
         pre_retrieved: tuple[bool, list[RetrievedChunk]] | None = None,
+        pre_gate_result: tuple[RagGateDecision, float] | None = None,
         route_to_ollama: bool = False,
     ) -> ChatProviderResult:
         """Attempt PrimaryRAGProvider first; fail over to NotebookLM only on quota/infra failures."""
@@ -426,6 +431,8 @@ class FailoverChatProvider(ChatProviderInterface):
                 "system_instruction": system_instruction,
                 "pre_retrieved": resolved_retrieved,
             }
+            if pre_gate_result is not None:
+                primary_kwargs["pre_gate_result"] = pre_gate_result
             if route_to_ollama:
                 primary_kwargs["route_to_ollama"] = True
             return await self.primary_provider.generate_reply(**primary_kwargs)
