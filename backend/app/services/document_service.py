@@ -1127,7 +1127,13 @@ class DocumentService:
             raise DocumentNotFoundError(f"Document '{document_id}' was not found for user '{user_id}'.")
 
         # C4 Level 4 / R-01: Atomic claim when pending to prevent duplicate worker processing
-        has_real_session = getattr(self.document_repo, "session", None) is not None
+        session = getattr(self.document_repo, "session", None)
+        has_real_session = session is not None
+
+        async def _commit_progress() -> None:
+            if session is not None and hasattr(session, "commit"):
+                await session.commit()
+
         if document.status == "pending" and has_real_session and hasattr(self.document_repo, "claim_for_processing"):
             claimed = await self.document_repo.claim_for_processing(
                 document_id=document_id,
@@ -1146,6 +1152,8 @@ class DocumentService:
                 status="processing",
                 processing_error_code=None,
             )
+        # Release row lock before MinIO download / OCR / chunking (P3.5 [H11])
+        await _commit_progress()
 
         try:
             file_bytes = await asyncio.to_thread(
@@ -1196,6 +1204,7 @@ class DocumentService:
                     total_chunks=total_chunks,
                     chunks_processed=0,
                 )
+            await _commit_progress()
 
             if not has_chunk_session:
                 await self.chunk_repo.delete_chunks_by_document(document.id)
@@ -1229,6 +1238,8 @@ class DocumentService:
                         document_id=document.id,
                         delta=len(batch_data),
                     )
+                # Commit each micro-batch so polling sees real-time progress and locks stay short (P3.5)
+                await _commit_progress()
 
             # Prune any trailing stale chunks if re-indexing produced fewer chunks than prior run
             if has_chunk_session and hasattr(self.chunk_repo, "delete_chunks_above_index"):
@@ -1250,6 +1261,7 @@ class DocumentService:
                 page_count=extracted.total_pages,
                 processing_error_code=scan_code,
             )
+            await _commit_progress()
             return document
 
         except EmptyDocumentError as exc:
@@ -1332,6 +1344,11 @@ class DocumentService:
             is_quota = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower()
             err_code = "QUOTA_EXCEEDED" if is_quota else "INGESTION_ERROR"
             logger.exception("Error during document ingestion for %s (error_code=%s)", document_id, err_code)
+            if session is not None and hasattr(session, "rollback"):
+                try:
+                    await session.rollback()
+                except Exception:
+                    pass
             document = await self.document_repo.update(
                 document,
                 status="failed",
@@ -1339,6 +1356,7 @@ class DocumentService:
                 chunks_processed=0,
                 processing_error_code=err_code,
             )
+            await _commit_progress()
             if raise_on_error:
                 raise DocumentIngestionError(
                     f"Document ingestion failed: {exc}",
