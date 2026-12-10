@@ -210,57 +210,59 @@ class SePayPaymentClient:
         all_rows: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            for page in range(1, max_pages + 1):
-                params: dict[str, str | int] = {"per_page": per_page, "page": page}
-                if transaction_date_from:
-                    params["transaction_date_from"] = transaction_date_from
-                if since_id:
-                    params["since_id"] = since_id
-                if query:
-                    params["q"] = query
+        from app.clients.redis_client import get_shared_http_client
 
-                resp: httpx.Response | None = None
-                for attempt in range(3):
-                    resp = await client.get(url, headers=headers, params=params)
-                    if resp.status_code != 429 or attempt == 2:
-                        break
-                    retry_after_raw = resp.headers.get("Retry-After", "1")
-                    try:
-                        delay = min(float(retry_after_raw), 5.0)
-                    except ValueError:
-                        delay = 1.0
-                    await asyncio.sleep(max(delay, 0.2))
+        client = get_shared_http_client()
+        for page in range(1, max_pages + 1):
+            params: dict[str, str | int] = {"per_page": per_page, "page": page}
+            if transaction_date_from:
+                params["transaction_date_from"] = transaction_date_from
+            if since_id:
+                params["since_id"] = since_id
+            if query:
+                params["q"] = query
 
-                assert resp is not None
-                if resp.status_code >= 400:
-                    raise PaymentClientAPIError(f"SePay API v2 request failed with HTTP {resp.status_code}.")
-
-                payload = resp.json()
-                raw_rows = (
-                    payload.get("transactions")
-                    if isinstance(payload, dict) and "transactions" in payload
-                    else (payload.get("data") if isinstance(payload, dict) else [])
-                )
-                if not isinstance(raw_rows, list) or not raw_rows:
+            resp: httpx.Response | None = None
+            for attempt in range(3):
+                resp = await client.get(url, headers=headers, params=params, timeout=15.0)
+                if resp.status_code != 429 or attempt == 2:
                     break
+                retry_after_raw = resp.headers.get("Retry-After", "1")
+                try:
+                    delay = min(float(retry_after_raw), 5.0)
+                except ValueError:
+                    delay = 1.0
+                await asyncio.sleep(max(delay, 0.2))
 
-                added_this_page = 0
-                for row in raw_rows:
-                    if not isinstance(row, dict):
-                        continue
-                    row_id = str(row.get("id") or "")
-                    if row_id and row_id in seen_ids:
-                        continue
-                    if row_id:
-                        seen_ids.add(row_id)
-                    all_rows.append(row)
-                    added_this_page += 1
+            assert resp is not None
+            if resp.status_code >= 400:
+                raise PaymentClientAPIError(f"SePay API v2 request failed with HTTP {resp.status_code}.")
 
-                if len(raw_rows) < per_page or added_this_page == 0:
-                    break
-                if page < max_pages:
-                    await asyncio.sleep(0.2)
+            payload = resp.json()
+            raw_rows = (
+                payload.get("transactions")
+                if isinstance(payload, dict) and "transactions" in payload
+                else (payload.get("data") if isinstance(payload, dict) else [])
+            )
+            if not isinstance(raw_rows, list) or not raw_rows:
+                break
+
+            added_this_page = 0
+            for row in raw_rows:
+                if not isinstance(row, dict):
+                    continue
+                row_id = str(row.get("id") or "")
+                if row_id and row_id in seen_ids:
+                    continue
+                if row_id:
+                    seen_ids.add(row_id)
+                all_rows.append(row)
+                added_this_page += 1
+
+            if len(raw_rows) < per_page or added_this_page == 0:
+                break
+            if page < max_pages:
+                await asyncio.sleep(0.2)
 
         return all_rows
 

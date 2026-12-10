@@ -30,6 +30,7 @@ from app.core.ai_types import (
     cosine_similarity,
     record_last_llm_usage,
 )
+from app.core.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError
 from app.core.config import Settings, settings
 from app.core.errors import (
     AllAIProvidersUnavailableError,
@@ -85,8 +86,13 @@ class AIRequestClient:
         self.recovery_seconds = int(recovery_seconds or cfg.circuit_breaker_recovery_seconds)
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
-        self._consecutive_failures = 0
-        self._circuit_opened_at: float | None = None
+        self._breaker = CircuitBreaker(
+            failure_threshold=self.failure_threshold,
+            recovery_timeout=float(self.recovery_seconds),
+            half_open_success_threshold=1,
+            name="ai_service_client",
+            use_redis=False,
+        )
 
     def _get_http_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -104,31 +110,20 @@ class AIRequestClient:
             self._client = None
 
     def _check_circuit(self) -> None:
-        if self._circuit_opened_at is None:
-            return
-        elapsed = time.monotonic() - self._circuit_opened_at
-        if elapsed < self.recovery_seconds:
-            remaining = max(1.0, self.recovery_seconds - elapsed)
+        try:
+            self._breaker._before_call()
+        except CircuitBreakerOpenError as exc:
+            remaining = float(exc.retry_after or 1.0)
             raise GeminiCircuitOpenError(
                 f"AI Service circuit breaker OPEN; retry after {remaining:.1f}s.",
                 retry_after=remaining,
-            )
-        # Half-open: allow probe request
-        self._circuit_opened_at = None
-        self._consecutive_failures = max(0, self.failure_threshold - 1)
+            ) from exc
 
     def _record_success(self) -> None:
-        self._consecutive_failures = 0
-        self._circuit_opened_at = None
+        self._breaker._on_success()
 
     def _record_failure(self) -> None:
-        self._consecutive_failures += 1
-        if self._consecutive_failures >= self.failure_threshold:
-            self._circuit_opened_at = time.monotonic()
-            logger.error(
-                "AIRequestClient circuit breaker OPENED after %d consecutive failures.",
-                self._consecutive_failures,
-            )
+        self._breaker._on_failure()
 
     def _build_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {
@@ -624,6 +619,7 @@ class RemoteNotebookLMClient:
 # ---------------------------------------------------------------------------
 
 _default_ai_client: AIRequestClient | None = None
+_default_notebooklm_client: RemoteNotebookLMClient | None = None
 
 
 def get_ai_client() -> AIRequestClient:
@@ -636,16 +632,18 @@ def get_ai_client() -> AIRequestClient:
 
 def set_ai_client(client: AIRequestClient | None) -> None:
     """Override AIRequestClient singleton (primarily for testing with ASGITransport)."""
-    global _default_ai_client
+    global _default_ai_client, _default_notebooklm_client
     _default_ai_client = client
+    _default_notebooklm_client = None
 
 
 async def close_ai_client() -> None:
     """Gracefully close pooled HTTP client during API Backend shutdown."""
-    global _default_ai_client
+    global _default_ai_client, _default_notebooklm_client
     if _default_ai_client is not None:
         await _default_ai_client.aclose()
         _default_ai_client = None
+    _default_notebooklm_client = None
 
 
 def get_llm_client(
@@ -672,8 +670,11 @@ def get_jev_client(
 def get_notebooklm_client(
     ai_client: Annotated[AIRequestClient, Depends(get_ai_client)],
 ) -> RemoteNotebookLMClient:
-    """FastAPI dependency injecting RemoteNotebookLMClient bound to AIRequestClient."""
-    return RemoteNotebookLMClient(ai_client=ai_client)
+    """FastAPI dependency returning singleton RemoteNotebookLMClient so circuit state persists."""
+    global _default_notebooklm_client
+    if _default_notebooklm_client is None or _default_notebooklm_client._ai_client is not ai_client:
+        _default_notebooklm_client = RemoteNotebookLMClient(ai_client=ai_client)
+    return _default_notebooklm_client
 
 
 __all__ = [

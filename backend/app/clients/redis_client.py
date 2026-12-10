@@ -31,6 +31,14 @@ def get_redis_client() -> Redis:
     if _redis_client is None or (
         _redis_loop_id is not None and _redis_loop_id != current_loop_id
     ):
+        old_client = _redis_client
+        if old_client is not None:
+            try:
+                old_pool = getattr(old_client, "connection_pool", None)
+                if old_pool is not None:
+                    old_pool.reset()
+            except Exception as exc:
+                logger.debug("Cleanup of superseded Redis pool skipped: %s", exc)
         _redis_client = redis_from_url(
             settings.redis_url,
             encoding="utf-8",

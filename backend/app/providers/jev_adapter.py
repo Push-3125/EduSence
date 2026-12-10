@@ -114,8 +114,15 @@ class JevAdapter:
         }
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                response = await client.post(endpoint, headers=headers, json=payload)
+            from app.clients.redis_client import get_shared_http_client
+
+            client = get_shared_http_client()
+            response = await client.post(
+                endpoint,
+                headers=headers,
+                json=payload,
+                timeout=self.timeout_seconds,
+            )
             response.raise_for_status()
             body = response.json()
         except httpx.TimeoutException as exc:
