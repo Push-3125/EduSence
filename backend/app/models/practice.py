@@ -43,13 +43,11 @@ class PracticeAttempt(Base):
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     question_bank_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("question_banks.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     status: Mapped[str] = mapped_column(
         String(20),
@@ -124,6 +122,15 @@ class PracticeAttempt(Base):
             "AND (total_score IS NULL OR max_score IS NULL OR total_score <= max_score)",
             name="ck_practice_attempts_scores",
         ),
+        Index("idx_practice_attempts_bank_id", "question_bank_id"),
+        Index(
+            "idx_practice_attempts_user_bank_status",
+            "user_id",
+            "question_bank_id",
+            "status",
+            text("created_at DESC"),
+        ),
+        Index("idx_practice_attempts_user_created", "user_id", text("created_at DESC")),
     )
 
 
@@ -139,13 +146,11 @@ class PracticeAnswerResult(Base):
         UUID(as_uuid=True),
         ForeignKey("practice_attempts.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     question_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("questions.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     answer_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     score: Mapped[float | None] = mapped_column(
@@ -207,6 +212,8 @@ class PracticeAnswerResult(Base):
             "AND (score IS NULL OR max_score IS NULL OR score <= max_score)",
             name="ck_practice_answer_results_scores",
         ),
+        Index("idx_practice_answer_results_attempt_id", "attempt_id"),
+        Index("idx_practice_answer_results_question_id", "question_id"),
     )
 
 
@@ -222,19 +229,16 @@ class AttemptFile(Base):
         UUID(as_uuid=True),
         ForeignKey("practice_attempts.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     question_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("questions.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True,
     )
     minio_key: Mapped[str] = mapped_column(String(512), nullable=False)
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -261,6 +265,9 @@ class AttemptFile(Base):
     )
 
     __table_args__ = (
+        Index("idx_attempt_files_attempt_id", "attempt_id"),
+        Index("idx_attempt_files_question_id", "question_id"),
+        Index("idx_attempt_files_user_id", "user_id"),
         Index("idx_attempt_files_attempt_question", "attempt_id", "question_id"),
     )
 

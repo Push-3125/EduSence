@@ -111,6 +111,7 @@ class QuestionBank(Base):
     __table_args__ = (
         Index("idx_question_banks_user_created", "user_id", text("created_at DESC")),
         Index("idx_question_banks_course_preset", "course_id", "preset_type"),
+        Index("idx_question_banks_user_status_count", "user_id", "status", "question_count"),
     )
 
 

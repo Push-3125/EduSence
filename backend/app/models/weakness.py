@@ -14,6 +14,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     func,
     text,
 )
@@ -86,6 +87,14 @@ class UserWeaknessProfile(Base):
         CheckConstraint(
             "questions_answered >= 0",
             name="ck_user_weakness_questions_answered",
+        ),
+        UniqueConstraint(
+            "user_id",
+            "course_id",
+            "chapter_id",
+            "clo_id",
+            name="uq_user_weakness_scope",
+            postgresql_nulls_not_distinct=True,
         ),
         Index("idx_user_weakness_user_course_weak", "user_id", "course_id", "is_weak"),
         Index(

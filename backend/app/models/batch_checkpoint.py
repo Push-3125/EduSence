@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -43,6 +43,7 @@ class BatchJobCheckpoint(Base):
 
     __table_args__ = (
         UniqueConstraint("job_id", "batch_index", name="uq_batch_checkpoint_job_idx"),
+        Index("idx_batch_job_checkpoints_job_id", "job_id"),
         CheckConstraint(
             "status IN ('pending', 'processing', 'completed', 'failed')",
             name="ck_batch_job_checkpoints_status",
