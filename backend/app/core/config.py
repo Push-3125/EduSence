@@ -43,7 +43,6 @@ class Settings(BaseSettings):
     seed_demo_data: bool | None = Field(default=None, alias="SEED_DEMO_DATA")
     demo_admin_password: str = Field(default="", alias="DEMO_ADMIN_PASSWORD")
     demo_student_password: str = Field(default="", alias="DEMO_STUDENT_PASSWORD")
-    api_v1_prefix: str = Field(default="/api/v1", alias="API_V1_PREFIX")
     secret_key: str = Field(
         default="edusense-dev-secret-key-change-in-production-min32chars",
         alias="SECRET_KEY",
@@ -77,11 +76,6 @@ class Settings(BaseSettings):
         return []
 
     # PostgreSQL Database (pgvector enabled)
-    postgres_host: str = Field(default="localhost", alias="POSTGRES_HOST")
-    postgres_port: int = Field(default=5432, alias="POSTGRES_PORT")
-    postgres_db: str = Field(default="edusense_db", alias="POSTGRES_DB")
-    postgres_user: str = Field(default="edusense_user", alias="POSTGRES_USER")
-    postgres_password: str = Field(default="edusense_dev_password", alias="POSTGRES_PASSWORD")
     database_url: str = Field(
         default="postgresql+asyncpg://edusense_user:edusense_dev_password@localhost:5432/edusense_db",
         alias="DATABASE_URL",
@@ -93,9 +87,6 @@ class Settings(BaseSettings):
     database_echo: bool = Field(default=False, alias="DATABASE_ECHO")
 
     # Redis Cache & Broker
-    redis_host: str = Field(default="localhost", alias="REDIS_HOST")
-    redis_port: int = Field(default=6379, alias="REDIS_PORT")
-    redis_db: int = Field(default=0, alias="REDIS_DB")
     redis_url: str = Field(default="redis://localhost:6379/0", alias="REDIS_URL")
 
     # Practice & Async Grading
@@ -226,7 +217,6 @@ class Settings(BaseSettings):
         alias="GEMINI_FALLBACK_MODELS",
     )
     gemini_embedding_model: str = Field(default="gemini-embedding-2", alias="GEMINI_EMBEDDING_MODEL")
-    gemini_embedding_dimension: int = Field(default=384, alias="GEMINI_EMBEDDING_DIMENSION")
     enable_gemini_ocr: bool = Field(default=False, alias="ENABLE_GEMINI_OCR")
 
     # Primary Generation Provider ('deepseek' or 'gemini'; embeddings always use Gemini)
