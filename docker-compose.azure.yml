@@ -149,7 +149,7 @@ services:
       start_period: 5s
 
   minio:
-    image: pgsty/silo:latest
+    image: pgsty/silo@sha256:7bb2aff6b89efe1cb1303c10fc21d579447434ed06649ac9ec05a5e2dbf30ad7
     container_name: edusense-minio
     restart: always
     command: server /data --console-address ":9001"
@@ -168,7 +168,7 @@ services:
       start_period: 5s
 
   minio-init:
-    image: pgsty/silo:latest
+    image: pgsty/silo@sha256:7bb2aff6b89efe1cb1303c10fc21d579447434ed06649ac9ec05a5e2dbf30ad7
     container_name: edusense-minio-init
     environment:
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
@@ -385,7 +385,7 @@ services:
         condition: service_healthy
 
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.6.5
     container_name: edusense-ollama
     profiles: ["ollama"]
     restart: always

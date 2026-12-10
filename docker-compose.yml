@@ -140,7 +140,7 @@ services:
       retries: 5
       start_period: 5s
   minio:
-    image: pgsty/silo:latest
+    image: pgsty/silo@sha256:7bb2aff6b89efe1cb1303c10fc21d579447434ed06649ac9ec05a5e2dbf30ad7
     container_name: edusense-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -161,7 +161,7 @@ services:
       retries: 5
       start_period: 5s
   minio-init:
-    image: pgsty/silo:latest
+    image: pgsty/silo@sha256:7bb2aff6b89efe1cb1303c10fc21d579447434ed06649ac9ec05a5e2dbf30ad7
     container_name: edusense-minio-init
     depends_on:
       minio:
@@ -360,7 +360,7 @@ services:
     networks:
       - internal_net
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.6.5
     container_name: edusense-ollama
     profiles: ["ollama"]
     restart: unless-stopped
@@ -371,7 +371,7 @@ services:
     networks:
       - internal_net
   flower:
-    image: mher/flower:latest
+    image: mher/flower:2.0
     container_name: edusense-flower
     profiles: ["testing"]
     restart: unless-stopped
@@ -386,7 +386,7 @@ services:
     networks:
       - internal_net
   redis-insight:
-    image: redis/redisinsight:latest
+    image: redis/redisinsight:2.64
     container_name: edusense-redis-insight
     profiles: ["testing"]
     restart: unless-stopped
@@ -400,7 +400,7 @@ services:
     networks:
       - internal_net
   ngrok:
-    image: ngrok/ngrok:latest
+    image: ngrok/ngrok@sha256:ff3b5c3674432d14a786349908b7bdf28ee56c25662637afcbe7180d471993ef
     container_name: edusense-ngrok
     restart: unless-stopped
     command:
