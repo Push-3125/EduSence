@@ -100,6 +100,7 @@ class CourseChapter(Base):
     __table_args__ = (
         UniqueConstraint("course_id", "chapter_index", name="uq_course_chapters_course_index"),
         Index("idx_course_chapters_course_id", "course_id"),
+        Index("idx_course_chapters_source_document_id", "source_document_id"),
         CheckConstraint(
             "source_mode IN ('lecture_1to1', 'textbook_toc')",
             name="ck_course_chapters_source_mode",

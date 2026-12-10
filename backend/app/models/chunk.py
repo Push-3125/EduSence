@@ -16,6 +16,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, backref, mapped_column, relationship
@@ -68,12 +69,16 @@ class DocumentChunk(Base):
 
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_index", name="uq_document_chunks_index"),
-        Index("idx_document_chunks_document_id", "document_id"),
         Index("idx_document_chunks_chapter_id", "chapter_id"),
         CheckConstraint("chunk_index >= 0", name="ck_document_chunks_index"),
         CheckConstraint("page_number IS NULL OR page_number > 0", name="ck_document_chunks_page"),
         CheckConstraint("token_count IS NULL OR token_count >= 0", name="ck_document_chunks_tokens"),
         CheckConstraint("length(btrim(content)) > 0", name="ck_document_chunks_content"),
+        Index(
+            "idx_document_chunks_content_gin",
+            text("to_tsvector('simple'::regconfig, content)"),
+            postgresql_using="gin",
+        ),
         Index(
             "idx_document_chunks_embedding_hnsw",
             "embedding",

@@ -74,6 +74,12 @@ class AIConversation(Base):
         ),
         Index("idx_ai_conversations_user_created", "user_id", text("created_at DESC")),
         Index("idx_ai_conversations_user_updated", "user_id", text("updated_at DESC")),
+        Index(
+            "idx_ai_conversations_user_course_updated",
+            "user_id",
+            "course_id",
+            text("updated_at DESC"),
+        ),
     )
 
 

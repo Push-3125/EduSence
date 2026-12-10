@@ -12,7 +12,7 @@ import uuid
 from typing import Annotated, Any
 
 from fastapi import Depends
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, literal_column, select, text, update
 from sqlalchemy.dialects.postgresql import (
     insert as pg_insert,
 )
@@ -273,13 +273,19 @@ class DocumentChunkRepository:
         if chapter_ids is not None and len(chapter_ids) == 0:
             return []
 
+        await self._enable_hnsw_iterative_scan()
+
         distance = DocumentChunk.embedding.cosine_distance(query_embedding)
         similarity = (1.0 - distance).label("similarity")
 
-        stmt = (
-            select(DocumentChunk, similarity)
+        # pgvector >= 0.8.0 relaxed_order iterative scan can return slightly out-of-order rows;
+        # materialize candidate IDs + exact distance and re-sort in the outer query (P5.2 [H13]).
+        inner_stmt = (
+            select(
+                DocumentChunk.id.label("chunk_id"),
+                distance.label("distance"),
+            )
             .join(Document, Document.id == DocumentChunk.document_id)
-            .options(contains_eager(DocumentChunk.document))
             .where(
                 Document.user_id == user_id,
                 Document.status == "embedded",
@@ -288,24 +294,44 @@ class DocumentChunkRepository:
         )
 
         if course_id is not None:
-            stmt = stmt.where(Document.course_id == course_id)
+            inner_stmt = inner_stmt.where(Document.course_id == course_id)
         if document_id is not None:
-            stmt = stmt.where(Document.id == document_id)
+            inner_stmt = inner_stmt.where(Document.id == document_id)
         if document_ids is not None:
-            stmt = stmt.where(Document.id.in_(document_ids))
+            inner_stmt = inner_stmt.where(Document.id.in_(document_ids))
         if chapter_id is not None:
-            stmt = stmt.where(DocumentChunk.chapter_id == chapter_id)
+            inner_stmt = inner_stmt.where(DocumentChunk.chapter_id == chapter_id)
         if chapter_ids is not None:
-            stmt = stmt.where(DocumentChunk.chapter_id.in_(chapter_ids))
+            inner_stmt = inner_stmt.where(DocumentChunk.chapter_id.in_(chapter_ids))
 
         if min_similarity > 0.0:
-            stmt = stmt.where(similarity >= min_similarity)
+            inner_stmt = inner_stmt.where(similarity >= min_similarity)
 
-        stmt = stmt.order_by(distance.asc()).limit(limit)
+        candidates = (
+            inner_stmt.order_by(distance.asc())
+            .limit(limit)
+            .cte("hnsw_candidates")
+            .prefix_with("MATERIALIZED")
+        )
+
+        stmt = (
+            select(DocumentChunk, (1.0 - candidates.c.distance).label("similarity"))
+            .join(candidates, candidates.c.chunk_id == DocumentChunk.id)
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .options(contains_eager(DocumentChunk.document))
+            .order_by(candidates.c.distance.asc())
+        )
 
         result = await self.session.execute(stmt)
         rows = result.all()
         return [(row[0], float(row[1])) for row in rows]
+
+    async def _enable_hnsw_iterative_scan(self) -> None:
+        """Enable pgvector 0.8+ HNSW iterative_scan within the current PostgreSQL transaction."""
+        bind = getattr(self.session, "bind", None)
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", None)
+        if dialect_name == "postgresql":
+            await self.session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
 
     async def search_lexical_chunks(
         self,
@@ -323,8 +349,10 @@ class DocumentChunkRepository:
         if not cleaned:
             return []
 
-        ts_vec = func.to_tsvector("simple", DocumentChunk.content)
-        ts_query = func.plainto_tsquery("simple", cleaned)
+        # Literal regconfig matches idx_document_chunks_content_gin even under asyncpg prepared generic plans (P5.2).
+        ts_cfg = literal_column("'simple'::regconfig")
+        ts_vec = func.to_tsvector(ts_cfg, DocumentChunk.content)
+        ts_query = func.plainto_tsquery(ts_cfg, cleaned)
         rank = func.ts_rank_cd(ts_vec, ts_query).label("lexical_score")
 
         stmt = (
@@ -403,11 +431,15 @@ class DocumentChunkRepository:
         course_id: uuid.UUID | None = None,
     ) -> tuple[str | None, int | None, str | None] | None:
         """Find nearest embedded chunk for a question rationale, strictly tenant-scoped."""
-        stmt = (
+        await self._enable_hnsw_iterative_scan()
+
+        distance = DocumentChunk.embedding.cosine_distance(question_embedding)
+        inner_stmt = (
             select(
-                Document.original_file_name,
-                DocumentChunk.page_number,
-                DocumentChunk.content,
+                Document.original_file_name.label("original_file_name"),
+                DocumentChunk.page_number.label("page_number"),
+                DocumentChunk.content.label("content"),
+                distance.label("distance"),
             )
             .join(Document, DocumentChunk.document_id == Document.id)
             .where(
@@ -416,12 +448,23 @@ class DocumentChunkRepository:
             )
         )
         if doc_id is not None:
-            stmt = stmt.where(Document.id == doc_id)
+            inner_stmt = inner_stmt.where(Document.id == doc_id)
         elif course_id is not None:
-            stmt = stmt.where(Document.course_id == course_id)
+            inner_stmt = inner_stmt.where(Document.course_id == course_id)
         else:
             return None
-        stmt = stmt.order_by(DocumentChunk.embedding.cosine_distance(question_embedding)).limit(1)
+
+        candidates = (
+            inner_stmt.order_by(distance.asc())
+            .limit(1)
+            .cte("nearest_chunk_candidate")
+            .prefix_with("MATERIALIZED")
+        )
+        stmt = select(
+            candidates.c.original_file_name,
+            candidates.c.page_number,
+            candidates.c.content,
+        ).order_by(candidates.c.distance.asc())
         res = await self.session.execute(stmt)
         row = res.first()
         if row is None:

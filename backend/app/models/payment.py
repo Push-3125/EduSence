@@ -111,6 +111,13 @@ class PaymentTransaction(Base):
             name="ck_payment_transactions_status",
         ),
         Index("idx_payment_transactions_user_created", "user_id", text("created_at DESC")),
+        Index(
+            "uq_payment_transactions_reference_code",
+            "reference_code",
+            unique=True,
+            postgresql_where=text("reference_code IS NOT NULL"),
+        ),
+        Index("idx_payment_transactions_subscription_id", "subscription_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -234,7 +241,7 @@ class PaymentWebhookEvent(Base):
         JSONB, nullable=False
     )
     status: Mapped[str] = mapped_column(
-        String(30), default="pending", nullable=False, index=True
+        String(30), default="pending", nullable=False
     )
     outcome: Mapped[str | None] = mapped_column(
         String(50), nullable=True
@@ -243,7 +250,6 @@ class PaymentWebhookEvent(Base):
         UUID(as_uuid=True),
         ForeignKey("payment_transactions.id", ondelete="SET NULL"),
         nullable=True,
-        index=True,
     )
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),

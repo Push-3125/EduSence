@@ -97,13 +97,6 @@ class UserWeaknessProfile(Base):
             postgresql_nulls_not_distinct=True,
         ),
         Index("idx_user_weakness_user_course_weak", "user_id", "course_id", "is_weak"),
-        Index(
-            "idx_user_weakness_lookup",
-            "user_id",
-            "course_id",
-            "chapter_id",
-            "clo_id",
-        ),
     )
 
 
