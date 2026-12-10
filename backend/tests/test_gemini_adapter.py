@@ -292,12 +292,13 @@ def test_circuit_breaker_reset() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_gemini_adapter_test_mode_generate_text() -> None:
-    """Verifies synchronous text generation in test/mock mode."""
+@pytest.mark.asyncio
+async def test_gemini_adapter_test_mode_generate_text() -> None:
+    """Verifies text generation in test/mock mode."""
     adapter = GeminiAdapter(test_mode=True)
     prompt = "Summarize the key differences between TCP and UDP."
 
-    response = adapter.generate_text(prompt, temperature=0.5)
+    response = await adapter.agenerate_text(prompt, temperature=0.5)
 
     assert isinstance(response, GeminiResponse)
     assert response.model == adapter.model
@@ -322,7 +323,8 @@ async def test_gemini_adapter_test_mode_agenerate_text() -> None:
     assert response.finish_reason == "STOP"
 
 
-def test_gemini_adapter_test_mode_generate_chat() -> None:
+@pytest.mark.asyncio
+async def test_gemini_adapter_test_mode_generate_chat() -> None:
     """Verifies multi-turn chat generation in test/mock mode."""
     adapter = GeminiAdapter(test_mode=True)
     messages = [
@@ -332,7 +334,7 @@ def test_gemini_adapter_test_mode_generate_chat() -> None:
         ChatMessage(role="user", content="Does it work with negative edge weights?"),
     ]
 
-    response = adapter.generate_chat(messages, temperature=0.7)
+    response = await adapter.agenerate_chat(messages, temperature=0.7)
 
     assert isinstance(response, GeminiResponse)
     assert response.prompt_tokens > 0
@@ -352,11 +354,12 @@ async def test_gemini_adapter_test_mode_agenerate_chat() -> None:
     assert response.prompt_tokens > 0
 
 
-def test_gemini_adapter_test_mode_generate_structured() -> None:
+@pytest.mark.asyncio
+async def test_gemini_adapter_test_mode_generate_structured() -> None:
     """Verifies structured output generation in test/mock mode creates a valid Pydantic instance."""
     adapter = GeminiAdapter(test_mode=True)
 
-    result = adapter.generate_structured(
+    result = await adapter.agenerate_structured(
         prompt="Generate a flashcard for Database Normalization (3NF)",
         response_schema=FlashcardItem,
         temperature=0.2,
@@ -385,7 +388,8 @@ async def test_gemini_adapter_test_mode_agenerate_structured() -> None:
     assert isinstance(result.confidence_score, float)
 
 
-def test_gemini_adapter_mock_client_generate_content() -> None:
+@pytest.mark.asyncio
+async def test_gemini_adapter_mock_client_generate_content() -> None:
     """Verifies GeminiAdapter calls official google-genai client and extracts tokens accurately."""
     mock_client = MagicMock()
     mock_response = _make_mock_response(
@@ -395,17 +399,17 @@ def test_gemini_adapter_mock_client_generate_content() -> None:
         total_tokens=30,
         finish_reason=types.FinishReason.STOP,
     )
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.aio.models.generate_content = AsyncMock(return_value=mock_response)
 
     adapter = GeminiAdapter(client=mock_client)
-    res = adapter.generate_text("Explain ACID transactions.")
+    res = await adapter.agenerate_text("Explain ACID transactions.")
 
     assert res.text == "Relational databases use ACID transactions."
     assert res.prompt_tokens == 18
     assert res.completion_tokens == 12
     assert res.total_tokens == 30
     assert res.finish_reason == "STOP"
-    mock_client.models.generate_content.assert_called_once()
+    mock_client.aio.models.generate_content.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -431,7 +435,8 @@ async def test_gemini_adapter_mock_client_async_generate_content() -> None:
     mock_client.aio.models.generate_content.assert_called_once()
 
 
-def test_gemini_adapter_structured_parsing_with_json_markdown() -> None:
+@pytest.mark.asyncio
+async def test_gemini_adapter_structured_parsing_with_json_markdown() -> None:
     """Verifies structured output parsing when model returns markdown-fenced ```json ... ``` text."""
     mock_client = MagicMock()
     json_text = (
@@ -443,10 +448,10 @@ def test_gemini_adapter_structured_parsing_with_json_markdown() -> None:
         completion_tokens=20,
         total_tokens=40,
     )
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.aio.models.generate_content = AsyncMock(return_value=mock_response)
 
     adapter = GeminiAdapter(client=mock_client)
-    flashcard = adapter.generate_structured("Generate 2NF card", FlashcardItem)
+    flashcard = await adapter.agenerate_structured("Generate 2NF card", FlashcardItem)
 
     assert isinstance(flashcard, FlashcardItem)
     assert flashcard.question == "What is 2NF?"
@@ -454,7 +459,8 @@ def test_gemini_adapter_structured_parsing_with_json_markdown() -> None:
     assert flashcard.difficulty == 2
 
 
-def test_gemini_adapter_structured_parsing_with_sdk_parsed_attribute() -> None:
+@pytest.mark.asyncio
+async def test_gemini_adapter_structured_parsing_with_sdk_parsed_attribute() -> None:
     """Verifies structured output parsing when official SDK populates response.parsed."""
     mock_client = MagicMock()
     expected_obj = FlashcardItem(
@@ -466,15 +472,16 @@ def test_gemini_adapter_structured_parsing_with_sdk_parsed_attribute() -> None:
         text='{"question": "What is an index?", "answer": "...", "difficulty": 3}',
         parsed=expected_obj,
     )
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.aio.models.generate_content = AsyncMock(return_value=mock_response)
 
     adapter = GeminiAdapter(client=mock_client)
-    flashcard = adapter.generate_structured("Explain index", FlashcardItem)
+    flashcard = await adapter.agenerate_structured("Explain index", FlashcardItem)
 
     assert flashcard == expected_obj
 
 
-def test_gemini_adapter_transient_error_retry_with_exponential_backoff() -> None:
+@pytest.mark.asyncio
+async def test_gemini_adapter_transient_error_retry_with_exponential_backoff() -> None:
     """Verifies that transient errors (e.g. HTTP 429) trigger exponential backoff retry and succeed."""
     mock_client = MagicMock()
 
@@ -487,11 +494,13 @@ def test_gemini_adapter_transient_error_retry_with_exponential_backoff() -> None
     )
 
     # Fail twice with 429, then succeed on 3rd attempt
-    mock_client.models.generate_content.side_effect = [
-        api_429_err,
-        api_429_err,
-        success_response,
-    ]
+    mock_client.aio.models.generate_content = AsyncMock(
+        side_effect=[
+            api_429_err,
+            api_429_err,
+            success_response,
+        ]
+    )
 
     adapter = GeminiAdapter(
         client=mock_client,
@@ -499,13 +508,14 @@ def test_gemini_adapter_transient_error_retry_with_exponential_backoff() -> None
         initial_retry_delay=0.01,  # Short delay for fast unit tests
     )
 
-    res = adapter.generate_text("Prompt needing retry")
+    res = await adapter.agenerate_text("Prompt needing retry")
 
     assert res.text == "Recovered after transient rate limit."
-    assert mock_client.models.generate_content.call_count == 3
+    assert mock_client.aio.models.generate_content.call_count == 3
 
 
-def test_gemini_adapter_circuit_breaker_triggering_after_repeated_failures(
+@pytest.mark.asyncio
+async def test_gemini_adapter_circuit_breaker_triggering_after_repeated_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verifies that repeated persistent failures trip the circuit breaker and raise GeminiCircuitOpenError."""
@@ -514,18 +524,20 @@ def test_gemini_adapter_circuit_breaker_triggering_after_repeated_failures(
     mock_client = MagicMock()
 
     # Client constantly fails with a non-transient or persistent error
-    mock_client.models.generate_content.side_effect = RuntimeError("Persistent connection drop")
+    mock_client.aio.models.generate_content = AsyncMock(
+        side_effect=RuntimeError("Persistent connection drop")
+    )
 
     adapter = GeminiAdapter(
         client=mock_client,
         circuit_breaker=cb,
-        max_retries=0,  # 0 retries so each generate_text call is 1 circuit breaker failure
+        max_retries=0,  # 0 retries so each agenerate_text call is 1 circuit breaker failure
     )
 
     # Call 1, 2, 3 -> all raise GeminiAdapterError
     for _ in range(3):
         with pytest.raises(GeminiAdapterError) as exc_info:
-            adapter.generate_text("Persistent failure")
+            await adapter.agenerate_text("Persistent failure")
         assert not isinstance(exc_info.value, GeminiCircuitOpenError)
 
     # Circuit breaker is now OPEN
@@ -533,13 +545,14 @@ def test_gemini_adapter_circuit_breaker_triggering_after_repeated_failures(
 
     # 4th call must raise GeminiCircuitOpenError without calling mock_client
     with pytest.raises(GeminiCircuitOpenError) as open_exc_info:
-        adapter.generate_text("Call when circuit is open")
+        await adapter.agenerate_text("Call when circuit is open")
 
     assert "circuit breaker" in str(open_exc_info.value).lower()
-    assert mock_client.models.generate_content.call_count == 3
+    assert mock_client.aio.models.generate_content.call_count == 3
 
 
-def test_gemini_adapter_token_usage_tracking_extraction() -> None:
+@pytest.mark.asyncio
+async def test_gemini_adapter_token_usage_tracking_extraction() -> None:
     """Verifies accurate token usage extraction from different response shapes."""
     mock_client = MagicMock()
     mock_response = _make_mock_response(
@@ -549,10 +562,10 @@ def test_gemini_adapter_token_usage_tracking_extraction() -> None:
         total_tokens=315,
         finish_reason=types.FinishReason.MAX_TOKENS,
     )
-    mock_client.models.generate_content.return_value = mock_response
+    mock_client.aio.models.generate_content = AsyncMock(return_value=mock_response)
 
     adapter = GeminiAdapter(client=mock_client)
-    res = adapter.generate_text("Count tokens")
+    res = await adapter.agenerate_text("Count tokens")
 
     assert res.prompt_tokens == 105
     assert res.completion_tokens == 210
@@ -560,41 +573,38 @@ def test_gemini_adapter_token_usage_tracking_extraction() -> None:
     assert res.finish_reason == "MAX_TOKENS"
 
 
-def test_gemini_adapter_validation_and_configuration_errors() -> None:
+@pytest.mark.asyncio
+async def test_gemini_adapter_validation_and_configuration_errors() -> None:
     """Verifies that invalid arguments raise GeminiAdapterError or GeminiConfigurationError."""
     adapter = GeminiAdapter(test_mode=True)
 
     # Empty prompt
     with pytest.raises(GeminiAdapterError) as exc1:
-        adapter.generate_text("   ")
+        await adapter.agenerate_text("   ")
     assert "cannot be empty" in str(exc1.value)
 
     # Invalid temperature (< 0 or > 2.0)
     with pytest.raises(GeminiConfigurationError):
-        adapter.generate_text("Valid prompt", temperature=-0.1)
+        await adapter.agenerate_text("Valid prompt", temperature=-0.1)
 
     with pytest.raises(GeminiConfigurationError):
-        adapter.generate_text("Valid prompt", temperature=2.5)
+        await adapter.agenerate_text("Valid prompt", temperature=2.5)
 
     # Invalid response schema (not a BaseModel subclass)
     with pytest.raises(GeminiConfigurationError):
-        adapter.generate_structured("Valid prompt", str)  # type: ignore[arg-type,type-var]
+        await adapter.agenerate_structured("Valid prompt", str)  # type: ignore[arg-type,type-var]
 
     # Empty model identifier
     with pytest.raises(GeminiConfigurationError):
         GeminiAdapter(model="  ")
 
 
-def test_gemini_adapter_empty_chat_messages_raises_error() -> None:
+@pytest.mark.asyncio
+async def test_gemini_adapter_empty_chat_messages_raises_error() -> None:
     """Verifies that passing empty list of chat messages raises GeminiAdapterError."""
     adapter = GeminiAdapter(test_mode=True)
-    with pytest.raises(GeminiAdapterError) as exc:
-        adapter.generate_chat([])
-    assert "messages list cannot be empty" in str(exc.value)
-
     with pytest.raises(GeminiAdapterError) as async_exc:
-        import asyncio
-        asyncio.run(adapter.agenerate_chat([]))
+        await adapter.agenerate_chat([])
     assert "messages list cannot be empty" in str(async_exc.value)
 
 

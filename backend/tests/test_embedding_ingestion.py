@@ -329,12 +329,13 @@ def test_embedding_adapter_init_with_key() -> None:
     assert adapter.model == "gemini-embedding-2"
 
 
-def test_embedding_adapter_test_mode_generates_768_dim_vectors() -> None:
+@pytest.mark.asyncio
+async def test_embedding_adapter_test_mode_generates_768_dim_vectors() -> None:
     """Verifies that test mode returns deterministic, unit-normalized 384-dim vectors by default."""
     adapter = EmbeddingAdapter(test_mode=True)
-    v1 = adapter.embed_text("University Calculus Notes")
-    v2 = adapter.embed_text("University Calculus Notes")
-    v3 = adapter.embed_text("Modern Operating Systems")
+    v1 = await adapter.aembed_text("University Calculus Notes")
+    v2 = await adapter.aembed_text("University Calculus Notes")
+    v3 = await adapter.aembed_text("Modern Operating Systems")
 
     assert len(v1) == 384
     assert len(v2) == 384
@@ -346,25 +347,27 @@ def test_embedding_adapter_test_mode_generates_768_dim_vectors() -> None:
     assert abs(norm - 1.0) < 1e-4
 
 
-def test_embedding_adapter_embed_text_with_mock_client() -> None:
-    """Verifies embed_text using a mocked genai client."""
+@pytest.mark.asyncio
+async def test_embedding_adapter_embed_text_with_mock_client() -> None:
+    """Verifies aembed_text using a mocked genai client."""
     mock_client = MagicMock()
     mock_vector = [0.05] * 768
     mock_response = types.EmbedContentResponse(
         embeddings=[types.ContentEmbedding(values=mock_vector)]
     )
-    mock_client.models.embed_content.return_value = mock_response
+    mock_client.aio.models.embed_content = AsyncMock(return_value=mock_response)
 
     adapter = EmbeddingAdapter(client=mock_client, dimension=768)
-    res = adapter.embed_text("Machine learning fundamentals")
+    res = await adapter.aembed_text("Machine learning fundamentals")
 
     assert len(res) == 768
     assert res == mock_vector
-    mock_client.models.embed_content.assert_called_once()
+    mock_client.aio.models.embed_content.assert_called_once()
 
 
-def test_embedding_adapter_embed_batch_splits_large_batches() -> None:
-    """Verifies embed_batch splits batches according to batch_size."""
+@pytest.mark.asyncio
+async def test_embedding_adapter_embed_batch_splits_large_batches() -> None:
+    """Verifies aembed_batch splits batches according to batch_size."""
     mock_client = MagicMock()
     mock_vector = [0.01] * 768
 
@@ -374,15 +377,15 @@ def test_embedding_adapter_embed_batch_splits_large_batches() -> None:
             embeddings=[types.ContentEmbedding(values=mock_vector) for _ in contents]
         )
 
-    mock_client.models.embed_content.side_effect = _mock_call
+    mock_client.aio.models.embed_content = AsyncMock(side_effect=_mock_call)
 
     # Batch size of 2, with 5 texts -> should call embed_content 3 times
     adapter = EmbeddingAdapter(client=mock_client, dimension=768, batch_size=2)
     texts = ["chunk 1", "chunk 2", "chunk 3", "chunk 4", "chunk 5"]
-    embeddings = adapter.embed_batch(texts)
+    embeddings = await adapter.aembed_batch(texts)
 
     assert len(embeddings) == 5
-    assert mock_client.models.embed_content.call_count == 3
+    assert mock_client.aio.models.embed_content.call_count == 3
 
 
 @pytest.mark.asyncio
@@ -415,7 +418,8 @@ async def test_embedding_adapter_async_aembed_text_and_aembed_batch() -> None:
     assert len(batch_res) == 2
 
 
-def test_embedding_adapter_dimension_mismatch_raises_error() -> None:
+@pytest.mark.asyncio
+async def test_embedding_adapter_dimension_mismatch_raises_error() -> None:
     """Verifies that returning unexpected vector dimensions raises EmbeddingProviderError."""
     mock_client = MagicMock()
     # Return 512 dimensions instead of 768
@@ -423,29 +427,33 @@ def test_embedding_adapter_dimension_mismatch_raises_error() -> None:
     mock_response = types.EmbedContentResponse(
         embeddings=[types.ContentEmbedding(values=wrong_dim_vector)]
     )
-    mock_client.models.embed_content.return_value = mock_response
+    mock_client.aio.models.embed_content = AsyncMock(return_value=mock_response)
 
     adapter = EmbeddingAdapter(client=mock_client, dimension=768)
     with pytest.raises(EmbeddingProviderError) as exc_info:
-        adapter.embed_text("Test mismatch")
+        await adapter.aembed_text("Test mismatch")
     assert "dimension 512, expected 768" in str(exc_info.value)
 
 
-def test_embedding_adapter_api_failure_wrapped_in_provider_error() -> None:
+@pytest.mark.asyncio
+async def test_embedding_adapter_api_failure_wrapped_in_provider_error() -> None:
     """Verifies that API exceptions are wrapped in EmbeddingProviderError."""
     mock_client = MagicMock()
-    mock_client.models.embed_content.side_effect = RuntimeError("Quota exceeded or network timeout")
+    mock_client.aio.models.embed_content = AsyncMock(
+        side_effect=RuntimeError("Quota exceeded or network timeout")
+    )
 
     adapter = EmbeddingAdapter(client=mock_client)
     with pytest.raises(EmbeddingProviderError) as exc_info:
-        adapter.embed_text("Failing request")
+        await adapter.aembed_text("Failing request")
     assert "Quota exceeded" in str(exc_info.value)
 
 
-def test_embedding_adapter_empty_batch_returns_empty_list() -> None:
+@pytest.mark.asyncio
+async def test_embedding_adapter_empty_batch_returns_empty_list() -> None:
     """Verifies passing empty list returns empty list immediately."""
     adapter = EmbeddingAdapter(test_mode=True)
-    assert adapter.embed_batch([]) == []
+    assert await adapter.aembed_batch([]) == []
 
 
 # ---------------------------------------------------------------------------

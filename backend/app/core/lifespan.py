@@ -10,7 +10,6 @@ from app.clients.ai_client import close_ai_client
 from app.clients.redis_client import close_redis_client, close_shared_http_client
 from app.core.config import settings
 from app.core.database import engine, verify_db_vector_dimension
-from app.services.email_service import shutdown_email_executor
 
 logger = logging.getLogger("edusense.lifespan")
 
@@ -69,7 +68,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     logger.info("Shutting down %s: closing background pools and database engine...", settings.app_name)
-    shutdown_email_executor(wait=False)
     await close_ai_client()
     await close_shared_http_client()
     await close_redis_client()

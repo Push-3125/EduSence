@@ -130,7 +130,8 @@ def _make_genai_response(text: str) -> types.GenerateContentResponse:
 # ---------------------------------------------------------------------------
 
 
-def test_key_pool_429_rotates_to_second_key_and_never_stores_raw_key_in_redis() -> None:
+@pytest.mark.asyncio
+async def test_key_pool_429_rotates_to_second_key_and_never_stores_raw_key_in_redis() -> None:
     """When Key 1 returns 429, GeminiKeyPoolManager cools down key_id in Redis and rotates to Key 2."""
     key1 = "AIzaSyTestKeyOneSecretValue1111"
     key2 = "AIzaSyTestKeyTwoSecretValue2222"
@@ -138,6 +139,7 @@ def test_key_pool_429_rotates_to_second_key_and_never_stores_raw_key_in_redis() 
     pool = GeminiKeyPoolManager(
         api_keys=[key1, key2],
         sync_redis_client=redis_double,
+        redis_client=redis_double,
         cooldown_seconds=60,
     )
 
@@ -159,7 +161,7 @@ def test_key_pool_429_rotates_to_second_key_and_never_stores_raw_key_in_redis() 
                 raise GeminiRateLimitError("429 RESOURCE_EXHAUSTED on key 1")
             return _make_genai_response("Success from Key 2")
 
-        client.models.generate_content = MagicMock(side_effect=_generate_content)
+        client.aio.models.generate_content = AsyncMock(side_effect=_generate_content)
         return client
 
     adapter = GeminiAdapter(
@@ -171,7 +173,7 @@ def test_key_pool_429_rotates_to_second_key_and_never_stores_raw_key_in_redis() 
         initial_retry_delay=0.0,
     )
 
-    resp = adapter.generate_text("Test prompt")
+    resp = await adapter.agenerate_text("Test prompt")
     assert resp.text == "Success from Key 2"
     assert attempts == [(key1_id, "gemini-3.8-flash"), (key2_id, "gemini-3.8-flash")]
     assert pool.is_in_cooldown(key1_id) is True
@@ -182,13 +184,18 @@ def test_key_pool_429_rotates_to_second_key_and_never_stores_raw_key_in_redis() 
     assert key2 not in serialized_redis
 
 
-def test_stateless_model_fallback_chain_does_not_mutate_adapter_model() -> None:
+@pytest.mark.asyncio
+async def test_stateless_model_fallback_chain_does_not_mutate_adapter_model() -> None:
     """When primary model hits 429 on all keys, adapter falls back to gemini-2.5-flash without mutating adapter.model.
     """
     key1 = "AIzaSyFallbackKey1SecretValue"
     key2 = "AIzaSyFallbackKey2SecretValue"
     redis_double = _SyncAsyncRedisDouble()
-    pool = GeminiKeyPoolManager(api_keys=[key1, key2], sync_redis_client=redis_double)
+    pool = GeminiKeyPoolManager(
+        api_keys=[key1, key2],
+        sync_redis_client=redis_double,
+        redis_client=redis_double,
+    )
 
     tried_models: list[str] = []
 
@@ -201,7 +208,7 @@ def test_stateless_model_fallback_chain_does_not_mutate_adapter_model() -> None:
                 raise GeminiRateLimitError("429 on primary model")
             return _make_genai_response(f"Success on {model}")
 
-        client.models.generate_content = MagicMock(side_effect=_generate_content)
+        client.aio.models.generate_content = AsyncMock(side_effect=_generate_content)
         return client
 
     adapter = GeminiAdapter(
@@ -213,7 +220,7 @@ def test_stateless_model_fallback_chain_does_not_mutate_adapter_model() -> None:
         initial_retry_delay=0.0,
     )
 
-    resp = adapter.generate_text("Fallback test")
+    resp = await adapter.agenerate_text("Fallback test")
     assert resp.text == "Success on gemini-2.5-flash"
     assert resp.model == "gemini-2.5-flash"
     assert "gemini-3.8-flash" in tried_models

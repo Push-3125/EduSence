@@ -27,7 +27,6 @@ import math
 import os
 import re
 import threading
-import time
 import unicodedata
 from functools import lru_cache
 from typing import Any, Literal
@@ -343,88 +342,6 @@ class EmbeddingAdapter:
                 )
 
         return vectors
-
-    def embed_batch(
-        self,
-        texts: list[str],
-        *,
-        input_type: EmbeddingInputType = "passage",
-    ) -> list[list[float]]:
-        """Generate dense vector embeddings for a list of texts synchronously."""
-        if not texts:
-            return []
-
-        formatted = [self.format_text_for_embedding(t, input_type=input_type) for t in texts]
-
-        if self.test_mode and self._client is None and self._local_model is None:
-            return [self._mock_embed(t) for t in formatted]
-
-        if self.provider == "local_dense":
-            return self._embed_local_sync(formatted)
-
-        all_vectors: list[list[float]] = []
-        for i in range(0, len(formatted), self.batch_size):
-            batch = formatted[i : i + self.batch_size]
-            contents_payload = [
-                types.Content(parts=[types.Part.from_text(text=t)])
-                for t in batch
-            ]
-            max_retries = 5
-            attempt = 0
-            while True:
-                attempt += 1
-                try:
-                    config = (
-                        types.EmbedContentConfig(output_dimensionality=self.dimension)
-                        if self.dimension
-                        else None
-                    )
-                    response = self._client.models.embed_content(
-                        model=self.model,
-                        contents=contents_payload,
-                        config=config,
-                    )
-                    all_vectors.extend(self._extract_embeddings(response))
-                    break
-                except EmbeddingAdapterError:
-                    raise
-                except Exception as exc:
-                    err_str = str(exc)
-                    is_rate_limit = (
-                        "429" in err_str
-                        or "RESOURCE_EXHAUSTED" in err_str
-                        or "quota" in err_str.lower()
-                    )
-                    if is_rate_limit and attempt <= max_retries:
-                        match = re.search(r"retry in ([\d\.]+)s", err_str, re.IGNORECASE)
-                        wait_seconds = (
-                            float(match.group(1)) + 2.0
-                            if match
-                            else min(65.0, 15.0 * (2 ** (attempt - 1)))
-                        )
-                        if "PYTEST_CURRENT_TEST" in os.environ:
-                            wait_seconds = 0.01
-                        time.sleep(wait_seconds)
-                        continue
-                    logger.error("Sync embedding generation failed for batch %d: %s", i, exc)
-                    raise EmbeddingProviderError(f"Embedding call failed: {exc}") from exc
-
-            if i + self.batch_size < len(formatted) and "PYTEST_CURRENT_TEST" not in os.environ:
-                time.sleep(0.1)
-
-        return all_vectors
-
-    def embed_text(
-        self,
-        text: str,
-        *,
-        input_type: EmbeddingInputType = "passage",
-    ) -> list[float]:
-        """Generate a dense vector embedding for a single text string synchronously."""
-        vectors = self.embed_batch([text], input_type=input_type)
-        if not vectors:
-            raise EmbeddingProviderError("Embedding provider returned empty vector.")
-        return vectors[0]
 
     async def aembed_batch(
         self,

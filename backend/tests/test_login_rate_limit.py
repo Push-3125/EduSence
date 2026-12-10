@@ -313,28 +313,6 @@ async def test_audit_repo_record_login_attempt_with_mock_session() -> None:
 
 
 @pytest.mark.asyncio
-async def test_audit_repo_count_recent_failures_sql_execution() -> None:
-    """Verify AuditRepository.count_recent_failures executes select query with mock session."""
-    mock_session = AsyncMock()
-    mock_success_result = MagicMock()
-    mock_success_result.scalar_one_or_none.return_value = None
-
-    mock_count_result = MagicMock()
-    mock_count_result.scalar_one.return_value = 3
-
-    mock_session.execute.side_effect = [mock_success_result, mock_count_result]
-
-    repo = AuditRepository(session=mock_session)
-    failures = await repo.count_recent_failures(
-        identifier_hash="hash_abc",
-        window_minutes=15,
-    )
-
-    assert failures == 3
-    assert mock_session.execute.await_count == 2
-
-
-@pytest.mark.asyncio
 async def test_fake_audit_repo_record_and_count_failures(
     fake_audit_repo: FakeAuditRepository,
 ) -> None:

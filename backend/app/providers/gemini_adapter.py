@@ -726,31 +726,6 @@ class GeminiAdapter:
             return None
         return self._get_or_init_deepseek()
 
-    @staticmethod
-    def _map_deepseek_error(exc: Exception) -> GeminiAdapterError:
-        """Translate DeepSeekAdapterError / ValidationError into GeminiAdapterError hierarchy."""
-        from app.providers.deepseek_adapter import DeepSeekAdapterError
-
-        if isinstance(exc, DeepSeekAdapterError):
-            if exc.is_timeout:
-                return GeminiTimeoutError(sanitize_error_message(str(exc)) or "DeepSeek timed out.")
-            if exc.status_code == 429:
-                return GeminiRateLimitError(
-                    sanitize_error_message(str(exc)) or "DeepSeek rate limit exceeded."
-                )
-            if exc.status_code in (500, 502, 503, 504):
-                return GeminiServiceUnavailableError(
-                    sanitize_error_message(str(exc)) or "DeepSeek server unavailable."
-                )
-            return GeminiAdapterError(sanitize_error_message(str(exc)) or "DeepSeek call failed.")
-        return GeminiAdapterError(
-            f"DeepSeek structured validation failed: {sanitize_error_message(str(exc))}"
-        )
-
-    def _get_deepseek_fallback(self) -> Any | None:
-        """Return cached DeepSeekAdapter when secondary AI fallback is available."""
-        return self._get_or_init_deepseek()
-
     def _extract_response(self, response: Any, model_name: str | None = None) -> GeminiResponse:
         """Extract text, tokens, and finish reason from Gemini API response object."""
         text = ""
@@ -946,60 +921,10 @@ class GeminiAdapter:
         system_instruction: str | None = None,
     ) -> ModelT:
         """Generate deterministic mock Pydantic model instance for test mode."""
-        import re
         import types as py_types
         import typing
 
-        schema_name = getattr(schema, "__name__", "")
-        if schema_name == "EssayGradingResult" and not self.test_mode:
-            max_pts = 10.0
-            if system_instruction:
-                m = re.search(r"maximum score for this essay question is\s+([\d\.]+)", system_instruction)
-                if m:
-                    try:
-                        max_pts = float(m.group(1))
-                    except ValueError:
-                        max_pts = 10.0
-            c1_max = round(max_pts * 0.5, 2)
-            c2_max = round(max_pts * 0.3, 2)
-            c3_max = round(max_pts - c1_max - c2_max, 2)
-            c1_aw = round(c1_max * 0.7, 2)
-            c2_aw = round(c2_max * 0.7, 2)
-            c3_aw = round(c3_max * 0.7, 2)
-            total_aw = round(c1_aw + c2_aw + c3_aw, 2)
-            return schema.model_validate(
-                {
-                    "score": total_aw,
-                    "max_score": max_pts,
-                    "feedback": (
-                        "Hệ thống đã ghi nhận câu trả lời tự luận của bạn. "
-                        "Hãy đối chiếu với đáp án mẫu để bổ sung đầy đủ các luận điểm và dẫn chứng."
-                    ),
-                    "rationale": (
-                        "Đánh giá dự phòng dựa trên mức độ hoàn thành câu trả lời so với thang điểm tiêu chí."
-                    ),
-                    "rubric_breakdown": [
-                        {
-                            "criterion_name": "Độ chính xác nội dung (Content Accuracy)",
-                            "max_points": c1_max,
-                            "awarded_points": c1_aw,
-                            "comment": "Cần đối chiếu các khái niệm cốt lõi với đáp án tham khảo.",
-                        },
-                        {
-                            "criterion_name": "Độ đầy đủ (Completeness)",
-                            "max_points": c2_max,
-                            "awarded_points": c2_aw,
-                            "comment": "Cần trình bày đầy đủ các ý chính theo yêu cầu câu hỏi.",
-                        },
-                        {
-                            "criterion_name": "Bố cục & Lập luận (Structure)",
-                            "max_points": c3_max,
-                            "awarded_points": c3_aw,
-                            "comment": "Trình bày rõ ràng, mạch lạc.",
-                        },
-                    ],
-                }
-            )
+        _ = (prompt, system_instruction)
 
         def _mock_val(ann: Any, field_name: str) -> Any:
             origin = getattr(ann, "__origin__", None)
@@ -1130,75 +1055,6 @@ class GeminiAdapter:
     # Public Generation API
     # -----------------------------------------------------------------------
 
-    def generate_text(
-        self,
-        prompt: str,
-        system_instruction: str | None = None,
-        temperature: float = 0.7,
-        max_output_tokens: int | None = None,
-        *,
-        route_to_ollama: bool = False,
-        fallback_reason: str = "none",
-    ) -> GeminiResponse:
-        """Synchronously generate text across 3-tier failover (Cloud -> Cloud -> Ollama -> Tier 4)."""
-        if not prompt or not prompt.strip():
-            raise GeminiAdapterError("Prompt cannot be empty.")
-        if temperature < 0.0 or temperature > 2.0:
-            raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
-
-        if self.test_mode and self._client is None and self._key_pool is None and not self._injected_failover_adapters:
-            return self._mock_text_response(prompt)
-
-        config = types.GenerateContentConfig(
-            temperature=temperature,
-            system_instruction=system_instruction,
-            max_output_tokens=max_output_tokens,
-        )
-
-        def _gemini_op() -> GeminiResponse:
-            def _call(client: Any, active_model: str) -> GeminiResponse:
-                res = client.models.generate_content(
-                    model=active_model,
-                    contents=prompt,
-                    config=config,
-                )
-                return self._extract_response(res, model_name=active_model)
-
-            return self._execute_with_retry_sync(_call)
-
-        if self._use_direct_gemini_only(route_to_ollama):
-            return _gemini_op()
-
-        ds = self._get_or_init_deepseek()
-        ol = self._get_ollama_adapter()
-        return self._failover.execute_sync(
-            primary_provider=self._primary_provider_name(),
-            deepseek_call=(
-                (lambda: ds.generate_text(
-                    prompt=prompt,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                    max_output_tokens=max_output_tokens,
-                ))
-                if ds is not None
-                else None
-            ),
-            gemini_call=_gemini_op if self._has_gemini_configured() else None,
-            ollama_call=(
-                (lambda reason: ol.generate_text(
-                    prompt=prompt,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                    max_output_tokens=max_output_tokens,
-                    fallback_reason=reason,
-                ))
-                if ol is not None
-                else None
-            ),
-            route_to_ollama=route_to_ollama,
-            fallback_reason=fallback_reason,
-        )
-
     async def agenerate_text(
         self,
         prompt: str,
@@ -1277,78 +1133,6 @@ class GeminiAdapter:
         )
         return result
 
-    def generate_structured(
-        self,
-        prompt: str,
-        response_schema: type[ModelT],
-        system_instruction: str | None = None,
-        temperature: float = 0.2,
-        *,
-        route_to_ollama: bool = False,
-        fallback_reason: str = "none",
-    ) -> ModelT:
-        """Synchronously generate structured output across 3-tier failover."""
-        if not prompt or not prompt.strip():
-            raise GeminiAdapterError("Prompt cannot be empty.")
-        if not (isinstance(response_schema, type) and issubclass(response_schema, BaseModel)):
-            raise GeminiConfigurationError("response_schema must be a Pydantic BaseModel subclass.")
-        if temperature < 0.0 or temperature > 2.0:
-            raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
-
-        if self.test_mode and self._client is None and self._key_pool is None and not self._injected_failover_adapters:
-            return self._mock_structured_response(response_schema, prompt, system_instruction)
-
-        config = types.GenerateContentConfig(
-            temperature=temperature,
-            system_instruction=system_instruction,
-            response_mime_type="application/json",
-            response_schema=response_schema,
-        )
-
-        def _gemini_op() -> ModelT:
-            def _call(client: Any, active_model: str) -> ModelT:
-                res = client.models.generate_content(
-                    model=active_model,
-                    contents=prompt,
-                    config=config,
-                )
-                return self._parse_structured_response(res, response_schema, model_name=active_model)
-
-            return self._execute_with_retry_sync(_call)
-
-        if self._use_direct_gemini_only(route_to_ollama):
-            return _gemini_op()
-
-        ds = self._get_or_init_deepseek()
-        ol = self._get_ollama_adapter()
-        return self._failover.execute_sync(
-            primary_provider=self._primary_provider_name(),
-            deepseek_call=(
-                (lambda: ds.generate_structured(
-                    prompt=prompt,
-                    response_schema=response_schema,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                ))
-                if ds is not None
-                else None
-            ),
-            gemini_call=_gemini_op if self._has_gemini_configured() else None,
-            ollama_call=(
-                (lambda reason: ol.generate_structured(
-                    prompt=prompt,
-                    response_schema=response_schema,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                    fallback_reason=reason,
-                ))
-                if ol is not None
-                else None
-            ),
-            route_to_ollama=route_to_ollama,
-            fallback_reason=fallback_reason,
-        )
-
     async def agenerate_structured(
         self,
         prompt: str,
@@ -1406,72 +1190,6 @@ class GeminiAdapter:
                 (lambda reason: ol.agenerate_structured(
                     prompt=prompt,
                     response_schema=response_schema,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                    fallback_reason=reason,
-                ))
-                if ol is not None
-                else None
-            ),
-            route_to_ollama=route_to_ollama,
-            fallback_reason=fallback_reason,
-        )
-
-    def generate_chat(
-        self,
-        messages: list[ChatMessage],
-        system_instruction: str | None = None,
-        temperature: float = 0.7,
-        *,
-        route_to_ollama: bool = False,
-        fallback_reason: str = "none",
-    ) -> GeminiResponse:
-        """Synchronously generate multi-turn chat across 3-tier failover."""
-        if not messages:
-            raise GeminiAdapterError("Chat messages list cannot be empty.")
-        if temperature < 0.0 or temperature > 2.0:
-            raise GeminiConfigurationError("Temperature must be between 0.0 and 2.0.")
-
-        if self.test_mode and self._client is None and self._key_pool is None and not self._injected_failover_adapters:
-            return self._mock_chat_response(messages)
-
-        contents, combined_sys = self._format_chat_contents(messages, system_instruction)
-        config = types.GenerateContentConfig(
-            temperature=temperature,
-            system_instruction=combined_sys,
-        )
-
-        def _gemini_op() -> GeminiResponse:
-            def _call(client: Any, active_model: str) -> GeminiResponse:
-                res = client.models.generate_content(
-                    model=active_model,
-                    contents=contents,
-                    config=config,
-                )
-                return self._extract_response(res, model_name=active_model)
-
-            return self._execute_with_retry_sync(_call)
-
-        if self._use_direct_gemini_only(route_to_ollama):
-            return _gemini_op()
-
-        ds = self._get_or_init_deepseek()
-        ol = self._get_ollama_adapter()
-        return self._failover.execute_sync(
-            primary_provider=self._primary_provider_name(),
-            deepseek_call=(
-                (lambda: ds.generate_chat(
-                    messages=messages,
-                    system_instruction=system_instruction,
-                    temperature=temperature,
-                ))
-                if ds is not None
-                else None
-            ),
-            gemini_call=_gemini_op if self._has_gemini_configured() else None,
-            ollama_call=(
-                (lambda reason: ol.generate_chat(
-                    messages=messages,
                     system_instruction=system_instruction,
                     temperature=temperature,
                     fallback_reason=reason,

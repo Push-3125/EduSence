@@ -16,7 +16,6 @@ import asyncio
 import json
 import logging
 import re
-import threading
 import weakref
 from typing import Any, TypeVar
 
@@ -232,7 +231,6 @@ class OllamaAdapter:
             ),
         )
         self._use_redis_semaphore = use_redis_semaphore
-        self._sync_sem = threading.BoundedSemaphore(self._max_concurrency)
         self._async_sems: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
             weakref.WeakKeyDictionary()
         )
@@ -424,44 +422,6 @@ class OllamaAdapter:
                 await self._release_cluster_slot()
             sem.release()
 
-    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if not self.is_configured:
-            raise OllamaUnavailableError("Local Ollama is disabled or not configured.")
-        if not self._sync_sem.acquire(blocking=False):
-            raise OllamaOverloadedError(
-                f"Local Ollama sync concurrency limit ({self._max_concurrency}) reached."
-            )
-        try:
-            url = f"{self._base_url}/api/chat"
-            try:
-                with httpx.Client(timeout=self._timeout) as client:
-                    resp = client.post(url, json=payload)
-            except httpx.TimeoutException as exc:
-                raise OllamaTimeoutError(
-                    f"Local Ollama timed out after {self._timeout:.0f}s."
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise OllamaUnavailableError(
-                    f"Local Ollama unreachable: {type(exc).__name__}"
-                ) from exc
-
-            if resp.status_code >= 500:
-                raise OllamaUnavailableError(
-                    f"Local Ollama server error (HTTP {resp.status_code}).",
-                    status_code=resp.status_code,
-                )
-            if resp.status_code >= 400:
-                raise OllamaAdapterError(
-                    f"Local Ollama request error (HTTP {resp.status_code}).",
-                    status_code=resp.status_code,
-                )
-            try:
-                return resp.json()
-            except ValueError as exc:
-                raise OllamaAdapterError("Local Ollama returned invalid JSON.") from exc
-        finally:
-            self._sync_sem.release()
-
     async def ahealth_check(self) -> bool:
         """Return True when Ollama endpoint responds to `/api/tags`."""
         if not self.is_configured:
@@ -498,31 +458,6 @@ class OllamaAdapter:
         data = await self._apost(payload)
         return self._parse_response(data, fallback_reason=fallback_reason)
 
-    def generate_text(
-        self,
-        prompt: str,
-        system_instruction: str | None = None,
-        temperature: float = 0.7,
-        max_output_tokens: int | None = None,
-        *,
-        fallback_reason: str = "cloud_outage",
-    ) -> GeminiResponse:
-        compact_prompt, compact_sys = compact_prompt_for_ollama(prompt, system_instruction)
-        options: dict[str, Any] = {"temperature": temperature}
-        if max_output_tokens is not None:
-            options["num_predict"] = max(64, int(max_output_tokens))
-        payload = {
-            "model": self._model,
-            "messages": self._build_messages(
-                user_content=compact_prompt,
-                system_instruction=compact_sys,
-            ),
-            "stream": False,
-            "options": options,
-        }
-        data = self._post(payload)
-        return self._parse_response(data, fallback_reason=fallback_reason)
-
     async def agenerate_chat(
         self,
         messages: list[ChatMessage],
@@ -542,27 +477,6 @@ class OllamaAdapter:
             "options": {"temperature": temperature},
         }
         data = await self._apost(payload)
-        return self._parse_response(data, fallback_reason=fallback_reason)
-
-    def generate_chat(
-        self,
-        messages: list[ChatMessage],
-        system_instruction: str | None = None,
-        temperature: float = 0.7,
-        *,
-        fallback_reason: str = "cloud_outage",
-    ) -> GeminiResponse:
-        _, compact_sys = compact_prompt_for_ollama("", system_instruction)
-        payload = {
-            "model": self._model,
-            "messages": self._build_messages(
-                messages=messages,
-                system_instruction=compact_sys,
-            ),
-            "stream": False,
-            "options": {"temperature": temperature},
-        }
-        data = self._post(payload)
         return self._parse_response(data, fallback_reason=fallback_reason)
 
     async def agenerate_structured(
@@ -587,31 +501,6 @@ class OllamaAdapter:
             "options": {"temperature": temperature},
         }
         data = await self._apost(payload)
-        parsed = self._parse_response(data, fallback_reason=fallback_reason)
-        return self._validate_structured_output(parsed.text, response_schema)
-
-    def generate_structured(
-        self,
-        prompt: str,
-        response_schema: type[ModelT],
-        system_instruction: str | None = None,
-        temperature: float = 0.2,
-        *,
-        fallback_reason: str = "cloud_outage",
-    ) -> ModelT:
-        compact_prompt, compact_sys = compact_prompt_for_ollama(prompt, system_instruction)
-        structured_sys = self._build_structured_system_prompt(response_schema, compact_sys)
-        payload = {
-            "model": self._model,
-            "messages": self._build_messages(
-                user_content=compact_prompt,
-                system_instruction=structured_sys,
-            ),
-            "stream": False,
-            "format": "json",
-            "options": {"temperature": temperature},
-        }
-        data = self._post(payload)
         parsed = self._parse_response(data, fallback_reason=fallback_reason)
         return self._validate_structured_output(parsed.text, response_schema)
 

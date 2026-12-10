@@ -562,35 +562,6 @@ async def test_sql_ai_usage_repository_summary_query() -> None:
     assert summary.total_cost == pytest.approx(0.0055, rel=1e-5)
 
 
-@pytest.mark.asyncio
-async def test_sql_ai_usage_repository_list_logs_pagination() -> None:
-    """Verify SQL AIUsageRepository builds paginated select statement correctly."""
-    mock_session = AsyncMock()
-    mock_log = AIUsageLog(
-        id=uuid.uuid4(),
-        user_id=uuid.uuid4(),
-        feature="chat",
-        model_name="gemini-2.5-flash",
-        prompt_tokens=50,
-        completion_tokens=50,
-        total_tokens=100,
-        estimated_cost=Decimal("0.000100"),
-        request_status="success",
-    )
-    mock_result = MagicMock()
-    mock_result.scalars.return_value.all.return_value = [mock_log]
-    mock_session.execute.return_value = mock_result
-
-    sql_repo = AIUsageRepository(mock_session)
-    user_id = uuid.uuid4()
-
-    logs = await sql_repo.list_user_logs(user_id=user_id, limit=25, skip=10)
-
-    assert mock_session.execute.called
-    assert len(logs) == 1
-    assert logs[0] == mock_log
-
-
 # ---------------------------------------------------------------------------
 # Test Suite 5: AIUsageLogger Telemetry & Invariants
 # ---------------------------------------------------------------------------

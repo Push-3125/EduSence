@@ -7,32 +7,20 @@ shared across API Backend, AI Service, Background Worker, Scheduler, and Provide
 __version__ = "1.5.0"
 
 from app.core.interfaces import (
-    AIClientProtocol,
-    DocumentRepositoryProtocol,
     EmbeddingAdapterProtocol,
     JevAdapterProtocol,
-    JobRepositoryProtocol,
     LLMAdapterProtocol,
     NotebookLMProviderProtocol,
-    PaymentClientProtocol,
-    TaskQueueClientProtocol,
     TokenBudgetProtocol,
     UsageLoggerProtocol,
-    VectorChunkRepositoryProtocol,
 )
 
 __all__ = [
-    "AIClientProtocol",
-    "DocumentRepositoryProtocol",
     "EmbeddingAdapterProtocol",
     "JevAdapterProtocol",
-    "JobRepositoryProtocol",
     "LLMAdapterProtocol",
     "NotebookLMProviderProtocol",
-    "PaymentClientProtocol",
-    "TaskQueueClientProtocol",
     "TokenBudgetProtocol",
     "UsageLoggerProtocol",
-    "VectorChunkRepositoryProtocol",
     "__version__",
 ]

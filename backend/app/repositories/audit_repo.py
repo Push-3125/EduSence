@@ -93,60 +93,6 @@ class AuditRepository:
         await self.session.flush()
         return event
 
-    async def count_recent_failures(
-        self,
-        identifier_hash: str,
-        window_minutes: int = 15,
-        now: datetime | None = None,
-    ) -> int:
-        """Count consecutive failed login attempts for an identifier since (now - window_minutes).
-
-        If a successful login occurred within the window, only failures after
-        the most recent successful login are counted.
-
-        Args:
-            identifier_hash: SHA-256 hash of the normalized login identifier.
-            window_minutes: Sliding time window in minutes (defaults to 15).
-            now: Optional current timestamp (defaults to current UTC time).
-
-        Returns:
-            Integer count of recent consecutive failed attempts.
-        """
-        current_time = now or datetime.now(UTC)
-        window_start = current_time - timedelta(minutes=window_minutes)
-
-        # 1. Find timestamp of most recent successful login for this identifier
-        success_stmt = (
-            select(func.max(LoginAttempt.attempted_at))
-            .where(
-                LoginAttempt.identifier_hash == identifier_hash,
-                LoginAttempt.succeeded.is_(True),
-            )
-        )
-        success_res = await self.session.execute(success_stmt)
-        latest_success = success_res.scalar_one_or_none()
-
-        stmt = select(func.count(LoginAttempt.id)).where(
-            LoginAttempt.identifier_hash == identifier_hash,
-            LoginAttempt.succeeded.is_(False),
-        )
-
-        if latest_success is not None:
-            if latest_success.tzinfo is None:
-                latest_success = latest_success.replace(tzinfo=UTC)
-            else:
-                latest_success = latest_success.astimezone(UTC)
-
-            if latest_success > window_start:
-                stmt = stmt.where(LoginAttempt.attempted_at > latest_success)
-            else:
-                stmt = stmt.where(LoginAttempt.attempted_at >= window_start)
-        else:
-            stmt = stmt.where(LoginAttempt.attempted_at >= window_start)
-
-        res = await self.session.execute(stmt)
-        return int(res.scalar_one() or 0)
-
     async def get_lockout_remaining_seconds(
         self,
         identifier_hash: str,

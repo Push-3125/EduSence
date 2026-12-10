@@ -19,11 +19,6 @@ from app.core.config import settings
 logger = logging.getLogger("edusense.services.email")
 
 
-def shutdown_email_executor(wait: bool = False) -> None:
-    """No-op compatibility hook (SMTP delivery runs on Celery `emails` queue)."""
-    _ = wait
-
-
 class EmailService:
     """Service responsible for sending transactional emails via SMTP or in-memory recording."""
 
@@ -187,5 +182,4 @@ __all__ = [
     "EmailService",
     "get_email_service",
     "set_email_service",
-    "shutdown_email_executor",
 ]

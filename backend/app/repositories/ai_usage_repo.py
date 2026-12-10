@@ -374,35 +374,6 @@ class AIUsageRepository:
             "by_provider": by_provider,
         }
 
-    async def list_user_logs(
-        self,
-        user_id: uuid.UUID,
-        limit: int = 50,
-        skip: int = 0,
-    ) -> list[AIUsageLog]:
-        """Fetch paginated AI usage logs for a specific user, ordered newest first.
-
-        Args:
-            user_id: Student/user UUID.
-            limit: Maximum records to return (defaults to 50, clamped to 1..100).
-            skip: Number of records to skip (offset).
-
-        Returns:
-            List of AIUsageLog instances ordered by created_at DESC.
-        """
-        clamped_limit = max(1, min(limit, 100))
-        offset = max(0, skip)
-
-        stmt = (
-            select(AIUsageLog)
-            .where(AIUsageLog.user_id == user_id)
-            .order_by(AIUsageLog.created_at.desc())
-            .offset(offset)
-            .limit(clamped_limit)
-        )
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
-
     async def get_system_analytics(
         self,
         start_time: datetime,

@@ -271,28 +271,6 @@ async def test_citation_repo_relevance_score_clamping() -> None:
 
 
 @pytest.mark.asyncio
-async def test_citation_repo_get_citations_by_message() -> None:
-    """Verifies get_citations_by_message executes ordered select query."""
-    mock_session = AsyncMock(spec=AsyncSession)
-    mock_result = MagicMock()
-    fake_citation = AnswerCitation(
-        message_id=uuid.uuid4(),
-        chunk_id=uuid.uuid4(),
-        citation_order=1,
-        relevance_score=0.9,
-    )
-    mock_result.scalars.return_value.unique.return_value.all.return_value = [fake_citation]
-    mock_session.execute.return_value = mock_result
-
-    repo = CitationRepository(mock_session)
-    citations = await repo.get_citations_by_message(fake_citation.message_id)
-
-    assert len(citations) == 1
-    assert citations[0].citation_order == 1
-    mock_session.execute.assert_called_once()
-
-
-@pytest.mark.asyncio
 async def test_citation_repo_delete_citations() -> None:
     """Verifies delete_citations_by_message executes delete and returns count."""
     mock_session = AsyncMock(spec=AsyncSession)

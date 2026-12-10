@@ -2,7 +2,6 @@
 
 import hashlib
 import logging
-import re
 import secrets
 from typing import Annotated
 from urllib.parse import urlencode
@@ -54,8 +53,6 @@ from app.services.auth_service import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
-
-EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
 
 
 async def _check_redis_rate_limit(

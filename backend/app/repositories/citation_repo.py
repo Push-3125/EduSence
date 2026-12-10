@@ -89,29 +89,6 @@ class CitationRepository:
         await self.session.flush()
         return created
 
-    async def get_citations_by_message(
-        self,
-        message_id: uuid.UUID,
-    ) -> list[AnswerCitation]:
-        """Fetch all citations for a message ordered by citation_order ASC with chunk metadata.
-
-        Args:
-            message_id: AI message UUID.
-
-        Returns:
-            List of AnswerCitation instances in citation_order ascending order.
-        """
-        stmt = (
-            select(AnswerCitation)
-            .options(
-                joinedload(AnswerCitation.chunk).joinedload(DocumentChunk.document),
-            )
-            .where(AnswerCitation.message_id == message_id)
-            .order_by(AnswerCitation.citation_order.asc())
-        )
-        result = await self.session.execute(stmt)
-        return list(result.scalars().unique().all())
-
     async def get_citations_by_message_ids(
         self,
         message_ids: list[uuid.UUID],
