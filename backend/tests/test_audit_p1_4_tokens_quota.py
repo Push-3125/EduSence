@@ -16,7 +16,7 @@ from app.services.chapter_service import ChapterService
 from app.services.chat_service import ChatService, PrimaryRAGProvider
 from app.services.course_summary_service import CourseSummaryError, CourseSummaryService
 from app.services.sanitizer import PromptSanitizer
-from app.services.token_budget_service import TokenBudgetDecision, count_tokens
+from app.services.token_budget_service import count_tokens
 
 
 class _FakeQuotaService:

@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
-import uuid
-from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from test_auth_password_reset import FakeUserRepository
 
 from app.api.v1.auth import router as auth_router
 from app.core.security import InvalidTokenError, hash_password
 from app.main import app
 from app.services.auth_service import AuthService, get_auth_service
-from test_auth_password_reset import FakeUserRepository
 
 if not any(getattr(r, "path", "").startswith("/api/v1/auth") for r in app.routes):
     app.include_router(auth_router)

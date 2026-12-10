@@ -9,7 +9,6 @@ evaluation before returning any answer (QA-05):
 
 from __future__ import annotations
 
-import time
 import uuid
 from typing import Literal
 
@@ -75,7 +74,6 @@ class GenerationModule:
             )
 
         adapter = self._llm_provider or get_gemini_adapter()
-        t0 = time.monotonic()
         llm_resp = await adapter.agenerate_text(
             prompt=prompt,
             system_instruction=system_instruction,
@@ -84,7 +82,6 @@ class GenerationModule:
             route_to_ollama=route_to_ollama,
             fallback_reason=fallback_reason,
         )
-        latency_ms = int((time.monotonic() - t0) * 1000)
 
         evaluation = await self._grounding_checker.verify_and_ground(
             generated_text=llm_resp.text,

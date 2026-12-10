@@ -6,7 +6,6 @@ connects to SMTP (§4.2.1, §4.3.3.1, §4.5).
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import logging
 import uuid

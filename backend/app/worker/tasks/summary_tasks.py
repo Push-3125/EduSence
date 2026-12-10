@@ -10,7 +10,6 @@ Adheres strictly to EduSense Invariants & YC 2 (Audit #1, #2):
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import uuid
 from typing import Any

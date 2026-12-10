@@ -8,12 +8,9 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
-import asyncio
 import html
 import logging
-import uuid
 from collections.abc import Callable, Coroutine
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
@@ -24,7 +21,6 @@ async_session_factory = create_worker_session_factory()
 from app.repositories.exam_repo import ExamRepository
 from app.repositories.notification_repo import NotificationRepository
 from app.repositories.study_plan_repo import StudyPlanRepository
-from app.services.email_service import get_email_service
 from app.worker.async_runner import run_async
 from app.worker.celery_app import TRANSIENT_TASK_EXCEPTIONS, celery_app
 from app.worker.idempotency import idempotent_task

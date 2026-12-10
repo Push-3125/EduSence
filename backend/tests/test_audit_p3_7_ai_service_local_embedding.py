@@ -115,8 +115,13 @@ async def test_p3_7_handle_grade_resolves_near_match_at_tier2_without_llm(
             plan_code="pro",
             question_type="short_answer",
             question_content="What is CAP theorem?",
-            expected_answer="Consistency, Availability, and Partition tolerance cannot all be guaranteed simultaneously.",
-            student_answer="A distributed system cannot simultaneously ensure consistency, availability, and partition tolerance.",
+            expected_answer=(
+                "Consistency, Availability, and Partition tolerance cannot all be guaranteed simultaneously."
+            ),
+            student_answer=(
+                "A distributed system cannot simultaneously ensure consistency, "
+                "availability, and partition tolerance."
+            ),
             max_score=10.0,
             enforce_quota=False,
         )

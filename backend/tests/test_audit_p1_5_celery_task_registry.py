@@ -32,7 +32,11 @@ def _collect_dispatched_task_names() -> list[tuple[str, int, str]]:
                 task_arg = node.args[0].value
             else:
                 for kw in node.keywords:
-                    if kw.arg in {"name", "task_name"} and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                    if (
+                        kw.arg in {"name", "task_name"}
+                        and isinstance(kw.value, ast.Constant)
+                        and isinstance(kw.value.value, str)
+                    ):
                         task_arg = kw.value.value
                         break
 

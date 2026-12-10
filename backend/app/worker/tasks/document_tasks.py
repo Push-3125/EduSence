@@ -7,7 +7,6 @@ Adheres strictly to EduSense Invariants:
 - Invariant 9: Tasks pass IDs, not large payloads. Set max_retries with backoff.
 """
 
-import asyncio
 import logging
 import uuid
 from datetime import UTC, datetime
@@ -225,7 +224,6 @@ async def _scan_stuck_document_tasks_async(
 ) -> dict[str, int]:
     """Reset documents stuck in processing beyond STUCK_TASK_TIMEOUT_MINUTES and re-enqueue."""
     from app.clients.queue_client import get_queue_client
-    from app.core.config import settings
     from app.repositories.document_repo import DocumentRepository
     from app.worker.idempotency import get_idempotency_guard
 
