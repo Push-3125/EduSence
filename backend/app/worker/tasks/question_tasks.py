@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import uuid
 from collections.abc import Callable, Coroutine, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any, TypeVar
 
+from app.core.ai_types import cosine_similarity
 from app.core.database import create_worker_session_factory
 
 async_session_factory = create_worker_session_factory()
@@ -53,12 +52,7 @@ def _to_float_list(vec: Sequence[Any] | Any) -> list[float]:
 
 
 def _cosine_similarity(vec_a: Sequence[float] | Any, vec_b: Sequence[float] | Any) -> float:
-    dot = sum(float(a) * float(b) for a, b in zip(vec_a, vec_b))
-    norm_a = math.sqrt(sum(float(a) * float(a) for a in vec_a))
-    norm_b = math.sqrt(sum(float(b) * float(b) for b in vec_b))
-    if norm_a == 0 or norm_b == 0:
-        return 0.0
-    return dot / (norm_a * norm_b)
+    return cosine_similarity(vec_a, vec_b)
 
 
 @celery_app.task(

@@ -8,6 +8,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.schemas.admin_users import PaginationMeta
+
 
 class QuotaPolicyData(BaseModel):
     """Quota policy response representation."""
@@ -155,15 +157,6 @@ class AITelemetryLogData(BaseModel):
     request_status: str
     error_message: str | None = None
     created_at: datetime
-
-
-class PaginationMeta(BaseModel):
-    """Pagination metadata block."""
-
-    page: int
-    page_size: int
-    total_count: int
-    total_pages: int
 
 
 class AITelemetryLogsResponse(BaseModel):

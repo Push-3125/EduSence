@@ -158,17 +158,19 @@ class NotebookLMAskResult:
 # ---------------------------------------------------------------------------
 
 
-def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
+def cosine_similarity(vec_a: Any, vec_b: Any) -> float:
     """Compute cosine similarity between two equal-length float vectors in [-1.0, 1.0]."""
-    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
+    if vec_a is None or vec_b is None or len(vec_a) == 0 or len(vec_b) == 0 or len(vec_a) != len(vec_b):
         return 0.0
     dot = 0.0
     norm_a = 0.0
     norm_b = 0.0
     for a, b in zip(vec_a, vec_b, strict=False):
-        dot += a * b
-        norm_a += a * a
-        norm_b += b * b
+        fa = float(a)
+        fb = float(b)
+        dot += fa * fb
+        norm_a += fa * fa
+        norm_b += fb * fb
     if norm_a <= 0.0 or norm_b <= 0.0:
         return 0.0
     sim = dot / (math.sqrt(norm_a) * math.sqrt(norm_b))

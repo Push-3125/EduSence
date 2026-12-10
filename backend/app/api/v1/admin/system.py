@@ -270,8 +270,10 @@ admin_ops_router = APIRouter(prefix="/api/v1/admin", tags=["admin-system"])
 
 @admin_ops_router.post(
     "/jobs/{job_id}/retry",
+    response_model=JobRetryResponse,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Retry a failed background job (canonical /admin/jobs/{id}/retry)",
+    include_in_schema=False,
 )
 async def retry_failed_job_alias(
     job_id: uuid.UUID,
@@ -283,8 +285,10 @@ async def retry_failed_job_alias(
 
 @admin_ops_router.get(
     "/payments",
+    response_model=PaymentsReportResponse,
     status_code=status.HTTP_200_OK,
     summary="Get SePay revenue and reconciliation report (canonical /admin/payments)",
+    include_in_schema=False,
 )
 async def get_payments_report_alias(
     admin: Annotated[UserDTO, Depends(require_admin)],

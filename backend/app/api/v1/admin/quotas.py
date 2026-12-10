@@ -335,6 +335,7 @@ async def get_ai_telemetry_logs(
     response_model=QuotaPolicyListResponse,
     status_code=status.HTTP_200_OK,
     summary="List plan quota policies (alias)",
+    include_in_schema=False,
 )
 async def list_quota_policies_alias(
     admin: Annotated[UserDTO, Depends(require_admin)],
@@ -349,6 +350,7 @@ async def list_quota_policies_alias(
     response_model=QuotaPolicySingleResponse,
     status_code=status.HTTP_200_OK,
     summary="Update plan quota policy (alias)",
+    include_in_schema=False,
 )
 async def update_quota_policy_alias(
     plan_code: str,

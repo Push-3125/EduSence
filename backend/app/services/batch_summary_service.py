@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-import math
 import re
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
+from app.core.ai_types import cosine_similarity
 from app.core.interfaces import (
     EmbeddingAdapterProtocol,
     LLMAdapterProtocol,
@@ -88,17 +88,6 @@ def normalize_markdown_structure(markdown: str) -> str:
     return text.strip()
 
 
-def _cosine(vec_a: list[float], vec_b: list[float]) -> float:
-    if not vec_a or not vec_b or len(vec_a) != len(vec_b):
-        return 0.0
-    dot = sum(a * b for a, b in zip(vec_a, vec_b))
-    na = math.sqrt(sum(a * a for a in vec_a))
-    nb = math.sqrt(sum(b * b for b in vec_b))
-    if na <= 0.0 or nb <= 0.0:
-        return 0.0
-    return dot / (na * nb)
-
-
 async def postprocess_markdown_with_dedup(
     markdown: str,
     embedding_adapter: EmbeddingAdapterProtocol | None = None,
@@ -150,7 +139,7 @@ async def postprocess_markdown_with_dedup(
     kept_vectors: list[list[float]] = []
     drop_indices: set[int] = set()
     for idx, vec in zip(content_indices, vectors):
-        if any(_cosine(vec, prev) >= dedup_threshold for prev in kept_vectors):
+        if any(cosine_similarity(vec, prev) >= dedup_threshold for prev in kept_vectors):
             drop_indices.add(idx)
         else:
             kept_vectors.append(vec)

@@ -6,10 +6,10 @@ Dense Embedding & grounding signals rather than LLM self-reported numbers.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from app.core.ai_types import cosine_similarity
 from app.core.config import settings
 from app.services.retrieval_service import RetrievedChunk
 
@@ -255,12 +255,9 @@ async def compute_generation_confidence(
             return ConfidenceResult(score=0.0, level="low", breakdown={"source": feature})
 
         gv = gen_vecs[0]
-        gn = math.sqrt(sum(x * x for x in gv))
-        sims: list[float] = []
-        for sv in src_vecs:
-            sn = math.sqrt(sum(x * x for x in sv))
-            if gn > 0.0 and sn > 0.0:
-                sims.append(sum(a * b for a, b in zip(gv, sv)) / (gn * sn))
+        sims: list[float] = [
+            sim for sv in src_vecs if (sim := cosine_similarity(gv, sv)) != 0.0
+        ]
         if not sims:
             return ConfidenceResult(score=0.0, level="low", breakdown={"source": feature})
 

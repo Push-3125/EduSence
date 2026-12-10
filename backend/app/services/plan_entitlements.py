@@ -9,12 +9,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from dataclasses import dataclass, field
 from typing import Any
 
 from app.clients.redis_client import REDIS_ERRORS
-from app.core.config import settings
+from app.core.config import is_test_env, settings
 from app.core.database import async_session_factory
 from app.core.errors import PlanLimitExceededError as PlanLimitExceededError
 from app.repositories.quota_repo import QuotaPolicyRepository
@@ -97,7 +96,7 @@ def normalize_plan_code(plan_code: str | None) -> str:
 
 
 def _is_test_env() -> bool:
-    return settings.app_env == "test" or "PYTEST_CURRENT_TEST" in os.environ
+    return is_test_env()
 
 
 def default_quota_policy(plan_code: str | None) -> CachedQuotaPolicy:

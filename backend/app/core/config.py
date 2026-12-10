@@ -1,13 +1,13 @@
 """Application settings and configuration management via Pydantic Settings."""
 
 import json
+import os
 from functools import lru_cache
 from typing import Annotated, Any, Self
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
-
 
 # Known dev defaults and template placeholders that must never be used in production.
 PLACEHOLDER_SECRET_VALUES: frozenset[str] = frozenset(
@@ -442,3 +442,8 @@ def get_settings() -> Settings:
 
 
 settings: Settings = get_settings()
+
+
+def is_test_env() -> bool:
+    """Return True when running inside pytest or APP_ENV='test'."""
+    return settings.app_env == "test" or "PYTEST_CURRENT_TEST" in os.environ

@@ -19,7 +19,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import uuid
 from collections import Counter
@@ -44,7 +43,7 @@ from app.core.ai_types import (
 from app.core.ai_types import (
     truncate_text_to_tokens as truncate_text_to_tokens,
 )
-from app.core.config import settings
+from app.core.config import is_test_env, settings
 from app.core.errors import (
     TokenBudgetError,
     TokenBudgetExceededError,
@@ -308,7 +307,7 @@ class TokenBudgetService:
 
     @staticmethod
     def _is_test_env() -> bool:
-        return settings.app_env == "test" or "PYTEST_CURRENT_TEST" in os.environ
+        return is_test_env()
 
     def resolve_daily_budget(self, plan_code: str = "free") -> int:
         """Resolve fallback daily token budget (Free 15,000 / Pro 80,000 per DECISION-PO-02)."""
