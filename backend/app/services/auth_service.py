@@ -679,21 +679,66 @@ class AuthService:
         user_id: uuid.UUID,
         current_password: str,
         new_password: str,
-    ) -> None:
-        """Verify current password and update user's password hash."""
+        *,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> AuthTokensDTO:
+        """Verify current password, update hash, revoke all old sessions, and issue fresh tokens."""
         user = await self.user_repo.get_by_id(user_id)
         if user is None or not user.is_active:
             raise InactiveUserError("Tài khoản không tồn tại hoặc đã bị vô hiệu hóa.")
 
-        if not user.password_hash or not verify_password(current_password, user.password_hash):
+        if not user.password_hash or not await asyncio.to_thread(
+            verify_password, current_password, user.password_hash
+        ):
             raise InvalidCredentialsError("Mật khẩu hiện tại không chính xác.")
 
         try:
             enforce_password_strength(new_password)
         except PasswordStrengthError as exc:
             raise WeakPasswordError(str(exc), errors=exc.errors) from exc
-        new_hash = hash_password(new_password)
+        new_hash = await asyncio.to_thread(hash_password, new_password)
         await self.user_repo.update_user_password(user.id, new_hash)
+        await self.user_repo.revoke_all_user_sessions(user.id)
+
+        role_name = user.roles[0].name if user.roles else "student"
+        profile_name = user.profile.full_name if user.profile else user.email
+
+        access_token = create_access_token(
+            subject=str(user.id),
+            extra_claims={"role": role_name, "email": user.email},
+            expires_delta=timedelta(minutes=settings.access_token_expire_minutes),
+        )
+        refresh_token = create_refresh_token(
+            subject=str(user.id),
+            expires_delta=timedelta(days=settings.refresh_token_expire_days),
+        )
+        await self.user_repo.create_refresh_session(
+            user_id=user.id,
+            token_hash=hash_token(refresh_token),
+            expires_at=datetime.now(UTC) + timedelta(days=settings.refresh_token_expire_days),
+            user_agent=user_agent,
+            ip_address=ip_address,
+        )
+
+        user_dto = UserDTO(
+            id=user.id,
+            email=user.email,
+            full_name=profile_name,
+            role=role_name,
+            current_plan_code=user.current_plan_code,
+            is_active=user.is_active,
+            is_email_verified=user.is_email_verified,
+            created_at=user.created_at,
+            display_name=user.profile.display_name if user.profile else None,
+            avatar_url=user.profile.avatar_url if user.profile else None,
+        )
+        return AuthTokensDTO(
+            access_token=access_token,
+            refresh_token=refresh_token,
+            token_type="bearer",
+            user=user_dto,
+        )
 
     async def create_email_verification_otp(self, user_id: uuid.UUID) -> str:
         """Create a single-use 6-digit numeric OTP for email verification (10-minute TTL)."""

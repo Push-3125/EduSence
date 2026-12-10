@@ -99,10 +99,18 @@ export async function changePassword(payload: {
   current_password: string;
   new_password: string;
 }): Promise<PasswordResetConfirmResponse> {
-  return requestEnvelope<PasswordResetConfirmResponse>('/api/v1/auth/change-password', {
+  const res = await requestEnvelope<PasswordResetConfirmResponse>('/api/v1/auth/change-password', {
     method: 'POST',
     body: payload,
   });
+  const data = (res as { data?: { access_token?: string; refresh_token?: string } }).data;
+  if (data?.access_token) {
+    tokenStorage.setTokens({
+      access_token: data.access_token,
+      refresh_token: data.refresh_token ?? null,
+    });
+  }
+  return res;
 }
 
 export async function getGoogleAuthUrl(params?: { state?: string | null }): Promise<GoogleLoginUrlData> {

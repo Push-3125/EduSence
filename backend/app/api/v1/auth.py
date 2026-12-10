@@ -800,19 +800,26 @@ async def confirm_password_reset(
 )
 async def change_password(
     payload: ChangePasswordRequest,
+    request: Request,
     current_user: Annotated[UserDTO, Depends(get_current_active_user)],
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
 ) -> PasswordResetConfirmResponse:
-    """Change the authenticated user's password."""
+    """Change the authenticated user's password, revoke prior sessions, and issue fresh tokens."""
     try:
-        await auth_service.change_password(
+        tokens = await auth_service.change_password(
             user_id=current_user.id,
             current_password=payload.current_password,
             new_password=payload.new_password,
+            ip_address=get_client_ip(request),
+            user_agent=request.headers.get("user-agent"),
         )
         return PasswordResetConfirmResponse(
             success=True,
-            data={},
+            data={
+                "access_token": tokens.access_token,
+                "refresh_token": tokens.refresh_token,
+                "token_type": tokens.token_type,
+            },
             message="Mật khẩu đã được cập nhật thành công.",
         )
     except InvalidCredentialsError as exc:

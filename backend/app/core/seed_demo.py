@@ -98,8 +98,8 @@ async def seed_demo_accounts(session: AsyncSession) -> dict[str, Any]:
         logger.warning("Required roles ('student', 'admin') not found in database. Skipping seed.")
         return {"status": "failed", "reason": "Roles not found"}
 
-    student_hash = hash_password(student_pw) if student_pw else None
-    admin_hash = hash_password(admin_pw) if admin_pw else None
+    student_hash = await asyncio.to_thread(hash_password, student_pw) if student_pw else None
+    admin_hash = await asyncio.to_thread(hash_password, admin_pw) if admin_pw else None
 
     async def _upsert_user(
         email: str,
