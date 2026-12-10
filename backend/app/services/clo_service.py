@@ -642,7 +642,7 @@ class CLOService:
                 )
 
         # Deterministic keyword-overlap fallback for any unmapped chapter
-        summary_out: dict[str, list[str]] = {}
+        chapter_to_clo_ids: dict[uuid.UUID, list[uuid.UUID]] = {}
         for ch in chapters:
             clo_ids = mapped_result.get(ch.chapter_index)
             if clo_ids is None:
@@ -655,15 +655,29 @@ class CLOService:
                         scored.append((overlap, clo.id))
                 scored.sort(key=lambda x: x[0], reverse=True)
                 clo_ids = [cid for _, cid in scored[:3]] or [clos[0].id]
+            chapter_to_clo_ids[ch.id] = clo_ids
 
-            persisted = await self.clo_repo.replace_chapter_clos(
-                chapter_id=ch.id,
+        summary_out: dict[str, list[str]] = {}
+        if isinstance(self.clo_repo, CLORepository) and hasattr(self.clo_repo, "session"):
+            persisted_map = await self.clo_repo.replace_chapters_clos_bulk(
+                chapter_to_clo_ids=chapter_to_clo_ids,
                 course_id=course_id,
                 user_id=user_id,
-                clo_ids=clo_ids,
             )
-            await self.chapter_repo.update(ch, clo_ids=[str(c.id) for c in persisted])
-            summary_out[str(ch.id)] = [c.code for c in persisted]
+            for ch in chapters:
+                persisted = persisted_map.get(ch.id, [])
+                await self.chapter_repo.update(ch, clo_ids=[str(c.id) for c in persisted])
+                summary_out[str(ch.id)] = [c.code for c in persisted]
+        else:
+            for ch in chapters:
+                persisted = await self.clo_repo.replace_chapter_clos(
+                    chapter_id=ch.id,
+                    course_id=course_id,
+                    user_id=user_id,
+                    clo_ids=chapter_to_clo_ids[ch.id],
+                )
+                await self.chapter_repo.update(ch, clo_ids=[str(c.id) for c in persisted])
+                summary_out[str(ch.id)] = [c.code for c in persisted]
 
         return summary_out
 

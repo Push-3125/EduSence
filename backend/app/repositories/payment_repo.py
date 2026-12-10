@@ -136,6 +136,25 @@ class PaymentRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_transactions_by_references(
+        self, reference_codes: list[str]
+    ) -> dict[str, PaymentTransaction]:
+        """Batch-fetch payment transactions keyed by reference_code in a single IN query (P5.5 [M5])."""
+        unique_codes = list(dict.fromkeys(c for c in reference_codes if c))
+        if not unique_codes:
+            return {}
+        stmt = (
+            select(PaymentTransaction)
+            .options(selectinload(PaymentTransaction.subscription).selectinload(Subscription.plan))
+            .where(PaymentTransaction.reference_code.in_(unique_codes))
+        )
+        result = await self.session.execute(stmt)
+        return {
+            tx.reference_code: tx
+            for tx in result.scalars().all()
+            if tx.reference_code is not None
+        }
+
     async def lock_user_for_update(self, user_id: uuid.UUID) -> None:
         """Acquire a PostgreSQL FOR UPDATE row lock on the User row to enforce User -> Subscription lock order."""
         await self.session.execute(

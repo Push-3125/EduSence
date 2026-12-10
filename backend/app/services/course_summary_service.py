@@ -427,9 +427,22 @@ class CourseSummaryService:
                     "Môn học chưa có tài liệu nào đã được phân tích (trạng thái 'embedded'). "
                     "Vui lòng tải tài liệu lên trước khi tóm tắt."
                 )
-            # For document_outline, sample opening chunks per document without loading whole 500-page PDFs (Audit #43)
-            for doc in sorted_docs[:15]:
-                chunks = await self.chunk_repo.get_text_chunks_by_document(doc.id)
+            # For document_outline, sample opening chunks per document in a single batch IN query (P5.5 [M5])
+            target_docs = sorted_docs[:15]
+            if (
+                isinstance(self.chunk_repo, DocumentChunkRepository)
+                and hasattr(self.chunk_repo, "session")
+            ):
+                chunks_by_doc = await self.chunk_repo.get_text_chunks_by_documents(
+                    [doc.id for doc in target_docs]
+                )
+            else:
+                chunks_by_doc = {
+                    doc.id: await self.chunk_repo.get_text_chunks_by_document(doc.id)
+                    for doc in target_docs
+                }
+            for doc in target_docs:
+                chunks = chunks_by_doc.get(doc.id, [])
                 for c in chunks[:8]:
                     if c.content and c.content.strip():
                         context_blocks.append(f"[Tài liệu: {sanitize_clo_text(doc.title, self.sanitizer, 120)}] {c.content.strip()}")  # noqa: E501

@@ -108,8 +108,8 @@ class CLORepository:
         items: list[dict[str, str]],
         source: str = "syllabus_ai",
     ) -> list[CourseCLO]:
-        """Idempotently insert or update CLOs keyed by (course_id, code)."""
-        results: list[CourseCLO] = []
+        """Idempotently batch-upsert CLOs keyed by (course_id, code) in a single query per batch (P5.5 [M5])."""
+        records: list[dict[str, Any]] = []
         seen_codes: set[str] = set()
         for item in items:
             code = str(item.get("code") or "").strip()[:50]
@@ -117,14 +117,24 @@ class CLORepository:
             if not code or not desc or code.lower() in seen_codes:
                 continue
             seen_codes.add(code.lower())
-            stmt = pg_insert(CourseCLO).values(
-                id=uuid.uuid4(),
-                course_id=course_id,
-                user_id=user_id,
-                code=code,
-                description=desc,
-                source=source,
+            records.append(
+                {
+                    "id": uuid.uuid4(),
+                    "course_id": course_id,
+                    "user_id": user_id,
+                    "code": code,
+                    "description": desc,
+                    "source": source,
+                }
             )
+        if not records:
+            return []
+
+        results: list[CourseCLO] = []
+        batch_size = 200
+        for i in range(0, len(records), batch_size):
+            batch = records[i : i + batch_size]
+            stmt = pg_insert(CourseCLO).values(batch)
             upsert_stmt = stmt.on_conflict_do_update(
                 index_elements=["course_id", "code"],
                 set_={
@@ -134,7 +144,7 @@ class CLORepository:
                 },
             ).returning(CourseCLO)
             res = await self.session.execute(upsert_stmt)
-            results.append(res.scalar_one())
+            results.extend(res.scalars().all())
         await self.session.flush()
         return results
 
@@ -211,6 +221,45 @@ class CLORepository:
             self.session.add(ChapterCLOMapping(chapter_id=chapter_id, clo_id=clo.id))
         await self.session.flush()
         return valid_clos
+
+    async def replace_chapters_clos_bulk(
+        self,
+        chapter_to_clo_ids: dict[uuid.UUID, list[uuid.UUID]],
+        course_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> dict[uuid.UUID, list[CourseCLO]]:
+        """Batch-replace CLO mappings for multiple chapters in 1 SELECT + 1 DELETE + bulk INSERT (P5.5)."""
+        if not chapter_to_clo_ids:
+            return {}
+        all_clo_ids = list(
+            dict.fromkeys(cid for ids in chapter_to_clo_ids.values() for cid in ids)
+        )
+        valid_clos = await self.list_by_ids(
+            clo_ids=all_clo_ids,
+            course_id=course_id,
+            user_id=user_id,
+        )
+        valid_by_id = {c.id: c for c in valid_clos}
+
+        chapter_ids = list(chapter_to_clo_ids.keys())
+        await self.session.execute(
+            delete(ChapterCLOMapping).where(ChapterCLOMapping.chapter_id.in_(chapter_ids))
+        )
+        new_mappings: list[ChapterCLOMapping] = []
+        resolved: dict[uuid.UUID, list[CourseCLO]] = {}
+        for ch_id, requested_ids in chapter_to_clo_ids.items():
+            matched: list[CourseCLO] = []
+            seen: set[uuid.UUID] = set()
+            for cid in requested_ids:
+                if cid in valid_by_id and cid not in seen:
+                    seen.add(cid)
+                    matched.append(valid_by_id[cid])
+                    new_mappings.append(ChapterCLOMapping(chapter_id=ch_id, clo_id=cid))
+            resolved[ch_id] = matched
+        if new_mappings:
+            self.session.add_all(new_mappings)
+        await self.session.flush()
+        return resolved
 
 
 def get_clo_repo(

@@ -222,6 +222,50 @@ class DocumentChunkRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def get_text_chunks_by_documents(
+        self,
+        document_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, list[DocumentChunk]]:
+        """Batch-fetch text chunks for multiple documents without loading embeddings (P5.5 [M5])."""
+        grouped: dict[uuid.UUID, list[DocumentChunk]] = {did: [] for did in document_ids}
+        if not document_ids:
+            return grouped
+        stmt = (
+            select(DocumentChunk)
+            .options(defer(DocumentChunk.embedding))
+            .where(DocumentChunk.document_id.in_(document_ids))
+            .order_by(DocumentChunk.document_id.asc(), DocumentChunk.chunk_index.asc())
+        )
+        result = await self.session.execute(stmt)
+        for chunk in result.scalars().all():
+            grouped.setdefault(chunk.document_id, []).append(chunk)
+        return grouped
+
+    async def get_text_chunks_by_chapters(
+        self,
+        user_id: uuid.UUID,
+        chapter_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, list[DocumentChunk]]:
+        """Batch-fetch tenant-scoped text chunks for multiple chapters without embeddings (P5.5 [M5])."""
+        grouped: dict[uuid.UUID, list[DocumentChunk]] = {cid: [] for cid in chapter_ids}
+        if not chapter_ids:
+            return grouped
+        stmt = (
+            select(DocumentChunk)
+            .options(defer(DocumentChunk.embedding))
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                DocumentChunk.chapter_id.in_(chapter_ids),
+                Document.user_id == user_id,
+            )
+            .order_by(DocumentChunk.chapter_id.asc(), DocumentChunk.chunk_index.asc())
+        )
+        result = await self.session.execute(stmt)
+        for chunk in result.scalars().all():
+            if chunk.chapter_id is not None:
+                grouped.setdefault(chunk.chapter_id, []).append(chunk)
+        return grouped
+
     async def delete_chunks_by_document(self, document_id: uuid.UUID) -> int:
         """Delete all chunks belonging to a document.
 

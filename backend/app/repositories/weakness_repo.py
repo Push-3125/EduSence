@@ -174,37 +174,42 @@ class WeaknessRepository:
         course_id: uuid.UUID,
         rows: list[dict[str, Any]],
     ) -> list[UserWeaknessProfile]:
-        """Atomically upsert weakness profiles on uq_user_weakness_scope and prune removed scopes (Audit #36)."""
+        """Atomically batch-upsert weakness profiles on uq_user_weakness_scope and prune removed scopes (P5.5)."""
         now = datetime.now(UTC)
-        active_keys: set[tuple[uuid.UUID | None, uuid.UUID | None]] = set()
-        upserted: list[UserWeaknessProfile] = []
-
+        # Deduplicate by (chapter_id, clo_id) so Postgres ON CONFLICT DO UPDATE never hits a row twice
+        deduped_records: dict[tuple[uuid.UUID | None, uuid.UUID | None], dict[str, Any]] = {}
         for row in rows:
             chapter_id = row.get("chapter_id")
             clo_id = row.get("clo_id")
-            active_keys.add((chapter_id, clo_id))
             score = max(0.0, min(1.0, float(row.get("weighted_score", 0.0))))
             q_cnt = max(0, int(row.get("questions_answered", 0)))
             is_weak = bool(row.get("is_weak", False))
             topic_name = row.get("topic_name")
             if topic_name is not None:
                 topic_name = str(topic_name).strip()[:255]
-            last_attempt_at = row.get("last_attempt_at")
+            deduped_records[(chapter_id, clo_id)] = {
+                "id": uuid.uuid4(),
+                "user_id": user_id,
+                "course_id": course_id,
+                "chapter_id": chapter_id,
+                "clo_id": clo_id,
+                "topic_name": topic_name,
+                "weighted_score": score,
+                "questions_answered": q_cnt,
+                "is_weak": is_weak,
+                "last_attempt_at": row.get("last_attempt_at"),
+                "created_at": now,
+                "updated_at": now,
+            }
 
-            stmt = pg_insert(UserWeaknessProfile).values(
-                id=uuid.uuid4(),
-                user_id=user_id,
-                course_id=course_id,
-                chapter_id=chapter_id,
-                clo_id=clo_id,
-                topic_name=topic_name,
-                weighted_score=score,
-                questions_answered=q_cnt,
-                is_weak=is_weak,
-                last_attempt_at=last_attempt_at,
-                created_at=now,
-                updated_at=now,
-            )
+        active_keys = set(deduped_records.keys())
+        records = list(deduped_records.values())
+        upserted: list[UserWeaknessProfile] = []
+
+        batch_size = 200
+        for i in range(0, len(records), batch_size):
+            batch = records[i : i + batch_size]
+            stmt = pg_insert(UserWeaknessProfile).values(batch)
             upsert_stmt = stmt.on_conflict_do_update(
                 constraint="uq_user_weakness_scope",
                 set_={
@@ -217,7 +222,7 @@ class WeaknessRepository:
                 },
             ).returning(UserWeaknessProfile)
             res = await self.session.execute(upsert_stmt)
-            upserted.append(res.scalar_one())
+            upserted.extend(res.scalars().all())
 
         # Prune stale profiles for this (user_id, course_id) that no longer have history
         existing = await self.list_profiles(user_id=user_id, course_id=course_id)

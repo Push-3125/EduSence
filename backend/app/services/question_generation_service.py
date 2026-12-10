@@ -1038,6 +1038,39 @@ class QuestionGenerationService:
         seen_chunk_ids: set[uuid.UUID] = set()
         excluded = exclude_chunk_ids or set()
 
+        # Batch-fetch chapter chunks & fallback document chunks in 1-2 IN queries (P5.5 [M5])
+        chunks_by_chapter: dict[uuid.UUID, list[Any]] | None = None
+        if chapters and self._can_use_repo_method(
+            self.chunk_repo, "get_text_chunks_by_chapters", DocumentChunkRepository
+        ) and hasattr(self.chunk_repo, "session"):
+            batched = await self._safe_await(
+                self.chunk_repo.get_text_chunks_by_chapters(
+                    user_id=user_id, chapter_ids=[ch.id for ch in chapters]
+                )
+            )
+            if isinstance(batched, dict):
+                chunks_by_chapter = batched
+
+        chunks_by_doc: dict[uuid.UUID, list[Any]] | None = None
+        if chunks_by_chapter is not None:
+            missing_doc_ids = list(
+                dict.fromkeys(
+                    ch.source_document_id
+                    for ch in chapters
+                    if not chunks_by_chapter.get(ch.id)
+                    and ch.source_document_id is not None
+                    and (allowed_doc_ids is None or ch.source_document_id in allowed_doc_ids)
+                )
+            )
+            if missing_doc_ids and self._can_use_repo_method(
+                self.chunk_repo, "get_text_chunks_by_documents", DocumentChunkRepository
+            ):
+                batched_docs = await self._safe_await(
+                    self.chunk_repo.get_text_chunks_by_documents(missing_doc_ids)
+                )
+                if isinstance(batched_docs, dict):
+                    chunks_by_doc = batched_docs
+
         for ch in chapters:
             # YC 1 / Audit #22: prioritize manually edited chapter summary so quizzes reflect student edits
             if bool(getattr(ch, "is_edited", False)) and (getattr(ch, "detailed_summary", "") or "").strip():
@@ -1053,7 +1086,9 @@ class QuestionGenerationService:
                     }
                 )
             ch_chunks: list[Any] = []
-            if self._can_use_repo_method(
+            if chunks_by_chapter is not None:
+                ch_chunks = list(chunks_by_chapter.get(ch.id, []))
+            elif self._can_use_repo_method(
                 self.chunk_repo, "get_text_chunks_by_chapter", DocumentChunkRepository
             ):
                 res = await self._safe_await(
@@ -1069,7 +1104,10 @@ class QuestionGenerationService:
                 and ch.source_document_id is not None
                 and (allowed_doc_ids is None or ch.source_document_id in allowed_doc_ids)
             ):
-                doc_chunks = await self._get_doc_text_chunks(ch.source_document_id)
+                if chunks_by_doc is not None:
+                    doc_chunks = list(chunks_by_doc.get(ch.source_document_id, []))
+                else:
+                    doc_chunks = await self._get_doc_text_chunks(ch.source_document_id)
                 start_idx = ch.start_chunk_index
                 end_idx = ch.end_chunk_index
                 if start_idx is not None or end_idx is not None:

@@ -1002,6 +1002,8 @@ class PaymentService:
         activated = 0
         already_completed = 0
 
+        # Pre-parse rows and batch-fetch matching transactions in 1 IN query (P5.5 [M5])
+        parsed_rows: list[tuple[dict[str, Any], Any, int, str]] = []
         for row in rows:
             api_id = row.get("id")
             if not api_id:
@@ -1034,8 +1036,26 @@ class PaymentService:
             )
             if not ref_code:
                 continue
+            parsed_rows.append((row, api_id, amount_in, ref_code))
 
-            tx = await self.payment_repo.get_transaction_by_reference(ref_code)
+        tx_by_ref: dict[str, Any] = {}
+        if parsed_rows:
+            if (
+                isinstance(self.payment_repo, PaymentRepository)
+                and hasattr(self.payment_repo, "session")
+            ):
+                tx_by_ref = await self.payment_repo.get_transactions_by_references(
+                    [r[3] for r in parsed_rows]
+                )
+            else:
+                for _, _, _, rc in parsed_rows:
+                    if rc not in tx_by_ref:
+                        found = await self.payment_repo.get_transaction_by_reference(rc)
+                        if found is not None:
+                            tx_by_ref[rc] = found
+
+        for row, api_id, amount_in, ref_code in parsed_rows:
+            tx = tx_by_ref.get(ref_code)
             if not tx:
                 continue
 
