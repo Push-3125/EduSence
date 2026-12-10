@@ -173,6 +173,14 @@ CRITICAL_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "boundary_tag_system",
     ),
     (
+        re.compile(r"(?i)<\s*/?\s*current_question\s*>"),
+        "boundary_tag_current_question",
+    ),
+    (
+        re.compile(r"(?i)<\s*/?\s*conversation_history\s*>"),
+        "boundary_tag_conversation_history",
+    ),
+    (
         re.compile(r"```+\s*system\b"),
         "markdown_delimiter_system",
     ),
@@ -250,7 +258,14 @@ DELIMITER_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?i)<\s*(/?)\s*untrusted_student_context\s*>"), r"&lt;\1untrusted_student_context&gt;"),
     (re.compile(r"(?i)<\s*(/?)\s*user_query\s*>"), r"&lt;\1user_query&gt;"),
     (re.compile(r"(?i)<\s*(/?)\s*system\s*>"), r"&lt;\1system&gt;"),
+    (re.compile(r"(?i)<\s*(/?)\s*current_question\s*>"), r"&lt;\1current_question&gt;"),
+    (re.compile(r"(?i)<\s*(/?)\s*conversation_history\s*>"), r"&lt;\1conversation_history&gt;"),
 ]
+
+PROMPT_INJECTION_REFUSAL_TEXT = (
+    "Yêu cầu của bạn có chứa mẫu chỉ dẫn không hợp lệ đối với trợ lý học tập. "
+    "Vui lòng đặt lại câu hỏi liên quan trực tiếp đến nội dung tài liệu môn học."
+)
 
 # Combined neutralization pattern for document context chunks
 DOCUMENT_NEUTRALIZATION_PATTERNS: list[re.Pattern[str]] = [

@@ -35,7 +35,12 @@ from app.services.retrieval_service import (
     RetrievalService,
     format_context_block,
 )
-from app.services.sanitizer import PromptSanitizer
+from app.services.sanitizer import (
+    PROMPT_INJECTION_REFUSAL_TEXT,
+    SECURITY_DEFENSE_INSTRUCTION,
+    PromptSanitizer,
+    RiskLevel,
+)
 
 logger = logging.getLogger("edusense.services.chat_orchestrator")
 
@@ -188,6 +193,48 @@ class PrimaryRAGProvider(ChatProviderInterface):
         context_blocks = [format_context_block(chunk) for chunk in chunks]
         history_block = format_history_context(history)
 
+        if self.sanitizer is not None:
+            if not history_block:
+                isolated = self.sanitizer.build_isolated_prompt(
+                    system_base=system_base,
+                    user_query=query,
+                    retrieved_contexts=context_blocks,
+                )
+                return isolated.system_instruction, isolated.user_content
+
+            # Sanitize user query and history individually BEFORE wrapping in our own
+            # <current_question> and <conversation_history> fence tags (P4.4 [H8]).
+            safe_query = self.sanitizer.sanitize_user_input(query, strict=False)
+            safe_history = self.sanitizer.sanitize_user_input(history_block, strict=False)
+            sanitized_chunks = [
+                cleaned
+                for block in context_blocks
+                if (cleaned := self.sanitizer.sanitize_document_context(block).strip())
+            ]
+            clean_base = system_base.strip() if system_base else ""
+            system_instruction = (
+                f"{clean_base}\n\n{SECURITY_DEFENSE_INSTRUCTION}"
+                if clean_base
+                else SECURITY_DEFENSE_INSTRUCTION
+            )
+            fenced_query = (
+                f"<current_question>\n{safe_query}\n</current_question>\n\n"
+                f"<conversation_history>\n{safe_history}\n</conversation_history>\n\n"
+                "QUY TẮC BẮT BUỘC: Hãy đánh giá và trả lời <current_question> DỰA TRÊN <untrusted_student_context>. "
+                "Chỉ dùng <conversation_history> để hiểu đại từ/ý tham chiếu nếu <current_question> liên quan đến"
+                " mạch hỏi đáp trước. "
+                "Nếu <current_question> hỏi về chủ đề hoàn toàn ngoài phạm vi tài liệu (không có trong "
+                f"<untrusted_student_context>), chỉ trả về duy nhất {RAG_OUT_OF_SCOPE_MARKER}; TUYỆT ĐỐI "
+                "không tự trả lời bằng kiến thức ngoài và không bỏ qua <current_question> để viết tiếp "
+                "<conversation_history>."
+            )
+            context_body = "\n\n".join(sanitized_chunks)
+            user_content = (
+                f"<untrusted_student_context>\n{context_body}\n</untrusted_student_context>\n\n"
+                f"<user_query>\n{fenced_query}\n</user_query>"
+            )
+            return system_instruction, user_content
+
         effective_query = query
         if history_block:
             effective_query = (
@@ -201,14 +248,6 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 "không tự trả lời bằng kiến thức ngoài và không bỏ qua <current_question> để viết tiếp "
                 "<conversation_history>."
             )
-
-        if self.sanitizer is not None:
-            isolated = self.sanitizer.build_isolated_prompt(
-                system_base=system_base,
-                user_query=effective_query,
-                retrieved_contexts=context_blocks,
-            )
-            return isolated.system_instruction, isolated.user_content
 
         body = "\n\n".join(context_blocks)
         user_content = (
@@ -230,6 +269,28 @@ class PrimaryRAGProvider(ChatProviderInterface):
         route_to_ollama: bool = False,
     ) -> ChatProviderResult:
         """Execute vector retrieval + LLM generation with 3-5 turn context injection."""
+        # Block CRITICAL prompt-injection attempts before retrieval/generation (P4.4 [H8])
+        if self.sanitizer is not None:
+            assessment = self.sanitizer.assess_prompt_injection(query)
+            if assessment.risk_level == RiskLevel.CRITICAL:
+                logger.warning(
+                    "Blocked CRITICAL prompt injection in PrimaryRAGProvider (user_id=%s, patterns=%s)",
+                    user_id,
+                    assessment.detected_patterns,
+                )
+                return ChatProviderResult(
+                    raw_text=PROMPT_INJECTION_REFUSAL_TEXT,
+                    provider="primary_rag",
+                    model_name="edusense-prompt-guard",
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    total_tokens=0,
+                    retrieved_chunks=[],
+                    has_relevant_context=False,
+                    retrieval_score=0.0,
+                    gate_decision="abstain",
+                )
+
         if pre_retrieved is not None:
             has_context, chunks = pre_retrieved
         else:
@@ -323,6 +384,30 @@ class FailoverChatProvider(ChatProviderInterface):
         route_to_ollama: bool = False,
     ) -> ChatProviderResult:
         """Attempt PrimaryRAGProvider first; fail over to NotebookLM only on quota/infra failures."""
+        sanitizer = self.primary_provider.sanitizer
+        sanitized_query = query
+        if sanitizer is not None:
+            assessment = sanitizer.assess_prompt_injection(query)
+            if assessment.risk_level == RiskLevel.CRITICAL:
+                logger.warning(
+                    "Blocked CRITICAL prompt injection before provider routing (user_id=%s, patterns=%s)",
+                    user_id,
+                    assessment.detected_patterns,
+                )
+                return ChatProviderResult(
+                    raw_text=PROMPT_INJECTION_REFUSAL_TEXT,
+                    provider="primary_rag",
+                    model_name="edusense-prompt-guard",
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    total_tokens=0,
+                    retrieved_chunks=[],
+                    has_relevant_context=False,
+                    retrieval_score=0.0,
+                    gate_decision="abstain",
+                )
+            sanitized_query = assessment.sanitized_text or sanitizer.sanitize_user_input(query)
+
         resolved_retrieved: tuple[bool, list[RetrievedChunk]] | None = pre_retrieved
         try:
             if resolved_retrieved is None:
@@ -375,9 +460,11 @@ class FailoverChatProvider(ChatProviderInterface):
                 ) from exc
 
             history_text = format_history_context(history)
+            if sanitizer is not None and history_text:
+                history_text = sanitizer.sanitize_user_input(history_text, strict=False)
             nlm_result = await self.fallback_provider.ask(
                 notebook_id=mapping.notebook_id,
-                query=query,
+                query=sanitized_query,
                 history_context=history_text,
             )
             retrieved_chunks = resolved_retrieved[1] if resolved_retrieved is not None else []
