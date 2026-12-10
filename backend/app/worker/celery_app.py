@@ -42,6 +42,13 @@ celery_app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
+    worker_max_tasks_per_child=settings.celery_max_tasks_per_child,
+    **(
+        {"worker_max_memory_per_child": settings.celery_max_memory_per_child_kb}
+        if settings.celery_max_memory_per_child_kb
+        and settings.celery_max_memory_per_child_kb > 0
+        else {}
+    ),
     task_default_queue="default",
     task_track_started=True,
     broker_connection_retry_on_startup=True,

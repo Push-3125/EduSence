@@ -230,14 +230,16 @@ class EmbeddingAdapter:
                         )
 
                 logger.info(
-                    "Loading local dense embedding model '%s' (dim=%d, cache_dir=%s)...",
+                    "Loading local dense embedding model '%s' (dim=%d, cache_dir=%s, threads=%d)...",
                     self.model,
                     self.dimension,
                     cache_dir,
+                    settings.fastembed_threads,
                 )
                 self._local_model = TextEmbedding(
                     model_name=self.model,
                     cache_dir=cache_dir,
+                    threads=settings.fastembed_threads,
                 )
                 return self._local_model
             except Exception as exc:

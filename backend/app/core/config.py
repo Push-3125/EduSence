@@ -151,6 +151,11 @@ class Settings(BaseSettings):
     fastembed_cache_path: str = Field(
         default="/app/.fastembed_cache", alias="FASTEMBED_CACHE_PATH"
     )
+    fastembed_threads: int = Field(default=1, alias="FASTEMBED_THREADS")
+    celery_max_tasks_per_child: int = Field(default=100, alias="CELERY_MAX_TASKS_PER_CHILD")
+    celery_max_memory_per_child_kb: int | None = Field(
+        default=None, alias="CELERY_MAX_MEMORY_PER_CHILD_KB"
+    )
 
     # Token Budget & Cost Control (YC 3 / Pro 99k: Free 15k, Pro 80k)
     daily_user_token_budget: int = Field(default=15000, alias="DAILY_USER_TOKEN_BUDGET")
