@@ -293,6 +293,35 @@ async def reconcile_orphaned_revision(database_url: str, known_revisions: set[st
         await engine.dispose()
 
 
+async def verify_concurrent_indexes_valid(database_url: str) -> list[str]:
+    """Fail loudly if PostgreSQL has any INVALID index left behind by a failed CONCURRENTLY build (R-12)."""
+    async_url = database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+    engine = create_async_engine(async_url, future=True)
+    try:
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text(
+                        "SELECT c.relname "
+                        "FROM pg_index i "
+                        "JOIN pg_class c ON c.oid = i.indexrelid "
+                        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        "WHERE n.nspname = 'public' AND NOT i.indisvalid "
+                        "ORDER BY c.relname"
+                    )
+                )
+            ).scalars().all()
+            invalid_indexes = [str(r) for r in rows]
+            if invalid_indexes:
+                raise RuntimeError(
+                    "Invalid PostgreSQL index(es) detected after migration (likely failed CONCURRENTLY build): "
+                    f"{invalid_indexes}. Resolve duplicate data, DROP INDEX CONCURRENTLY, and re-run migration."
+                )
+            return invalid_indexes
+    finally:
+        await engine.dispose()
+
+
 def main() -> int:
     database_url = os.environ.get("DATABASE_URL")
     if not database_url:
@@ -311,6 +340,8 @@ def main() -> int:
     )
     if proc.returncode != 0:
         return proc.returncode
+
+    asyncio.run(verify_concurrent_indexes_valid(database_url))
 
     # Run idempotent demo seed once after migrations (never in API worker lifespan).
     try:
