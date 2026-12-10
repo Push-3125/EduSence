@@ -11,6 +11,7 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
 import re
@@ -792,8 +793,11 @@ class GradingService:
         if files:
             for f in files:
                 try:
-                    file_bytes = self.storage_client.download_file(f.minio_key)
-                    extracted_doc = self.extraction_service.extract(
+                    file_bytes = await asyncio.to_thread(
+                        self.storage_client.download_file, f.minio_key
+                    )
+                    extracted_doc = await asyncio.to_thread(
+                        self.extraction_service.extract,
                         file_bytes=file_bytes,
                         file_type=f.file_type,
                         filename=f.file_name,

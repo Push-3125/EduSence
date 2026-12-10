@@ -639,7 +639,8 @@ class DocumentService:
             try:
                 from app.services.export_service import build_content_disposition
 
-                download_url = self.storage_client.generate_presigned_download_url(
+                download_url = await asyncio.to_thread(
+                    self.storage_client.generate_presigned_download_url,
                     object_name=document.storage_object_key,
                     expires_delta=timedelta(minutes=15),
                     response_headers={

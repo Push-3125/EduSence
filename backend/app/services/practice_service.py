@@ -8,6 +8,7 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime
@@ -819,7 +820,8 @@ class PracticeService:
         file_uuid = uuid.uuid4()
         safe_storage_name = sanitize_storage_filename(file_name)
         minio_key = f"practice_attempts/{attempt_id}/{question_id}/{file_uuid}_{safe_storage_name}"
-        self.storage_client.upload_file(
+        await asyncio.to_thread(
+            self.storage_client.upload_file,
             object_name=minio_key,
             file_data=file_bytes,
             length=len(file_bytes),
@@ -881,7 +883,7 @@ class PracticeService:
         await self.practice_repo.delete_attempt_file(file_id=file_id, user_id=user_id)
 
         try:
-            self.storage_client.delete_file(minio_key)
+            await asyncio.to_thread(self.storage_client.delete_file, minio_key)
         except Exception as exc:
             logger.warning("Failed to delete MinIO object %s: %s", minio_key, exc)
 
@@ -906,7 +908,9 @@ class PracticeService:
                 f"Tệp đính kèm {file_id} không tồn tại hoặc không thuộc bài làm này."
             )
 
-        data = self.storage_client.download_file(attempt_file.minio_key)
+        data = await asyncio.to_thread(
+            self.storage_client.download_file, attempt_file.minio_key
+        )
         return data, attempt_file.file_name, attempt_file.file_type
 
     async def delete_attempt(
@@ -924,7 +928,7 @@ class PracticeService:
         files = await self.practice_repo.delete_all_attempt_files(attempt_id=attempt_id)
         for f in files:
             try:
-                self.storage_client.delete_file(f.minio_key)
+                await asyncio.to_thread(self.storage_client.delete_file, f.minio_key)
             except Exception as exc:
                 logger.warning("Failed to clean up MinIO file %s: %s", f.minio_key, exc)
 
