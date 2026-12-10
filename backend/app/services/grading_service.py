@@ -2042,7 +2042,16 @@ class GradingService:
         owner_user_id = user_id or (getattr(bank, "user_id", None) if bank else None)
 
         # 1. Try vector retrieval of the exact document chunk from DocumentChunk (Audit #7: tenant-scoped)
-        q_embedding = getattr(q, "question_embedding", None)
+        # Avoid triggering synchronous lazy load when question_embedding was deferred (P5.3 [H14])
+        q_embedding = None
+        try:
+            from sqlalchemy import inspect as sa_inspect
+
+            state = sa_inspect(q, raiseerr=False)
+            if state is None or "question_embedding" not in state.unloaded:
+                q_embedding = getattr(q, "question_embedding", None)
+        except Exception:
+            q_embedding = getattr(q, "question_embedding", None)
         if session and q_embedding is not None and owner_user_id is not None:
             try:
                 doc_id = getattr(bank, "document_id", None) if bank else None

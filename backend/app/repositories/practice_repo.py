@@ -15,11 +15,30 @@ from typing import Annotated, Any
 from fastapi import Depends
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.core.database import get_db
 from app.models.practice import AttemptFile, PracticeAnswerResult, PracticeAttempt
-from app.repositories.question_repo import QuestionBank
+from app.models.question import Question, QuestionBank, QuestionBankItem
+
+
+def _attempt_detail_options() -> tuple[Any, ...]:
+    """Explicit eager-loading strategy for PracticeAttempt avoiding overlapping selectinloads & 384-d vectors."""
+    return (
+        joinedload(PracticeAttempt.bank).joinedload(QuestionBank.document),
+        joinedload(PracticeAttempt.bank).joinedload(QuestionBank.course),
+        joinedload(PracticeAttempt.bank)
+        .selectinload(QuestionBank.questions)
+        .defer(Question.question_embedding),
+        joinedload(PracticeAttempt.bank)
+        .selectinload(QuestionBank.bank_items)
+        .joinedload(QuestionBankItem.question)
+        .defer(Question.question_embedding),
+        selectinload(PracticeAttempt.results)
+        .joinedload(PracticeAnswerResult.question)
+        .defer(Question.question_embedding),
+        selectinload(PracticeAttempt.files),
+    )
 
 # ---------------------------------------------------------------------------
 # SQLAlchemy Models
@@ -66,10 +85,7 @@ class PracticeRepository:
         stmt = (
             select(PracticeAttempt)
             .where(PracticeAttempt.id == attempt.id)
-            .options(
-                selectinload(PracticeAttempt.results),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
-            )
+            .options(*_attempt_detail_options())
         )
         res = await self.session.execute(stmt)
         return res.scalar_one()
@@ -94,12 +110,7 @@ class PracticeRepository:
                 PracticeAttempt.id == attempt_id,
                 PracticeAttempt.user_id == user_id,
             )
-            .options(
-                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
-            )
+            .options(*_attempt_detail_options())
         )
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
@@ -135,10 +146,7 @@ class PracticeRepository:
             .order_by(PracticeAttempt.created_at.desc())
             .offset(skip)
             .limit(limit)
-            .options(
-                selectinload(PracticeAttempt.results),
-                selectinload(PracticeAttempt.bank),
-            )
+            .options(*_attempt_detail_options())
         )
         res = await self.session.execute(stmt)
         items = list(res.scalars().all())
@@ -297,12 +305,7 @@ class PracticeRepository:
         reload_stmt = (
             select(PracticeAttempt)
             .where(PracticeAttempt.id == attempt_id)
-            .options(
-                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
-            )
+            .options(*_attempt_detail_options())
             .execution_options(populate_existing=True)
         )
         reloaded_res = await self.session.execute(reload_stmt)
@@ -345,12 +348,7 @@ class PracticeRepository:
         reload_stmt = (
             select(PracticeAttempt)
             .where(PracticeAttempt.id == attempt_id)
-            .options(
-                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
-            )
+            .options(*_attempt_detail_options())
             .execution_options(populate_existing=True)
         )
         reloaded_res = await self.session.execute(reload_stmt)
@@ -422,12 +420,7 @@ class PracticeRepository:
         reload_stmt = (
             select(PracticeAttempt)
             .where(PracticeAttempt.id == attempt_id)
-            .options(
-                selectinload(PracticeAttempt.results).selectinload(PracticeAnswerResult.question),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.questions),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.document),
-                selectinload(PracticeAttempt.bank).selectinload(QuestionBank.course),
-            )
+            .options(*_attempt_detail_options())
             .execution_options(populate_existing=True)
         )
         reloaded_res = await self.session.execute(reload_stmt)

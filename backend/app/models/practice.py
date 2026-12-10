@@ -91,12 +91,12 @@ class PracticeAttempt(Base):
         "PracticeAnswerResult",
         back_populates="attempt",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
         order_by="PracticeAnswerResult.created_at.asc()",
     )
     bank: Mapped[QuestionBank] = relationship(
         "QuestionBank",
-        lazy="selectin",
+        lazy="raise",
     )
     user: Mapped[User] = relationship(
         "User",
@@ -106,7 +106,7 @@ class PracticeAttempt(Base):
         "AttemptFile",
         back_populates="attempt",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
         order_by="AttemptFile.created_at.asc()",
     )
 
@@ -197,7 +197,7 @@ class PracticeAnswerResult(Base):
     )
     question: Mapped[Question] = relationship(
         "Question",
-        lazy="selectin",
+        lazy="raise",
     )
 
     __table_args__ = (

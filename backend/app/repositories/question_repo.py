@@ -15,7 +15,7 @@ from fastapi import Depends
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
@@ -91,10 +91,12 @@ class QuestionRepository:
         stmt = (
             select(QuestionBank)
             .options(
-                selectinload(QuestionBank.questions),
-                selectinload(QuestionBank.bank_items).selectinload(QuestionBankItem.question),
-                selectinload(QuestionBank.document),
-                selectinload(QuestionBank.course),
+                selectinload(QuestionBank.questions).defer(Question.question_embedding),
+                selectinload(QuestionBank.bank_items)
+                .joinedload(QuestionBankItem.question)
+                .defer(Question.question_embedding),
+                joinedload(QuestionBank.document),
+                joinedload(QuestionBank.course),
             )
             .where(QuestionBank.id == bank_id, QuestionBank.user_id == user_id)
             .execution_options(populate_existing=True)
@@ -140,8 +142,10 @@ class QuestionRepository:
         stmt = (
             select(QuestionBank)
             .options(
-                selectinload(QuestionBank.questions),
-                selectinload(QuestionBank.bank_items).selectinload(QuestionBankItem.question),
+                selectinload(QuestionBank.questions).defer(Question.question_embedding),
+                selectinload(QuestionBank.bank_items)
+                .joinedload(QuestionBankItem.question)
+                .defer(Question.question_embedding),
             )
             .where(*conditions)
             .execution_options(populate_existing=True)
@@ -200,8 +204,10 @@ class QuestionRepository:
         stmt = (
             select(QuestionBank)
             .options(
-                selectinload(QuestionBank.questions),
-                selectinload(QuestionBank.bank_items).selectinload(QuestionBankItem.question),
+                selectinload(QuestionBank.questions).defer(Question.question_embedding),
+                selectinload(QuestionBank.bank_items)
+                .joinedload(QuestionBankItem.question)
+                .defer(Question.question_embedding),
             )
             .where(*conditions)
             .order_by(QuestionBank.created_at.desc())

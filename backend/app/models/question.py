@@ -85,14 +85,14 @@ class QuestionBank(Base):
         back_populates="question_bank",
         order_by="Question.created_at.asc()",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
     )
     bank_items: Mapped[list[QuestionBankItem]] = relationship(
         "QuestionBankItem",
         back_populates="bank",
         order_by="QuestionBankItem.position.asc()",
         cascade="all, delete-orphan",
-        lazy="selectin",
+        lazy="raise",
     )
     user: Mapped[User] = relationship("User", lazy="select")
     course: Mapped[Course | None] = relationship("Course", lazy="select")
@@ -262,7 +262,7 @@ class QuestionBankItem(Base):
     )
     question: Mapped[Question] = relationship(
         "Question",
-        lazy="selectin",
+        lazy="raise",
     )
 
     __table_args__ = (
