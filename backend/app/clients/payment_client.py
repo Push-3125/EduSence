@@ -116,7 +116,25 @@ class SePayPaymentClient:
         signature_header: str | None = None,
         timestamp_header: str | None = None,
     ) -> None:
-        """Verify inbound SePay webhook via HMAC-SHA256 or API Key fail-closed."""
+        """Verify inbound SePay webhook via HMAC-SHA256 or API Key fail-closed.
+
+        When SEPAY_WEBHOOK_SECRET is configured, valid HMAC signature + timestamp is
+        strictly required — never downgrade to static API key authentication.
+        """
+        webhook_secret = getattr(self.settings, "sepay_webhook_secret", None)
+        has_webhook_secret = bool(webhook_secret and webhook_secret.strip())
+
+        if has_webhook_secret:
+            if not signature_header or not signature_header.strip():
+                logger.warning("SePay HMAC webhook rejected: Missing X-SePay-Signature header.")
+                raise PaymentClientAuthError("Missing X-SePay-Signature header.")
+            self._verify_hmac_signature(
+                raw_body=raw_body,
+                signature_header=signature_header,
+                timestamp_header=timestamp_header,
+            )
+            return
+
         if signature_header and signature_header.strip():
             self._verify_hmac_signature(
                 raw_body=raw_body,
@@ -126,13 +144,8 @@ class SePayPaymentClient:
             return
 
         configured_key = self.settings.sepay_api_key
-        webhook_secret = getattr(self.settings, "sepay_webhook_secret", None)
         normalized_env = self.settings.app_env.strip().lower()
         is_dev_env = normalized_env in {"development", "dev", "test", "local"}
-
-        if webhook_secret and webhook_secret.strip() and (not configured_key or not configured_key.strip()):
-            logger.warning("SePay HMAC webhook rejected: Missing X-SePay-Signature header.")
-            raise PaymentClientAuthError("Missing X-SePay-Signature header.")
 
         if not configured_key or not configured_key.strip():
             if is_dev_env and self.settings.allow_insecure_webhook:
