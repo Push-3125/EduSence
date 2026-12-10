@@ -1092,27 +1092,36 @@ class PaymentService:
                         if found is not None:
                             tx_by_ref[rc] = found
 
+        tx_snapshots: dict[str, tuple[str, Any, Any, int]] = {
+            rc: (t.status, t.provider_payload, t.sepay_transaction_id, t.amount_vnd)
+            for rc, t in tx_by_ref.items()
+        }
+        session = getattr(self.payment_repo, "session", None)
+        can_commit = session is not None and callable(getattr(session, "commit", None))
+        can_rollback = session is not None and callable(getattr(session, "rollback", None))
+
         for row, api_id, amount_in, ref_code in parsed_rows:
-            tx = tx_by_ref.get(ref_code)
-            if not tx:
+            tx_snap = tx_snapshots.get(ref_code)
+            if not tx_snap:
                 continue
 
+            tx_status, tx_provider_payload, tx_sepay_id, tx_amount_vnd = tx_snap
             matched += 1
             api_tx_id = f"api_v2:{api_id}"
             row_ref = str(row.get("reference_number") or row.get("referenceCode") or "").strip()
 
-            if tx.status == "completed":
-                recorded_payload = tx.provider_payload if isinstance(tx.provider_payload, dict) else {}
+            if tx_status == "completed":
+                recorded_payload = tx_provider_payload if isinstance(tx_provider_payload, dict) else {}
                 recorded_ref = str(
                     recorded_payload.get("referenceCode") or recorded_payload.get("reference_number") or ""
                 ).strip()
-                if str(tx.sepay_transaction_id or "").strip() == api_tx_id:
+                if str(tx_sepay_id or "").strip() == api_tx_id:
                     already_completed += 1
                     continue
                 if recorded_ref and row_ref and recorded_ref == row_ref:
                     already_completed += 1
                     continue
-                if (not recorded_ref or not row_ref) and amount_in == tx.amount_vnd:
+                if (not recorded_ref or not row_ref) and amount_in == tx_amount_vnd:
                     already_completed += 1
                     continue
 
@@ -1129,7 +1138,23 @@ class PaymentService:
                 "source": "reconciliation",
                 "sepay_api_id": str(api_id),
             }
-            res = await self.process_sepay_webhook(payload=normalized_payload, _skip_auth=True)
+            # Commit each transaction independently so a failure on a later row
+            # cannot roll back previously activated subscriptions (R-3).
+            try:
+                res = await self.process_sepay_webhook(payload=normalized_payload, _skip_auth=True)
+                if can_commit:
+                    await session.commit()
+            except Exception as exc:
+                if can_rollback:
+                    await session.rollback()
+                logger.error(
+                    "SePay reconciliation error for api_tx_id=%s ref=%s: %s",
+                    api_tx_id,
+                    ref_code,
+                    exc,
+                )
+                continue
+
             if res.processed and not res.deduplicated:
                 activated += 1
             elif res.outcome == "already_completed":
