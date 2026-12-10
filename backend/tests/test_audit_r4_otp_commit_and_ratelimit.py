@@ -259,7 +259,7 @@ async def test_r4_postgres_otp_lockout_persists_across_rollback() -> None:
                 email=email,
                 password_hash="not-used",
                 is_active=True,
-                is_verified=True,
+                is_email_verified=True,
                 current_plan_code="free",
             )
             setup_session.add(user)

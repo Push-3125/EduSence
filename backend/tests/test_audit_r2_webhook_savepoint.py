@@ -233,7 +233,7 @@ async def test_r2_postgres_phase2_failure_persists_failed_webhook_event_on_commi
                 email=f"r2_{uuid.uuid4().hex[:8]}@edusense.local",
                 password_hash="not-used",
                 is_active=True,
-                is_verified=True,
+                is_email_verified=True,
                 current_plan_code="free",
             )
             setup_session.add(user)
