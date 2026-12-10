@@ -133,7 +133,7 @@ x-ai-provider-env: &ai-provider-env
 
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.7-pg16
     container_name: edusense-postgres
     restart: always
     environment:

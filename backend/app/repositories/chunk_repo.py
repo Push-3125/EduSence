@@ -8,6 +8,7 @@ Chunks table has UNIQUE(document_id, chunk_index) with ON CONFLICT DO UPDATE."
 """
 
 import hashlib
+import logging
 import uuid
 from typing import Annotated, Any
 
@@ -23,6 +24,8 @@ from app.core.database import get_db
 from app.models.chunk import DocumentChunk
 from app.repositories.chapter_repo import CourseChapter  # noqa: F401
 from app.repositories.document_repo import Document
+
+logger = logging.getLogger("edusense.repositories.chunk")
 
 
 class ChunkIdGenerator:
@@ -375,7 +378,11 @@ class DocumentChunkRepository:
         bind = getattr(self.session, "bind", None)
         dialect_name = getattr(getattr(bind, "dialect", None), "name", None)
         if dialect_name == "postgresql":
-            await self.session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+            try:
+                async with self.session.begin_nested():
+                    await self.session.execute(text("SET LOCAL hnsw.iterative_scan = relaxed_order"))
+            except Exception:
+                logger.debug("pgvector hnsw.iterative_scan is unsupported on this server; continuing with default scan")
 
     async def search_lexical_chunks(
         self,
