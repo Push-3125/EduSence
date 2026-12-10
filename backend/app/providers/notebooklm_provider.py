@@ -243,25 +243,33 @@ class NotebookLMFallbackProvider:
                 yield client
             return
 
+        def _write_temp_cookie_file(data: dict[str, Any]) -> str:
+            fd, path = tempfile.mkstemp(prefix="edusense_nlm_", suffix=".json")
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+            return path
+
+        def _remove_temp_cookie_file(path: str) -> None:
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
         client_cls = _import_notebooklm_client_cls()
         tmp_path: str | None = None
         try:
-            fd, tmp_path = tempfile.mkstemp(prefix="edusense_nlm_", suffix=".json")
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(session_dict, handle)
-            try:
-                os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
+            tmp_path = await asyncio.to_thread(_write_temp_cookie_file, session_dict)
             client_cm = await client_cls.from_storage(tmp_path)
             async with client_cm as client:
                 yield client
         finally:
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
+            if tmp_path:
+                await asyncio.to_thread(_remove_temp_cookie_file, tmp_path)
 
     def _classify_and_map_error(self, exc: Exception) -> NotebookLMError:
         """Classify upstream NotebookLM errors into strict domain exceptions with redacted messages."""

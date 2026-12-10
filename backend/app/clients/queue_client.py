@@ -7,6 +7,7 @@ in Celery task headers for end-to-end distributed tracing.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -58,6 +59,25 @@ class TaskQueueClient:
             task_id,
         )
         return task_id
+
+    async def adispatch_task(
+        self,
+        task_name: str,
+        *,
+        args: list[Any] | tuple[Any, ...] | None = None,
+        kwargs: dict[str, Any] | None = None,
+        queue: str | None = None,
+        countdown: int | None = None,
+    ) -> str:
+        """Non-blocking async wrapper offloading celery_app.send_task to a thread (P3.11 [L2])."""
+        return await asyncio.to_thread(
+            self.dispatch_task,
+            task_name,
+            args=args,
+            kwargs=kwargs,
+            queue=queue,
+            countdown=countdown,
+        )
 
     def enqueue_document_ingestion(
         self,

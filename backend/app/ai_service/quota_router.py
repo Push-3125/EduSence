@@ -12,6 +12,7 @@ Enforces:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import logging
@@ -661,7 +662,9 @@ class RequestRouter:
 
         threshold = int(getattr(settings, "auto_async_char_threshold", 15000))
         if req.allow_auto_async and req.document_id is not None and len(req.prompt) > threshold:
-            task_id = get_queue_client().dispatch_task(
+            qc = get_queue_client()
+            task_id = await asyncio.to_thread(
+                qc.dispatch_task,
                 "app.worker.tasks.summary.generate_summary",
                 kwargs={
                     "job_id": str(req.job_id or uuid.uuid4()),
