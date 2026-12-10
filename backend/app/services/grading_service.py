@@ -1131,6 +1131,7 @@ class GradingService:
         results_data: list[dict[str, Any]] = []
         has_pending_essay: bool = False
         attempt_quota_state: dict[str, Any] = {"reserved": False, "stack": AsyncExitStack()}
+        question_embeddings_map = await self._load_question_embeddings_map(questions)
 
         # 3. Evaluate each question
         for q in questions:
@@ -1161,7 +1162,10 @@ class GradingService:
                         feedback = f"Chưa chính xác !\n\nĐáp án đúng là {correct_ans}.{exp_suffix}".strip()
 
                 rationale = await self._build_question_rationale(
-                    q=q, bank=attempt.bank, user_id=user_id
+                    q=q,
+                    bank=attempt.bank,
+                    user_id=user_id,
+                    question_embedding=question_embeddings_map.get(q.id),
                 )
                 mcq_conf = compute_grading_confidence(
                     grading_tier="deterministic_mcq", is_deterministic=True
@@ -1200,7 +1204,10 @@ class GradingService:
                             "max_score": max_score_per_q,
                             "feedback": "Bạn chưa nhập câu trả lời cho câu hỏi ngắn này.",
                             "rationale": await self._build_question_rationale(
-                                q=q, bank=attempt.bank, user_id=user_id
+                                q=q,
+                                bank=attempt.bank,
+                                user_id=user_id,
+                                question_embedding=question_embeddings_map.get(q.id),
                             ),
                             "rubric_breakdown": None,
                             "reference_answer": correct_ans,
@@ -1233,7 +1240,10 @@ class GradingService:
                                 "max_score": max_score_per_q,
                                 "feedback": tier_decision.feedback or "Chính xác !",
                                 "rationale": await self._build_question_rationale(
-                                    q=q, bank=attempt.bank, user_id=user_id
+                                    q=q,
+                                    bank=attempt.bank,
+                                    user_id=user_id,
+                                    question_embedding=question_embeddings_map.get(q.id),
                                 ),
                                 "rubric_breakdown": None,
                                 "reference_answer": correct_ans,
@@ -1258,7 +1268,10 @@ class GradingService:
                                 "max_score": max_score_per_q,
                                 "feedback": tier_decision.feedback,
                                 "rationale": await self._build_question_rationale(
-                                    q=q, bank=attempt.bank, user_id=user_id
+                                    q=q,
+                                    bank=attempt.bank,
+                                    user_id=user_id,
+                                    question_embedding=question_embeddings_map.get(q.id),
                                 ),
                                 "rubric_breakdown": None,
                                 "reference_answer": correct_ans,
@@ -1520,6 +1533,8 @@ class GradingService:
         for f in attempt_files:
             files_by_q.setdefault(f.question_id, []).append(f)
 
+        question_embeddings_map = await self._load_question_embeddings_map(questions)
+
         for q in questions:
             existing_res = existing_results_map.get(q.id)
             student_ans = (existing_res.answer_text or "").strip() if existing_res else ""
@@ -1563,7 +1578,10 @@ class GradingService:
                             feedback = f"Chưa chính xác !\n\nĐáp án đúng là {correct_ans}.{exp_suffix}".strip()
 
                     rationale = await self._build_question_rationale(
-                        q=q, bank=attempt.bank, user_id=user_id
+                        q=q,
+                        bank=attempt.bank,
+                        user_id=user_id,
+                        question_embedding=question_embeddings_map.get(q.id),
                     )
                     mcq_conf = compute_grading_confidence(
                         grading_tier="deterministic_mcq", is_deterministic=True
@@ -1601,7 +1619,10 @@ class GradingService:
                             "max_score": max_score_per_q,
                             "feedback": "Bạn chưa nhập câu trả lời cho câu hỏi ngắn này.",
                             "rationale": await self._build_question_rationale(
-                                q=q, bank=attempt.bank, user_id=user_id
+                                q=q,
+                                bank=attempt.bank,
+                                user_id=user_id,
+                                question_embedding=question_embeddings_map.get(q.id),
                             ),
                             "rubric_breakdown": None,
                             "reference_answer": correct_ans,
@@ -1634,7 +1655,10 @@ class GradingService:
                                 "max_score": max_score_per_q,
                                 "feedback": tier_decision.feedback or "Chính xác !",
                                 "rationale": await self._build_question_rationale(
-                                    q=q, bank=attempt.bank, user_id=user_id
+                                    q=q,
+                                    bank=attempt.bank,
+                                    user_id=user_id,
+                                    question_embedding=question_embeddings_map.get(q.id),
                                 ),
                                 "rubric_breakdown": None,
                                 "reference_answer": correct_ans,
@@ -1659,7 +1683,10 @@ class GradingService:
                                 "max_score": max_score_per_q,
                                 "feedback": tier_decision.feedback,
                                 "rationale": await self._build_question_rationale(
-                                    q=q, bank=attempt.bank, user_id=user_id
+                                    q=q,
+                                    bank=attempt.bank,
+                                    user_id=user_id,
+                                    question_embedding=question_embeddings_map.get(q.id),
                                 ),
                                 "rubric_breakdown": None,
                                 "reference_answer": correct_ans,
@@ -1860,12 +1887,31 @@ class GradingService:
 
         return AttemptResultDTO.from_orm_model(updated_attempt)
 
+    async def _load_question_embeddings_map(
+        self,
+        questions: list[Question],
+    ) -> dict[uuid.UUID, list[float]]:
+        """Batch-load deferred Question.question_embedding vectors in 1 query for rationale lookup (R-7)."""
+        q_ids = [q.id for q in questions if getattr(q, "id", None) is not None]
+        if not q_ids:
+            return {}
+        loader = getattr(self.question_repo, "get_question_embeddings_map", None)
+        if not callable(loader):
+            return {}
+        try:
+            loaded = await loader(q_ids)
+            return loaded if isinstance(loaded, dict) else {}
+        except Exception as exc:
+            logger.debug("Batch question_embedding lookup skipped: %s", exc)
+            return {}
+
     async def _build_question_rationale(
         self,
         q: Question,
         bank: QuestionBank | None = None,
         *,
         user_id: uuid.UUID | None = None,
+        question_embedding: list[float] | None = None,
     ) -> str:
         """Construct a formatted markdown academic rationale with exact document file, slide/page, and cited text."""
         source_file = ""
@@ -1875,16 +1921,23 @@ class GradingService:
         owner_user_id = user_id or (getattr(bank, "user_id", None) if bank else None)
 
         # 1. Try vector retrieval of the exact document chunk from DocumentChunk (Audit #7: tenant-scoped)
-        # Avoid triggering synchronous lazy load when question_embedding was deferred (P5.3 [H14])
-        q_embedding = None
-        try:
-            from sqlalchemy import inspect as sa_inspect
+        # Prefer preloaded batch embedding (R-7); otherwise read loaded attribute or fetch by ID
+        # without triggering synchronous lazy load on deferred columns (P5.3 [H14]).
+        q_embedding = question_embedding
+        if q_embedding is None:
+            is_unloaded = False
+            try:
+                from sqlalchemy import inspect as sa_inspect
 
-            state = sa_inspect(q, raiseerr=False)
-            if state is None or "question_embedding" not in state.unloaded:
+                state = sa_inspect(q, raiseerr=False)
+                is_unloaded = state is not None and "question_embedding" in state.unloaded
+                if not is_unloaded:
+                    q_embedding = getattr(q, "question_embedding", None)
+            except Exception:
                 q_embedding = getattr(q, "question_embedding", None)
-        except Exception:
-            q_embedding = getattr(q, "question_embedding", None)
+            if q_embedding is None and is_unloaded and getattr(q, "id", None) is not None:
+                loaded_map = await self._load_question_embeddings_map([q])
+                q_embedding = loaded_map.get(q.id)
         if session and q_embedding is not None and owner_user_id is not None:
             try:
                 doc_id = getattr(bank, "document_id", None) if bank else None

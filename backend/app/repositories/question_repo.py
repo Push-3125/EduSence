@@ -104,6 +104,20 @@ class QuestionRepository:
         res = await self.session.execute(stmt)
         return res.scalar_one_or_none()
 
+    async def get_question_embeddings_map(
+        self,
+        question_ids: list[uuid.UUID],
+    ) -> dict[uuid.UUID, list[float]]:
+        """Batch-load question_embedding vectors for a list of question IDs in 1 query (R-7)."""
+        if not question_ids:
+            return {}
+        stmt = select(Question.id, Question.question_embedding).where(
+            Question.id.in_(question_ids),
+            Question.question_embedding.isnot(None),
+        )
+        res = await self.session.execute(stmt)
+        return {qid: list(emb) for qid, emb in res.all() if emb is not None}
+
     async def bank_exists(
         self,
         user_id: uuid.UUID,
