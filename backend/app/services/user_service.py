@@ -196,7 +196,7 @@ class UserService:
 
         from app.core.auth_cache import invalidate_cached_auth_user
 
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=getattr(self.user_repo, "session", None))
 
         email = profile.user.email if profile.user else ""
 
@@ -235,7 +235,7 @@ class UserService:
             raise NotFoundError(f"User {user_id} not found.")
         from app.core.auth_cache import invalidate_cached_auth_user
 
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=getattr(self.user_repo, "session", None))
         return bool(user.ai_data_consent), user.ai_consent_accepted_at
 
 

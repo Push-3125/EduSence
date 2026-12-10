@@ -367,7 +367,7 @@ class AdminUserService:
         else:
             from app.core.auth_cache import invalidate_cached_auth_user
 
-            await invalidate_cached_auth_user(student_id)
+            await invalidate_cached_auth_user(student_id, session=getattr(self.user_repo, "session", None))
             event_type = "account_activated"
             severity = "info"
 
@@ -532,7 +532,7 @@ class AdminUserService:
         )
         from app.core.auth_cache import invalidate_cached_auth_user
 
-        await invalidate_cached_auth_user(student_id)
+        await invalidate_cached_auth_user(student_id, session=getattr(self.user_repo, "session", None))
 
 
 def get_admin_user_service(

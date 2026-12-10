@@ -152,7 +152,7 @@ class UserRepository:
         )
         await self.session.execute(stmt)
         await self.session.flush()
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=self.session)
 
     async def get_profile_by_user_id(
         self, user_id: uuid.UUID
@@ -195,7 +195,7 @@ class UserRepository:
 
         profile.updated_at = datetime.now(UTC)
         await self.session.flush()
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=self.session)
         return profile
 
     async def update_profile_avatar(
@@ -209,7 +209,7 @@ class UserRepository:
         )
         await self.session.execute(stmt)
         await self.session.flush()
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=self.session)
 
     async def update_last_login(
         self,
@@ -440,7 +440,7 @@ class UserRepository:
         await self.session.flush()
         updated = bool((getattr(result, "rowcount", 0) or 0) > 0)
         if updated:
-            await invalidate_cached_auth_user(user_id)
+            await invalidate_cached_auth_user(user_id, session=self.session)
         return updated
 
     async def update_user_plan(
@@ -458,7 +458,7 @@ class UserRepository:
         await self.session.flush()
         updated = bool((getattr(result, "rowcount", 0) or 0) > 0)
         if updated:
-            await invalidate_cached_auth_user(user_id)
+            await invalidate_cached_auth_user(user_id, session=self.session)
         return updated
 
     async def list_users(
@@ -550,7 +550,7 @@ class UserRepository:
         user.is_active = is_active
         user.updated_at = datetime.now(UTC)
         await self.session.flush()
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=self.session)
         return user
 
     async def get_active_users_count(self) -> int:

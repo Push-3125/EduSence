@@ -13,7 +13,7 @@ import logging
 import time
 import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from app.clients.redis_client import REDIS_ERRORS, get_redis_client
 from app.core.config import settings
@@ -26,6 +26,7 @@ logger = logging.getLogger("edusense.core.auth_cache")
 AUTH_USER_CACHE_PREFIX = "cache:auth:user:"
 AUTH_USER_CACHE_TTL_SECONDS = 60
 TOKEN_INVALID_BEFORE_PREFIX = "token_invalid_before:"
+PENDING_AUTH_CACHE_INVALIDATIONS_KEY = "_edusense_pending_auth_cache_invalidations"
 
 
 def _build_key(user_id: uuid.UUID) -> str:
@@ -85,8 +86,21 @@ async def set_cached_auth_user(
         logger.debug("Auth cache store skipped for %s: %s", user_dto.id, exc)
 
 
-async def invalidate_cached_auth_user(user_id: uuid.UUID) -> None:
-    """Evict a user's cached UserDTO immediately upon account/profile/plan mutation."""
+async def invalidate_cached_auth_user(
+    user_id: uuid.UUID,
+    *,
+    session: Any = None,
+) -> None:
+    """Evict a user's cached UserDTO after DB commit (or immediately if outside a transaction) (R-8)."""
+    if (
+        session is not None
+        and getattr(session, "_supports_post_commit_invalidation", False)
+        and callable(getattr(session, "in_transaction", None))
+        and session.in_transaction()
+    ):
+        pending = session.info.setdefault(PENDING_AUTH_CACHE_INVALIDATIONS_KEY, set())
+        pending.add(user_id)
+        return
     try:
         await get_redis_client().delete(_build_key(user_id))
     except Exception as exc:
@@ -130,6 +144,7 @@ async def is_token_invalidated(user_id: uuid.UUID, token_issued_at: float) -> bo
 __all__ = [
     "AUTH_USER_CACHE_PREFIX",
     "AUTH_USER_CACHE_TTL_SECONDS",
+    "PENDING_AUTH_CACHE_INVALIDATIONS_KEY",
     "TOKEN_INVALID_BEFORE_PREFIX",
     "get_cached_auth_user",
     "invalidate_cached_auth_user",

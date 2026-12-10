@@ -12,6 +12,8 @@ from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.core.database import create_worker_session_factory
 from app.repositories.job_repo import TaskIdempotencyRepository
 from app.repositories.notification_repo import NotificationRepository
@@ -86,7 +88,7 @@ def scan_and_downgrade_expired_subscriptions(
             payment_repo = PaymentRepository(session)
             notif_repo = NotificationRepository(session)
             idemp_repo = TaskIdempotencyRepository(session)
-            use_pg_idempotency = type(session).__module__.startswith("sqlalchemy")
+            use_pg_idempotency = isinstance(session, AsyncSession) or type(session).__module__.startswith("sqlalchemy")
 
             expired_subs = await payment_repo.get_expired_active_subscriptions(limit=limit)
             scanned_count = len(expired_subs)

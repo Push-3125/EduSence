@@ -31,6 +31,29 @@ class Base(DeclarativeBase):
     """Base class for all SQLAlchemy declarative models."""
 
 
+class EduSenseAsyncSession(AsyncSession):
+    """AsyncSession subclass flushing deferred Redis auth-cache invalidations after commit (R-8)."""
+
+    _supports_post_commit_invalidation = True
+
+    async def commit(self) -> None:
+        from app.core.auth_cache import (
+            PENDING_AUTH_CACHE_INVALIDATIONS_KEY,
+            invalidate_cached_auth_user,
+        )
+
+        pending = self.info.pop(PENDING_AUTH_CACHE_INVALIDATIONS_KEY, None)
+        await super().commit()
+        if pending:
+            for uid in pending:
+                await invalidate_cached_auth_user(uid)
+
+    async def rollback(self) -> None:
+        from app.core.auth_cache import PENDING_AUTH_CACHE_INVALIDATIONS_KEY
+
+        self.info.pop(PENDING_AUTH_CACHE_INVALIDATIONS_KEY, None)
+        await super().rollback()
+
 
 # Global asynchronous SQLAlchemy engine
 engine: AsyncEngine = create_async_engine(
@@ -46,7 +69,7 @@ engine: AsyncEngine = create_async_engine(
 # Global async sessionmaker
 async_session_factory = async_sessionmaker(
     bind=engine,
-    class_=AsyncSession,
+    class_=EduSenseAsyncSession,
     autoflush=False,
     expire_on_commit=False,
 )
@@ -98,7 +121,7 @@ def get_worker_session_factory() -> async_sessionmaker[AsyncSession]:
     if _worker_session_factory is None:
         _worker_session_factory = async_sessionmaker(
             bind=get_worker_engine(),
-            class_=AsyncSession,
+            class_=EduSenseAsyncSession,
             autoflush=False,
             expire_on_commit=False,
         )

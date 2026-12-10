@@ -347,7 +347,7 @@ class PaymentRepository:
             await self.session.refresh(transaction)
         except IntegrityError:
             raise
-        await invalidate_cached_auth_user(transaction.user_id)
+        await invalidate_cached_auth_user(transaction.user_id, session=self.session)
         return transaction
 
     async def mark_transaction_needs_review(
@@ -713,7 +713,7 @@ class PaymentRepository:
 
         await self.session.flush()
         await self.session.refresh(subscription)
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=self.session)
         return subscription
     async def expire_subscription_and_downgrade(
         self, user_id: uuid.UUID, subscription_id: uuid.UUID
@@ -757,7 +757,7 @@ class PaymentRepository:
 
         await self.session.flush()
         await self.session.refresh(subscription)
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=self.session)
         return subscription
     async def get_expired_active_subscriptions(
         self, limit: int = 100
@@ -825,7 +825,7 @@ class PaymentRepository:
             )
 
         await self.session.flush()
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=self.session)
         return True
 
     async def override_user_subscription(
@@ -885,7 +885,7 @@ class PaymentRepository:
         await self.session.flush()
         if sub:
             await self.session.refresh(sub)
-        await invalidate_cached_auth_user(user_id)
+        await invalidate_cached_auth_user(user_id, session=self.session)
         return sub
 
     async def get_admin_payment_reconciliation_stats(self, days: int = 30) -> dict[str, Any]:
