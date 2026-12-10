@@ -637,11 +637,15 @@ class DocumentService:
         download_url: str | None = None
         if generate_download_url:
             try:
+                from app.services.export_service import build_content_disposition
+
                 download_url = self.storage_client.generate_presigned_download_url(
                     object_name=document.storage_object_key,
                     expires_delta=timedelta(minutes=15),
                     response_headers={
-                        "content-disposition": f'attachment; filename="{document.original_file_name}"',
+                        "content-disposition": build_content_disposition(
+                            document.original_file_name, fallback_stem="document"
+                        ),
                         "content-type": document.file_type,
                     },
                 )
