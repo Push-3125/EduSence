@@ -82,11 +82,16 @@ class UserRepository:
         Returns:
             The newly created User model instance with profile and roles loaded.
         """
-        role = await self.get_role_by_name(role_name)
-        if not role:
+        role_id = (
+            await self.session.execute(select(Role.id).where(Role.name == role_name))
+        ).scalar_one_or_none()
+        if role_id is None:
             role = Role(name=role_name, description=f"Default {role_name} role.")
             self.session.add(role)
             await self.session.flush()
+            role_id = role.id
+        else:
+            role = Role(id=role_id, name=role_name)
 
         user = User(
             email=email.lower().strip(),
@@ -107,7 +112,7 @@ class UserRepository:
 
         user_role = UserRole(
             user_id=user.id,
-            role_id=role.id,
+            role_id=role_id,
         )
         self.session.add(user_role)
         await self.session.flush()

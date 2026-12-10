@@ -166,7 +166,7 @@ class Role(Base):
         "User",
         secondary="user_roles",
         back_populates="roles",
-        lazy="selectin",
+        lazy="raise",
     )
 
 
