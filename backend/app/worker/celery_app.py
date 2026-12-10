@@ -129,6 +129,9 @@ def _clear_correlation_id_on_postrun(**_kwargs: object) -> None:
     """Clear worker correlation context after task finishes."""
     correlation_id_ctx.set("")
 
+# Register worker child process event-loop lifecycle signals (P3.2)
+import app.worker.async_runner  # noqa: F401
+
 # Auto-discover tasks in the worker package
 celery_app.autodiscover_tasks(["app.worker", "app.worker.tasks"])
 

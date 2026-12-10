@@ -30,6 +30,7 @@ from app.services.chunking_service import get_chunking_service
 from app.services.document_service import DocumentService
 from app.services.extraction_service import get_extraction_service
 from app.services.sanitizer import get_prompt_sanitizer
+from app.worker.async_runner import run_async
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
 
@@ -128,15 +129,7 @@ def ingest_document_task(
                 raise
 
     try:
-        loop = asyncio.get_event_loop()
-        if loop.is_closed():
-            raise RuntimeError("Event loop is closed")
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-    try:
-        final_status = loop.run_until_complete(_execute_ingestion())
+        final_status = run_async(_execute_ingestion)
         return {
             "document_id": document_id,
             "status": final_status,
@@ -216,14 +209,7 @@ def _stuck_scan_key(*args: Any, stale_minutes: int | None = None, **_kwargs: Any
 )
 def reembed_missing_vectors_task(batch_size: int = 64) -> dict[str, int]:
     """Celery worker task to re-embed all NULL pgvector rows after vector dimension migration."""
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_closed():
-            raise RuntimeError("Event loop is closed")
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-    return loop.run_until_complete(reembed_null_vectors_async(batch_size=batch_size))
+    return run_async(lambda: reembed_null_vectors_async(batch_size=batch_size))
 
 
 async def _scan_stuck_document_tasks_async(
@@ -289,13 +275,6 @@ def scan_stuck_document_tasks(
     limit: int = 50,
 ) -> dict[str, int]:
     """Periodic Stuck-Task Requeue Scanner (R-01 / §4.4.1)."""
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_closed():
-            raise RuntimeError("Event loop is closed")
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-    return loop.run_until_complete(
-        _scan_stuck_document_tasks_async(stale_minutes=stale_minutes, limit=limit)
+    return run_async(
+        lambda: _scan_stuck_document_tasks_async(stale_minutes=stale_minutes, limit=limit)
     )

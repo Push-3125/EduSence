@@ -40,6 +40,7 @@ from app.services.quota_service import get_quota_service
 from app.services.sanitizer import get_prompt_sanitizer
 from app.services.summary_service import SummaryService
 from app.services.token_budget_service import TokenBudgetService
+from app.worker.async_runner import run_async
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
 
@@ -229,12 +230,4 @@ def generate_summary_task(
                 await session.commit()
                 raise
 
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_closed():
-            raise RuntimeError("Event loop is closed")
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-    return loop.run_until_complete(_execute_summary())
+    return run_async(_execute_summary)

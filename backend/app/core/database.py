@@ -53,18 +53,46 @@ async_session_factory = async_sessionmaker(
 
 
 def create_worker_session_factory() -> async_sessionmaker[AsyncSession]:
-    """Create a NullPool async session factory safe for Celery prefork workers."""
-    worker_engine = create_async_engine(
-        settings.database_url,
-        poolclass=NullPool,
-        echo=False,
-    )
-    return async_sessionmaker(
-        bind=worker_engine,
-        class_=AsyncSession,
-        autoflush=False,
-        expire_on_commit=False,
-    )
+    """Return the shared worker session factory (upgraded to lazy singleton in P3.3)."""
+    return get_worker_session_factory()
+
+
+_worker_engine: AsyncEngine | None = None
+_worker_session_factory: async_sessionmaker[AsyncSession] | None = None
+
+
+def get_worker_engine() -> AsyncEngine:
+    """Lazy per-worker-process AsyncEngine using NullPool for safe prefork + loop isolation."""
+    global _worker_engine
+    if _worker_engine is None:
+        _worker_engine = create_async_engine(
+            settings.database_url,
+            poolclass=NullPool,
+            echo=False,
+        )
+    return _worker_engine
+
+
+def get_worker_session_factory() -> async_sessionmaker[AsyncSession]:
+    """Return the shared lazy async_sessionmaker bound to the worker process AsyncEngine."""
+    global _worker_session_factory
+    if _worker_session_factory is None:
+        _worker_session_factory = async_sessionmaker(
+            bind=get_worker_engine(),
+            class_=AsyncSession,
+            autoflush=False,
+            expire_on_commit=False,
+        )
+    return _worker_session_factory
+
+
+async def dispose_worker_engine() -> None:
+    """Dispose the lazy worker AsyncEngine cleanly on Celery worker child shutdown."""
+    global _worker_engine, _worker_session_factory
+    if _worker_engine is not None:
+        await _worker_engine.dispose()
+        _worker_engine = None
+        _worker_session_factory = None
 
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:

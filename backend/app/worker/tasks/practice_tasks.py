@@ -41,6 +41,7 @@ from app.services.quota_service import get_quota_service
 from app.services.retrieval_service import RetrievalService
 from app.services.sanitizer import get_prompt_sanitizer
 from app.services.weakness_service import WeaknessService
+from app.worker.async_runner import run_async
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
 
@@ -48,16 +49,8 @@ logger = logging.getLogger("edusense.worker.practice")
 
 
 def _run_async(coro_fn: Any) -> Any:
-    """Execute an async coroutine safely in Celery worker without closing shared event loops."""
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_closed():
-            raise RuntimeError("Event loop is closed")
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-    return loop.run_until_complete(coro_fn())
+    """Delegate to unified Celery worker event-loop runner (P3.2)."""
+    return run_async(coro_fn)
 
 
 @celery_app.task(

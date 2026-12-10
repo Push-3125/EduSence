@@ -17,6 +17,7 @@ from app.core.config import settings
 from app.core.database import create_worker_session_factory
 from app.repositories.notification_repo import NotificationRepository
 from app.services.email_service import EmailService
+from app.worker.async_runner import run_async
 from app.worker.celery_app import celery_app
 from app.worker.idempotency import idempotent_task
 
@@ -142,15 +143,7 @@ def send_email_task(
             countdown = 30 * (2**retries)
             raise self.retry(countdown=countdown)
 
-    try:
-        loop = asyncio.get_event_loop()
-        if loop.is_closed():
-            raise RuntimeError("Event loop is closed")
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-
-    loop.run_until_complete(
+    run_async(
         _record_email_notification(
             user_id=user_id,
             notification_type=notification_type,
