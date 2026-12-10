@@ -85,13 +85,14 @@ async def _async_scan_and_retry_webhook_events(limit: int = 50) -> dict[str, Any
                 max_retried_count += 1
                 continue
 
-            # Otherwise, claim and reprocess using service.process_sepay_webhook
+            # Otherwise, claim and reprocess using service.process_sepay_webhook.
+            # Events persisted in payment_webhook_events already passed ingress auth (HMAC or API key).
             try:
                 res = await service.process_sepay_webhook(
                     payload=event.raw_payload,
-                    auth_header=f"Apikey {settings.sepay_api_key}" if settings.sepay_api_key else None,
                     headers=event.filtered_headers,
                     received_at=event.created_at,
+                    _skip_auth=True,
                 )
                 await session.commit()
                 retried_count += 1
