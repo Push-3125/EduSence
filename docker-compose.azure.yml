@@ -1,0 +1,409 @@
+# ==============================================================================
+# EduSense Single-Node Azure VM Deployment (Option B: Standard_B2ms 2 vCPU / 8 GB RAM)
+# Usage on Ubuntu VM:
+#   docker compose -f docker-compose.azure.yml --env-file .env.azure up -d --build
+# ==============================================================================
+
+x-common-env: &common-env
+  APP_ENV: production
+  DEBUG: "false"
+  LOG_FORMAT: ${LOG_FORMAT:-json}
+  SECRET_KEY: ${SECRET_KEY:?SECRET_KEY is required in production}
+  INTERNAL_AI_SERVICE_TOKEN: ${INTERNAL_AI_SERVICE_TOKEN:?INTERNAL_AI_SERVICE_TOKEN is required}
+  DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-edusense_user}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-edusense_db}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/0
+  SEPAY_API_KEY: ${SEPAY_API_KEY:-}
+  SEPAY_WEBHOOK_SECRET: ${SEPAY_WEBHOOK_SECRET:-}
+  SEPAY_HMAC_TOLERANCE_SECONDS: ${SEPAY_HMAC_TOLERANCE_SECONDS:-300}
+  SEPAY_API_TOKEN: ${SEPAY_API_TOKEN:-}
+  SEPAY_API_BASE_URL: ${SEPAY_API_BASE_URL:-https://userapi.sepay.vn/v2}
+  SEPAY_QR_BASE_URL: ${SEPAY_QR_BASE_URL:-https://vietqr.app/img}
+  SEPAY_QR_TEMPLATE: ${SEPAY_QR_TEMPLATE:-compact}
+  SEPAY_ACCOUNT_NUMBER: ${SEPAY_ACCOUNT_NUMBER:?SEPAY_ACCOUNT_NUMBER is required in production}
+  SEPAY_BANK_NAME: ${SEPAY_BANK_NAME:-MBBank}
+  ALLOW_INSECURE_WEBHOOK: "false"
+  PAYMENT_EXPIRED_GRACE_DAYS: ${PAYMENT_EXPIRED_GRACE_DAYS:-7}
+  WEBHOOK_EVENT_LOCK_TIMEOUT_SECONDS: ${WEBHOOK_EVENT_LOCK_TIMEOUT_SECONDS:-300}
+  ADMIN_ALERT_EMAIL: ${ADMIN_ALERT_EMAIL:-}
+  PAYMENTS_ENABLED: ${PAYMENTS_ENABLED:-true}
+  WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+  AI_SERVICE_CONCURRENCY: ${AI_SERVICE_CONCURRENCY:-2}
+  FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+  MAX_PDF_PAGES: ${MAX_PDF_PAGES:-500}
+  MAX_DOCUMENT_SIZE_MB: ${MAX_DOCUMENT_SIZE_MB:-50}
+  MAX_DOCUMENT_PAGES: ${MAX_DOCUMENT_PAGES:-500}
+  MAX_SCAN_OCR_PAGES: ${MAX_SCAN_OCR_PAGES:-30}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-local_dense}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+  HYBRID_BM25_ENABLED: ${HYBRID_BM25_ENABLED:-true}
+  DAILY_USER_TOKEN_BUDGET: ${DAILY_USER_TOKEN_BUDGET:-15000}
+  PRO_DAILY_TOKEN_BUDGET: ${PRO_DAILY_TOKEN_BUDGET:-80000}
+  MAX_INPUT_TOKENS_SUMMARY: ${MAX_INPUT_TOKENS_SUMMARY:-6000}
+  MAX_INPUT_TOKENS_QUESTION_GEN: ${MAX_INPUT_TOKENS_QUESTION_GEN:-4000}
+  MAX_INPUT_TOKENS_GRADING: ${MAX_INPUT_TOKENS_GRADING:-3000}
+  MAX_INPUT_TOKENS_CHAT: ${MAX_INPUT_TOKENS_CHAT:-4000}
+  MAX_INPUT_TOKENS_CLO_EXTRACT: ${MAX_INPUT_TOKENS_CLO_EXTRACT:-4000}
+  MAX_OUTPUT_TOKENS_SUMMARY: ${MAX_OUTPUT_TOKENS_SUMMARY:-2500}
+  MAX_OUTPUT_TOKENS_QUESTION_GEN: ${MAX_OUTPUT_TOKENS_QUESTION_GEN:-3000}
+  MAX_OUTPUT_TOKENS_GRADING: ${MAX_OUTPUT_TOKENS_GRADING:-1500}
+  MAX_OUTPUT_TOKENS_CHAT: ${MAX_OUTPUT_TOKENS_CHAT:-2000}
+  MAX_OUTPUT_TOKENS_CLO_EXTRACT: ${MAX_OUTPUT_TOKENS_CLO_EXTRACT:-1500}
+  CONFIDENCE_HIGH_THRESHOLD: ${CONFIDENCE_HIGH_THRESHOLD:-0.75}
+  CONFIDENCE_MEDIUM_THRESHOLD: ${CONFIDENCE_MEDIUM_THRESHOLD:-0.50}
+  RAG_CHAT_ABSTAIN_THRESHOLD: ${RAG_CHAT_ABSTAIN_THRESHOLD:-0.35}
+  GRADING_SEMANTIC_HIGH_THRESHOLD: ${GRADING_SEMANTIC_HIGH_THRESHOLD:-0.82}
+  GRADING_SEMANTIC_LOW_THRESHOLD: ${GRADING_SEMANTIC_LOW_THRESHOLD:-0.45}
+  WEAKNESS_SCORE_THRESHOLD: ${WEAKNESS_SCORE_THRESHOLD:-0.60}
+  WEAKNESS_RECOVERY_THRESHOLD: ${WEAKNESS_RECOVERY_THRESHOLD:-0.75}
+  WEAKNESS_MIN_QUESTIONS: ${WEAKNESS_MIN_QUESTIONS:-3}
+  QUESTION_DEDUP_SIMILARITY_THRESHOLD: ${QUESTION_DEDUP_SIMILARITY_THRESHOLD:-0.88}
+  CIRCUIT_BREAKER_FAILURE_THRESHOLD: ${CIRCUIT_BREAKER_FAILURE_THRESHOLD:-3}
+  CIRCUIT_BREAKER_RECOVERY_SECONDS: ${CIRCUIT_BREAKER_RECOVERY_SECONDS:-180}
+  AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:8001}
+  AI_SERVICE_TIMEOUT_SECONDS: ${AI_SERVICE_TIMEOUT_SECONDS:-90}
+  STUCK_TASK_TIMEOUT_MINUTES: ${STUCK_TASK_TIMEOUT_MINUTES:-15}
+  AUTO_ASYNC_CHAR_THRESHOLD: ${AUTO_ASYNC_CHAR_THRESHOLD:-15000}
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-7}
+  PASSWORD_RESET_TOKEN_EXPIRE_HOURS: ${PASSWORD_RESET_TOKEN_EXPIRE_HOURS:-1}
+  PRACTICE_STALE_GRADING_TIMEOUT_MINUTES: ${PRACTICE_STALE_GRADING_TIMEOUT_MINUTES:-15}
+  ENABLE_GEMINI_OCR: ${ENABLE_GEMINI_OCR:-false}
+  FREE_DAILY_QUESTION_GEN_LIMIT: ${FREE_DAILY_QUESTION_GEN_LIMIT:-5}
+  PRO_DAILY_QUESTION_GEN_LIMIT: ${PRO_DAILY_QUESTION_GEN_LIMIT:-50}
+  NOTEBOOKLM_FALLBACK_ENABLED: ${NOTEBOOKLM_FALLBACK_ENABLED:-true}
+
+# AI Provider credentials — injected EXCLUSIVELY into ai-service & worker
+x-ai-provider-env: &ai-provider-env
+  LLM_PRIMARY_PROVIDER: ${LLM_PRIMARY_PROVIDER:-deepseek}
+  DEEPSEEK_ENABLED: ${DEEPSEEK_ENABLED:-true}
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  GEMINI_API_KEYS: ${GEMINI_API_KEYS:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+  GEMINI_FALLBACK_MODELS: ${GEMINI_FALLBACK_MODELS:-gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.6-flash}
+  GEMINI_EMBEDDING_MODEL: ${GEMINI_EMBEDDING_MODEL:-gemini-embedding-2}
+  GEMINI_EMBEDDING_DIMENSION: ${GEMINI_EMBEDDING_DIMENSION:-384}
+  OLLAMA_ENABLED: ${OLLAMA_ENABLED:-false}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}
+  OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-75}
+  OLLAMA_MAX_CONCURRENCY: ${OLLAMA_MAX_CONCURRENCY:-2}
+  OLLAMA_PROMPT_MAX_INPUT_TOKENS: ${OLLAMA_PROMPT_MAX_INPUT_TOKENS:-2000}
+  OLLAMA_SYSTEM_MAX_TOKENS: ${OLLAMA_SYSTEM_MAX_TOKENS:-500}
+  CLOUD_LLM_TIMEOUT_SECONDS: ${CLOUD_LLM_TIMEOUT_SECONDS:-20}
+  JEV_ENABLED: ${JEV_ENABLED:-false}
+  JEV_API_KEY: ${JEV_API_KEY:-}
+  JEV_BASE_URL: ${JEV_BASE_URL:-https://jevmodel.org/v1/systemone}
+  JEV_TIMEOUT_SECONDS: ${JEV_TIMEOUT_SECONDS:-15.0}
+  JEV_RELEVANCE_THRESHOLD: ${JEV_RELEVANCE_THRESHOLD:-0.60}
+  JEV_HIGH_CONFIDENCE_THRESHOLD: ${JEV_HIGH_CONFIDENCE_THRESHOLD:-0.85}
+  JEV_LOW_CONFIDENCE_THRESHOLD: ${JEV_LOW_CONFIDENCE_THRESHOLD:-0.60}
+  NOTEBOOKLM_ENCRYPTION_KEY: ${NOTEBOOKLM_ENCRYPTION_KEY:-}
+  NOTEBOOKLM_ENCRYPTED_SESSION: ${NOTEBOOKLM_ENCRYPTED_SESSION:-}
+  NOTEBOOKLM_CIRCUIT_BREAKER_TIMEOUT_SECONDS: ${NOTEBOOKLM_CIRCUIT_BREAKER_TIMEOUT_SECONDS:-240}
+  FASTEMBED_CACHE_PATH: /app/.fastembed_cache
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: edusense-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-edusense_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-edusense_db}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks:
+      - edusense_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-edusense_user} -d ${POSTGRES_DB:-edusense_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: edusense-redis
+    restart: always
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+    volumes:
+      - redisdata:/data
+    networks:
+      - edusense_net
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  minio:
+    image: pgsty/silo:latest
+    container_name: edusense-minio
+    restart: always
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+    volumes:
+      - miniodata:/data
+    networks:
+      - edusense_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  minio-init:
+    image: pgsty/silo:latest
+    container_name: edusense-minio-init
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks:
+      - edusense_net
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY"
+        mc mb --ignore-existing "local/$$MINIO_BUCKET_NAME"
+        mc anonymous set none "local/$$MINIO_BUCKET_NAME"
+        exit 0
+
+  migration:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: edusense-migration
+    command: python scripts/run_migrations.py
+    restart: "no"
+    environment:
+      <<: *common-env
+      APP_NAME: ${APP_NAME:-EduSense Migration}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - edusense_net
+
+  ai-service:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: ai-service
+    container_name: edusense-ai
+    restart: always
+    command: uvicorn app.ai_service.main:app --host 0.0.0.0 --port 8001 --workers ${AI_SERVICE_CONCURRENCY:-2}
+    environment:
+      <<: [*common-env, *ai-provider-env]
+      APP_NAME: ${APP_NAME:-EduSense AI Service}
+    volumes:
+      - fastembed_cache:/app/.fastembed_cache
+    networks:
+      - edusense_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8001/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migration:
+        condition: service_completed_successfully
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: api-backend
+    container_name: edusense-backend
+    restart: always
+    environment:
+      <<: *common-env
+      APP_NAME: ${APP_NAME:-EduSense API}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_PUBLIC_ENDPOINT: https://${DOMAIN:?DOMAIN is required}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
+      MINIO_SECURE: "false"
+      FRONTEND_BASE_URL: https://${DOMAIN}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://${DOMAIN}}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-https://${DOMAIN}/api/v1/auth/google/callback}
+    networks:
+      - edusense_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request, sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      migration:
+        condition: service_completed_successfully
+      ai-service:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: worker
+    container_name: edusense-worker
+    restart: always
+    command: celery -A app.worker.celery_app worker --loglevel=info -Q default,documents,summaries,emails,subscriptions,ollama -c ${CELERY_CONCURRENCY:-2}
+    environment:
+      <<: [*common-env, *ai-provider-env]
+      APP_NAME: ${APP_NAME:-EduSense Worker}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_PUBLIC_ENDPOINT: https://${DOMAIN}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:?MINIO_ACCESS_KEY is required}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:?MINIO_SECRET_KEY is required}
+      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
+      MINIO_SECURE: "false"
+      SMTP_HOST: ${SMTP_HOST:-localhost}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@edusense.edu.vn}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-EduSense}
+      SMTP_TLS: ${SMTP_TLS:-true}
+      SMTP_TIMEOUT: ${SMTP_TIMEOUT:-10}
+    volumes:
+      - fastembed_cache:/app/.fastembed_cache
+    networks:
+      - edusense_net
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME"]
+      interval: 20s
+      timeout: 15s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      migration:
+        condition: service_completed_successfully
+
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: beat
+    container_name: edusense-beat
+    restart: always
+    command: celery -A app.worker.celery_app beat --loglevel=info -s /tmp/celerybeat-schedule
+    environment:
+      <<: *common-env
+      APP_NAME: ${APP_NAME:-EduSense Beat}
+    networks:
+      - edusense_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, time, sys; p='/tmp/celerybeat-schedule'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p) < 660) else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 660s
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+        VITE_USE_MOCK: "false"
+    container_name: edusense-frontend
+    restart: always
+    networks:
+      - edusense_net
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: edusense-caddy
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+      MINIO_BUCKET_NAME: ${MINIO_BUCKET_NAME:-edusense-documents}
+    volumes:
+      - ./deploy/azure/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edusense_net
+    depends_on:
+      frontend:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: edusense-ollama
+    profiles: ["ollama"]
+    restart: always
+    volumes:
+      - ollamadata:/root/.ollama
+    networks:
+      - edusense_net
+
+networks:
+  edusense_net:
+    name: edusense_azure_net
+    driver: bridge
+
+volumes:
+  pgdata:
+    name: edusense_azure_pgdata
+  redisdata:
+    name: edusense_azure_redisdata
+  miniodata:
+    name: edusense_azure_miniodata
+  fastembed_cache:
+    name: edusense_azure_fastembed_cache
+  ollamadata:
+    name: edusense_azure_ollamadata
+  caddy_data:
+    name: edusense_azure_caddy_data
+  caddy_config:
+    name: edusense_azure_caddy_config

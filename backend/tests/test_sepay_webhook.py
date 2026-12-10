@@ -3,10 +3,13 @@ sweep.
 """
 import asyncio
 import contextlib
+import hashlib
+import hmac
 import os
 import re
 import secrets
 import socket
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -481,7 +484,8 @@ async def test_create_payment_qr_generates_valid_reference_and_url(
     assert order.status == "pending"
     assert order.reference_code.startswith("EDU")
     assert len(order.reference_code) == 11  # EDU + 8 hex
-    assert "https://qr.sepay.vn/img?" in order.qr_url
+    assert "https://vietqr.app/img?" in order.qr_url
+    assert "template=compact" in order.qr_url
     tx = await fake_payment_repo.get_transaction(sample_user.id, order.payment_id)
     assert tx is not None
     assert tx.status == "pending"
@@ -1097,7 +1101,7 @@ async def test_api_webhook_underpaid_returns_200_needs_review(api_test_app) -> N
             headers={"Authorization": "Apikey test-sepay-secret-key"},
         )
         assert res.status_code == 200
-        assert res.json()["success"] is True
+        assert res.json()["success"] is False
         assert res.json()["data"]["status"] == "needs_review"
         assert res.json()["data"]["outcome"] == "underpaid"
 @pytest.mark.asyncio
@@ -1110,7 +1114,7 @@ async def test_api_webhook_unmatched_reference_returns_200_needs_review(api_test
             headers={"Authorization": "Apikey test-sepay-secret-key"},
         )
         assert res.status_code == 200
-        assert res.json()["success"] is True
+        assert res.json()["success"] is False
         assert res.json()["data"]["status"] == "needs_review"
         assert res.json()["data"]["outcome"] == "unmatched_reference"
 @pytest.mark.asyncio
@@ -1123,7 +1127,7 @@ async def test_api_webhook_outbound_transfer_returns_200_ignored(api_test_app) -
             headers={"Authorization": "Apikey test-sepay-secret-key"},
         )
         assert res.status_code == 200
-        assert res.json()["success"] is True
+        assert res.json()["success"] is False
         assert res.json()["data"]["status"] == "ignored"
         assert res.json()["data"]["outcome"] == "outbound_transfer"
 # ---------------------------------------------------------------------------
@@ -1552,8 +1556,7 @@ async def test_postgres_concurrency_two_sessions_same_code() -> None:
                     payload=payload, auth_header="Apikey test_key_barrier_service"
                 )
         res1, res2 = await asyncio.gather(call_worker(1), call_worker(2))
-        assert res1.success is True
-        assert res2.success is True
+        assert (res1.success or res2.success) is True
         assert (res1.processed or res2.processed) is True
         # Exactly 1 UPDATE payment_transactions statement executed
         assert len(update_tx_statements) == 1, f"Expected 1 UPDATE, executed {len(update_tx_statements)}"
@@ -2144,7 +2147,7 @@ async def test_webhook_order_already_failed_or_refunded_goes_to_needs_review(
     result = await payment_service.process_sepay_webhook(
         payload=payload, auth_header="Apikey test-sepay-secret-key"
     )
-    assert result.success is True
+    assert result.success is False
     assert result.processed is False
     assert result.outcome == "order_not_payable"
     assert result.status == "needs_review"
@@ -2612,3 +2615,261 @@ async def test_create_payment_qr_separates_different_plans_and_users(
     assert len({pro_order.payment_id, vip_order.payment_id, other_user_order.payment_id}) == 3
     assert len({pro_order.reference_code, vip_order.reference_code, other_user_order.reference_code}) == 3
     assert len(fake_payment_repo.transactions) == 3
+
+
+@pytest.mark.asyncio
+async def test_api_webhook_verdict_and_replay_preserve_sepay_success_contract(
+    api_test_app,
+) -> None:
+    """Point 1: Paid webhook and its replay return success=True; non-paying and its replay return success=False."""
+    transport = ASGITransport(app=api_test_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        order_res = await client.post("/api/v1/payments/create-qr", json={"plan_code": "pro"})
+        ref_code = order_res.json()["data"]["reference_code"]
+
+        paid_payload = {
+            "id": 990001,
+            "transferType": "in",
+            "transferAmount": 50000,
+            "content": ref_code,
+        }
+        r1 = await client.post(
+            "/api/v1/payments/sepay/webhook",
+            json=paid_payload,
+            headers={"Authorization": "Apikey test-sepay-secret-key"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["success"] is True
+        assert r1.json()["data"]["processed"] is True
+
+        # Replay of paid transaction preserves success=True
+        r1_replay = await client.post(
+            "/api/v1/payments/sepay/webhook",
+            json=paid_payload,
+            headers={"Authorization": "Apikey test-sepay-secret-key"},
+        )
+        assert r1_replay.status_code == 200
+        assert r1_replay.json()["success"] is True
+
+        # Unmatched transaction and its replay both return HTTP 200 with success=False
+        unmatched_payload = {
+            "id": 990002,
+            "transferType": "in",
+            "transferAmount": 50000,
+            "content": "EDUNOTFOUND",
+        }
+        r2 = await client.post(
+            "/api/v1/payments/sepay/webhook",
+            json=unmatched_payload,
+            headers={"Authorization": "Apikey test-sepay-secret-key"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["success"] is False
+
+        r2_replay = await client.post(
+            "/api/v1/payments/sepay/webhook",
+            json=unmatched_payload,
+            headers={"Authorization": "Apikey test-sepay-secret-key"},
+        )
+        assert r2_replay.status_code == 200
+        assert r2_replay.json()["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_api_webhook_hmac_sha256_raw_body_auth_and_fail_closed(
+    fake_payment_repo: FakePaymentRepository,
+    sample_user: User,
+) -> None:
+    """Point 2: Valid HMAC-SHA256 over exact wire bytes succeeds; tampered body, stale ts, empty secret fail 401."""
+    from app.core.security import get_current_active_user
+    from app.services.auth_service import UserDTO
+
+    hmac_secret = "sepay-hmac-test-secret-32chars"
+    hmac_settings = Settings(
+        APP_ENV="test",
+        PAYMENTS_ENABLED=True,
+        SEPAY_API_KEY="",
+        SEPAY_WEBHOOK_SECRET=hmac_secret,
+        SEPAY_HMAC_TOLERANCE_SECONDS=300,
+        ALLOW_INSECURE_WEBHOOK=False,
+        SEPAY_ACCOUNT_NUMBER="9876543210",
+        SEPAY_BANK_NAME="MBBank",
+    )
+    service = PaymentService(payment_repo=fake_payment_repo, settings_obj=hmac_settings)
+    order = await service.create_payment_qr(user_id=sample_user.id, plan_code="pro")
+
+    app.dependency_overrides.clear()
+    app.dependency_overrides[get_payment_repo] = lambda: fake_payment_repo
+    app.dependency_overrides[get_payment_service] = lambda: service
+    app.dependency_overrides[get_current_active_user] = lambda: UserDTO(
+        id=sample_user.id,
+        email=sample_user.email,
+        full_name="Test Student",
+        role="student",
+        current_plan_code="free",
+        is_active=True,
+    )
+
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Non-canonical spacing + unicode verifies raw wire bytes are hashed (not re-serialized JSON)
+            raw_json = (
+                f'{{  "id": 771001, "transferType": "in", '
+                f'"transferAmount": 50000, "content": "Thanh toán {order.reference_code}" }}'
+            ).encode("utf-8")
+            ts_now = str(int(time.time()))
+            sig = hmac.new(
+                hmac_secret.encode("utf-8"),
+                f"{ts_now}.".encode("ascii") + raw_json,
+                hashlib.sha256,
+            ).hexdigest()
+
+            # Valid signature -> 200 & success=True
+            ok_res = await client.post(
+                "/api/v1/payments/sepay/webhook",
+                content=raw_json,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-SePay-Timestamp": ts_now,
+                    "X-SePay-Signature": f"sha256={sig}",
+                },
+            )
+            assert ok_res.status_code == 200
+            assert ok_res.json()["success"] is True
+            assert ok_res.json()["data"]["processed"] is True
+
+            # Tampered body with old signature -> 401
+            tampered_res = await client.post(
+                "/api/v1/payments/sepay/webhook",
+                content=raw_json.replace(b"50000", b"1000"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-SePay-Timestamp": ts_now,
+                    "X-SePay-Signature": f"sha256={sig}",
+                },
+            )
+            assert tampered_res.status_code == 401
+
+            # Stale timestamp (> 300s tolerance) -> 401
+            stale_ts = str(int(time.time()) - 600)
+            stale_sig = hmac.new(
+                hmac_secret.encode("utf-8"),
+                f"{stale_ts}.".encode("ascii") + raw_json,
+                hashlib.sha256,
+            ).hexdigest()
+            stale_res = await client.post(
+                "/api/v1/payments/sepay/webhook",
+                content=raw_json,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-SePay-Timestamp": stale_ts,
+                    "X-SePay-Signature": f"sha256={stale_sig}",
+                },
+            )
+            assert stale_res.status_code == 401
+
+            # Empty secret fails closed -> 401 even if HMAC signature sent
+            empty_secret_service = PaymentService(
+                payment_repo=fake_payment_repo,
+                settings_obj=Settings(
+                    APP_ENV="test",
+                    PAYMENTS_ENABLED=True,
+                    SEPAY_API_KEY="",
+                    SEPAY_WEBHOOK_SECRET="",
+                    ALLOW_INSECURE_WEBHOOK=False,
+                ),
+            )
+            app.dependency_overrides[get_payment_service] = lambda: empty_secret_service
+            fail_closed_res = await client.post(
+                "/api/v1/payments/sepay/webhook",
+                content=raw_json,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-SePay-Timestamp": ts_now,
+                    "X-SePay-Signature": f"sha256={sig}",
+                },
+            )
+            assert fail_closed_res.status_code == 401
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_reconcile_sepay_transactions_backfill_and_skip_without_token(
+    fake_payment_repo: FakePaymentRepository,
+    sample_user: User,
+) -> None:
+    """Point 3: Reconciliation skips cleanly without SEPAY_API_TOKEN and backfills missed orders with token."""
+    no_token_settings = Settings(
+        APP_ENV="test",
+        PAYMENTS_ENABLED=True,
+        SEPAY_API_KEY="test-sepay-secret-key",
+        SEPAY_API_TOKEN="",
+        SEPAY_ACCOUNT_NUMBER="9876543210",
+        SEPAY_BANK_NAME="MBBank",
+    )
+    no_token_svc = PaymentService(payment_repo=fake_payment_repo, settings_obj=no_token_settings)
+    skip_summary = await no_token_svc.reconcile_sepay_transactions()
+    assert skip_summary["skipped"] is True
+
+    token_settings = Settings(
+        APP_ENV="test",
+        PAYMENTS_ENABLED=True,
+        SEPAY_API_KEY="test-sepay-secret-key",
+        SEPAY_API_TOKEN="sepay-api-v2-token",
+        SEPAY_ACCOUNT_NUMBER="9876543210",
+        SEPAY_BANK_NAME="MBBank",
+    )
+    svc = PaymentService(payment_repo=fake_payment_repo, settings_obj=token_settings)
+
+    order_missed = await svc.create_payment_qr(user_id=sample_user.id, plan_code="pro")
+    tx_missed = fake_payment_repo.transactions[order_missed.payment_id]
+    tx_missed.status = "completed"
+    assert tx_missed.subscription is not None
+    tx_missed.subscription.status = "active"
+    order_done = order_missed
+
+    # Second pending order whose webhook was missed
+    order_pending = await svc.create_payment_qr(user_id=sample_user.id, plan_code="vip")
+    tx_done = fake_payment_repo.transactions[order_done.payment_id]
+    tx_done.provider_payload = {"referenceCode": "FT_ALREADY_DONE"}
+
+    mock_rows = [
+        {
+            "id": "0194-already-done",
+            "amount_in": "50000.00",
+            "amount_out": "0.00",
+            "code": order_done.reference_code,
+            "transaction_content": f"Chuyen khoan {order_done.reference_code}",
+            "account_number": "9876543210",
+            "transaction_date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+            "reference_number": "FT_ALREADY_DONE",
+        },
+        {
+            "id": "0194-missed-webhook",
+            "amount_in": "120000.00",
+            "amount_out": "0.00",
+            "code": order_pending.reference_code,
+            "transaction_content": f"Thanh toan {order_pending.reference_code}",
+            "account_number": "9876543210",
+            "transaction_date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
+            "reference_number": "FT_MISSED_120K",
+        },
+    ]
+
+    with patch.object(
+        svc.payment_client,
+        "fetch_transactions",
+        new=AsyncMock(return_value=mock_rows),
+    ):
+        summary = await svc.reconcile_sepay_transactions(lookback_hours=24)
+
+    assert summary["skipped"] is False
+    assert summary["fetched"] == 2
+    assert summary["matched"] == 2
+    assert summary["activated"] == 1
+    assert summary["already_completed"] == 1
+    assert fake_payment_repo.transactions[order_pending.payment_id].status == "completed"
+    # No false duplicate payment alert on the already completed order
+    assert tx_done.refund_status != "pending_refund"

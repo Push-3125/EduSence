@@ -89,6 +89,11 @@ celery_app.conf.update(
             "schedule": crontab(minute="*/5"),  # Run every 5 minutes (Section 3.1)
             "kwargs": {"limit": 50},
         },
+        "reconcile-sepay-transactions-every-15-minutes": {
+            "task": "app.worker.tasks.payment_tasks.reconcile_sepay_transactions",
+            "schedule": crontab(minute="*/15"),  # Backfill missed webhooks via SePay API v2
+            "kwargs": {"lookback_hours": 24},
+        },
     },
 )
 

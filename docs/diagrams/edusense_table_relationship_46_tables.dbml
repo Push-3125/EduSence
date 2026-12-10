@@ -1,0 +1,710 @@
+// EduSense — Table Relationship Diagram (46 PostgreSQL Tables)
+// Paste directly into https://dbdiagram.io/d to export PNG/SVG
+
+Project EduSense {
+  database_type: 'PostgreSQL'
+  Note: 'EduSense PostgreSQL + pgvector Schema (46 tables, Alembic migrations 0001-0014)'
+}
+
+Table subscription_plans {
+  id uuid [pk]
+  code varchar(20) [not null]
+  name varchar(100) [not null]
+  price_vnd bigint
+  duration_days integer
+  is_active boolean [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table users {
+  id uuid [pk]
+  email varchar(255) [not null]
+  password_hash varchar(255) [not null]
+  is_active boolean [not null]
+  is_email_verified boolean [not null]
+  current_plan_code varchar(20) [not null]
+  last_login_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table user_profiles {
+  id uuid [pk]
+  user_id uuid [not null]
+  full_name varchar(150) [not null]
+  display_name varchar(100)
+  avatar_url text
+  phone_number varchar(20)
+  university varchar(255)
+  major varchar(255)
+  academic_year smallint
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table roles {
+  id uuid [pk]
+  name varchar(50) [not null]
+  description varchar(255)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table user_roles {
+  id uuid [pk]
+  user_id uuid [not null]
+  role_id uuid [not null]
+  created_at timestamptz [not null]
+}
+
+Table courses {
+  id uuid [pk]
+  user_id uuid [not null]
+  course_code varchar(50)
+  name varchar(255) [not null]
+  description text
+  instructor varchar(255)
+  semester varchar(50)
+  academic_year varchar(20)
+  status varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table assignments {
+  id uuid [pk]
+  course_id uuid [not null]
+  title varchar(255) [not null]
+  description text
+  due_at timestamptz
+  priority varchar(10) [not null]
+  status varchar(20) [not null]
+  completed_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table exams {
+  id uuid [pk]
+  course_id uuid [not null]
+  title varchar(255) [not null]
+  exam_at timestamptz [not null]
+  duration_minutes integer
+  location varchar(255)
+  notes text
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table class_schedules {
+  id uuid [pk]
+  course_id uuid [not null]
+  day_of_week smallint [not null]
+  start_time time [not null]
+  end_time time [not null]
+  location varchar(255)
+  start_date date [not null]
+  end_date date [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table class_sessions {
+  id uuid [pk]
+  schedule_id uuid [not null]
+  starts_at timestamptz [not null]
+  ends_at timestamptz [not null]
+  location varchar(255)
+  status varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table documents {
+  id uuid [pk]
+  user_id uuid [not null]
+  course_id uuid
+  title varchar(255) [not null]
+  original_file_name varchar(255) [not null]
+  storage_object_key text [not null]
+  file_type varchar(100) [not null]
+  file_size_bytes bigint [not null]
+  page_count integer
+  status varchar(20) [not null]
+  total_chunks integer [not null]
+  chunks_processed integer [not null]
+  processing_error_code varchar(100)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table document_chunks {
+  id uuid [pk]
+  document_id uuid [not null]
+  chunk_index integer [not null]
+  content text [not null]
+  page_number integer
+  token_count integer
+  embedding "vector(768)" [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table ai_conversations {
+  id uuid [pk]
+  user_id uuid [not null]
+  course_id uuid
+  title varchar(255)
+  conversation_type varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table ai_messages {
+  id uuid [pk]
+  conversation_id uuid [not null]
+  content text [not null]
+  model_name varchar(100)
+  prompt_tokens integer [not null]
+  completion_tokens integer [not null]
+  latency_ms integer
+  role varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table answer_citations {
+  id uuid [pk]
+  message_id uuid [not null]
+  chunk_id uuid [not null]
+  citation_order smallint [not null]
+  relevance_score real
+  quoted_text text
+  created_at timestamptz [not null]
+}
+
+Table document_summaries {
+  id uuid [pk]
+  document_id uuid [not null]
+  user_id uuid [not null]
+  summary_type varchar(20) [not null]
+  content text [not null]
+  model_name varchar(100)
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table question_banks {
+  id uuid [pk]
+  user_id uuid [not null]
+  course_id uuid
+  document_id uuid
+  name varchar(255) [not null]
+  description text
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table questions {
+  id uuid [pk]
+  question_bank_id uuid [not null]
+  question_type varchar(20) [not null]
+  content text [not null]
+  options jsonb
+  correct_answer text
+  explanation text
+  difficulty varchar(10) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table study_plans {
+  id uuid [pk]
+  user_id uuid [not null]
+  name varchar(255) [not null]
+  description text
+  start_date date [not null]
+  end_date date [not null]
+  status varchar(20) [not null]
+  generated_by_ai boolean [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table study_plan_items {
+  id uuid [pk]
+  study_plan_id uuid [not null]
+  course_id uuid
+  title varchar(255) [not null]
+  description text
+  scheduled_start timestamptz [not null]
+  scheduled_end timestamptz
+  status varchar(20) [not null]
+  completed_at timestamptz
+  accepted_at timestamptz
+  display_order integer [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table course_progress {
+  id uuid [pk]
+  user_id uuid [not null]
+  course_id uuid [not null]
+  assignments_total integer [not null]
+  assignments_completed integer [not null]
+  study_items_total integer [not null]
+  study_items_completed integer [not null]
+  progress_percent numeric(5,2) [not null]
+  risk_status varchar(20) [not null]
+  last_calculated_at timestamptz [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table notifications {
+  id uuid [pk]
+  user_id uuid [not null]
+  notification_type varchar(30) [not null]
+  category varchar(30) [not null]
+  title varchar(255) [not null]
+  content text [not null]
+  channel varchar(20) [not null]
+  target_url text
+  deduplication_key varchar(255)
+  is_read boolean [not null]
+  read_at timestamptz
+  scheduled_at timestamptz
+  sent_at timestamptz
+  status varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table ai_quotas {
+  id uuid [pk]
+  user_id uuid [not null]
+  period_start date [not null]
+  period_end date [not null]
+  request_limit integer
+  token_limit bigint
+  requests_used integer [not null]
+  tokens_used bigint [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table ai_usage_logs {
+  id uuid [pk]
+  user_id uuid [not null]
+  conversation_id uuid
+  message_id uuid
+  feature varchar(30) [not null]
+  provider varchar(50) [not null]
+  model_name varchar(100) [not null]
+  prompt_tokens integer [not null]
+  completion_tokens integer [not null]
+  total_tokens integer [not null]
+  estimated_cost numeric(12,6) [not null]
+  latency_ms integer
+  request_status varchar(20) [not null]
+  error_message text
+  created_at timestamptz [not null]
+}
+
+Table quota_policies {
+  id uuid [pk]
+  plan_id uuid [not null]
+  request_limit_per_day integer [not null]
+  token_limit_per_day bigint
+  warning_threshold_percent smallint [not null]
+  updated_by uuid
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table subscriptions {
+  id uuid [pk]
+  user_id uuid [not null]
+  plan_id uuid [not null]
+  status varchar(20) [not null]
+  starts_at timestamptz
+  ends_at timestamptz
+  activated_at timestamptz
+  cancelled_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table payment_transactions {
+  id uuid [pk]
+  user_id uuid [not null]
+  subscription_id uuid
+  provider varchar(30) [not null]
+  sepay_transaction_id varchar(255)
+  reference_code varchar(255)
+  amount_vnd bigint [not null]
+  currency char(3) [not null]
+  status varchar(20) [not null]
+  provider_payload jsonb
+  webhook_received_at timestamptz
+  paid_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table background_jobs {
+  id uuid [pk]
+  user_id uuid
+  job_type varchar(50) [not null]
+  status varchar(20) [not null]
+  progress smallint [not null]
+  result jsonb
+  error_code varchar(100)
+  error_message text
+  idempotency_key varchar(255) [not null]
+  attempt_count smallint [not null]
+  max_attempts smallint [not null]
+  queued_at timestamptz [not null]
+  started_at timestamptz
+  heartbeat_at timestamptz
+  finished_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table task_idempotency {
+  id uuid [pk]
+  idempotency_key varchar(255) [not null]
+  task_type varchar(50) [not null]
+  state varchar(20) [not null]
+  result jsonb
+  started_at timestamptz [not null]
+  finished_at timestamptz
+  updated_at timestamptz [not null]
+}
+
+Table verification_tokens {
+  id uuid [pk]
+  user_id uuid [not null]
+  purpose varchar(30) [not null]
+  token_hash varchar(255) [not null]
+  expires_at timestamptz [not null]
+  consumed_at timestamptz
+  attempt_count smallint [not null]
+  created_at timestamptz [not null]
+}
+
+Table refresh_sessions {
+  id uuid [pk]
+  user_id uuid [not null]
+  token_hash varchar(255) [not null]
+  expires_at timestamptz [not null]
+  revoked_at timestamptz
+  last_used_at timestamptz
+  user_agent text
+  ip_address inet
+  created_at timestamptz [not null]
+}
+
+Table login_attempts {
+  id uuid [pk]
+  identifier_hash varchar(255) [not null]
+  ip_address inet
+  succeeded boolean [not null]
+  attempted_at timestamptz [not null]
+}
+
+Table practice_attempts {
+  id uuid [pk]
+  user_id uuid [not null]
+  question_bank_id uuid [not null]
+  status varchar(20) [not null]
+  total_score numeric(10,2)
+  max_score numeric(10,2)
+  started_at timestamptz [not null]
+  submitted_at timestamptz
+  graded_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table practice_answer_results {
+  id uuid [pk]
+  attempt_id uuid [not null]
+  question_id uuid [not null]
+  answer_text text
+  score numeric(10,2)
+  max_score numeric(10,2)
+  feedback text
+  rationale text
+  rubric_breakdown jsonb
+  reference_answer text
+  grader_model varchar(100)
+  graded_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table tags {
+  id uuid [pk]
+  user_id uuid [not null]
+  name varchar(100) [not null]
+  normalized_name varchar(100) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table document_tags {
+  document_id uuid [not null]
+  tag_id uuid [not null]
+  user_id uuid [not null]
+  created_at timestamptz [not null]
+}
+
+Table system_settings {
+  key varchar(100) [pk]
+  value_json jsonb [not null]
+  description text
+  updated_by uuid
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table audit_security_events {
+  id uuid [pk]
+  actor_user_id uuid
+  target_user_id uuid
+  event_type varchar(100) [not null]
+  severity varchar(20) [not null]
+  ip_address inet
+  user_agent text
+  details jsonb
+  created_at timestamptz [not null]
+}
+
+Table course_summaries {
+  id uuid [pk]
+  course_id uuid [not null]
+  user_id uuid [not null]
+  overview text [not null]
+  chapters jsonb [not null]
+  key_concepts jsonb [not null]
+  status varchar(20) [not null]
+  model_name varchar(100)
+  source_document_ids jsonb [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table payment_webhook_events {
+  id uuid [pk]
+  provider varchar(30) [not null]
+  sepay_transaction_id varchar(255) [not null]
+  reference_code varchar(255)
+  transfer_amount bigint [not null]
+  transfer_type varchar(20) [not null]
+  transaction_date timestamptz
+  raw_payload jsonb [not null]
+  filtered_headers jsonb [not null]
+  status varchar(30) [not null]
+  outcome varchar(50)
+  transaction_id uuid
+  user_id uuid
+  error_message text
+  retry_count integer [not null]
+  locked_at timestamptz
+  created_at timestamptz [not null]
+  processed_at timestamptz
+}
+
+Table attempt_files {
+  id uuid [pk]
+  attempt_id uuid [not null]
+}
+
+Table course_chapters {
+  id uuid [pk]
+  course_id uuid [not null]
+  user_id uuid [not null]
+  source_document_id uuid
+  chapter_index integer [not null]
+  title varchar(500) [not null]
+  short_description text [not null]
+  detailed_summary text [not null]
+  key_topics jsonb [not null]
+  key_concepts jsonb [not null]
+  start_page integer
+  end_page integer
+  start_chunk_index integer
+  end_chunk_index integer
+  source_mode varchar(30) [not null]
+  status varchar(20) [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table course_notebook_mappings {
+  course_id uuid [pk]
+  user_id uuid [not null]
+  notebook_id varchar(255)
+  sync_status varchar(20) [not null]
+  last_synced_at timestamptz
+  error_message text
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+}
+
+Table question_bank_items {
+  bank_id uuid [not null]
+  question_id uuid [not null]
+  position integer [not null]
+  created_at timestamptz [not null]
+}
+
+Table user_question_history {
+  id uuid [pk]
+  user_id uuid [not null]
+  question_id uuid [not null]
+  answered_at timestamptz [not null]
+}
+
+Table assignment_files {
+  id uuid [pk]
+  assignment_id uuid [not null]
+}
+
+TableGroup Auth_and_Security [color: #4F46E5] {
+  users
+  user_profiles
+  roles
+  user_roles
+  verification_tokens
+  refresh_sessions
+  login_attempts
+  audit_security_events
+}
+
+TableGroup Academic_Management [color: #0D9488] {
+  courses
+  course_chapters
+  assignments
+  assignment_files
+  exams
+  class_schedules
+  class_sessions
+  course_progress
+}
+
+TableGroup Documents_and_RAG [color: #2563EB] {
+  documents
+  document_chunks
+  tags
+  document_tags
+  document_summaries
+  course_summaries
+  course_notebook_mappings
+}
+
+TableGroup AI_Chat_and_StudyPlans [color: #7C3AED] {
+  ai_conversations
+  ai_messages
+  answer_citations
+  study_plans
+  study_plan_items
+}
+
+TableGroup Practice_and_Grading [color: #D97706] {
+  question_banks
+  questions
+  question_bank_items
+  practice_attempts
+  practice_answer_results
+  attempt_files
+  user_question_history
+}
+
+TableGroup Billing_Quota_and_Ops [color: #DC2626] {
+  subscription_plans
+  subscriptions
+  payment_transactions
+  payment_webhook_events
+  quota_policies
+  ai_quotas
+  ai_usage_logs
+  notifications
+  background_jobs
+  task_idempotency
+  system_settings
+}
+
+// Relationships
+Ref: ai_conversations.course_id > courses.id
+Ref: ai_conversations.user_id > users.id
+Ref: ai_messages.conversation_id > ai_conversations.id
+Ref: ai_quotas.user_id > users.id
+Ref: ai_usage_logs.conversation_id > ai_conversations.id
+Ref: ai_usage_logs.message_id > ai_messages.id
+Ref: ai_usage_logs.user_id > users.id
+Ref: answer_citations.chunk_id > document_chunks.id
+Ref: answer_citations.message_id > ai_messages.id
+Ref: assignment_files.assignment_id > assignments.id
+Ref: assignments.course_id > courses.id
+Ref: attempt_files.attempt_id > practice_attempts.id
+Ref: audit_security_events.actor_user_id > users.id
+Ref: audit_security_events.target_user_id > users.id
+Ref: background_jobs.user_id > users.id
+Ref: class_schedules.course_id > courses.id
+Ref: class_sessions.schedule_id > class_schedules.id
+Ref: course_chapters.course_id > courses.id
+Ref: course_chapters.source_document_id > documents.id
+Ref: course_chapters.user_id > users.id
+Ref: course_notebook_mappings.course_id > courses.id
+Ref: course_notebook_mappings.user_id > users.id
+Ref: course_progress.course_id > courses.id
+Ref: course_progress.user_id > users.id
+Ref: course_summaries.course_id > courses.id
+Ref: course_summaries.user_id > users.id
+Ref: courses.user_id > users.id
+Ref: document_chunks.document_id > documents.id
+Ref: document_summaries.document_id > documents.id
+Ref: document_summaries.user_id > users.id
+Ref: document_tags.(document_id, user_id) > documents.(id, user_id)
+Ref: document_tags.(tag_id, user_id) > tags.(id, user_id)
+Ref: document_tags.user_id > users.id
+Ref: documents.course_id > courses.id
+Ref: documents.user_id > users.id
+Ref: exams.course_id > courses.id
+Ref: notifications.user_id > users.id
+Ref: payment_transactions.subscription_id > subscriptions.id
+Ref: payment_transactions.user_id > users.id
+Ref: payment_webhook_events.transaction_id > payment_transactions.id
+Ref: payment_webhook_events.user_id > users.id
+Ref: practice_answer_results.attempt_id > practice_attempts.id
+Ref: practice_answer_results.question_id > questions.id
+Ref: practice_attempts.question_bank_id > question_banks.id
+Ref: practice_attempts.user_id > users.id
+Ref: question_bank_items.bank_id > question_banks.id
+Ref: question_bank_items.question_id > questions.id
+Ref: question_banks.course_id > courses.id
+Ref: question_banks.document_id > documents.id
+Ref: question_banks.user_id > users.id
+Ref: questions.question_bank_id > question_banks.id
+Ref: quota_policies.plan_id > subscription_plans.id
+Ref: quota_policies.updated_by > users.id
+Ref: refresh_sessions.user_id > users.id
+Ref: study_plan_items.course_id > courses.id
+Ref: study_plan_items.study_plan_id > study_plans.id
+Ref: study_plans.user_id > users.id
+Ref: subscriptions.plan_id > subscription_plans.id
+Ref: subscriptions.user_id > users.id
+Ref: system_settings.updated_by > users.id
+Ref: tags.user_id > users.id
+Ref: user_profiles.user_id > users.id
+Ref: user_question_history.question_id > questions.id
+Ref: user_question_history.user_id > users.id
+Ref: user_roles.role_id > roles.id
+Ref: user_roles.user_id > users.id
+Ref: users.current_plan_code > subscription_plans.code
+Ref: verification_tokens.user_id > users.id

@@ -1,0 +1,304 @@
+erDiagram
+    subscription_plans {
+        uuid id PK
+        varchar_20_ code
+        varchar_100_ name
+    }
+    users {
+        uuid id PK
+        varchar_255_ email
+        varchar_20_ current_plan_code FK
+    }
+    user_profiles {
+        uuid id PK
+        uuid user_id FK
+    }
+    roles {
+        uuid id PK
+        varchar_50_ name
+    }
+    user_roles {
+        uuid id PK
+        uuid user_id FK
+        uuid role_id FK
+    }
+    courses {
+        uuid id PK
+        uuid user_id FK
+        varchar_255_ name
+        varchar_20_ status
+    }
+    assignments {
+        uuid id PK
+        uuid course_id FK
+        varchar_255_ title
+        timestamptz due_at
+        varchar_20_ status
+    }
+    exams {
+        uuid id PK
+        uuid course_id FK
+        varchar_255_ title
+        timestamptz exam_at
+    }
+    class_schedules {
+        uuid id PK
+        uuid course_id FK
+    }
+    class_sessions {
+        uuid id PK
+        uuid schedule_id FK
+        varchar_20_ status
+    }
+    documents {
+        uuid id PK
+        uuid user_id FK
+        uuid course_id FK
+        varchar_255_ title
+        varchar_100_ file_type
+        varchar_20_ status
+    }
+    document_chunks {
+        uuid id PK
+        uuid document_id FK
+        vector_768_ embedding
+    }
+    ai_conversations {
+        uuid id PK
+        uuid user_id FK
+        uuid course_id FK
+        varchar_255_ title
+    }
+    ai_messages {
+        uuid id PK
+        uuid conversation_id FK
+    }
+    answer_citations {
+        uuid id PK
+        uuid message_id FK
+        uuid chunk_id FK
+    }
+    document_summaries {
+        uuid id PK
+        uuid document_id FK
+        uuid user_id FK
+    }
+    question_banks {
+        uuid id PK
+        uuid user_id FK
+        uuid course_id FK
+        uuid document_id FK
+        varchar_255_ name
+    }
+    questions {
+        uuid id PK
+        uuid question_bank_id FK
+    }
+    study_plans {
+        uuid id PK
+        uuid user_id FK
+        varchar_255_ name
+        varchar_20_ status
+    }
+    study_plan_items {
+        uuid id PK
+        uuid study_plan_id FK
+        uuid course_id FK
+        varchar_255_ title
+        varchar_20_ status
+    }
+    course_progress {
+        uuid id PK
+        uuid user_id FK
+        uuid course_id FK
+    }
+    notifications {
+        uuid id PK
+        uuid user_id FK
+        varchar_255_ title
+        varchar_20_ status
+    }
+    ai_quotas {
+        uuid id PK
+        uuid user_id FK
+    }
+    ai_usage_logs {
+        uuid id PK
+        uuid user_id FK
+        uuid conversation_id FK
+        uuid message_id FK
+    }
+    quota_policies {
+        uuid id PK
+        uuid plan_id FK
+        uuid updated_by FK
+    }
+    subscriptions {
+        uuid id PK
+        uuid user_id FK
+        uuid plan_id FK
+        varchar_20_ status
+    }
+    payment_transactions {
+        uuid id PK
+        uuid user_id FK
+        uuid subscription_id FK
+        varchar_20_ status
+    }
+    background_jobs {
+        uuid id PK
+        uuid user_id FK
+        varchar_20_ status
+    }
+    task_idempotency {
+        uuid id PK
+    }
+    verification_tokens {
+        uuid id PK
+        uuid user_id FK
+    }
+    refresh_sessions {
+        uuid id PK
+        uuid user_id FK
+    }
+    login_attempts {
+        uuid id PK
+    }
+    practice_attempts {
+        uuid id PK
+        uuid user_id FK
+        uuid question_bank_id FK
+        varchar_20_ status
+    }
+    practice_answer_results {
+        uuid id PK
+        uuid attempt_id FK
+        uuid question_id FK
+    }
+    tags {
+        uuid id PK
+        uuid user_id FK
+        varchar_100_ name
+    }
+    document_tags {
+        uuid user_id FK
+    }
+    system_settings {
+        varchar_100_ key PK
+        uuid updated_by FK
+    }
+    audit_security_events {
+        uuid id PK
+        uuid actor_user_id FK
+        uuid target_user_id FK
+    }
+    course_summaries {
+        uuid id PK
+        uuid course_id FK
+        uuid user_id FK
+        varchar_20_ status
+    }
+    payment_webhook_events {
+        uuid id PK
+        varchar_30_ status
+        uuid transaction_id FK
+        uuid user_id FK
+    }
+    attempt_files {
+        uuid id PK
+        uuid attempt_id FK
+    }
+    course_chapters {
+        uuid id PK
+        uuid course_id FK
+        uuid user_id FK
+        uuid source_document_id FK
+        varchar_500_ title
+        varchar_20_ status
+    }
+    course_notebook_mappings {
+        uuid course_id PK
+        uuid user_id FK
+    }
+    question_bank_items {
+        uuid bank_id FK
+        uuid question_id FK
+    }
+    user_question_history {
+        uuid id PK
+        uuid user_id FK
+        uuid question_id FK
+    }
+    assignment_files {
+        uuid id PK
+        uuid assignment_id FK
+    }
+
+    ai_conversations ||--o{ ai_messages : "conversation_id"
+    ai_conversations ||--o{ ai_usage_logs : "conversation_id"
+    ai_messages ||--o{ ai_usage_logs : "message_id"
+    ai_messages ||--o{ answer_citations : "message_id"
+    assignments ||--o{ assignment_files : "assignment_id"
+    class_schedules ||--o{ class_sessions : "schedule_id"
+    courses ||--o{ ai_conversations : "course_id"
+    courses ||--o{ assignments : "course_id"
+    courses ||--o{ class_schedules : "course_id"
+    courses ||--o{ course_chapters : "course_id"
+    courses ||--o{ course_notebook_mappings : "course_id"
+    courses ||--o{ course_progress : "course_id"
+    courses ||--o{ course_summaries : "course_id"
+    courses ||--o{ documents : "course_id"
+    courses ||--o{ exams : "course_id"
+    courses ||--o{ question_banks : "course_id"
+    courses ||--o{ study_plan_items : "course_id"
+    document_chunks ||--o{ answer_citations : "chunk_id"
+    documents ||--o{ course_chapters : "source_document_id"
+    documents ||--o{ document_chunks : "document_id"
+    documents ||--o{ document_summaries : "document_id"
+    documents ||--o{ document_tags : "document_id, user_id"
+    documents ||--o{ question_banks : "document_id"
+    payment_transactions ||--o{ payment_webhook_events : "transaction_id"
+    practice_attempts ||--o{ attempt_files : "attempt_id"
+    practice_attempts ||--o{ practice_answer_results : "attempt_id"
+    question_banks ||--o{ practice_attempts : "question_bank_id"
+    question_banks ||--o{ question_bank_items : "bank_id"
+    question_banks ||--o{ questions : "question_bank_id"
+    questions ||--o{ practice_answer_results : "question_id"
+    questions ||--o{ question_bank_items : "question_id"
+    questions ||--o{ user_question_history : "question_id"
+    roles ||--o{ user_roles : "role_id"
+    study_plans ||--o{ study_plan_items : "study_plan_id"
+    subscription_plans ||--o{ quota_policies : "plan_id"
+    subscription_plans ||--o{ subscriptions : "plan_id"
+    subscription_plans ||--o{ users : "current_plan_code"
+    subscriptions ||--o{ payment_transactions : "subscription_id"
+    tags ||--o{ document_tags : "tag_id, user_id"
+    users ||--o{ ai_conversations : "user_id"
+    users ||--o{ ai_quotas : "user_id"
+    users ||--o{ ai_usage_logs : "user_id"
+    users ||--o{ audit_security_events : "actor_user_id"
+    users ||--o{ audit_security_events : "target_user_id"
+    users ||--o{ background_jobs : "user_id"
+    users ||--o{ course_chapters : "user_id"
+    users ||--o{ course_notebook_mappings : "user_id"
+    users ||--o{ course_progress : "user_id"
+    users ||--o{ course_summaries : "user_id"
+    users ||--o{ courses : "user_id"
+    users ||--o{ document_summaries : "user_id"
+    users ||--o{ document_tags : "user_id"
+    users ||--o{ documents : "user_id"
+    users ||--o{ notifications : "user_id"
+    users ||--o{ payment_transactions : "user_id"
+    users ||--o{ payment_webhook_events : "user_id"
+    users ||--o{ practice_attempts : "user_id"
+    users ||--o{ question_banks : "user_id"
+    users ||--o{ quota_policies : "updated_by"
+    users ||--o{ refresh_sessions : "user_id"
+    users ||--o{ study_plans : "user_id"
+    users ||--o{ subscriptions : "user_id"
+    users ||--o{ system_settings : "updated_by"
+    users ||--o{ tags : "user_id"
+    users ||--o{ user_profiles : "user_id"
+    users ||--o{ user_question_history : "user_id"
+    users ||--o{ user_roles : "user_id"
+    users ||--o{ verification_tokens : "user_id"

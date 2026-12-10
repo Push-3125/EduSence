@@ -144,3 +144,41 @@ def scan_and_retry_webhook_events(
 ) -> dict[str, Any]:
     """Celery task executing periodic scan and retry of stuck webhook events (Section 3.1)."""
     return _run_async(lambda: _async_scan_and_retry_webhook_events(limit=limit))
+
+
+def _extract_reconcile_key(*args: Any, **kwargs: Any) -> str:
+    """Extract or generate task idempotency key for SePay API v2 reconciliation."""
+    if kwargs.get("run_key"):
+        return str(kwargs["run_key"])
+    for arg in args:
+        if isinstance(arg, str) and len(arg) > 0:
+            return arg
+    return f"payment_reconcile_{uuid.uuid4().hex}"
+
+
+async def _async_reconcile_sepay_transactions(lookback_hours: int = 24) -> dict[str, Any]:
+    """Async core pulling recent SePay API v2 transactions to backfill missed webhooks."""
+    async with async_session_factory() as session:
+        repo = PaymentRepository(session)
+        service = PaymentService(payment_repo=repo, settings_obj=settings)
+        return await service.reconcile_sepay_transactions(lookback_hours=lookback_hours)
+
+
+@celery_app.task(
+    name="app.worker.tasks.payment_tasks.reconcile_sepay_transactions",
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+)
+@idempotent_task(
+    task_type="payment_reconciliation",
+    key_extractor=_extract_reconcile_key,
+)
+def reconcile_sepay_transactions(
+    self: Any = None,
+    lookback_hours: int = 24,
+    run_key: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Celery task pulling SePay API v2 transactions every 15 minutes to backfill missed webhooks."""
+    return _run_async(lambda: _async_reconcile_sepay_transactions(lookback_hours=lookback_hours))

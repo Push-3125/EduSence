@@ -272,6 +272,16 @@ class Settings(BaseSettings):
     # SePay Payment Gateway Integration (VietQR)
     payments_enabled: bool = Field(default=False, alias="PAYMENTS_ENABLED")
     sepay_api_key: str | None = Field(default=None, alias="SEPAY_API_KEY")
+    sepay_webhook_secret: str | None = Field(default=None, alias="SEPAY_WEBHOOK_SECRET")
+    sepay_hmac_tolerance_seconds: int = Field(default=300, alias="SEPAY_HMAC_TOLERANCE_SECONDS")
+    sepay_api_token: str | None = Field(default=None, alias="SEPAY_API_TOKEN")
+    sepay_api_base_url: str = Field(
+        default="https://userapi.sepay.vn/v2", alias="SEPAY_API_BASE_URL"
+    )
+    sepay_qr_base_url: str = Field(
+        default="https://vietqr.app/img", alias="SEPAY_QR_BASE_URL"
+    )
+    sepay_qr_template: str = Field(default="compact", alias="SEPAY_QR_TEMPLATE")
     allow_insecure_webhook: bool = Field(default=False, alias="ALLOW_INSECURE_WEBHOOK")
     sepay_account_number: str = Field(default="0123456789", alias="SEPAY_ACCOUNT_NUMBER")
     sepay_bank_name: str = Field(default="MBBank", alias="SEPAY_BANK_NAME")
@@ -332,7 +342,11 @@ class Settings(BaseSettings):
                     f"Production security error: SECRET_KEY must be a strong custom secret "
                     f"of at least 32 characters when APP_ENV='{self.app_env}'."
                 )
-            if not self.sepay_api_key or not self.sepay_api_key.strip():
+            has_webhook_auth = bool(
+                (self.sepay_api_key and self.sepay_api_key.strip())
+                or (self.sepay_webhook_secret and self.sepay_webhook_secret.strip())
+            )
+            if not has_webhook_auth:
                 raise ValueError(
                     f"Production security error: SEPAY_API_KEY must be configured when APP_ENV='{self.app_env}'."
                 )

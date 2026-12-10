@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Annotated, Any
 
@@ -180,17 +181,48 @@ async def get_payment_status(
 )
 async def handle_sepay_webhook(
     request: Request,
-    payload: dict[str, Any],
     service: Annotated[PaymentService, Depends(get_payment_service)],
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    x_sepay_signature: Annotated[str | None, Header(alias="X-SePay-Signature")] = None,
+    x_sepay_timestamp: Annotated[str | None, Header(alias="X-SePay-Timestamp")] = None,
 ) -> WebhookResponse:
     """Process SePay payment gateway webhook notification."""
+    raw_body = await request.body()
+    try:
+        payload = json.loads(raw_body)
+    except (ValueError, UnicodeDecodeError) as exc:
+        try:
+            service.verify_webhook_auth(
+                authorization,
+                raw_body=raw_body,
+                signature_header=x_sepay_signature,
+                timestamp_header=x_sepay_timestamp,
+            )
+        except PaymentAuthenticationError as auth_err:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=str(auth_err),
+            ) from auth_err
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid JSON webhook payload.",
+        ) from exc
+
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Webhook payload must be a JSON object.",
+        )
+
     headers_dict = dict(request.headers)
     try:
         res: WebhookProcessResult = await service.process_sepay_webhook(
             payload=payload,
             auth_header=authorization,
             headers=headers_dict,
+            raw_body=raw_body,
+            signature_header=x_sepay_signature,
+            timestamp_header=x_sepay_timestamp,
         )
     except PaymentAuthenticationError as e:
         raise HTTPException(
@@ -204,7 +236,7 @@ async def handle_sepay_webhook(
         ) from e
 
     return WebhookResponse(
-        success=True,
+        success=res.success,
         data=WebhookResultData(
             processed=res.processed,
             status=res.status,

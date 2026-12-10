@@ -273,7 +273,14 @@ class PaymentClientProtocol(Protocol):
         reference_code: str,
     ) -> str: ...
 
-    def verify_webhook_auth(self, auth_header: str | None) -> None: ...
+    def verify_webhook_auth(
+        self,
+        auth_header: str | None,
+        *,
+        raw_body: bytes | None = None,
+        signature_header: str | None = None,
+        timestamp_header: str | None = None,
+    ) -> None: ...
 
 
 __all__ = [

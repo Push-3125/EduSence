@@ -1,0 +1,49 @@
+{$DOMAIN} {
+	encode zstd gzip
+
+	request_body {
+		max_size 60MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# AI Service (edusense-ai:8001) is strictly internal-network only (Architecture Design §4.5)
+	handle /internal/* {
+		respond 404
+	}
+
+	# Serve MinIO AWS SigV4 presigned URLs over HTTPS on the same domain
+	handle /{$MINIO_BUCKET_NAME:edusense-documents}/* {
+		reverse_proxy minio:9000
+	}
+
+	# Public API Gateway -> edusense-backend:8000
+	handle /api/* {
+		reverse_proxy backend:8000 {
+			transport http {
+				response_header_timeout 300s
+				read_timeout 300s
+				write_timeout 300s
+			}
+		}
+	}
+
+	handle /health {
+		reverse_proxy backend:8000
+	}
+
+	handle /health/ready {
+		reverse_proxy backend:8000
+	}
+
+	# Static Vue 3 SPA -> edusense-frontend Nginx container
+	handle {
+		reverse_proxy frontend:80
+	}
+}

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { Lock, Mail, Eye, EyeOff, ShieldCheck, UserCheck } from 'lucide-vue-next';
+import { Lock, Mail, Eye, EyeOff } from 'lucide-vue-next';
 import Button from '../../components/ui/Button.vue';
 import { useAuthStore } from '../../stores/auth';
 import { useUIStore } from '../../stores/ui';
@@ -94,11 +94,6 @@ const handleGoogleLogin = async () => {
     });
   }
 };
-
-const fillQuickAccount = (quickEmail: string) => {
-  email.value = quickEmail;
-  password.value = 'Secret123!';
-};
 </script>
 
 <template>
@@ -163,7 +158,7 @@ const fillQuickAccount = (quickEmail: string) => {
           <input
             v-model="email"
             type="email"
-            placeholder="admin@edusense.vn hoặc email cá nhân"
+            placeholder="Nhập địa chỉ email của bạn"
             required
             class="w-full pl-11 pr-3.5 py-2.5 rounded-xl bg-white hover:bg-[#F8FAFC] focus:bg-white border border-[#E5E7EB] focus:border-[#7C3AED] text-xs sm:text-sm font-medium text-[#334155] placeholder:text-[#94A3B8] transition-all focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/20"
           />
@@ -224,33 +219,6 @@ const fillQuickAccount = (quickEmail: string) => {
         Đăng nhập vào hệ thống
       </Button>
     </form>
-
-    <!-- Demo Quick Account Selector -->
-    <div class="pt-3 border-t border-[#E5E7EB]">
-      <p class="text-[10px] font-mono font-bold uppercase tracking-wider text-[#94A3B8] mb-2 text-center">
-        Tài khoản Demo nhanh
-      </p>
-      <div class="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          tabindex="-1"
-          class="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[#334155] hover:bg-[#EDE9FE] hover:border-[#7C3AED]/40 hover:text-[#6D28D9] transition-all cursor-pointer"
-          @click="fillQuickAccount('student@edusense.vn')"
-        >
-          <UserCheck class="w-4 h-4 text-[#6D28D9]" :stroke-width="2.4" />
-          <span>Người muốn học</span>
-        </button>
-        <button
-          type="button"
-          tabindex="-1"
-          class="flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-[#334155] hover:bg-amber-50 hover:border-amber-300 hover:text-amber-800 transition-all cursor-pointer"
-          @click="fillQuickAccount('admin@edusense.vn')"
-        >
-          <ShieldCheck class="w-4 h-4 text-amber-700" :stroke-width="2.4" />
-          <span>Quản trị (Admin)</span>
-        </button>
-      </div>
-    </div>
 
     <div class="text-center text-xs text-[#64748B] pt-2">
       Chưa có tài khoản EduSense?

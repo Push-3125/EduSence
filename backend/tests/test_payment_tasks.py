@@ -33,6 +33,8 @@ from app.worker.idempotency import (
 from app.worker.tasks.payment_tasks import (
     _async_scan_and_retry_webhook_events,
     _extract_payment_sweep_key,
+    _extract_reconcile_key,
+    reconcile_sepay_transactions,
     scan_and_retry_webhook_events,
 )
 
@@ -237,3 +239,24 @@ async def test_async_scan_and_retry_webhook_events_logic() -> None:
 
         # Event 1 was processed
         mock_service.process_sepay_webhook.assert_called_once()
+
+
+def test_reconcile_task_celery_registration_and_idempotency() -> None:
+    """Verify reconcile_sepay_transactions is registered on Celery and guarded by IdempotencyGuard."""
+    task_name = "app.worker.tasks.payment_tasks.reconcile_sepay_transactions"
+    assert task_name in celery_app.tasks
+    task = celery_app.tasks[task_name]
+    assert task.max_retries == 3
+    assert "reconcile-sepay-transactions-every-15-minutes" in celery_app.conf.beat_schedule
+    assert _extract_reconcile_key(run_key="rec_01") == "rec_01"
+
+    mock_res = {"skipped": False, "fetched": 2, "matched": 1, "activated": 1, "already_completed": 0}
+    with patch(
+        "app.worker.tasks.payment_tasks._async_reconcile_sepay_transactions",
+        new=AsyncMock(return_value=mock_res),
+    ) as mock_core:
+        first = reconcile_sepay_transactions(run_key="rec_dedup_1", lookback_hours=12)
+        second = reconcile_sepay_transactions(run_key="rec_dedup_1", lookback_hours=12)
+        assert first == mock_res
+        assert second is None
+        assert mock_core.call_count == 1

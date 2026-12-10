@@ -32,7 +32,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             "edusense-dev-secret-key-change-in-production-min32chars",
             "change-this-to-a-secure-random-secret-key-at-least-32-chars-long",
         }
-        if not settings.sepay_api_key or not settings.sepay_api_key.strip():
+        has_webhook_auth = bool(
+            (settings.sepay_api_key and settings.sepay_api_key.strip())
+            or (settings.sepay_webhook_secret and settings.sepay_webhook_secret.strip())
+        )
+        if not has_webhook_auth:
             raise RuntimeError(
                 f"CRITICAL STARTUP ERROR: SEPAY_API_KEY must be configured when APP_ENV='{settings.app_env}'."
             )

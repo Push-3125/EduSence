@@ -214,10 +214,22 @@ class PaymentService:
         self.settings = settings_obj or get_settings()
         self.payment_client = payment_client or SePayPaymentClient(self.settings)
 
-    def verify_webhook_auth(self, auth_header: str | None) -> None:
-        """Validate SePay webhook API key fail-closed via SePayPaymentClient."""
+    def verify_webhook_auth(
+        self,
+        auth_header: str | None,
+        *,
+        raw_body: bytes | None = None,
+        signature_header: str | None = None,
+        timestamp_header: str | None = None,
+    ) -> None:
+        """Validate SePay webhook HMAC-SHA256 or API key fail-closed via SePayPaymentClient."""
         try:
-            self.payment_client.verify_webhook_auth(auth_header)
+            self.payment_client.verify_webhook_auth(
+                auth_header,
+                raw_body=raw_body,
+                signature_header=signature_header,
+                timestamp_header=timestamp_header,
+            )
         except PaymentClientAuthError as exc:
             raise PaymentAuthenticationError(str(exc)) from exc
 
@@ -288,11 +300,17 @@ class PaymentService:
             raise PaymentFeatureDisabledError(
                 "Tính năng thanh toán nâng cấp tài khoản tạm thời ngừng phục vụ để bảo trì. Vui lòng quay lại sau."
             )
+        has_webhook_auth = bool(
+            (self.settings.sepay_api_key and self.settings.sepay_api_key.strip())
+            or (
+                getattr(self.settings, "sepay_webhook_secret", None)
+                and str(self.settings.sepay_webhook_secret).strip()
+            )
+        )
         if (
             not self.settings.sepay_account_number
             or self.settings.sepay_account_number.strip() in ("", "0123456789")
-            or not self.settings.sepay_api_key
-            or not self.settings.sepay_api_key.strip()
+            or not has_webhook_auth
         ):
             raise PaymentFeatureDisabledError(
                 "Cổng thanh toán chưa được cấu hình đầy đủ. Vui lòng liên hệ quản trị viên."
@@ -371,10 +389,21 @@ class PaymentService:
         auth_header: str | None = None,
         headers: dict[str, str] | None = None,
         received_at: datetime | None = None,
+        *,
+        raw_body: bytes | None = None,
+        signature_header: str | None = None,
+        timestamp_header: str | None = None,
+        _skip_auth: bool = False,
     ) -> WebhookProcessResult:
         """Validate and apply SePay webhook payment event atomically using two-phase event ledger."""
-        # 1. Authenticate webhook request fail-closed
-        self.verify_webhook_auth(auth_header)
+        # 1. Authenticate webhook request fail-closed (skipped only for trusted internal reconciliation)
+        if not _skip_auth:
+            self.verify_webhook_auth(
+                auth_header,
+                raw_body=raw_body,
+                signature_header=signature_header,
+                timestamp_header=timestamp_header,
+            )
 
         # Body size limit check (64KB)
         try:
@@ -441,9 +470,10 @@ class PaymentService:
                 sepay_transaction_id,
                 event.status,
             )
+            is_paid_verdict = event.status == "processed"
             return WebhookProcessResult(
-                success=True,
-                processed=(event.status == "processed"),
+                success=is_paid_verdict,
+                processed=is_paid_verdict,
                 status=event.status,
                 outcome=event.outcome,
                 message=f"Event already finalized with status: {event.status}",
@@ -464,7 +494,7 @@ class PaymentService:
                     locked_at,
                 )
                 return WebhookProcessResult(
-                    success=True,
+                    success=False,
                     processed=False,
                     status="in_progress",
                     message="Event is currently being processed by another worker.",
@@ -478,7 +508,7 @@ class PaymentService:
                 sepay_transaction_id,
             )
             return WebhookProcessResult(
-                success=True,
+                success=False,
                 processed=False,
                 status="in_progress",
                 message="Event claimed concurrently by another worker.",
@@ -515,7 +545,7 @@ class PaymentService:
                         review_reason="account_mismatch",
                     )
                     return WebhookProcessResult(
-                        success=True,
+                        success=False,
                         processed=False,
                         status="needs_review",
                         outcome="account_mismatch",
@@ -532,7 +562,7 @@ class PaymentService:
                     claimed.id, status="ignored", outcome="outbound_transfer"
                 )
                 return WebhookProcessResult(
-                    success=True,
+                    success=False,
                     processed=False,
                     status="ignored",
                     outcome="outbound_transfer",
@@ -568,7 +598,7 @@ class PaymentService:
                     review_reason="unmatched_reference",
                 )
                 return WebhookProcessResult(
-                    success=True,
+                    success=False,
                     processed=False,
                     status="needs_review",
                     outcome="unmatched_reference",
@@ -643,7 +673,7 @@ class PaymentService:
                         review_reason="duplicate_payment",
                     )
                     return WebhookProcessResult(
-                        success=True,
+                        success=False,
                         processed=False,
                         status="needs_review",
                         outcome="duplicate_payment",
@@ -680,7 +710,7 @@ class PaymentService:
                     review_reason="order_not_payable",
                 )
                 return WebhookProcessResult(
-                    success=True,
+                    success=False,
                     processed=False,
                     status="needs_review",
                     outcome="order_not_payable",
@@ -723,7 +753,7 @@ class PaymentService:
                         review_reason="partial_sum_sufficient",
                     )
                     return WebhookProcessResult(
-                        success=True,
+                        success=False,
                         processed=False,
                         status="needs_review",
                         outcome="partial_sum_sufficient",
@@ -758,7 +788,7 @@ class PaymentService:
                         review_reason="underpaid",
                     )
                     return WebhookProcessResult(
-                        success=True,
+                        success=False,
                         processed=False,
                         status="needs_review",
                         outcome="underpaid",
@@ -788,7 +818,7 @@ class PaymentService:
                     error_message="Could not dynamically resolve plan price",
                 )
                 return WebhookProcessResult(
-                    success=True,
+                    success=False,
                     processed=False,
                     status="needs_review",
                     outcome="missing_plan_price",
@@ -843,7 +873,7 @@ class PaymentService:
                         review_reason="order_expired",
                     )
                     return WebhookProcessResult(
-                        success=True,
+                        success=False,
                         processed=False,
                         status="needs_review",
                         outcome="order_expired",
@@ -917,7 +947,7 @@ class PaymentService:
                 review_reason="invalid_payload",
             )
             return WebhookProcessResult(
-                success=True,
+                success=False,
                 processed=False,
                 status="needs_review",
                 outcome="invalid_payload",
@@ -945,11 +975,115 @@ class PaymentService:
                 logger.exception("Failed to persist failed status in ledger for event %s", claimed_event_id)
                 raise
             return WebhookProcessResult(
-                success=True,
+                success=False,
                 processed=False,
                 status="failed",
                 message="Webhook queued for retry",
             )
+
+    async def reconcile_sepay_transactions(self, *, lookback_hours: int = 24) -> dict[str, Any]:
+        """Pull recent SePay API v2 transactions to backfill any missed webhooks."""
+        token = getattr(self.settings, "sepay_api_token", None)
+        if not self.settings.payments_enabled or not token or not str(token).strip():
+            return {
+                "skipped": True,
+                "fetched": 0,
+                "matched": 0,
+                "activated": 0,
+                "already_completed": 0,
+            }
+
+        since_dt = (datetime.now(ZoneInfo("Asia/Ho_Chi_Minh")) - timedelta(hours=lookback_hours)).strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        rows = await self.payment_client.fetch_transactions(transaction_date_from=since_dt)
+
+        matched = 0
+        activated = 0
+        already_completed = 0
+
+        for row in rows:
+            api_id = row.get("id")
+            if not api_id:
+                continue
+
+            raw_in = row.get("amount_in")
+            raw_amt = row.get("transferAmount") or row.get("transfer_amount") or row.get("amount")
+            try:
+                if raw_in is not None:
+                    amount_in = int(float(raw_in))
+                elif (
+                    str(row.get("transferType") or row.get("transfer_type") or "").strip().lower() == "in"
+                    and raw_amt is not None
+                ):
+                    amount_in = int(float(raw_amt))
+                else:
+                    amount_in = 0
+            except (ValueError, TypeError):
+                continue
+
+            if amount_in <= 0:
+                continue
+
+            ref_code = extract_reference_code(
+                {
+                    "code": row.get("code") or "",
+                    "content": row.get("transaction_content") or row.get("content") or "",
+                    "description": row.get("description") or "",
+                }
+            )
+            if not ref_code:
+                continue
+
+            tx = await self.payment_repo.get_transaction_by_reference(ref_code)
+            if not tx:
+                continue
+
+            matched += 1
+            api_tx_id = f"api_v2:{api_id}"
+            row_ref = str(row.get("reference_number") or row.get("referenceCode") or "").strip()
+
+            if tx.status == "completed":
+                recorded_payload = tx.provider_payload if isinstance(tx.provider_payload, dict) else {}
+                recorded_ref = str(
+                    recorded_payload.get("referenceCode") or recorded_payload.get("reference_number") or ""
+                ).strip()
+                if str(tx.sepay_transaction_id or "").strip() == api_tx_id:
+                    already_completed += 1
+                    continue
+                if recorded_ref and row_ref and recorded_ref == row_ref:
+                    already_completed += 1
+                    continue
+                if (not recorded_ref or not row_ref) and amount_in == tx.amount_vnd:
+                    already_completed += 1
+                    continue
+
+            normalized_payload: dict[str, Any] = {
+                "id": api_tx_id,
+                "transferType": "in",
+                "transferAmount": amount_in,
+                "code": row.get("code") or ref_code,
+                "content": row.get("transaction_content") or row.get("content") or "",
+                "description": row.get("description") or "",
+                "accountNumber": row.get("account_number") or row.get("accountNumber") or "",
+                "transactionDate": row.get("transaction_date") or row.get("transactionDate"),
+                "referenceCode": row_ref or None,
+                "source": "reconciliation",
+                "sepay_api_id": str(api_id),
+            }
+            res = await self.process_sepay_webhook(payload=normalized_payload, _skip_auth=True)
+            if res.processed and not res.deduplicated:
+                activated += 1
+            elif res.outcome == "already_completed":
+                already_completed += 1
+
+        return {
+            "skipped": False,
+            "fetched": len(rows),
+            "matched": matched,
+            "activated": activated,
+            "already_completed": already_completed,
+        }
 
 
 def get_payment_service(
