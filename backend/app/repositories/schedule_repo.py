@@ -236,15 +236,6 @@ class ScheduleRepository:
             course_id=course_id,
         )
 
-    async def get_session_by_id(
-        self,
-        session_id: uuid.UUID,
-    ) -> ClassSession | None:
-        """Fetch a session by ID without tenant isolation check."""
-        stmt = select(ClassSession).where(ClassSession.id == session_id)
-        result = await self.session.execute(stmt)
-        return result.scalar_one_or_none()
-
     async def get_session_by_id_and_user(
         self,
         session_id: uuid.UUID,

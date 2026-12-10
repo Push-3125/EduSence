@@ -323,9 +323,6 @@ class QuestionRepository:
         await self.session.execute(
             sa_delete(Question).where(Question.question_bank_id == bank_id)
         )
-        await self.session.execute(
-            select(QuestionBank).where(QuestionBank.id == bank_id)
-        )
         await self.update_bank_fields(bank_id, question_count=0)
 
     async def delete_bank(
