@@ -100,9 +100,9 @@ def test_payment_sweep_key_extractor() -> None:
     assert _extract_payment_sweep_key("test_batch_99") == "test_batch_99"
     assert _extract_payment_sweep_key("run_hourly_01") == "run_hourly_01"
 
-    # Fallback auto-generation
+    # Fallback deterministic 5-minute time-bucket generation (P3.4)
     auto_key = _extract_payment_sweep_key()
-    assert auto_key.startswith("payment_sweep_")
+    assert auto_key.startswith("payment_sweep:")
 
 
 def test_payment_task_celery_registration() -> None:

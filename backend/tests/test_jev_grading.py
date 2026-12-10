@@ -535,11 +535,8 @@ async def test_jev_adapter_raises_jev_adapter_error_on_timeout() -> None:
         similarity_score=0.8,
     )
 
-    with patch("app.providers.jev_adapter.httpx.AsyncClient") as mock_client_cls:
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(side_effect=httpx.TimeoutException("timeout"))
-        mock_client_cls.return_value.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client_cls.return_value.__aexit__ = AsyncMock(return_value=False)
-
+    mock_client = AsyncMock()
+    mock_client.post = AsyncMock(side_effect=httpx.TimeoutException("timeout"))
+    with patch("app.clients.redis_client.get_shared_http_client", return_value=mock_client):
         with pytest.raises(JevAdapterError):
             await adapter.filter_relevant_chunks("Q", "A", [chunk])
