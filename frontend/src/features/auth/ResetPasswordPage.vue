@@ -12,6 +12,7 @@ const route = useRoute();
 const router = useRouter();
 const uiStore = useUIStore();
 
+const email = ref(typeof route.query.email === 'string' ? route.query.email : '');
 const token = ref(typeof route.query.token === 'string' ? route.query.token : '');
 const newPassword = ref('');
 const isLoading = ref(false);
@@ -24,6 +25,7 @@ const handleSubmit = async () => {
   isLoading.value = true;
   try {
     await authApi.confirmPasswordReset({
+      email: email.value,
       token: token.value,
       new_password: newPassword.value,
     });
@@ -54,6 +56,14 @@ const handleSubmit = async () => {
     </div>
 
     <form class="space-y-4" @submit.prevent="handleSubmit">
+      <Input
+        v-model="email"
+        label="Địa chỉ Email"
+        type="email"
+        placeholder="ban@example.com"
+        required
+      />
+
       <Input
         :model-value="token"
         label="Mã OTP 6 số"

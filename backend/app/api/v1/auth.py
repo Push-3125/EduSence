@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse, RedirectResponse
 
+from app.clients.redis_client import get_redis_client
 from app.core.config import settings
 from app.core.security import InvalidTokenError, get_current_active_user
 from app.schemas.auth import (
@@ -55,6 +56,43 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+
+
+async def _check_redis_rate_limit(
+    *,
+    scope: str,
+    identifier: str,
+    limit: int,
+    window_seconds: int,
+) -> JSONResponse | None:
+    """Increment Redis counter for (scope, identifier); return 429 JSONResponse if limit exceeded."""
+    if not identifier:
+        return None
+    digest = hashlib.sha256(identifier.strip().lower().encode("utf-8")).hexdigest()[:32]
+    key = f"edusense:auth_rl:{scope}:{digest}"
+    try:
+        redis = get_redis_client()
+        count = int(await redis.incr(key))
+        if count == 1:
+            await redis.expire(key, window_seconds)
+        if count > limit:
+            ttl = int(await redis.ttl(key))
+            retry_after = ttl if ttl > 0 else window_seconds
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(retry_after)},
+                content={
+                    "success": False,
+                    "error": {
+                        "code": "RATE_LIMIT_EXCEEDED",
+                        "message": "Too many requests. Please try again later.",
+                        "retry_after": retry_after,
+                    },
+                },
+            )
+    except Exception as exc:
+        logger.warning("Auth rate-limit Redis check unavailable for scope=%s: %s", scope, exc)
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -125,9 +163,22 @@ def _dispatch_otp_email(
 )
 async def register(
     payload: RegisterRequest,
+    request: Request,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
-) -> RegisterResponse:
+) -> RegisterResponse | JSONResponse:
     """Register a new student account, create verification OTP, and dispatch email."""
+    client_ip = get_client_ip(request)
+    if client_ip:
+        rl = await _check_redis_rate_limit(
+            scope="register_ip", identifier=client_ip, limit=10, window_seconds=900
+        )
+        if rl is not None:
+            return rl
+    rl_email = await _check_redis_rate_limit(
+        scope="register_email", identifier=payload.email, limit=5, window_seconds=900
+    )
+    if rl_email is not None:
+        return rl_email
     try:
         user_dto = await auth_service.register_user(
             email=payload.email,
@@ -278,6 +329,12 @@ async def login(
     """Authenticate credentials and issue JWT access and refresh token pair."""
     user_agent = request.headers.get("user-agent")
     ip_address = get_client_ip(request)
+    if ip_address:
+        rl_ip = await _check_redis_rate_limit(
+            scope="login_ip", identifier=ip_address, limit=30, window_seconds=900
+        )
+        if rl_ip is not None:
+            return rl_ip
 
     try:
         token_dto = await auth_service.login_user(
@@ -639,9 +696,23 @@ async def resend_otp(
 )
 async def request_password_reset(
     payload: PasswordResetRequest,
+    request: Request,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
-) -> PasswordResetRequestResponse:
+) -> PasswordResetRequestResponse | JSONResponse:
     """Request a 6-digit password reset OTP."""
+    client_ip = get_client_ip(request)
+    if client_ip:
+        rl_ip = await _check_redis_rate_limit(
+            scope="pwd_reset_req_ip", identifier=client_ip, limit=10, window_seconds=3600
+        )
+        if rl_ip is not None:
+            return rl_ip
+    rl_email = await _check_redis_rate_limit(
+        scope="pwd_reset_req_email", identifier=payload.email, limit=3, window_seconds=3600
+    )
+    if rl_email is not None:
+        return rl_email
+
     _user_found, raw_token = await auth_service.request_password_reset(
         email=payload.email
     )
@@ -675,13 +746,28 @@ async def request_password_reset(
 )
 async def confirm_password_reset(
     payload: PasswordResetConfirmRequest,
+    request: Request,
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
-) -> PasswordResetConfirmResponse:
-    """Reset account password using a valid single-use verification token."""
+) -> PasswordResetConfirmResponse | JSONResponse:
+    """Reset account password using an email-scoped single-use verification OTP."""
+    client_ip = get_client_ip(request)
+    if client_ip:
+        rl_ip = await _check_redis_rate_limit(
+            scope="pwd_reset_confirm_ip", identifier=client_ip, limit=10, window_seconds=900
+        )
+        if rl_ip is not None:
+            return rl_ip
+    rl_email = await _check_redis_rate_limit(
+        scope="pwd_reset_confirm_email", identifier=payload.email, limit=5, window_seconds=900
+    )
+    if rl_email is not None:
+        return rl_email
+
     try:
         await auth_service.reset_password(
             token=payload.token,
             new_password=payload.new_password,
+            email=payload.email,
         )
         return PasswordResetConfirmResponse(
             success=True,

@@ -774,22 +774,17 @@ class AuthService:
         self,
         token: str,
         new_password: str,
+        email: str | None = None,
     ) -> None:
-        """Reset user password using a single-use verification token.
+        """Reset user password using an email-scoped single-use verification OTP.
 
-        Validates password strength, retrieves unexpired and unconsumed token,
-        updates password hash with Argon2id, marks token as consumed, and
-        revokes all existing refresh sessions for security.
-
-        Args:
-            token: Plain text candidate reset token.
-            new_password: New password meeting security complexity rules.
-
-        Raises:
-            WeakPasswordError: If new_password fails complexity requirements.
-            InvalidTokenError: If token is missing, invalid, expired, or already consumed.
+        Validates password strength, looks up the latest active password_reset token for
+        the given email, verifies the OTP hash in constant time, increments attempts on
+        mismatch (locking the token after 5 failures), updates password hash with Argon2id,
+        consumes all remaining reset tokens, and revokes all refresh sessions.
         """
-        if not token or not token.strip():
+        clean_email = email.lower().strip() if email else ""
+        if not clean_email or not token or not token.strip():
             raise InvalidTokenError("Invalid or expired password reset token.")
 
         # 1. Validate password strength before consuming token or modifying state
@@ -798,39 +793,63 @@ class AuthService:
         except PasswordStrengthError as exc:
             raise WeakPasswordError(str(exc), errors=exc.errors) from exc
 
+        # 2. Scope strictly to user by email (generic error prevents account enumeration)
+        user = await self.user_repo.get_by_email(clean_email)
+        if user is None or not user.is_active:
+            raise InvalidTokenError("Invalid or expired password reset token.")
+
         clean_token = token.strip()
         token_h = hash_token(clean_token)
 
-        # 2. Retrieve valid, unconsumed, unexpired verification token
-        valid_token = await self.user_repo.get_valid_verification_token(
-            token_hash=token_h,
-            purpose="password_reset",
+        # 3. Retrieve latest active, unconsumed, unexpired reset token for this user
+        latest_fn = getattr(
+            self.user_repo, "get_latest_active_verification_token_for_user", None
         )
-
-        if not valid_token:
-            # Check if token exists in DB to increment attempts for auditing/rate limiting
-            existing_token = await self.user_repo.get_verification_token_by_hash(
+        active_token = (
+            await latest_fn(user.id, "password_reset")
+            if latest_fn is not None
+            else await self.user_repo.get_valid_verification_token(
                 token_hash=token_h,
                 purpose="password_reset",
+                user_id=user.id,
             )
-            if existing_token:
-                await self.user_repo.increment_token_attempts(existing_token.id)
+        )
+
+        if active_token is None:
             raise InvalidTokenError("Invalid or expired password reset token.")
 
-        # 3. Hash new password with Argon2id off the asyncio event loop
+        if int(getattr(active_token, "attempt_count", 0) or 0) >= 5:
+            await self.user_repo.consume_verification_token(active_token.id)
+            raise InvalidTokenError("Invalid or expired password reset token.")
+
+        if not secrets.compare_digest(active_token.token_hash, token_h):
+            new_attempts = await self.user_repo.increment_token_attempts(active_token.id)
+            current_attempts = (
+                int(new_attempts)
+                if isinstance(new_attempts, int)
+                else int(getattr(active_token, "attempt_count", 0) or 0)
+            )
+            if current_attempts >= 5:
+                await self.user_repo.consume_verification_token(active_token.id)
+            raise InvalidTokenError("Invalid or expired password reset token.")
+
+        # 4. Hash new password with Argon2id off the asyncio event loop
         hashed_password = await asyncio.to_thread(hash_password, new_password)
 
-        # 4. Update user's password in database
+        # 5. Update user's password in database
         await self.user_repo.update_user_password(
-            user_id=valid_token.user_id,
+            user_id=user.id,
             password_hash=hashed_password,
         )
 
-        # 5. Mark verification token as consumed (single-use guarantee)
-        await self.user_repo.consume_verification_token(valid_token.id)
+        # 6. Consume matched token and invalidate all remaining password_reset tokens
+        await self.user_repo.consume_verification_token(active_token.id)
+        consume_all = getattr(self.user_repo, "consume_active_tokens_for_user", None)
+        if consume_all is not None:
+            await consume_all(user.id, "password_reset")
 
-        # 6. Revoke all active refresh sessions for the user across all devices
-        await self.user_repo.revoke_all_user_sessions(valid_token.user_id)
+        # 7. Revoke all active refresh sessions for the user across all devices
+        await self.user_repo.revoke_all_user_sessions(user.id)
 
 
 def get_auth_service(

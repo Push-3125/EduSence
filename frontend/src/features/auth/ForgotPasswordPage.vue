@@ -22,7 +22,7 @@ const handleSubmit = async () => {
       description: res.message || 'Vui lòng kiểm tra hộp thư email của bạn để lấy mã OTP 6 số.',
       variant: 'success',
     });
-    void router.push('/reset-password');
+    void router.push({ path: '/reset-password', query: { email: email.value } });
   } catch {
     uiStore.addToast({
       title: 'Có lỗi xảy ra',

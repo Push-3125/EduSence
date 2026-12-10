@@ -251,6 +251,31 @@ class FakeUserRepository(UserRepository):
         self.verification_tokens[token.id] = token
         return token
 
+    async def consume_active_tokens_for_user(
+        self, user_id: uuid.UUID, purpose: str
+    ) -> None:
+        now = datetime.now(UTC)
+        for t in self.verification_tokens.values():
+            if t.user_id == user_id and t.purpose == purpose and t.consumed_at is None:
+                t.consumed_at = now
+
+    async def get_latest_active_verification_token_for_user(
+        self, user_id: uuid.UUID, purpose: str
+    ) -> VerificationToken | None:
+        now = datetime.now(UTC)
+        candidates = [
+            t
+            for t in self.verification_tokens.values()
+            if t.user_id == user_id
+            and t.purpose == purpose
+            and t.consumed_at is None
+            and t.expires_at > now
+        ]
+        if not candidates:
+            return None
+        candidates.sort(key=lambda t: t.created_at, reverse=True)
+        return candidates[0]
+
     async def get_valid_verification_token(
         self, token_hash: str, purpose: str
     ) -> VerificationToken | None:
@@ -545,7 +570,9 @@ async def test_service_reset_password_success(
 
     # 3. Perform reset
     new_password = "UpdatedPassword123#!"
-    await auth_service.reset_password(token=raw_token, new_password=new_password)
+    await auth_service.reset_password(
+        email=registered_user.email, token=raw_token, new_password=new_password
+    )
 
     # 4. Check user password updated
     user = await fake_repo.get_by_id(registered_user.id)
@@ -575,7 +602,9 @@ async def test_service_reset_password_weak_password_rejected(
     assert raw_token is not None
 
     with pytest.raises(WeakPasswordError):
-        await auth_service.reset_password(token=raw_token, new_password="weak")
+        await auth_service.reset_password(
+            email=registered_user.email, token=raw_token, new_password="weak"
+        )
 
     # Token must still be valid for a retry
     token_h = hash_token(raw_token)
@@ -592,6 +621,7 @@ async def test_service_reset_password_invalid_or_expired_token(
     """Invalid token raises InvalidTokenError."""
     with pytest.raises(InvalidTokenError):
         await auth_service.reset_password(
+            email=registered_user.email,
             token="completely-bogus-token",
             new_password="StrongP@ssw0rd123!",
         )
@@ -693,6 +723,7 @@ async def test_api_confirm_password_reset_end_to_end_flow(
     confirm_resp = await client.post(
         "/api/v1/auth/password-reset/confirm",
         json={
+            "email": registered_user.email,
             "token": dev_token,
             "new_password": new_password,
         },
@@ -743,6 +774,7 @@ async def test_api_confirm_password_reset_weak_password_400(
     confirm_resp = await client.post(
         "/api/v1/auth/password-reset/confirm",
         json={
+            "email": registered_user.email,
             "token": dev_token,
             "new_password": "weak",
         },
@@ -769,6 +801,7 @@ async def test_api_confirm_password_reset_single_use_token_400(
     first_resp = await client.post(
         "/api/v1/auth/password-reset/confirm",
         json={
+            "email": registered_user.email,
             "token": dev_token,
             "new_password": "FirstNewP@ssw0rd123!",
         },
@@ -779,6 +812,7 @@ async def test_api_confirm_password_reset_single_use_token_400(
     second_resp = await client.post(
         "/api/v1/auth/password-reset/confirm",
         json={
+            "email": registered_user.email,
             "token": dev_token,
             "new_password": "SecondNewP@ssw0rd123!",
         },
@@ -808,6 +842,7 @@ async def test_api_confirm_password_reset_expired_token_400(
     confirm_resp = await client.post(
         "/api/v1/auth/password-reset/confirm",
         json={
+            "email": registered_user.email,
             "token": raw_token,
             "new_password": "ValidP@ssw0rdNew123!",
         },
@@ -826,6 +861,7 @@ async def test_api_confirm_password_reset_tampered_token_400(
     confirm_resp = await client.post(
         "/api/v1/auth/password-reset/confirm",
         json={
+            "email": "nobody@university.edu.vn",
             "token": "tampered-token-does-not-exist",
             "new_password": "ValidP@ssw0rdNew123!",
         },
@@ -879,6 +915,7 @@ async def test_password_reset_revokes_all_active_sessions_across_devices(
     confirm_resp = await client.post(
         "/api/v1/auth/password-reset/confirm",
         json={
+            "email": registered_user.email,
             "token": dev_token,
             "new_password": "NewUniversalP@ssw0rd1!",
         },

@@ -241,12 +241,22 @@ class PasswordResetRequest(BaseModel):
 
 
 class PasswordResetConfirmRequest(BaseModel):
-    """Payload schema for confirming password reset with verification token."""
+    """Payload schema for confirming password reset with email-scoped OTP token."""
 
+    email: str = Field(..., max_length=255, description="Registered account email")
     token: str = Field(..., min_length=1, description="Password reset verification token")
     new_password: str = Field(
         ..., min_length=1, max_length=128, description="New account password"
     )
+
+    @field_validator("email")
+    @classmethod
+    def validate_email_format(cls, value: str) -> str:
+        """Normalize and validate email format."""
+        normalized = value.strip().lower()
+        if not normalized or not EMAIL_REGEX.match(normalized):
+            raise PydanticCustomError("value_error", "Invalid email address format.")
+        return normalized
 
     @field_validator("token")
     @classmethod

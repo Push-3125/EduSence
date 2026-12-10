@@ -25,3 +25,52 @@ def _wire_in_process_ai_service_client() -> Iterator[None]:
     set_ai_client(client)
     yield
     set_ai_client(None)
+
+
+class _IsolatedAuthRateLimitRedis:
+    """Per-test in-memory Redis stub so auth rate limits never bleed across tests."""
+
+    def __init__(self) -> None:
+        self._counts: dict[str, int] = {}
+        self._ttls: dict[str, int] = {}
+        self._values: dict[str, str] = {}
+
+    async def incr(self, key: str) -> int:
+        self._counts[key] = self._counts.get(key, 0) + 1
+        return self._counts[key]
+
+    async def expire(self, key: str, seconds: int) -> bool:
+        self._ttls[key] = seconds
+        return True
+
+    async def ttl(self, key: str) -> int:
+        return self._ttls.get(key, -1)
+
+    async def get(self, key: str) -> str | None:
+        return self._values.get(key)
+
+    async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
+        if nx and key in self._values:
+            return False
+        self._values[key] = value
+        if ex is not None:
+            self._ttls[key] = ex
+        return True
+
+    async def delete(self, *keys: str) -> int:
+        removed = 0
+        for key in keys:
+            if key in self._values:
+                del self._values[key]
+                removed += 1
+            if key in self._counts:
+                del self._counts[key]
+                removed += 1
+        return removed
+
+
+@pytest.fixture(autouse=True)
+def _isolate_auth_rate_limit_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provide a fresh per-test Redis counter for auth router rate limiting."""
+    fake_redis = _IsolatedAuthRateLimitRedis()
+    monkeypatch.setattr("app.api.v1.auth.get_redis_client", lambda: fake_redis)
