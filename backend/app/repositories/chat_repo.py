@@ -108,17 +108,38 @@ class ChatRepository:
             count_stmt = count_stmt.where(AIConversation.course_id == course_id)
         total = await self.session.scalar(count_stmt) or 0
 
-        query = (
-            select(AIConversation)
-            .options(selectinload(AIConversation.messages))
-            .where(AIConversation.user_id == user_id)
+        # Compute message count and truncated last-message preview in SQL instead of
+        # eager-loading every AIMessage row across 50 conversations (P5.4 [M5]).
+        msg_count_subq = (
+            select(func.count(AIMessage.id))
+            .where(AIMessage.conversation_id == AIConversation.id)
+            .correlate(AIConversation)
+            .scalar_subquery()
         )
+        last_preview_subq = (
+            select(func.substr(AIMessage.content, 1, 200))
+            .where(AIMessage.conversation_id == AIConversation.id)
+            .correlate(AIConversation)
+            .order_by(AIMessage.created_at.desc(), AIMessage.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+
+        query = select(
+            AIConversation,
+            msg_count_subq.label("message_count"),
+            last_preview_subq.label("last_message_preview"),
+        ).where(AIConversation.user_id == user_id)
         if course_id is not None:
             query = query.where(AIConversation.course_id == course_id)
 
         query = query.order_by(AIConversation.updated_at.desc()).offset(skip).limit(limit)
         result = await self.session.execute(query)
-        conversations = list(result.scalars().all())
+        conversations: list[AIConversation] = []
+        for conv, msg_count, last_content in result.all():
+            conv.__dict__["_summary_message_count"] = int(msg_count or 0)
+            conv.__dict__["_summary_last_preview"] = last_content
+            conversations.append(conv)
         return conversations, total
 
     async def update_conversation_title(

@@ -255,15 +255,24 @@ def _to_message_dto(
 
 def _to_conversation_dto(conv: AIConversation) -> ConversationDTO:
     """Map AIConversation ORM model to ConversationDTO with message metrics."""
-    # Use __dict__ to avoid triggering async lazy load on unloaded relationships
-    messages = conv.__dict__.get("messages") or []
-    message_count = len(messages)
-    last_preview = None
-    if messages:
-        last_msg = messages[-1]
-        last_preview = (
-            last_msg.content[:100] + "..." if len(last_msg.content) > 100 else last_msg.content
-        )
+    # Prefer SQL-aggregated summary attributes set by ChatRepository.list_conversations (P5.4 [M5])
+    if "_summary_message_count" in conv.__dict__:
+        message_count = int(conv.__dict__["_summary_message_count"] or 0)
+        raw_preview = conv.__dict__.get("_summary_last_preview")
+        if raw_preview:
+            last_preview = raw_preview[:100] + "..." if len(raw_preview) > 100 else raw_preview
+        else:
+            last_preview = None
+    else:
+        # Use __dict__ to avoid triggering async lazy load on unloaded relationships
+        messages = conv.__dict__.get("messages") or []
+        message_count = len(messages)
+        last_preview = None
+        if messages:
+            last_msg = messages[-1]
+            last_preview = (
+                last_msg.content[:100] + "..." if len(last_msg.content) > 100 else last_msg.content
+            )
 
     return ConversationDTO(
         id=conv.id,
