@@ -87,6 +87,10 @@ class EmptyDocumentError(ExtractionError):
     """Raised when document has 0 pages or contains no extractable text."""
 
 
+class ScannedPDFNotSupportedError(EmptyDocumentError):
+    """Raised when a PDF has pages but no selectable text layer (image-only scanned PDF)."""
+
+
 class GeminiOCRDisabledError(ExtractionError):
     """Raised when OCR via Gemini is attempted or requested but disabled in settings."""
 
@@ -220,6 +224,7 @@ class PDFExtractor:
 
         pages: list[ExtractedPage] = []
         has_any_text = False
+        has_any_images = False
         low_text_pages = 0
 
         for idx, page in enumerate(reader.pages):
@@ -228,6 +233,12 @@ class PDFExtractor:
             except (ValueError, KeyError, TypeError, IndexError, OSError, RuntimeError) as exc:
                 logger.warning("Failed to extract text from PDF page %d: %s", idx + 1, exc)
                 raw_text = ""
+
+            if not has_any_images:
+                try:
+                    has_any_images = bool(getattr(page, "images", None))
+                except Exception:
+                    has_any_images = False
 
             cleaned = self._normalize_whitespace(raw_text)
             if cleaned:
@@ -249,6 +260,10 @@ class PDFExtractor:
             )
 
         if not has_any_text:
+            if has_any_images:
+                raise ScannedPDFNotSupportedError(
+                    "Tài liệu dạng ảnh scan chưa được hỗ trợ. Vui lòng dùng PDF có thể chọn/copy được chữ."
+                )
             raise EmptyDocumentError("PDF document contains no extractable text.")
 
         full_text = "\n\n".join(p.text for p in pages if p.text).strip()

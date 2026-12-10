@@ -51,6 +51,9 @@ const progressPercent = computed(() =>
 );
 
 const failedTitle = computed(() => {
+  if (props.processingErrorCode === 'SCANNED_PDF_NOT_SUPPORTED') {
+    return 'Tài liệu dạng ảnh scan chưa được hỗ trợ. Vui lòng dùng PDF có thể chọn/copy được chữ.';
+  }
   if (props.processingErrorCode === 'PAGE_LIMIT_EXCEEDED') {
     return 'Tài liệu vượt quá giới hạn số trang cho phép';
   }

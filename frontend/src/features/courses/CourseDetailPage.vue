@@ -1016,24 +1016,28 @@ const formatScore = (score: number | string, maxScore?: number | null) => {
                   <div class="min-w-0">
                     <p class="font-bold">
                       {{
-                        doc.processing_error_code === 'PAGE_LIMIT_EXCEEDED'
-                          ? 'Vượt quá giới hạn số trang cho phép (tối đa 500 trang).'
-                          : doc.processing_error_code === 'QUOTA_EXCEEDED'
-                            ? 'Hạn mức AI tạm thời bị nghẽn (429 Rate Limit).'
-                            : doc.processing_error_code === 'EMPTY_DOCUMENT'
-                              ? 'Tài liệu không có văn bản có thể trích xuất.'
-                              : doc.processing_error_code === 'CORRUPT_FILE'
-                                ? 'Tệp tin bị hỏng hoặc mã hóa không đọc được.'
-                                : 'Bóc tách tài liệu gặp lỗi trong quá trình xử lý.'
+                        doc.processing_error_code === 'SCANNED_PDF_NOT_SUPPORTED'
+                          ? 'Tài liệu dạng ảnh scan chưa được hỗ trợ. Vui lòng dùng PDF có thể chọn/copy được chữ.'
+                          : doc.processing_error_code === 'PAGE_LIMIT_EXCEEDED'
+                            ? 'Vượt quá giới hạn số trang cho phép (tối đa 500 trang).'
+                            : doc.processing_error_code === 'QUOTA_EXCEEDED'
+                              ? 'Hạn mức AI tạm thời bị nghẽn (429 Rate Limit).'
+                              : doc.processing_error_code === 'EMPTY_DOCUMENT'
+                                ? 'Tài liệu không có văn bản có thể trích xuất.'
+                                : doc.processing_error_code === 'CORRUPT_FILE'
+                                  ? 'Tệp tin bị hỏng hoặc mã hóa không đọc được.'
+                                  : 'Bóc tách tài liệu gặp lỗi trong quá trình xử lý.'
                       }}
                     </p>
                     <p class="text-[11px] mt-0.5 opacity-90">
                       {{
-                        doc.processing_error_code === 'PAGE_LIMIT_EXCEEDED'
-                          ? 'Hệ thống hỗ trợ tối đa 500 trang mỗi tài liệu. Hãy chia nhỏ tệp hoặc thử lại.'
-                          : doc.processing_error_code === 'QUOTA_EXCEEDED'
-                            ? 'Hệ thống đã có cơ chế tự động chờ quota. Hãy bấm Thử lại để AI hoàn tất nhúng vector.'
-                            : 'Bạn có thể bấm nút Thử lại để kích hoạt xử lý lại tài liệu này.'
+                        doc.processing_error_code === 'SCANNED_PDF_NOT_SUPPORTED'
+                          ? 'Hệ thống hiện chỉ hỗ trợ tệp PDF có lớp văn bản. Vui lòng dùng bản PDF có thể chọn chữ.'
+                          : doc.processing_error_code === 'PAGE_LIMIT_EXCEEDED'
+                            ? 'Hệ thống hỗ trợ tối đa 500 trang mỗi tài liệu. Hãy chia nhỏ tệp hoặc thử lại.'
+                            : doc.processing_error_code === 'QUOTA_EXCEEDED'
+                              ? 'Hệ thống đã có cơ chế tự động chờ quota. Hãy bấm Thử lại để AI hoàn tất nhúng vector.'
+                              : 'Bạn có thể bấm nút Thử lại để kích hoạt xử lý lại tài liệu này.'
                       }}
                     </p>
                   </div>

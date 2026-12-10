@@ -49,6 +49,7 @@ from app.services.extraction_service import (
     EmptyDocumentError,
     ExtractionService,
     PageLimitExceededError,
+    ScannedPDFNotSupportedError,
     get_extraction_service,
 )
 from app.services.extraction_service import (
@@ -296,9 +297,13 @@ def _to_dto(
 ) -> DocumentDTO:
     """Map SQLAlchemy Document model to decoupled DocumentDTO."""
     err_code = document.processing_error_code
-    is_scanned = err_code == "SCAN_PDF_WARNING"
+    is_scanned = err_code in ("SCAN_PDF_WARNING", "SCANNED_PDF_NOT_SUPPORTED")
     scan_warning: str | None = None
-    if is_scanned:
+    if err_code == "SCANNED_PDF_NOT_SUPPORTED":
+        scan_warning = (
+            "Tài liệu dạng ảnh scan chưa được hỗ trợ. Vui lòng dùng PDF có thể chọn/copy được chữ."
+        )
+    elif err_code == "SCAN_PDF_WARNING":
         scan_warning = (
             f"Tài liệu PDF có nhiều trang dạng ảnh scan (giới hạn OCR {settings.max_scan_ocr_pages} trang); "
             "hệ thống đã trích xuất phần văn bản khả dụng."
@@ -1298,6 +1303,22 @@ class DocumentService:
             await _commit_progress()
             return document
 
+        except ScannedPDFNotSupportedError as exc:
+            logger.warning("Document ingestion rejected scanned PDF %s: %s", document_id, exc)
+            if self.chunk_repo is not None:
+                await self.chunk_repo.delete_chunks_by_document(document.id)
+            document = await self.document_repo.update(
+                document,
+                status="failed",
+                total_chunks=0,
+                chunks_processed=0,
+                processing_error_code="SCANNED_PDF_NOT_SUPPORTED",
+            )
+            await _commit_progress()
+            if raise_on_error:
+                raise
+            return document
+
         except EmptyDocumentError as exc:
             logger.warning("Document ingestion failed for %s: %s", document_id, exc)
             if self.chunk_repo is not None:
@@ -1309,6 +1330,7 @@ class DocumentService:
                 chunks_processed=0,
                 processing_error_code="EMPTY_DOCUMENT",
             )
+            await _commit_progress()
             if raise_on_error:
                 raise
             return document
@@ -1324,6 +1346,7 @@ class DocumentService:
                 chunks_processed=0,
                 processing_error_code="PAGE_LIMIT_EXCEEDED",
             )
+            await _commit_progress()
             if raise_on_error:
                 raise
             return document

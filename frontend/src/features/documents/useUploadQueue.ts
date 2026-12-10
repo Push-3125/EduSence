@@ -110,14 +110,20 @@ export function useUploadQueue() {
         }
 
         if (doc.status === 'failed') {
+          const isScanned = doc.processing_error_code === 'SCANNED_PDF_NOT_SUPPORTED';
+          const friendlyError = isScanned
+            ? 'Tài liệu dạng ảnh scan chưa được hỗ trợ. Vui lòng dùng PDF có thể chọn/copy được chữ.'
+            : doc.processing_error_code || 'Bóc tách và tạo embedding thất bại.';
           updateItem(queueItemId, {
             status: 'failed',
-            error: doc.processing_error_code || 'Bóc tách và tạo embedding thất bại.',
+            error: friendlyError,
           });
           void queryClient.invalidateQueries({ queryKey: ['documents'] });
           uiStore.addToast({
-            title: 'Bóc tách thất bại',
-            description: `Tài liệu "${filename}" gặp lỗi khi trích xuất.`,
+            title: isScanned ? 'Không hỗ trợ PDF dạng ảnh scan' : 'Bóc tách thất bại',
+            description: isScanned
+              ? `Tài liệu "${filename}" là PDF ảnh scan chưa có lớp chữ. Vui lòng dùng PDF có thể chọn/copy được chữ.`
+              : `Tài liệu "${filename}" gặp lỗi khi trích xuất.`,
             variant: 'error',
           });
           pollingTimeouts.delete(docId);
