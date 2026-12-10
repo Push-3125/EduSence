@@ -58,6 +58,10 @@ logger = logging.getLogger("edusense.ai_service.quota_router")
 # ---------------------------------------------------------------------------
 
 
+MAX_OCR_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_OCR_IMAGE_BASE64_CHARS = ((MAX_OCR_IMAGE_BYTES + 2) // 3) * 4 + 16
+
+
 class InternalChunkPayload(BaseModel):
     chunk_id: uuid.UUID
     document_id: uuid.UUID
@@ -102,7 +106,7 @@ class InternalChatRequest(BaseModel):
     run_grounding: bool = True
     temperature: float | None = None
     max_output_tokens: int | None = None
-    enforce_quota: bool = False
+    enforce_quota: bool = True
     log_usage: bool = False
 
 
@@ -123,7 +127,7 @@ class InternalGenerateRequest(BaseModel):
     mime_type: str | None = None
     route_to_ollama: bool = False
     fallback_reason: str = "none"
-    enforce_quota: bool = False
+    enforce_quota: bool = True
     log_usage: bool = False
 
 
@@ -143,7 +147,7 @@ class InternalSummarizeRequest(BaseModel):
     job_id: uuid.UUID | None = None
     summary_type: str = "comprehensive"
     allow_auto_async: bool = False
-    enforce_quota: bool = False
+    enforce_quota: bool = True
     log_usage: bool = False
 
 
@@ -154,7 +158,7 @@ class InternalGenerateQuestionsRequest(BaseModel):
     system_instruction: str | None = None
     feature: str = "question_gen"
     max_output_tokens: int | None = None
-    enforce_quota: bool = False
+    enforce_quota: bool = True
     log_usage: bool = False
 
 
@@ -165,7 +169,7 @@ class InternalStudyPlanRequest(BaseModel):
     system_instruction: str | None = None
     feature: str = "study_plan"
     max_output_tokens: int | None = None
-    enforce_quota: bool = False
+    enforce_quota: bool = True
     log_usage: bool = False
 
 
@@ -180,7 +184,7 @@ class InternalGradeRequest(BaseModel):
     system_instruction: str | None = None
     max_score: float = 10.0
     max_output_tokens: int | None = None
-    enforce_quota: bool = False
+    enforce_quota: bool = True
     log_usage: bool = False
 
 
@@ -528,7 +532,17 @@ class RequestRouter:
                         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                         detail="image_base64 and mime_type are required for image_ocr mode.",
                     )
+                if len(req.image_base64) > MAX_OCR_IMAGE_BASE64_CHARS:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="Image payload exceeds maximum allowed size (10 MB).",
+                    )
                 raw_bytes = base64.b64decode(req.image_base64)
+                if len(raw_bytes) > MAX_OCR_IMAGE_BYTES:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        detail="Decoded image exceeds maximum allowed size (10 MB).",
+                    )
                 extracted = await adapter.aextract_text_from_image(
                     image_bytes=raw_bytes,
                     mime_type=req.mime_type,
