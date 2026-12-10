@@ -20,6 +20,7 @@ from app.core.ai_types import (
     RetrievedChunk,
 )
 from app.core.interfaces import LLMAdapterProtocol
+from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import get_gemini_adapter
 from app.services.confidence_service import (
     RAG_CAUTION_WARNING,
@@ -38,7 +39,9 @@ class GenerationModule:
         grounding_checker: GroundingChecker | None = None,
     ) -> None:
         self._llm_provider = llm_provider
-        self._grounding_checker = grounding_checker or GroundingChecker()
+        self._grounding_checker = grounding_checker or GroundingChecker(
+            embedding_adapter=get_embedding_adapter()
+        )
 
     async def generate(
         self,

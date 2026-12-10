@@ -460,7 +460,7 @@ class RequestRouter:
         confidence_data: dict[str, Any] = {}
 
         if req.run_grounding:
-            checker = GroundingChecker()
+            checker = GroundingChecker(embedding_adapter=_resolve_embedding_adapter())
             evaluation = await checker.verify_and_ground(
                 generated_text=llm_resp.text,
                 retrieved_chunks=chunks,
@@ -743,6 +743,7 @@ class RequestRouter:
                 reference_ans=req.expected_answer,
                 accepted_synonyms=None,
                 max_score=req.max_score,
+                embedding_adapter=_resolve_embedding_adapter(),
             )
             return {
                 "tier_decision": tier_result.tier,
