@@ -14,7 +14,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from app.api.v1.admin.users import require_admin
-from app.api.v1.auth import get_client_ip
+from app.core.security import get_client_ip
 from app.schemas.admin_quotas import (
     AIAnalyticsData,
     AIAnalyticsResponse,

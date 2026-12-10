@@ -4,9 +4,9 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel
 
-from app.api.v1.auth import get_client_ip
-from app.core.security import get_current_active_user
+from app.core.security import get_client_ip, get_current_active_user
 from app.schemas.admin_users import (
     OverrideStudentPlanRequest,
     PaginationMeta,
@@ -288,8 +288,17 @@ async def override_student_plan(
     )
 
 
+class StudentDeleteResponse(BaseModel):
+    """Standard envelope returned when an admin deletes a student account."""
+
+    success: bool = True
+    data: dict[str, str]
+    message: str = "Student account deleted successfully."
+
+
 @router.delete(
     "/{user_id}",
+    response_model=StudentDeleteResponse,
     status_code=status.HTTP_200_OK,
     summary="Delete a student account (Admin only, cascades via FK)",
 )

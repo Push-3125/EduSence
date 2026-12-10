@@ -1,7 +1,6 @@
 """Authentication API router: Registration, login, refresh, logout, password reset, and profile endpoints."""
 
 import hashlib
-import ipaddress
 import logging
 import re
 import secrets
@@ -13,7 +12,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.clients.redis_client import REDIS_ERRORS, get_redis_client
 from app.core.config import settings
-from app.core.security import InvalidTokenError, get_current_active_user
+from app.core.security import InvalidTokenError, get_client_ip, get_current_active_user
 from app.schemas.auth import (
     ChangePasswordRequest,
     GoogleAuthRequest,
@@ -230,89 +229,7 @@ async def register(
         ) from exc
 
 
-def _parse_valid_ip(val: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """Validate and parse an IP address string, rejecting invalid or non-IP strings."""
-    if not val or not isinstance(val, str):
-        return None
-    try:
-        return ipaddress.ip_address(val.strip())
-    except ValueError:
-        return None
-
-
-def _is_ip_in_networks(
-    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
-    trusted_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
-) -> bool:
-    """Check if a validated IP address belongs to any of the trusted network CIDRs."""
-    return any(ip in net for net in trusted_networks)
-
-
-def get_client_ip(request: Request) -> str | None:
-    """Extract validated client IP address adhering strictly to the rightmost-untrusted algorithm.
-
-    1. Parse and validate direct peer IP (request.client.host).
-    2. Check if direct peer is within FORWARDED_ALLOW_IPS (trusted reverse proxy).
-       If NOT trusted:
-         Direct peer is the originating client. Ignore X-Forwarded-For to prevent IP spoofing.
-         Return validated direct peer IP string.
-    3. If direct peer IS trusted:
-       Inspect X-Forwarded-For from right to left (reverse order):
-       - Validate each IP. Skip invalid entries.
-       - If IP is trusted, continue left.
-       - The first IP from the right that is NOT in trusted networks is the true client (rightmost untrusted).
-       If all entries are trusted, return the leftmost valid entry.
-       Fallback to direct IP if no valid X-Forwarded-For entry exists.
-    """
-    raw_host = (
-        request.client.host.strip()
-        if (request.client and isinstance(request.client.host, str))
-        else None
-    )
-    direct_ip = _parse_valid_ip(raw_host)
-
-    raw_trusted = [p.strip() for p in settings.forwarded_allow_ips.split(",") if p.strip()]
-    wildcard_trusted = "*" in raw_trusted
-
-    trusted_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
-    for raw in raw_trusted:
-        if raw == "*":
-            continue
-        try:
-            trusted_networks.append(ipaddress.ip_network(raw, strict=False))
-        except ValueError:
-            continue
-
-    forwarded = request.headers.get("x-forwarded-for")
-    forwarded_ips: list[str] = []
-    if forwarded and isinstance(forwarded, str):
-        forwarded_ips = [item.strip() for item in forwarded.split(",") if item.strip()]
-
-    # If direct connection is NOT from a trusted reverse proxy, ignore X-Forwarded-For
-    if direct_ip is not None and not wildcard_trusted and not _is_ip_in_networks(direct_ip, trusted_networks):
-        return str(direct_ip)
-
-    # Direct connection is trusted (or client was None/unspecified): parse X-Forwarded-For
-    if forwarded_ips:
-        valid_chain: list[tuple[str, ipaddress.IPv4Address | ipaddress.IPv6Address]] = []
-        for raw in forwarded_ips:
-            parsed = _parse_valid_ip(raw)
-            if parsed is not None:
-                valid_chain.append((raw, parsed))
-
-        if valid_chain:
-            if wildcard_trusted:
-                return str(valid_chain[0][1])
-
-            # Traverse from right to left (rightmost-untrusted algorithm)
-            for _raw_str, parsed_ip in reversed(valid_chain):
-                if not _is_ip_in_networks(parsed_ip, trusted_networks):
-                    return str(parsed_ip)
-
-            # If all IPs in chain are trusted, return leftmost valid IP
-            return str(valid_chain[0][1])
-
-    return str(direct_ip) if direct_ip is not None else (raw_host if raw_host else None)
+# Client IP extraction moved to app.core.security.get_client_ip (P6.2 [M7], re-exported above).
 
 
 @router.post(

@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 
 from app.api.v1.admin.users import require_admin
 from app.schemas.admin_system import (
@@ -198,8 +199,26 @@ async def get_system_jobs(
     )
 
 
+class JobRetryResponse(BaseModel):
+    """Standard envelope returned when an admin retries a failed background job."""
+
+    success: bool = True
+    data: dict[str, Any]
+    message: str = "Background job queued for retry."
+
+
+class PaymentsReportResponse(BaseModel):
+    """Standard envelope returned for SePay payment reconciliation report."""
+
+    success: bool = True
+    data: dict[str, Any]
+    meta: dict[str, Any]
+    message: str = "SePay payment reconciliation report retrieved successfully."
+
+
 @router.post(
     "/jobs/{job_id}/retry",
+    response_model=JobRetryResponse,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Retry a failed background job (Admin only)",
 )
@@ -223,6 +242,7 @@ async def retry_failed_job(
 
 @router.get(
     "/payments",
+    response_model=PaymentsReportResponse,
     status_code=status.HTTP_200_OK,
     summary="Get SePay revenue and webhook reconciliation metrics (Admin only)",
 )

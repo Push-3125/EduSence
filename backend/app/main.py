@@ -221,7 +221,9 @@ if settings.cors_origins:
 app.add_middleware(CorrelationIDMiddleware, service_name="edusense-backend")
 
 # Webhook Payload Limit Middleware (64KB ASGI Streaming Guard)
-app.add_middleware(payments.WebhookPayloadLimitMiddleware)
+from app.middleware.webhook_limit import WebhookPayloadLimitMiddleware
+
+app.add_middleware(WebhookPayloadLimitMiddleware)
 
 # Standardized Error Envelope Handlers
 app.add_middleware(GZipMiddleware, minimum_size=1000)

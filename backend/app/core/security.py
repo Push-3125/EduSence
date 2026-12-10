@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import ipaddress
 import re
 import secrets
 import uuid
@@ -10,7 +11,7 @@ from typing import Annotated, Any
 
 import jwt
 from argon2 import PasswordHasher, Type, exceptions
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.config import settings
@@ -599,6 +600,73 @@ async def require_ai_data_consent(
             ),
         )
     return current_user
+
+
+def _parse_valid_ip(val: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Validate and parse an IP address string, rejecting invalid or non-IP strings."""
+    if not val or not isinstance(val, str):
+        return None
+    try:
+        return ipaddress.ip_address(val.strip())
+    except ValueError:
+        return None
+
+
+def _is_ip_in_networks(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    trusted_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network],
+) -> bool:
+    """Check if a validated IP address belongs to any of the trusted network CIDRs."""
+    return any(ip in net for net in trusted_networks)
+
+
+def get_client_ip(request: Request) -> str | None:
+    """Extract validated client IP address adhering strictly to the rightmost-untrusted algorithm (P6.2)."""
+    raw_host = (
+        request.client.host.strip()
+        if (request.client and isinstance(request.client.host, str))
+        else None
+    )
+    direct_ip = _parse_valid_ip(raw_host)
+
+    raw_trusted = [p.strip() for p in settings.forwarded_allow_ips.split(",") if p.strip()]
+    wildcard_trusted = "*" in raw_trusted
+
+    trusted_networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for raw in raw_trusted:
+        if raw == "*":
+            continue
+        try:
+            trusted_networks.append(ipaddress.ip_network(raw, strict=False))
+        except ValueError:
+            continue
+
+    forwarded = request.headers.get("x-forwarded-for")
+    forwarded_ips: list[str] = []
+    if forwarded and isinstance(forwarded, str):
+        forwarded_ips = [item.strip() for item in forwarded.split(",") if item.strip()]
+
+    if direct_ip is not None and not wildcard_trusted and not _is_ip_in_networks(direct_ip, trusted_networks):
+        return str(direct_ip)
+
+    if forwarded_ips:
+        valid_chain: list[tuple[str, ipaddress.IPv4Address | ipaddress.IPv6Address]] = []
+        for raw in forwarded_ips:
+            parsed = _parse_valid_ip(raw)
+            if parsed is not None:
+                valid_chain.append((raw, parsed))
+
+        if valid_chain:
+            if wildcard_trusted:
+                return str(valid_chain[0][1])
+
+            for _raw_str, parsed_ip in reversed(valid_chain):
+                if not _is_ip_in_networks(parsed_ip, trusted_networks):
+                    return str(parsed_ip)
+
+            return str(valid_chain[0][1])
+
+    return str(direct_ip) if direct_ip is not None else (raw_host if raw_host else None)
 
 
 __all__ = [
