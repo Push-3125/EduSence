@@ -194,6 +194,9 @@ services:
     environment:
       <<: *common-env
       APP_NAME: ${APP_NAME:-EduSense Migration}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      DEMO_ADMIN_PASSWORD: ${DEMO_ADMIN_PASSWORD:-}
+      DEMO_STUDENT_PASSWORD: ${DEMO_STUDENT_PASSWORD:-}
     depends_on:
       postgres:
         condition: service_healthy

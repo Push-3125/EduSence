@@ -61,14 +61,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "SECURITY WARNING: ADMIN_ALERT_EMAIL is not configured in production. "
                 "Admin alert notifications for flagged payment transactions will not be emailed."
             )
-    else:
-        # Idempotently seed/verify demo accounts and sample course data in dev/test/local
-        try:
-            from app.core.seed_demo import run_demo_seed
-
-            await run_demo_seed()
-        except Exception as seed_err:
-            logger.warning("Failed to run demo seed on startup: %s", seed_err, exc_info=True)
 
     # YC 6 & 7: Startup fail-fast check ensuring model & DB pgvector dimension == EMBEDDING_DIMENSION
     if normalized_env != "test":

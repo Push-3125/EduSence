@@ -309,7 +309,21 @@ def main() -> int:
         cwd=str(BACKEND_DIR),
         check=False,
     )
-    return proc.returncode
+    if proc.returncode != 0:
+        return proc.returncode
+
+    # Run idempotent demo seed once after migrations (never in API worker lifespan).
+    try:
+        if str(BACKEND_DIR) not in sys.path:
+            sys.path.insert(0, str(BACKEND_DIR))
+        from app.core.seed_demo import run_demo_seed
+
+        seed_result = asyncio.run(run_demo_seed())
+        logger.info("Post-migration demo seed result: %s", seed_result.get("status"))
+    except Exception as seed_err:
+        logger.warning("Post-migration demo seed skipped due to error: %s", seed_err)
+
+    return 0
 
 
 if __name__ == "__main__":

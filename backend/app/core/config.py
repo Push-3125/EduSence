@@ -8,6 +8,31 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
+# Known dev defaults and template placeholders that must never be used in production.
+PLACEHOLDER_SECRET_VALUES: frozenset[str] = frozenset(
+    {
+        "",
+        "changeme",
+        "change-me",
+        "password",
+        "admin",
+        "admin123",
+        "123456",
+        "secret123!",
+        "minioadmin",
+        "edusense_dev_password",
+        "edusense-dev-secret-key-change-in-production-min32chars",
+        "change-this-to-a-secure-random-secret-key-at-least-32-chars-long",
+        "edusense-internal-dev-token-change-in-prod",
+        "your-sepay-api-key-here",
+        "your-demo-admin-password",
+        "your-demo-student-password",
+        "change-me-demo-admin-password",
+        "change-me-demo-student-password",
+    }
+)
+
+
 class Settings(BaseSettings):
     """Centralized application settings loaded from environment variables."""
 
@@ -15,6 +40,9 @@ class Settings(BaseSettings):
     app_name: str = Field(default="EduSense API", alias="APP_NAME")
     app_env: str = Field(default="development", alias="APP_ENV")
     debug: bool = Field(default=True, alias="DEBUG")
+    seed_demo_data: bool | None = Field(default=None, alias="SEED_DEMO_DATA")
+    demo_admin_password: str = Field(default="", alias="DEMO_ADMIN_PASSWORD")
+    demo_student_password: str = Field(default="", alias="DEMO_STUDENT_PASSWORD")
     api_v1_prefix: str = Field(default="/api/v1", alias="API_V1_PREFIX")
     secret_key: str = Field(
         default="edusense-dev-secret-key-change-in-production-min32chars",
