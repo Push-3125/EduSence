@@ -516,10 +516,12 @@ class AdminUserService:
         if not deleted:
             raise AdminUserNotFoundError(f"User '{student_id}' not found.")
 
+        # Target row was just deleted, so target_user_id must be None to satisfy
+        # fk_audit_events_target; deleted_user_id is preserved in details JSONB.
         await self.audit_repo.log_security_event(
             event_type="admin_user_deleted",
             actor_user_id=admin_id,
-            target_user_id=student_id,
+            target_user_id=None,
             severity="warning",
             ip_address=ip_address,
             user_agent=user_agent,

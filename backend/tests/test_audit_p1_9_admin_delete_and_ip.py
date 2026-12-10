@@ -113,6 +113,9 @@ async def test_p1_9_admin_audit_log_uses_trusted_x_forwarded_for(
         audit_repo.log_security_event.assert_awaited_once()
         call_kwargs = audit_repo.log_security_event.await_args.kwargs
         assert call_kwargs["ip_address"] == "203.0.113.55"
+        # V-E2E-1: deleted user no longer exists in users table; FK requires target_user_id=None.
+        assert call_kwargs["target_user_id"] is None
+        assert call_kwargs["details"]["deleted_user_id"] == str(student_id)
     finally:
         app.dependency_overrides.clear()
 
