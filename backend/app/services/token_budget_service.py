@@ -31,7 +31,7 @@ from fastapi import Depends
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
-from app.clients.redis_client import get_redis_client
+from app.clients.redis_client import REDIS_ERRORS, get_redis_client
 from app.core.ai_types import (
     consume_reserved_daily_tokens as consume_reserved_daily_tokens,
 )
@@ -324,8 +324,9 @@ class TokenBudgetService:
             policy = await get_cached_quota_policy(plan_code, redis_client=self._redis)
             if policy.token_limit_per_day > 0:
                 return policy.token_limit_per_day
-        except Exception:
-            pass
+        # Fail-open on policy lookup only: fall back to static budget defaults (token reservation remains fail-closed).
+        except (*REDIS_ERRORS, ValueError, RuntimeError) as exc:
+            logger.warning("Falling back to static daily token budget for plan '%s': %s", plan_code, exc)
         return self.resolve_daily_budget(plan_code)
 
     async def get_daily_usage(self, user_id: uuid.UUID, plan_code: str = "free") -> tuple[int, int]:
@@ -339,7 +340,8 @@ class TokenBudgetService:
             raw = await self._redis.get(self._daily_budget_key(user_id))
             used = int(raw) if raw is not None else 0
             return max(0, used), budget
-        except RedisError as exc:
+        # Policy: fail-closed when Redis is unavailable for daily token accounting.
+        except REDIS_ERRORS as exc:
             logger.error("Redis unavailable while reading daily token budget: %s", exc)
             raise TokenBudgetUnavailableError(
                 "Token budget service is temporarily unavailable."
@@ -382,7 +384,8 @@ class TokenBudgetService:
             )
             allowed_flag = int(res[0])
             used = int(res[1])
-        except RedisError as exc:
+        # Policy: fail-closed when Redis is unavailable for daily token reservation.
+        except REDIS_ERRORS as exc:
             logger.error("Redis unavailable while reserving daily tokens (fail-closed): %s", exc)
             raise TokenBudgetUnavailableError(
                 "Token budget service is temporarily unavailable."

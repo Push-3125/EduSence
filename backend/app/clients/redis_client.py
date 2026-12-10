@@ -8,10 +8,18 @@ import logging
 import httpx
 from redis.asyncio import Redis
 from redis.asyncio import from_url as redis_from_url
+from redis.exceptions import RedisError
 
 from app.core.config import settings
 
 logger = logging.getLogger("edusense.clients.pool")
+
+REDIS_ERRORS: tuple[type[BaseException], ...] = (
+    RedisError,
+    ConnectionError,
+    TimeoutError,
+    OSError,
+)
 
 _redis_client: Redis | None = None
 _redis_loop_id: int | None = None
@@ -99,6 +107,7 @@ async def close_shared_http_client() -> None:
 
 
 __all__ = [
+    "REDIS_ERRORS",
     "close_redis_client",
     "close_shared_http_client",
     "get_redis_client",

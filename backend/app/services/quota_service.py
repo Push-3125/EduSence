@@ -19,9 +19,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from redis.asyncio import Redis
-from redis.exceptions import RedisError
 
-from app.clients.redis_client import get_redis_client
+from app.clients.redis_client import REDIS_ERRORS, get_redis_client
 from app.core.config import settings
 
 logger = logging.getLogger("edusense.services.quota")
@@ -281,7 +280,9 @@ class AIQuotaService:
 
             policy = await get_cached_quota_policy(plan_code, redis_client=self.redis)
             return policy.request_limit_per_day, policy.warning_threshold_percent
-        except Exception:
+        # Fail-open on policy lookup only: fall back to static plan defaults (quota counters remain fail-closed).
+        except (*REDIS_ERRORS, ValueError, RuntimeError) as exc:
+            logger.warning("Falling back to static quota limit for plan '%s': %s", plan_code, exc)
             return self.get_limit_for_plan(plan_code), self.warning_threshold_percent
 
     def get_quota_key(
@@ -353,7 +354,7 @@ class AIQuotaService:
 
         try:
             raw_val = await self.redis.get(key)
-        except (RedisError, ConnectionError, TimeoutError, OSError) as exc:
+        except REDIS_ERRORS as exc:
             logger.error("Redis error checking quota for user %s: %s", uid, exc)
             raise QuotaServiceUnavailableError(
                 "AI quota service temporarily unavailable."
@@ -409,7 +410,7 @@ class AIQuotaService:
                     str(global_limit),
                     str(self.key_ttl_seconds),
                 )
-            except (RedisError, ConnectionError, TimeoutError, OSError) as exc:
+            except REDIS_ERRORS as exc:
                 logger.error("Redis error during AI quota reservation for user %s: %s", uid, exc)
                 raise QuotaServiceUnavailableError(
                     "AI quota service temporarily unavailable."
@@ -435,7 +436,7 @@ class AIQuotaService:
                     str(feature_limit),
                     str(self.key_ttl_seconds),
                 )
-            except (RedisError, ConnectionError, TimeoutError, OSError) as exc:
+            except REDIS_ERRORS as exc:
                 logger.error("Redis error during AI feature quota reservation for user %s: %s", uid, exc)
                 raise QuotaServiceUnavailableError(
                     "AI quota service temporarily unavailable."
@@ -500,7 +501,7 @@ class AIQuotaService:
                 feature_key = self.get_quota_key(uid, target_date=target_date, feature=norm_feature)
                 await self.redis.eval(REFUND_FEATURE_LUA_SCRIPT, 2, global_key, feature_key)
                 logger.debug("Refunded 1 AI quota request (global + %s) for user %s", norm_feature, uid)
-        except (RedisError, ConnectionError, TimeoutError, OSError) as exc:
+        except REDIS_ERRORS as exc:
             logger.warning("Failed to refund AI quota for user %s: %s", uid, exc)
 
     async def reset_quota(
@@ -519,7 +520,7 @@ class AIQuotaService:
         try:
             await self.redis.delete(*keys)
             logger.info("Reset AI quota keys %s", keys)
-        except (RedisError, ConnectionError, TimeoutError, OSError) as exc:
+        except REDIS_ERRORS as exc:
             logger.warning("Failed to reset quota keys %s: %s", keys, exc)
 
     @asynccontextmanager

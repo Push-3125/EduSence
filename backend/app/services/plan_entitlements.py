@@ -13,6 +13,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.clients.redis_client import REDIS_ERRORS
 from app.core.config import settings
 from app.core.database import async_session_factory
 from app.core.errors import PlanLimitExceededError as PlanLimitExceededError
@@ -189,8 +190,9 @@ async def get_cached_quota_policy(
                             parsed.get("warning_threshold_percent", 80.0)
                         ),
                     )
-        except Exception:
-            pass
+        # Fail-open on cache read: fall back to DB / static defaults (quota enforcement itself stays fail-closed).
+        except (*REDIS_ERRORS, ValueError, TypeError) as exc:
+            logger.warning("Redis cache read failed for plan_entitlements: %s", exc)
 
     if not allow_db_fallback or (session is None and _is_test_env()):
         return fallback
@@ -225,8 +227,9 @@ async def get_cached_quota_policy(
                         ),
                         ex=POLICY_CACHE_TTL_SECONDS,
                     )
-                except Exception:
-                    pass
+                # Fail-open on cache write: DB policy was resolved; log and continue.
+                except REDIS_ERRORS as exc:
+                    logger.warning("Redis cache write failed for plan_entitlements: %s", exc)
             return resolved
     except Exception as exc:
         logger.debug("Falling back to default quota policy for '%s': %s", norm, exc)
@@ -251,8 +254,9 @@ async def invalidate_quota_policy_cache(
             return
     try:
         await client.delete(f"{QUOTA_POLICY_CACHE_PREFIX}{norm}")
-    except Exception:
-        pass
+    # Fail-open on cache invalidation: TTL expires automatically; log warning for visibility.
+    except REDIS_ERRORS as exc:
+        logger.warning("Redis cache invalidation failed for quota policy '%s': %s", norm, exc)
 
 
 async def get_all_plan_entitlements(
@@ -271,8 +275,9 @@ async def get_all_plan_entitlements(
                 parsed = json.loads(raw_cached)
                 if isinstance(parsed, dict):
                     raw_map = parsed
-        except Exception:
-            pass
+        # Fail-open on cache read: fall back to DB / static defaults (quota enforcement itself stays fail-closed).
+        except (*REDIS_ERRORS, ValueError, TypeError) as exc:
+            logger.warning("Redis cache read failed for plan_entitlements: %s", exc)
 
     if raw_map is None and allow_db_fallback and not (session is None and _is_test_env()):
         try:
@@ -292,8 +297,9 @@ async def get_all_plan_entitlements(
                         json.dumps(raw_map),
                         ex=POLICY_CACHE_TTL_SECONDS,
                     )
-                except Exception:
-                    pass
+                # Fail-open on cache write: DB policy was resolved; log and continue.
+                except REDIS_ERRORS as exc:
+                    logger.warning("Redis cache write failed for plan_entitlements: %s", exc)
         except Exception as exc:
             logger.debug("Falling back to default plan_entitlements: %s", exc)
 
