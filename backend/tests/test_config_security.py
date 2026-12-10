@@ -58,14 +58,33 @@ def test_config_production_requires_strong_secret_and_sepay_key() -> None:
         )
     assert "SEPAY_ACCOUNT_NUMBER must be configured" in str(exc_empty_acc.value)
 
-    # 5. Valid production settings succeed, default PAYMENTS_ENABLED is False, and enforce debug=False
+    # 5. Valid production settings succeed, default PAYMENTS_ENABLED is False, and DEBUG=True is rejected
+    with pytest.raises(ValidationError) as exc_debug:
+        Settings(
+            _env_file=None,
+            APP_ENV="production",
+            SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
+            INTERNAL_AI_SERVICE_TOKEN="a-very-strong-internal-service-token-32-chars-long",
+            DATABASE_URL="postgresql+asyncpg://prod_user:Str0ngProdDbPass_2026!@postgres:5432/edusense_db",
+            MINIO_ACCESS_KEY="prod-minio-access-key",
+            MINIO_SECRET_KEY="prod-minio-secret-key-strong",
+            SEPAY_API_KEY="valid-sepay-key-12345",
+            SEPAY_ACCOUNT_NUMBER="9876543210",
+            DEBUG=True,
+        )
+    assert "DEBUG must NOT be True" in str(exc_debug.value)
+
     prod = Settings(
         _env_file=None,
         APP_ENV="production",
         SECRET_KEY="a-very-strong-production-secret-key-32-chars-long",
+        INTERNAL_AI_SERVICE_TOKEN="a-very-strong-internal-service-token-32-chars-long",
+        DATABASE_URL="postgresql+asyncpg://prod_user:Str0ngProdDbPass_2026!@postgres:5432/edusense_db",
+        MINIO_ACCESS_KEY="prod-minio-access-key",
+        MINIO_SECRET_KEY="prod-minio-secret-key-strong",
         SEPAY_API_KEY="valid-sepay-key-12345",
         SEPAY_ACCOUNT_NUMBER="9876543210",
-        DEBUG=True,  # attempted True
+        DEBUG=False,
     )
     assert prod.debug is False
     assert prod.app_env == "production"
@@ -141,13 +160,18 @@ def test_config_staging_and_unrecognized_environments_require_strong_keys_and_di
         )
     assert "SEPAY_API_KEY must be configured when APP_ENV='prodution'" in str(exc_typo.value)
 
-    # 4. Valid staging configuration automatically enforces debug=False
+    # 4. Valid staging configuration requires DEBUG=False and strong non-default secrets
     valid_staging = Settings(
+        _env_file=None,
         APP_ENV="staging",
         SECRET_KEY="a-very-strong-staging-secret-key-32-chars-long",
+        INTERNAL_AI_SERVICE_TOKEN="a-very-strong-internal-service-token-32-chars-long",
+        DATABASE_URL="postgresql+asyncpg://stg_user:Str0ngStgDbPass_2026!@postgres:5432/edusense_db",
+        MINIO_ACCESS_KEY="stg-minio-access-key",
+        MINIO_SECRET_KEY="stg-minio-secret-key-strong",
         SEPAY_API_KEY="valid-sepay-key",
         SEPAY_ACCOUNT_NUMBER="9876543210",
-        DEBUG=True,  # explicitly attempted True
+        DEBUG=False,
     )
     assert valid_staging.debug is False
     assert valid_staging.app_env == "staging"

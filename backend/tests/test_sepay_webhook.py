@@ -598,8 +598,14 @@ async def test_webhook_auth_production_rejects_missing_sepay_key(
     fake_payment_repo: FakePaymentRepository,
 ) -> None:
     prod_settings = Settings(
+        _env_file=None,
         APP_ENV="production",
+        DEBUG=False,
         SECRET_KEY="super-secure-production-random-key-at-least-32-chars",
+        INTERNAL_AI_SERVICE_TOKEN="super-secure-internal-service-token-32-chars-long",
+        DATABASE_URL="postgresql+asyncpg://prod_user:StrongDbPass_2026!@postgres:5432/edusense_db",
+        MINIO_ACCESS_KEY="prod-minio-access-key",
+        MINIO_SECRET_KEY="prod-minio-secret-key-strong",
         SEPAY_API_KEY="valid-init-key",
         SEPAY_ACCOUNT_NUMBER="987654321098",
         ALLOW_INSECURE_WEBHOOK=False,

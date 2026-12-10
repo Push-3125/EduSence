@@ -3,6 +3,7 @@
 import json
 from functools import lru_cache
 from typing import Annotated, Any, Self
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -351,25 +352,28 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def enforce_production_security(self) -> Self:
-        """Enforce strict security invariants for any environment outside local development/test."""
+        """Enforce strict fail-fast security invariants outside local development/test."""
         normalized_env = self.app_env.strip().lower()
         dev_environments = {"development", "dev", "test", "local"}
         if normalized_env not in dev_environments:
-            self.debug = False
-            weak_keys = {
-                "edusense-dev-secret-key-change-in-production-min32chars",
-                "change-this-to-a-secure-random-secret-key-at-least-32-chars-long",
-            }
-            if len(self.secret_key.strip()) < 32 or self.secret_key.strip() in weak_keys:
+            if (
+                len(self.secret_key.strip()) < 32
+                or self.secret_key.strip().lower() in PLACEHOLDER_SECRET_VALUES
+            ):
                 raise ValueError(
                     f"Production security error: SECRET_KEY must be a strong custom secret "
                     f"of at least 32 characters when APP_ENV='{self.app_env}'."
                 )
-            has_webhook_auth = bool(
-                (self.sepay_api_key and self.sepay_api_key.strip())
-                or (self.sepay_webhook_secret and self.sepay_webhook_secret.strip())
+
+            sepay_key_clean = (self.sepay_api_key or "").strip()
+            sepay_secret_clean = (self.sepay_webhook_secret or "").strip()
+            has_valid_sepay_key = bool(
+                sepay_key_clean and sepay_key_clean.lower() not in PLACEHOLDER_SECRET_VALUES
             )
-            if not has_webhook_auth:
+            has_valid_sepay_secret = bool(
+                sepay_secret_clean and sepay_secret_clean.lower() not in PLACEHOLDER_SECRET_VALUES
+            )
+            if not (has_valid_sepay_key or has_valid_sepay_secret):
                 raise ValueError(
                     f"Production security error: SEPAY_API_KEY must be configured when APP_ENV='{self.app_env}'."
                 )
@@ -384,6 +388,41 @@ class Settings(BaseSettings):
             if self.forwarded_allow_ips.strip() == "*":
                 raise ValueError(
                     f"Production security error: FORWARDED_ALLOW_IPS must NOT be '*' when APP_ENV='{self.app_env}'."
+                )
+            if self.debug:
+                raise ValueError(
+                    f"Production security error: DEBUG must NOT be True when APP_ENV='{self.app_env}'."
+                )
+
+            internal_token = self.internal_ai_service_token.strip()
+            if len(internal_token) < 32 or internal_token.lower() in PLACEHOLDER_SECRET_VALUES:
+                raise ValueError(
+                    f"Production security error: INTERNAL_AI_SERVICE_TOKEN must be a strong custom secret "
+                    f"of at least 32 characters when APP_ENV='{self.app_env}'."
+                )
+
+            if self.minio_access_key.strip().lower() in PLACEHOLDER_SECRET_VALUES:
+                raise ValueError(
+                    f"Production security error: MINIO_ACCESS_KEY must not use a default or placeholder value "
+                    f"when APP_ENV='{self.app_env}'."
+                )
+            if self.minio_secret_key.strip().lower() in PLACEHOLDER_SECRET_VALUES:
+                raise ValueError(
+                    f"Production security error: MINIO_SECRET_KEY must not use a default or placeholder value "
+                    f"when APP_ENV='{self.app_env}'."
+                )
+
+            db_password = (urlsplit(self.database_url).password or "").strip()
+            if db_password.lower() in PLACEHOLDER_SECRET_VALUES:
+                raise ValueError(
+                    f"Production security error: DATABASE_URL password must not use a default or placeholder value "
+                    f"when APP_ENV='{self.app_env}'."
+                )
+
+            origins = self.cors_origins if isinstance(self.cors_origins, list) else [str(self.cors_origins)]
+            if any(o.strip() == "*" for o in origins):
+                raise ValueError(
+                    f"Production security error: CORS_ORIGINS must not contain '*' when APP_ENV='{self.app_env}'."
                 )
         return self
 
