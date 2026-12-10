@@ -140,6 +140,7 @@ class InternalSummarizeRequest(BaseModel):
     feature: str = "summary"
     max_output_tokens: int | None = None
     document_id: uuid.UUID | None = None
+    job_id: uuid.UUID | None = None
     summary_type: str = "comprehensive"
     allow_auto_async: bool = False
     enforce_quota: bool = False
@@ -647,11 +648,13 @@ class RequestRouter:
         threshold = int(getattr(settings, "auto_async_char_threshold", 15000))
         if req.allow_auto_async and req.document_id is not None and len(req.prompt) > threshold:
             task_id = get_queue_client().dispatch_task(
-                "app.worker.tasks.summary_tasks.generate_document_summary_task",
+                "app.worker.tasks.summary.generate_summary",
                 kwargs={
+                    "job_id": str(req.job_id or uuid.uuid4()),
                     "user_id": str(req.user_id),
                     "document_id": str(req.document_id),
                     "summary_type": req.summary_type,
+                    "plan_code": req.plan_code,
                 },
                 queue="summaries",
             )
