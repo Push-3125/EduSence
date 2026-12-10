@@ -514,426 +514,39 @@ class PaymentService:
                 message="Event claimed concurrently by another worker.",
             )
 
-        # Phase 2: Business processing in separate transaction
+        # Phase 2: Business processing isolated in a savepoint so Phase 2 errors
+        # roll back business writes without wiping Phase 1's event ledger row (R-2).
         claimed_event_id = claimed.id
         if claimed.created_at:
             tx_date = parse_transaction_date(payload.get("transactionDate"), received_at=claimed.created_at)
+        session = getattr(self.payment_repo, "session", None)
+        use_savepoint = session is not None and callable(getattr(session, "begin_nested", None))
         try:
-            # 2.0 Account number mismatch check (Rule 2.11)
-            raw_account = payload.get("accountNumber") or payload.get("account_number")
-            configured_account = getattr(self.settings, "sepay_account_number", "")
-            if raw_account and configured_account:
-                payload_acc = str(raw_account).strip()
-                cfg_acc = str(configured_account).strip()
-                if payload_acc and cfg_acc and payload_acc != cfg_acc:
-                    logger.warning(
-                        "SePay webhook account mismatch: payload=%s != config=%s (sepay_transaction_id=%s).",
-                        payload_acc,
-                        cfg_acc,
-                        sepay_transaction_id,
-                    )
-                    await self.payment_repo.update_webhook_event_status(
-                        claimed.id,
-                        status="needs_review",
-                        outcome="account_mismatch",
-                        error_message=f"Recipient account number mismatch: {payload_acc} != {cfg_acc}",
-                    )
-                    await self._safe_notify_admins(
+            if use_savepoint:
+                async with session.begin_nested():
+                    return await self._execute_webhook_phase2(
+                        claimed=claimed,
+                        payload=payload,
                         sepay_transaction_id=sepay_transaction_id,
-                        reference_code=ref_code,
+                        direction=direction,
                         transfer_amount=transfer_amount,
-                        review_reason="account_mismatch",
+                        ref_code=ref_code,
+                        tx_date=tx_date,
                     )
-                    return WebhookProcessResult(
-                        success=False,
-                        processed=False,
-                        status="needs_review",
-                        outcome="account_mismatch",
-                        message="Recipient account number does not match configured account.",
-                    )
-
-            # 2.1 Outbound transfer -> Ignored
-            if direction == "out":
-                logger.info(
-                    "SePay webhook ignored: Outgoing transfer ('out') skipped for sepay_transaction_id=%s.",
-                    sepay_transaction_id,
-                )
-                await self.payment_repo.update_webhook_event_status(
-                    claimed.id, status="ignored", outcome="outbound_transfer"
-                )
-                return WebhookProcessResult(
-                    success=False,
-                    processed=False,
-                    status="ignored",
-                    outcome="outbound_transfer",
-                    message="Outgoing transfer ignored.",
-                )
-
-            if direction != "in":
-                raise PaymentValidationError(
-                    f"Invalid transfer direction: '{direction}'. Only incoming transfers ('in') are accepted."
-                )
-
-            # 2.2 Match order by reference code with FOR UPDATE row lock (Rule 2.2a)
-            tx: PaymentTransaction | None = None
-            if ref_code:
-                tx = await self.payment_repo.get_transaction_by_reference_for_update(ref_code)
-
-            if not tx:
-                logger.warning(
-                    "SePay webhook unmatched: No payment order found for reference='%s' (sepay_transaction_id=%s).",
-                    ref_code,
-                    sepay_transaction_id,
-                )
-                await self.payment_repo.update_webhook_event_status(
-                    claimed.id,
-                    status="needs_review",
-                    outcome="unmatched_reference",
-                    error_message=f"No matching order found for reference '{ref_code}'",
-                )
-                await self._safe_notify_admins(
-                    sepay_transaction_id=sepay_transaction_id,
-                    reference_code=ref_code,
-                    transfer_amount=transfer_amount,
-                    review_reason="unmatched_reference",
-                )
-                return WebhookProcessResult(
-                    success=False,
-                    processed=False,
-                    status="needs_review",
-                    outcome="unmatched_reference",
-                    message="No matching order found for reference code.",
-                )
-
-            # Acquire User FOR UPDATE BEFORE writing payment_webhook_events.user_id
-            # (FK takes FOR KEY SHARE on users; locking User first eliminates same-user deadlocks).
-            lock_user_fn = getattr(self.payment_repo, "lock_user_for_update", None)
-            if callable(lock_user_fn):
-                lock_res = lock_user_fn(tx.user_id)
-                if inspect.isawaitable(lock_res):
-                    await lock_res
-
-            # Link event with transaction and user (flushed, retains FOR UPDATE row lock)
-            await self.payment_repo.update_webhook_event_status(
-                claimed.id,
-                status="processing",
-                transaction_id=tx.id,
-                user_id=tx.user_id,
-            )
-
-            # 2.3 Completed order receiving new event (Rule 2.3)
-            if tx.status == "completed":
-                if tx.sepay_transaction_id == sepay_transaction_id:
-                    logger.info(
-                        "SePay webhook transaction already completed by same sepay_id=%s for reference='%s'.",
-                        sepay_transaction_id,
-                        tx.reference_code,
-                    )
-                    await self.payment_repo.update_webhook_event_status(
-                        claimed.id,
-                        status="processed",
-                        outcome="already_completed",
-                        transaction_id=tx.id,
-                        user_id=tx.user_id,
-                    )
-                    return WebhookProcessResult(
-                        success=True,
-                        processed=True,
-                        status="processed",
-                        outcome="already_completed",
-                        message="Transaction already completed by this payment event.",
-                        deduplicated=True,
-                    )
-                else:
-                    # Separate transfer with same reference to an already completed order (Rule 2.3: duplicate payment)
-                    logger.warning(
-                        "Duplicate payment detected: tx=%s already completed by sepay_id=%s, received new sepay_id=%s.",
-                        tx.id,
-                        tx.sepay_transaction_id,
-                        sepay_transaction_id,
-                    )
-                    await self.payment_repo.update_webhook_event_status(
-                        claimed.id,
-                        status="needs_review",
-                        outcome="duplicate_payment",
-                        transaction_id=tx.id,
-                        user_id=tx.user_id,
-                        error_message="Duplicate payment received for already completed transaction",
-                    )
-                    # Mark refund_status as pending_refund on transaction (Rule 2.3)
-                    await self.payment_repo.update_transaction_refund_status(
-                        transaction_id=tx.id,
-                        refund_status="pending_refund",
-                        review_reason="duplicate_payment",
-                    )
-                    await self._safe_notify_admins(
-                        sepay_transaction_id=sepay_transaction_id,
-                        reference_code=tx.reference_code,
-                        transfer_amount=transfer_amount,
-                        review_reason="duplicate_payment",
-                    )
-                    return WebhookProcessResult(
-                        success=False,
-                        processed=False,
-                        status="needs_review",
-                        outcome="duplicate_payment",
-                        message="Duplicate payment received for already completed transaction.",
-                    )
-            elif tx.status in {"failed", "refunded"}:
-                logger.warning(
-                    "Order reference='%s' has status='%s' (not payable); receiving money -> needs_review, "
-                    "outcome='order_not_payable'.",
-                    tx.reference_code,
-                    tx.status,
-                )
-                total_received = await self.payment_repo.get_total_received_amount_for_transaction(tx.id)
-                if total_received == 0:
-                    total_received = transfer_amount
-                await self.payment_repo.mark_transaction_needs_review(
-                    transaction_id=tx.id,
-                    amount_received_vnd=total_received,
-                    review_reason="order_not_payable",
-                    provider_payload=payload,
-                )
-                await self.payment_repo.update_webhook_event_status(
-                    claimed.id,
-                    status="needs_review",
-                    outcome="order_not_payable",
-                    transaction_id=tx.id,
-                    user_id=tx.user_id,
-                    error_message=f"Order in non-payable state '{tx.status}' received payment",
-                )
-                await self._safe_notify_admins(
-                    sepay_transaction_id=sepay_transaction_id,
-                    reference_code=tx.reference_code,
-                    transfer_amount=transfer_amount,
-                    review_reason="order_not_payable",
-                )
-                return WebhookProcessResult(
-                    success=False,
-                    processed=False,
-                    status="needs_review",
-                    outcome="order_not_payable",
-                    message=f"Order '{tx.reference_code}' is in '{tx.status}' state and not payable; routed to admin review.",  # noqa: E501
-                )
-
-            # 2.4 Calculate total amount received across all incoming events for this transaction (Rule 2.4)
-            total_received = await self.payment_repo.get_total_received_amount_for_transaction(tx.id)
-            if total_received == 0:
-                total_received = transfer_amount
-
-            # 2.5 Partial payment / Underpayment check (Rule 2.4)
-            if transfer_amount < tx.amount_vnd:
-                if total_received >= tx.amount_vnd:
-                    # Partial transfers sum is sufficient, but individual transfer was partial (Rule 2.4)
-                    logger.warning(
-                        "SePay webhook partial transfers accumulated %d >= %d VND for reference='%s' -> needs_review.",
-                        total_received,
-                        tx.amount_vnd,
-                        tx.reference_code,
-                    )
-                    await self.payment_repo.mark_transaction_needs_review(
-                        transaction_id=tx.id,
-                        amount_received_vnd=total_received,
-                        review_reason="partial_sum_sufficient",
-                        provider_payload=payload,
-                    )
-                    await self.payment_repo.update_webhook_event_status(
-                        claimed.id,
-                        status="needs_review",
-                        outcome="partial_sum_sufficient",
-                        transaction_id=tx.id,
-                        user_id=tx.user_id,
-                        error_message=f"Accumulated partial sum {total_received} >= {tx.amount_vnd} requires admin review",  # noqa: E501
-                    )
-                    await self._safe_notify_admins(
-                        sepay_transaction_id=sepay_transaction_id,
-                        reference_code=tx.reference_code,
-                        transfer_amount=transfer_amount,
-                        review_reason="partial_sum_sufficient",
-                    )
-                    return WebhookProcessResult(
-                        success=False,
-                        processed=False,
-                        status="needs_review",
-                        outcome="partial_sum_sufficient",
-                        message=f"Partial payments accumulated to {total_received} VND; routed to admin review.",
-                    )
-                else:
-                    logger.warning(
-                        "SePay webhook underpaid: Received %d VND (total %d VND) < required %d VND for reference='%s'.",
-                        transfer_amount,
-                        total_received,
-                        tx.amount_vnd,
-                        tx.reference_code,
-                    )
-                    await self.payment_repo.mark_transaction_needs_review(
-                        transaction_id=tx.id,
-                        amount_received_vnd=total_received,
-                        review_reason="underpaid",
-                        provider_payload=payload,
-                    )
-                    await self.payment_repo.update_webhook_event_status(
-                        claimed.id,
-                        status="needs_review",
-                        outcome="underpaid",
-                        transaction_id=tx.id,
-                        user_id=tx.user_id,
-                        error_message=f"Underpaid {transfer_amount} < {tx.amount_vnd}",
-                    )
-                    await self._safe_notify_admins(
-                        sepay_transaction_id=sepay_transaction_id,
-                        reference_code=tx.reference_code,
-                        transfer_amount=transfer_amount,
-                        review_reason="underpaid",
-                    )
-                    return WebhookProcessResult(
-                        success=False,
-                        processed=False,
-                        status="needs_review",
-                        outcome="underpaid",
-                        message=f"Transfer amount {transfer_amount} VND is less than required {tx.amount_vnd} VND.",
-                    )
-
-            # 2.6 Expiration & Grace period check (Rule 2.7)
-            if not tx.subscription or not tx.subscription.plan_id:
-                raise ValueError(f"Transaction {tx.id} has no valid subscription or plan_id.")
-
-            # Dynamically query current plan price from database by tx.subscription.plan_id (Rule 2.7a: no hardcoding)
-            plan = tx.subscription.plan or await self.payment_repo.get_plan_by_id(tx.subscription.plan_id)
-            if not plan or plan.price_vnd is None:
-                logger.error("Could not find subscription plan price for order reference='%s'.", tx.reference_code)
-                await self.payment_repo.mark_transaction_needs_review(
-                    transaction_id=tx.id,
-                    amount_received_vnd=total_received,
-                    review_reason="missing_plan_price",
-                    provider_payload=payload,
-                )
-                await self.payment_repo.update_webhook_event_status(
-                    claimed.id,
-                    status="needs_review",
-                    outcome="missing_plan_price",
-                    transaction_id=tx.id,
-                    user_id=tx.user_id,
-                    error_message="Could not dynamically resolve plan price",
-                )
-                return WebhookProcessResult(
-                    success=False,
-                    processed=False,
-                    status="needs_review",
-                    outcome="missing_plan_price",
-                    message="Unable to resolve plan price for order.",
-                )
-
-            current_plan_price = plan.price_vnd
-            tx_created_at = tx.created_at if tx.created_at.tzinfo else tx.created_at.replace(tzinfo=UTC)
-            is_in_validity = (tx_date - tx_created_at) <= PAYMENT_ORDER_VALIDITY
-            grace_period = PAYMENT_ORDER_VALIDITY + timedelta(days=self.settings.payment_expired_grace_days)
-            is_in_grace = (tx_date - tx_created_at) <= grace_period
-
-            overpaid_amount = max(0, total_received - tx.amount_vnd)
-            review_reason: str | None = None
-            outcome: str = "success"
-
-            if not is_in_validity:
-                if is_in_grace and transfer_amount >= current_plan_price:
-                    logger.info(
-                        "SePay webhook order reference='%s' past 24h auto-activated within %d-day grace period.",
-                        tx.reference_code,
-                        self.settings.payment_expired_grace_days,
-                    )
-                    outcome = "grace_period_activation"
-                    if overpaid_amount > 0:
-                        review_reason = "grace_period_activation_and_overpaid"
-                    else:
-                        review_reason = "grace_period_activation"
-                else:
-                    logger.warning(
-                        "SePay webhook order reference='%s' expired past validity and grace period.",
-                        tx.reference_code,
-                    )
-                    await self.payment_repo.mark_transaction_needs_review(
-                        transaction_id=tx.id,
-                        amount_received_vnd=total_received,
-                        review_reason="order_expired",
-                        provider_payload=payload,
-                    )
-                    await self.payment_repo.update_webhook_event_status(
-                        claimed.id,
-                        status="needs_review",
-                        outcome="order_expired",
-                        transaction_id=tx.id,
-                        user_id=tx.user_id,
-                        error_message="Order expired past 24h validity and grace period",
-                    )
-                    await self._safe_notify_admins(
-                        sepay_transaction_id=sepay_transaction_id,
-                        reference_code=tx.reference_code,
-                        transfer_amount=transfer_amount,
-                        review_reason="order_expired",
-                    )
-                    return WebhookProcessResult(
-                        success=False,
-                        processed=False,
-                        status="needs_review",
-                        outcome="order_expired",
-                        message=f"Payment order '{tx.reference_code}' has expired.",
-                    )
-            else:
-                if overpaid_amount > 0:
-                    review_reason = "overpaid"
-                    outcome = "overpaid"
-
-            # 2.7 Complete payment and activate subscription (Cumulative duration stacking)
-            duration_days = plan.duration_days or 30
-            await self.payment_repo.complete_payment_and_activate_subscription(
-                transaction_id=tx.id,
+            return await self._execute_webhook_phase2(
+                claimed=claimed,
+                payload=payload,
                 sepay_transaction_id=sepay_transaction_id,
-                provider_payload=payload,
-                duration_days=duration_days,
-                amount_received_vnd=total_received,
-                amount_overpaid_vnd=overpaid_amount,
-                review_reason=review_reason,
-                refund_status=("pending_refund" if overpaid_amount > 0 else None),
+                direction=direction,
+                transfer_amount=transfer_amount,
+                ref_code=ref_code,
+                tx_date=tx_date,
             )
-
-            await self.payment_repo.update_webhook_event_status(
-                claimed.id,
-                status="processed",
-                outcome=outcome,
-                transaction_id=tx.id,
-                user_id=tx.user_id,
-            )
-
-            if overpaid_amount > 0:
-                await self._safe_notify_admins(
-                    sepay_transaction_id=sepay_transaction_id,
-                    reference_code=tx.reference_code,
-                    transfer_amount=overpaid_amount,
-                    review_reason="overpaid",
-                )
-
-            logger.info(
-                "SePay webhook processed successfully: transaction_id=%s, sepay_transaction_id=%s, "
-                "reference_code=%s, total_received=%d.",
-                tx.id,
-                sepay_transaction_id,
-                tx.reference_code,
-                total_received,
-            )
-
-            return WebhookProcessResult(
-                success=True,
-                processed=True,
-                status="processed",
-                outcome=outcome,
-                message="SePay webhook processed and subscription activated successfully.",
-            )
-
         except PaymentValidationError as val_err:
             # Rule 2.1b: PaymentValidationError in Phase 2 -> status='needs_review', outcome='invalid_payload', no retry
             logger.warning("SePay webhook validation error in phase 2 for event %s: %s", claimed_event_id, val_err)
-            await self.payment_repo.rollback()
+            if not use_savepoint:
+                await self.payment_repo.rollback()
             await self.payment_repo.update_webhook_event_status(
                 claimed_event_id,
                 status="needs_review",
@@ -955,10 +568,12 @@ class PaymentService:
             )
 
         except Exception as exc:
-            # Rule 2.1a & 2.1c: rollback session before recording failed; if recording failed errors, re-raise 5xx
+            # Rule 2.1a & 2.1c: rollback Phase 2 only (via savepoint on real DB) before recording failed;
+            # if recording failed errors, re-raise 5xx so SePay retries.
             logger.exception("Error processing SePay webhook event %s in transaction 2", claimed_event_id)
             try:
-                await self.payment_repo.rollback()
+                if not use_savepoint:
+                    await self.payment_repo.rollback()
                 await self.payment_repo.update_webhook_event_status(
                     claimed_event_id,
                     status="failed",
@@ -980,6 +595,429 @@ class PaymentService:
                 status="failed",
                 message="Webhook queued for retry",
             )
+
+    async def _execute_webhook_phase2(
+        self,
+        *,
+        claimed: Any,
+        payload: dict[str, Any],
+        sepay_transaction_id: str,
+        direction: str,
+        transfer_amount: int,
+        ref_code: str | None,
+        tx_date: datetime,
+    ) -> WebhookProcessResult:
+        """Execute Phase 2 webhook business logic inside a savepoint boundary."""
+        # 2.0 Account number mismatch check (Rule 2.11)
+        raw_account = payload.get("accountNumber") or payload.get("account_number")
+        configured_account = getattr(self.settings, "sepay_account_number", "")
+        if raw_account and configured_account:
+            payload_acc = str(raw_account).strip()
+            cfg_acc = str(configured_account).strip()
+            if payload_acc and cfg_acc and payload_acc != cfg_acc:
+                logger.warning(
+                    "SePay webhook account mismatch: payload=%s != config=%s (sepay_transaction_id=%s).",
+                    payload_acc,
+                    cfg_acc,
+                    sepay_transaction_id,
+                )
+                await self.payment_repo.update_webhook_event_status(
+                    claimed.id,
+                    status="needs_review",
+                    outcome="account_mismatch",
+                    error_message=f"Recipient account number mismatch: {payload_acc} != {cfg_acc}",
+                )
+                await self._safe_notify_admins(
+                    sepay_transaction_id=sepay_transaction_id,
+                    reference_code=ref_code,
+                    transfer_amount=transfer_amount,
+                    review_reason="account_mismatch",
+                )
+                return WebhookProcessResult(
+                    success=False,
+                    processed=False,
+                    status="needs_review",
+                    outcome="account_mismatch",
+                    message="Recipient account number does not match configured account.",
+                )
+
+        # 2.1 Outbound transfer -> Ignored
+        if direction == "out":
+            logger.info(
+                "SePay webhook ignored: Outgoing transfer ('out') skipped for sepay_transaction_id=%s.",
+                sepay_transaction_id,
+            )
+            await self.payment_repo.update_webhook_event_status(
+                claimed.id, status="ignored", outcome="outbound_transfer"
+            )
+            return WebhookProcessResult(
+                success=False,
+                processed=False,
+                status="ignored",
+                outcome="outbound_transfer",
+                message="Outgoing transfer ignored.",
+            )
+
+        if direction != "in":
+            raise PaymentValidationError(
+                f"Invalid transfer direction: '{direction}'. Only incoming transfers ('in') are accepted."
+            )
+
+        # 2.2 Match order by reference code with FOR UPDATE row lock (Rule 2.2a)
+        tx: PaymentTransaction | None = None
+        if ref_code:
+            tx = await self.payment_repo.get_transaction_by_reference_for_update(ref_code)
+
+        if not tx:
+            logger.warning(
+                "SePay webhook unmatched: No payment order found for reference='%s' (sepay_transaction_id=%s).",
+                ref_code,
+                sepay_transaction_id,
+            )
+            await self.payment_repo.update_webhook_event_status(
+                claimed.id,
+                status="needs_review",
+                outcome="unmatched_reference",
+                error_message=f"No matching order found for reference '{ref_code}'",
+            )
+            await self._safe_notify_admins(
+                sepay_transaction_id=sepay_transaction_id,
+                reference_code=ref_code,
+                transfer_amount=transfer_amount,
+                review_reason="unmatched_reference",
+            )
+            return WebhookProcessResult(
+                success=False,
+                processed=False,
+                status="needs_review",
+                outcome="unmatched_reference",
+                message="No matching order found for reference code.",
+            )
+
+        # Acquire User FOR UPDATE BEFORE writing payment_webhook_events.user_id
+        # (FK takes FOR KEY SHARE on users; locking User first eliminates same-user deadlocks).
+        lock_user_fn = getattr(self.payment_repo, "lock_user_for_update", None)
+        if callable(lock_user_fn):
+            lock_res = lock_user_fn(tx.user_id)
+            if inspect.isawaitable(lock_res):
+                await lock_res
+
+        # Link event with transaction and user (flushed, retains FOR UPDATE row lock)
+        await self.payment_repo.update_webhook_event_status(
+            claimed.id,
+            status="processing",
+            transaction_id=tx.id,
+            user_id=tx.user_id,
+        )
+
+        # 2.3 Completed order receiving new event (Rule 2.3)
+        if tx.status == "completed":
+            if tx.sepay_transaction_id == sepay_transaction_id:
+                logger.info(
+                    "SePay webhook transaction already completed by same sepay_id=%s for reference='%s'.",
+                    sepay_transaction_id,
+                    tx.reference_code,
+                )
+                await self.payment_repo.update_webhook_event_status(
+                    claimed.id,
+                    status="processed",
+                    outcome="already_completed",
+                    transaction_id=tx.id,
+                    user_id=tx.user_id,
+                )
+                return WebhookProcessResult(
+                    success=True,
+                    processed=True,
+                    status="processed",
+                    outcome="already_completed",
+                    message="Transaction already completed by this payment event.",
+                    deduplicated=True,
+                )
+            else:
+                # Separate transfer with same reference to an already completed order (Rule 2.3: duplicate payment)
+                logger.warning(
+                    "Duplicate payment detected: tx=%s already completed by sepay_id=%s, received new sepay_id=%s.",
+                    tx.id,
+                    tx.sepay_transaction_id,
+                    sepay_transaction_id,
+                )
+                await self.payment_repo.update_webhook_event_status(
+                    claimed.id,
+                    status="needs_review",
+                    outcome="duplicate_payment",
+                    transaction_id=tx.id,
+                    user_id=tx.user_id,
+                    error_message="Duplicate payment received for already completed transaction",
+                )
+                # Mark refund_status as pending_refund on transaction (Rule 2.3)
+                await self.payment_repo.update_transaction_refund_status(
+                    transaction_id=tx.id,
+                    refund_status="pending_refund",
+                    review_reason="duplicate_payment",
+                )
+                await self._safe_notify_admins(
+                    sepay_transaction_id=sepay_transaction_id,
+                    reference_code=tx.reference_code,
+                    transfer_amount=transfer_amount,
+                    review_reason="duplicate_payment",
+                )
+                return WebhookProcessResult(
+                    success=False,
+                    processed=False,
+                    status="needs_review",
+                    outcome="duplicate_payment",
+                    message="Duplicate payment received for already completed transaction.",
+                )
+        elif tx.status in {"failed", "refunded"}:
+            logger.warning(
+                "Order reference='%s' has status='%s' (not payable); receiving money -> needs_review, "
+                "outcome='order_not_payable'.",
+                tx.reference_code,
+                tx.status,
+            )
+            total_received = await self.payment_repo.get_total_received_amount_for_transaction(tx.id)
+            if total_received == 0:
+                total_received = transfer_amount
+            await self.payment_repo.mark_transaction_needs_review(
+                transaction_id=tx.id,
+                amount_received_vnd=total_received,
+                review_reason="order_not_payable",
+                provider_payload=payload,
+            )
+            await self.payment_repo.update_webhook_event_status(
+                claimed.id,
+                status="needs_review",
+                outcome="order_not_payable",
+                transaction_id=tx.id,
+                user_id=tx.user_id,
+                error_message=f"Order in non-payable state '{tx.status}' received payment",
+            )
+            await self._safe_notify_admins(
+                sepay_transaction_id=sepay_transaction_id,
+                reference_code=tx.reference_code,
+                transfer_amount=transfer_amount,
+                review_reason="order_not_payable",
+            )
+            return WebhookProcessResult(
+                success=False,
+                processed=False,
+                status="needs_review",
+                outcome="order_not_payable",
+                message=f"Order '{tx.reference_code}' is in '{tx.status}' state and not payable; routed to admin review.",  # noqa: E501
+            )
+
+        # 2.4 Calculate total amount received across all incoming events for this transaction (Rule 2.4)
+        total_received = await self.payment_repo.get_total_received_amount_for_transaction(tx.id)
+        if total_received == 0:
+            total_received = transfer_amount
+
+        # 2.5 Partial payment / Underpayment check (Rule 2.4)
+        if transfer_amount < tx.amount_vnd:
+            if total_received >= tx.amount_vnd:
+                # Partial transfers sum is sufficient, but individual transfer was partial (Rule 2.4)
+                logger.warning(
+                    "SePay webhook partial transfers accumulated %d >= %d VND for reference='%s' -> needs_review.",
+                    total_received,
+                    tx.amount_vnd,
+                    tx.reference_code,
+                )
+                await self.payment_repo.mark_transaction_needs_review(
+                    transaction_id=tx.id,
+                    amount_received_vnd=total_received,
+                    review_reason="partial_sum_sufficient",
+                    provider_payload=payload,
+                )
+                await self.payment_repo.update_webhook_event_status(
+                    claimed.id,
+                    status="needs_review",
+                    outcome="partial_sum_sufficient",
+                    transaction_id=tx.id,
+                    user_id=tx.user_id,
+                    error_message=f"Accumulated partial sum {total_received} >= {tx.amount_vnd} requires admin review",  # noqa: E501
+                )
+                await self._safe_notify_admins(
+                    sepay_transaction_id=sepay_transaction_id,
+                    reference_code=tx.reference_code,
+                    transfer_amount=transfer_amount,
+                    review_reason="partial_sum_sufficient",
+                )
+                return WebhookProcessResult(
+                    success=False,
+                    processed=False,
+                    status="needs_review",
+                    outcome="partial_sum_sufficient",
+                    message=f"Partial payments accumulated to {total_received} VND; routed to admin review.",
+                )
+            else:
+                logger.warning(
+                    "SePay webhook underpaid: Received %d VND (total %d VND) < required %d VND for reference='%s'.",
+                    transfer_amount,
+                    total_received,
+                    tx.amount_vnd,
+                    tx.reference_code,
+                )
+                await self.payment_repo.mark_transaction_needs_review(
+                    transaction_id=tx.id,
+                    amount_received_vnd=total_received,
+                    review_reason="underpaid",
+                    provider_payload=payload,
+                )
+                await self.payment_repo.update_webhook_event_status(
+                    claimed.id,
+                    status="needs_review",
+                    outcome="underpaid",
+                    transaction_id=tx.id,
+                    user_id=tx.user_id,
+                    error_message=f"Underpaid {transfer_amount} < {tx.amount_vnd}",
+                )
+                await self._safe_notify_admins(
+                    sepay_transaction_id=sepay_transaction_id,
+                    reference_code=tx.reference_code,
+                    transfer_amount=transfer_amount,
+                    review_reason="underpaid",
+                )
+                return WebhookProcessResult(
+                    success=False,
+                    processed=False,
+                    status="needs_review",
+                    outcome="underpaid",
+                    message=f"Transfer amount {transfer_amount} VND is less than required {tx.amount_vnd} VND.",
+                )
+
+        # 2.6 Expiration & Grace period check (Rule 2.7)
+        if not tx.subscription or not tx.subscription.plan_id:
+            raise ValueError(f"Transaction {tx.id} has no valid subscription or plan_id.")
+
+        # Dynamically query current plan price from database by tx.subscription.plan_id (Rule 2.7a: no hardcoding)
+        plan = tx.subscription.plan or await self.payment_repo.get_plan_by_id(tx.subscription.plan_id)
+        if not plan or plan.price_vnd is None:
+            logger.error("Could not find subscription plan price for order reference='%s'.", tx.reference_code)
+            await self.payment_repo.mark_transaction_needs_review(
+                transaction_id=tx.id,
+                amount_received_vnd=total_received,
+                review_reason="missing_plan_price",
+                provider_payload=payload,
+            )
+            await self.payment_repo.update_webhook_event_status(
+                claimed.id,
+                status="needs_review",
+                outcome="missing_plan_price",
+                transaction_id=tx.id,
+                user_id=tx.user_id,
+                error_message="Could not dynamically resolve plan price",
+            )
+            return WebhookProcessResult(
+                success=False,
+                processed=False,
+                status="needs_review",
+                outcome="missing_plan_price",
+                message="Unable to resolve plan price for order.",
+            )
+
+        current_plan_price = plan.price_vnd
+        tx_created_at = tx.created_at if tx.created_at.tzinfo else tx.created_at.replace(tzinfo=UTC)
+        is_in_validity = (tx_date - tx_created_at) <= PAYMENT_ORDER_VALIDITY
+        grace_period = PAYMENT_ORDER_VALIDITY + timedelta(days=self.settings.payment_expired_grace_days)
+        is_in_grace = (tx_date - tx_created_at) <= grace_period
+
+        overpaid_amount = max(0, total_received - tx.amount_vnd)
+        review_reason: str | None = None
+        outcome: str = "success"
+
+        if not is_in_validity:
+            if is_in_grace and transfer_amount >= current_plan_price:
+                logger.info(
+                    "SePay webhook order reference='%s' past 24h auto-activated within %d-day grace period.",
+                    tx.reference_code,
+                    self.settings.payment_expired_grace_days,
+                )
+                outcome = "grace_period_activation"
+                if overpaid_amount > 0:
+                    review_reason = "grace_period_activation_and_overpaid"
+                else:
+                    review_reason = "grace_period_activation"
+            else:
+                logger.warning(
+                    "SePay webhook order reference='%s' expired past validity and grace period.",
+                    tx.reference_code,
+                )
+                await self.payment_repo.mark_transaction_needs_review(
+                    transaction_id=tx.id,
+                    amount_received_vnd=total_received,
+                    review_reason="order_expired",
+                    provider_payload=payload,
+                )
+                await self.payment_repo.update_webhook_event_status(
+                    claimed.id,
+                    status="needs_review",
+                    outcome="order_expired",
+                    transaction_id=tx.id,
+                    user_id=tx.user_id,
+                    error_message="Order expired past 24h validity and grace period",
+                )
+                await self._safe_notify_admins(
+                    sepay_transaction_id=sepay_transaction_id,
+                    reference_code=tx.reference_code,
+                    transfer_amount=transfer_amount,
+                    review_reason="order_expired",
+                )
+                return WebhookProcessResult(
+                    success=False,
+                    processed=False,
+                    status="needs_review",
+                    outcome="order_expired",
+                    message=f"Payment order '{tx.reference_code}' has expired.",
+                )
+        else:
+            if overpaid_amount > 0:
+                review_reason = "overpaid"
+                outcome = "overpaid"
+
+        # 2.7 Complete payment and activate subscription (Cumulative duration stacking)
+        duration_days = plan.duration_days or 30
+        await self.payment_repo.complete_payment_and_activate_subscription(
+            transaction_id=tx.id,
+            sepay_transaction_id=sepay_transaction_id,
+            provider_payload=payload,
+            duration_days=duration_days,
+            amount_received_vnd=total_received,
+            amount_overpaid_vnd=overpaid_amount,
+            review_reason=review_reason,
+            refund_status=("pending_refund" if overpaid_amount > 0 else None),
+        )
+
+        await self.payment_repo.update_webhook_event_status(
+            claimed.id,
+            status="processed",
+            outcome=outcome,
+            transaction_id=tx.id,
+            user_id=tx.user_id,
+        )
+
+        if overpaid_amount > 0:
+            await self._safe_notify_admins(
+                sepay_transaction_id=sepay_transaction_id,
+                reference_code=tx.reference_code,
+                transfer_amount=overpaid_amount,
+                review_reason="overpaid",
+            )
+
+        logger.info(
+            "SePay webhook processed successfully: transaction_id=%s, sepay_transaction_id=%s, "
+            "reference_code=%s, total_received=%d.",
+            tx.id,
+            sepay_transaction_id,
+            tx.reference_code,
+            total_received,
+        )
+
+        return WebhookProcessResult(
+            success=True,
+            processed=True,
+            status="processed",
+            outcome=outcome,
+            message="SePay webhook processed and subscription activated successfully.",
+        )
 
     async def reconcile_sepay_transactions(self, *, lookback_hours: int = 24) -> dict[str, Any]:
         """Pull recent SePay API v2 transactions to backfill any missed webhooks."""

@@ -572,7 +572,11 @@ class PaymentRepository:
             .where(PaymentWebhookEvent.id == event_id)
             .values(**values_dict)
         )
-        await self.session.execute(stmt)
+        res = await self.session.execute(stmt)
+        if getattr(res, "rowcount", None) == 0:
+            raise RuntimeError(
+                f"Webhook event {event_id} not found while updating status to '{status}'."
+            )
         await self.session.flush()
 
     async def notify_admins_for_review(
