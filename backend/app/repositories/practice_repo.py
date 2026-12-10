@@ -426,11 +426,6 @@ class PracticeRepository:
         reloaded_res = await self.session.execute(reload_stmt)
         return reloaded_res.scalar_one()
 
-    def _get_in_memory_files(self) -> dict[uuid.UUID, AttemptFile]:
-        if not hasattr(self, "_in_memory_files_dict"):
-            self._in_memory_files_dict: dict[uuid.UUID, AttemptFile] = {}
-        return self._in_memory_files_dict
-
     async def add_attempt_file(
         self,
         attempt_id: uuid.UUID,
@@ -452,10 +447,6 @@ class PracticeRepository:
             file_type=file_type,
             file_size_bytes=file_size_bytes,
         )
-        if not hasattr(self, "session") or self.session is None:
-            self._get_in_memory_files()[attempt_file.id] = attempt_file
-            return attempt_file
-
         self.session.add(attempt_file)
         await self.session.flush()
         return attempt_file
@@ -466,12 +457,6 @@ class PracticeRepository:
         user_id: uuid.UUID | None = None,
     ) -> AttemptFile | None:
         """Fetch attempt file by ID optionally scoped to user_id."""
-        if not hasattr(self, "session") or self.session is None:
-            f = self._get_in_memory_files().get(file_id)
-            if f and (user_id is None or f.user_id == user_id):
-                return f
-            return None
-
         stmt = select(AttemptFile).where(AttemptFile.id == file_id)
         if user_id is not None:
             stmt = stmt.where(AttemptFile.user_id == user_id)
@@ -484,13 +469,6 @@ class PracticeRepository:
         question_id: uuid.UUID,
     ) -> int:
         """Count existing uploaded files for a specific question in an attempt."""
-        if not hasattr(self, "session") or self.session is None:
-            return sum(
-                1
-                for f in self._get_in_memory_files().values()
-                if f.attempt_id == attempt_id and f.question_id == question_id
-            )
-
         stmt = (
             select(func.count(AttemptFile.id))
             .where(
@@ -507,14 +485,6 @@ class PracticeRepository:
         question_id: uuid.UUID | None = None,
     ) -> list[AttemptFile]:
         """List all attempt files for an attempt, optionally filtered by question_id."""
-        if not hasattr(self, "session") or self.session is None:
-            return [
-                f
-                for f in self._get_in_memory_files().values()
-                if f.attempt_id == attempt_id
-                and (question_id is None or f.question_id == question_id)
-            ]
-
         stmt = (
             select(AttemptFile)
             .where(AttemptFile.attempt_id == attempt_id)
@@ -531,12 +501,6 @@ class PracticeRepository:
         user_id: uuid.UUID,
     ) -> AttemptFile | None:
         """Delete an attempt file if owned by user_id."""
-        if not hasattr(self, "session") or self.session is None:
-            f = await self.get_attempt_file(file_id=file_id, user_id=user_id)
-            if f:
-                self._get_in_memory_files().pop(file_id, None)
-            return f
-
         attempt_file = await self.get_attempt_file(file_id=file_id, user_id=user_id)
         if attempt_file is None:
             return None
@@ -549,12 +513,6 @@ class PracticeRepository:
         attempt_id: uuid.UUID,
     ) -> list[AttemptFile]:
         """Delete and return all files attached to an attempt (for storage cleanup)."""
-        if not hasattr(self, "session") or self.session is None:
-            files = await self.list_attempt_files(attempt_id=attempt_id)
-            for f in files:
-                self._get_in_memory_files().pop(f.id, None)
-            return files
-
         files = await self.list_attempt_files(attempt_id=attempt_id)
         if files:
             await self.session.execute(

@@ -86,6 +86,7 @@ from app.services.quota_service import (
     get_quota_service,
 )
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
+from tests.fakes.practice_fake import InMemoryAttemptFilesMixin
 
 # Ensure practice router is mounted on app
 if not any(
@@ -232,7 +233,7 @@ class FakeQuestionRepository(QuestionRepository):
         return bank
 
 
-class FakePracticeRepository(PracticeRepository):
+class FakePracticeRepository(InMemoryAttemptFilesMixin, PracticeRepository):
     """In-memory PracticeRepository double enforcing tenant isolation and DB constraints."""
 
     def __init__(self, question_repo: FakeQuestionRepository | None = None) -> None:

@@ -58,13 +58,14 @@ from app.services.quota_service import (
     QuotaStatus,
 )
 from app.services.sanitizer import PromptSanitizer
+from tests.fakes.practice_fake import InMemoryAttemptFilesMixin
 
 # ---------------------------------------------------------------------------
 # Test Doubles & In-Memory Fakes
 # ---------------------------------------------------------------------------
 
 
-class FakePracticeRepository(PracticeRepository):
+class FakePracticeRepository(InMemoryAttemptFilesMixin, PracticeRepository):
     """In-memory PracticeRepository double strictly enforcing tenant isolation and DB constraints."""
 
     def __init__(self) -> None:
