@@ -27,6 +27,16 @@ T = TypeVar("T")
 _worker_loop: asyncio.AbstractEventLoop | None = None
 
 
+def is_worker_process() -> bool:
+    """Return True if executing inside a Celery worker child process or its runner loop."""
+    if _worker_loop is None or _worker_loop.is_closed():
+        return False
+    try:
+        return asyncio.get_running_loop() is _worker_loop
+    except RuntimeError:
+        return False
+
+
 def get_worker_loop() -> asyncio.AbstractEventLoop:
     """Return the persistent event loop for the current worker process."""
     global _worker_loop
@@ -104,5 +114,6 @@ def _on_worker_process_shutdown(**_kwargs: Any) -> None:
 
 __all__ = [
     "get_worker_loop",
+    "is_worker_process",
     "run_async",
 ]
