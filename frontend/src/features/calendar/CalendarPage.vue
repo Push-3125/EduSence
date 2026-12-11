@@ -162,32 +162,32 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
   <div class="space-y-6">
     <!-- Top Header Card -->
     <div
-      class="bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-2xs flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
+      class="bg-surface p-6 rounded-2xl border border-border shadow-[var(--elevation-card)] flex flex-col md:flex-row items-start md:items-center justify-between gap-4"
     >
       <div>
         <div class="flex items-center gap-2">
-          <h1 class="text-xl sm:text-2xl font-extrabold text-[#334155] tracking-tight">
+          <h1 class="text-xl sm:text-2xl font-extrabold text-text-primary tracking-tight">
             Thời khóa biểu tự học
           </h1>
           <Badge variant="lavender" class="hidden sm:inline-flex">
             EduSense
           </Badge>
         </div>
-        <p class="text-xs sm:text-sm text-[#64748B] mt-1 font-medium">
+        <p class="text-xs sm:text-sm text-text-secondary mt-1 font-medium">
           Theo dõi lịch học, hạn nộp bài tập, lịch kiểm tra và chặng ôn tập AI trên EduSense.
         </p>
       </div>
 
       <!-- View mode toggle -->
       <div class="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
-        <div class="inline-flex items-center p-1 rounded-xl bg-[#F3F4F6] border border-[#E5E7EB]">
+        <div class="inline-flex items-center p-1 rounded-xl bg-surface-container border border-border">
           <button
             type="button"
             :class="[
               'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
               viewMode === 'table'
-                ? 'bg-white text-[#7C3AED] shadow-2xs'
-                : 'text-[#64748B] hover:text-[#334155]',
+                ? 'bg-surface text-primary-text shadow-2xs'
+                : 'text-text-secondary hover:text-text-primary',
             ]"
             @click="viewMode = 'table'"
           >
@@ -199,8 +199,8 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
             :class="[
               'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer',
               viewMode === 'list'
-                ? 'bg-white text-[#7C3AED] shadow-2xs'
-                : 'text-[#64748B] hover:text-[#334155]',
+                ? 'bg-surface text-primary-text shadow-2xs'
+                : 'text-text-secondary hover:text-text-primary',
             ]"
             @click="viewMode = 'list'"
           >
@@ -213,7 +213,7 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
 
     <!-- Week Navigator & Category Filters (Đủ 4 event_type) -->
     <div
-      class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-[#E5E7EB] shadow-2xs"
+      class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 bg-surface p-4 rounded-2xl border border-border shadow-[var(--elevation-card)]"
     >
       <!-- Week switcher & Date picker -->
       <div class="flex flex-wrap items-center gap-2.5">
@@ -222,7 +222,7 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
             type="button"
             aria-label="Tuần trước"
             title="Tuần trước"
-            class="p-1.5 rounded-xl border border-[#E5E7EB] hover:bg-[#F3F4F6] text-[#334155] transition-colors cursor-pointer"
+            class="p-1.5 rounded-xl border border-border hover:bg-surface-container text-text-primary transition-colors cursor-pointer"
             @click="selectedDate = addDays(selectedDate, -7)"
           >
             <ChevronLeft class="w-4 h-4" />
@@ -231,7 +231,7 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
             type="button"
             :disabled="isCurrentWeek"
             title="Quay về tuần hiện tại"
-            class="px-2.5 py-1.5 rounded-xl border border-[#E5E7EB] hover:bg-[#F3F4F6] text-xs font-bold text-[#334155] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default"
+            class="px-2.5 py-1.5 rounded-xl border border-border hover:bg-surface-container text-xs font-bold text-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default"
             @click="selectedDate = new Date()"
           >
             Hôm nay
@@ -240,7 +240,7 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
             type="button"
             aria-label="Tuần sau"
             title="Tuần sau"
-            class="p-1.5 rounded-xl border border-[#E5E7EB] hover:bg-[#F3F4F6] text-[#334155] transition-colors cursor-pointer"
+            class="p-1.5 rounded-xl border border-border hover:bg-surface-container text-text-primary transition-colors cursor-pointer"
             @click="selectedDate = addDays(selectedDate, 7)"
           >
             <ChevronRight class="w-4 h-4" />
@@ -248,25 +248,25 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
         </div>
 
         <label
-          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] hover:bg-[#F3F4F6] text-xs font-semibold text-[#334155] cursor-pointer"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-border bg-surface-container-low hover:bg-surface-container text-xs font-semibold text-text-primary cursor-pointer"
         >
-          <CalendarIcon class="w-3.5 h-3.5 text-[#7C3AED] shrink-0" aria-hidden="true" />
+          <CalendarIcon class="w-3.5 h-3.5 text-primary-text shrink-0" aria-hidden="true" />
           <input
             type="date"
             aria-label="Chọn ngày xem thời khóa biểu"
             :value="selectedDateKey"
-            class="bg-transparent text-xs font-semibold text-[#334155] focus:outline-none cursor-pointer"
+            class="bg-transparent text-xs font-semibold text-text-primary focus:outline-none cursor-pointer"
             @change="handleDateInputChange"
           />
         </label>
 
         <div class="flex items-center gap-2">
-          <span class="font-bold text-sm text-[#334155]">
+          <span class="font-bold text-sm text-text-primary">
             {{ formatWeekRangeLabel(weekStart) }}
           </span>
           <span
             v-if="isCurrentWeek"
-            class="text-xs px-2 py-0.5 rounded-md bg-[#EDE9FE] text-[#7C3AED] font-semibold"
+            class="text-xs px-2 py-0.5 rounded-md bg-primary-container text-primary-text font-semibold"
           >
             Hiện tại
           </span>
@@ -280,8 +280,8 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
           :class="[
             'px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
             filterType === 'all'
-              ? 'bg-[#7C3AED] text-white shadow-2xs'
-              : 'bg-[#F3F4F6] text-[#334155] hover:bg-[#E5E7EB]',
+              ? 'bg-primary text-on-primary shadow-2xs'
+              : 'bg-surface-container text-text-primary hover:bg-surface-container-high',
           ]"
           @click="filterType = 'all'"
         >
@@ -292,8 +292,8 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
           :class="[
             'px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
             filterType === 'exam'
-              ? 'bg-[#7C3AED] text-white shadow-2xs'
-              : 'bg-[#F3F4F6] text-[#334155] hover:bg-[#E5E7EB]',
+              ? 'bg-primary text-on-primary shadow-2xs'
+              : 'bg-surface-container text-text-primary hover:bg-surface-container-high',
           ]"
           @click="filterType = 'exam'"
         >
@@ -304,8 +304,8 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
           :class="[
             'px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer',
             filterType === 'study_plan_item'
-              ? 'bg-[#7C3AED] text-white shadow-2xs'
-              : 'bg-[#F3F4F6] text-[#334155] hover:bg-[#E5E7EB]',
+              ? 'bg-primary text-on-primary shadow-2xs'
+              : 'bg-surface-container text-text-primary hover:bg-surface-container-high',
           ]"
           @click="filterType = 'study_plan_item'"
         >
@@ -317,20 +317,20 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
     <!-- Loading Skeleton -->
     <div
       v-if="isLoading"
-      class="bg-white rounded-2xl border border-[#E5E7EB] p-8 space-y-4 animate-pulse"
+      class="bg-surface rounded-2xl border border-border p-8 space-y-4 animate-pulse"
     >
-      <div class="h-6 w-48 bg-slate-200 rounded-md" />
-      <div class="h-64 bg-slate-200 rounded-xl" />
+      <div class="h-6 w-48 bg-surface-container-high rounded-md" />
+      <div class="h-64 bg-surface-container-high rounded-xl" />
     </div>
 
     <!-- Error State -->
     <div
       v-if="!isLoading && isError"
-      class="bg-white rounded-2xl p-8 border border-red-200 text-center space-y-3"
+      class="bg-surface rounded-2xl p-8 border border-error-border text-center space-y-3"
     >
-      <AlertCircle class="w-8 h-8 text-red-500 mx-auto" />
-      <h2 class="text-base font-bold text-[#334155]">Lỗi tải thời khóa biểu</h2>
-      <p class="text-xs text-[#64748B]">
+      <AlertCircle class="w-8 h-8 text-error mx-auto" />
+      <h2 class="text-base font-bold text-text-primary">Lỗi tải thời khóa biểu</h2>
+      <p class="text-xs text-text-secondary">
         {{ (error as Error)?.message || 'Không thể lấy dữ liệu lịch từ máy chủ.' }}
       </p>
       <Button variant="outline" size="sm" @click="refetch()">
@@ -344,14 +344,14 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
     <!-- Main View: DẠNG BẢNG THỜI KHÓA BIỂU -->
     <div
       v-if="!isLoading && !isError && viewMode === 'table'"
-      class="bg-white rounded-2xl border border-[#E5E7EB] shadow-2xs overflow-hidden"
+      class="bg-surface rounded-2xl border border-border shadow-[var(--elevation-card)] overflow-hidden"
     >
       <div class="overflow-x-auto">
         <table class="w-full min-w-[780px] lg:min-w-0 table-fixed border-collapse text-left">
           <thead>
-            <tr class="bg-[#F3F4F6] border-b border-[#E5E7EB]">
+            <tr class="bg-surface-container-low border-b border-border">
               <th
-                class="w-28 py-3.5 px-3 text-xs font-bold text-[#64748B] uppercase tracking-wider border-r border-[#E5E7EB]"
+                class="w-28 py-3.5 px-3 text-xs font-bold text-text-secondary uppercase tracking-wider border-r border-border"
               >
                 Khung giờ / Ca
               </th>
@@ -359,21 +359,21 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
                 v-for="day in weekDays"
                 :key="day.dateKey"
                 :class="[
-                  'py-3.5 px-2 text-center border-r border-[#E5E7EB] last:border-r-0',
+                  'py-3.5 px-2 text-center border-r border-border last:border-r-0',
                   day.isToday
-                    ? 'bg-[#EDE9FE]/50 dark:bg-primary-container/50 text-[#7C3AED]'
+                    ? 'bg-primary-container/70 text-primary-text'
                     : !day.isToday && day.dateKey === selectedDateKey
-                      ? 'bg-[#F5F3FF]/70 text-[#6D28D9]'
-                      : 'text-[#334155]',
+                      ? 'bg-primary-container/40 text-primary-text'
+                      : 'text-text-primary',
                 ]"
               >
                 <div class="font-extrabold text-sm truncate">{{ day.dayName }}</div>
-                <div class="text-[11px] font-medium text-[#64748B] mt-0.5 tabular-nums">
+                <div class="text-[11px] font-medium text-text-secondary mt-0.5 tabular-nums">
                   {{ day.dateStr }}
                 </div>
                 <span
                   v-if="day.isToday"
-                  class="inline-block mt-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-[#7C3AED] text-white"
+                  class="inline-block mt-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-primary text-on-primary"
                 >
                   Hôm nay
                 </span>
@@ -381,22 +381,22 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
             </tr>
           </thead>
 
-          <tbody class="divide-y divide-[#E5E7EB]">
+          <tbody class="divide-y divide-border">
             <tr
               v-for="slot in TIME_SLOTS"
               :key="slot.id"
-              class="hover:bg-slate-50/50 dark:hover:bg-surface-container-low/60 transition-colors"
+              class="hover:bg-surface-container-low/60 transition-colors"
             >
-              <td class="py-4 px-2.5 bg-[#F8FAFC]/60 border-r border-[#E5E7EB] align-top">
-                <div class="font-bold text-xs text-[#334155]">{{ slot.label }}</div>
+              <td class="py-4 px-2.5 bg-surface-container-low/70 border-r border-border align-top">
+                <div class="font-bold text-xs text-text-primary">{{ slot.label }}</div>
                 <div
-                  class="text-[11px] font-semibold text-[#7C3AED] flex items-center gap-1 mt-1 tabular-nums"
+                  class="text-[11px] font-semibold text-primary-text flex items-center gap-1 mt-1 tabular-nums"
                 >
                   <Clock class="w-3 h-3 shrink-0" />
                   <span>{{ slot.startTime }} - {{ slot.endTime }}</span>
                 </div>
                 <span
-                  class="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded bg-[#E5E7EB] text-[#64748B] font-medium"
+                  class="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded bg-surface-container-high text-text-secondary font-medium"
                 >
                   Ca {{ slot.period }}
                 </span>
@@ -406,17 +406,17 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
                 v-for="day in weekDays"
                 :key="day.dateKey"
                 :class="[
-                  'p-2 border-r border-[#E5E7EB] last:border-r-0 align-top min-h-[112px]',
+                  'p-2 border-r border-border last:border-r-0 align-top min-h-[112px]',
                   day.isToday
-                    ? 'bg-[#EDE9FE]/10 dark:bg-primary-container/15'
+                    ? 'bg-primary-container/20'
                     : day.dateKey === selectedDateKey
-                      ? 'bg-[#F5F3FF]/30'
+                      ? 'bg-primary-container/12'
                       : '',
                 ]"
               >
                 <div
                   v-if="getEventsInCell(day.dateKey, slot.id).length === 0"
-                  class="h-24 w-full flex items-center justify-center text-slate-300"
+                  class="h-24 w-full flex items-center justify-center text-text-muted/60"
                 >
                   <span class="text-xs">-</span>
                 </div>
@@ -431,26 +431,30 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
                     :class="[
                       'group relative p-2 rounded-xl border text-left cursor-pointer transition-all duration-150 hover:shadow-md hover:-translate-y-0.5 min-w-0',
                       ev.event_type === 'exam'
-                        ? 'bg-red-50/80 border-red-200 hover:border-red-400'
+                        ? 'bg-error-container border-error-border hover:border-error'
                         : ev.event_type === 'study_plan_item'
-                          ? 'bg-[#EDE9FE]/60 border-[#DDD6FE] hover:border-[#7C3AED]'
-                          : 'bg-purple-50/60 border-purple-200 hover:border-[#7C3AED]',
+                          ? 'bg-primary-container/80 border-primary-border hover:border-primary'
+                          : 'bg-tertiary-container border-primary-border hover:border-primary',
                     ]"
                     @click="selectedEvent = ev"
                   >
                     <div class="flex items-center justify-between gap-1 mb-1">
                       <span
                         class="text-[10px] font-bold px-1.5 py-0.2 rounded truncate max-w-[75%]"
-                        :style="{
-                          backgroundColor:
-                            ev.event_type === 'study_plan_item'
-                              ? '#EDE9FE'
-                              : getEventColor(ev),
-                          color:
-                            ev.event_type === 'study_plan_item'
-                              ? '#6D28D9'
-                              : '#FFFFFF',
-                        }"
+                        :class="
+                          ev.event_type === 'study_plan_item'
+                            ? 'bg-primary-container text-on-primary-container border border-primary-border'
+                            : !ev.color
+                              ? ev.event_type === 'exam'
+                                ? 'bg-error text-on-error'
+                                : 'bg-primary text-on-primary'
+                              : ''
+                        "
+                        :style="
+                          ev.event_type !== 'study_plan_item' && ev.color
+                            ? { backgroundColor: ev.color, color: '#FFFFFF' }
+                            : undefined
+                        "
                       >
                         {{
                           ev.event_type === 'study_plan_item'
@@ -461,23 +465,23 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
 
                       <GraduationCap
                         v-if="ev.event_type === 'exam'"
-                        class="w-3.5 h-3.5 text-red-600 shrink-0"
+                        class="w-3.5 h-3.5 text-error shrink-0"
                       />
                       <Sparkles
                         v-else-if="ev.event_type === 'study_plan_item'"
-                        class="w-3.5 h-3.5 text-[#7C3AED] shrink-0"
+                        class="w-3.5 h-3.5 text-primary-text shrink-0"
                       />
-                      <BookOpen v-else class="w-3.5 h-3.5 text-[#7C3AED] shrink-0" />
+                      <BookOpen v-else class="w-3.5 h-3.5 text-primary-text shrink-0" />
                     </div>
 
                     <h4
-                      class="font-bold text-xs text-[#334155] leading-snug line-clamp-3 break-words group-hover:text-[#7C3AED]"
+                      class="font-bold text-xs text-text-primary leading-snug line-clamp-3 break-words group-hover:text-primary-text"
                     >
                       {{ ev.title }}
                     </h4>
 
-                    <div class="flex items-center gap-1 text-[11px] text-[#64748B] mt-1.5">
-                      <Clock class="w-3 h-3 shrink-0 text-[#94A3B8]" />
+                    <div class="flex items-center gap-1 text-[11px] text-text-secondary mt-1.5">
+                      <Clock class="w-3 h-3 shrink-0 text-text-muted" />
                       <span class="tabular-nums">{{ formatTimeVN(ev.start_time) }}</span>
                     </div>
                   </div>
@@ -490,20 +494,20 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
 
       <!-- Table Footer: Legend -->
       <div
-        class="p-4 bg-[#F8FAFC] border-t border-[#E5E7EB] flex flex-wrap items-center justify-between gap-3 text-xs text-[#64748B]"
+        class="p-4 bg-surface-container-low border-t border-border flex flex-wrap items-center justify-between gap-3 text-xs text-text-secondary"
       >
         <div class="flex flex-wrap items-center gap-4">
-          <span class="font-semibold text-[#334155]">Chú thích màu:</span>
+          <span class="font-semibold text-text-primary">Chú thích màu:</span>
           <div class="flex items-center gap-1.5">
-            <span class="w-3 h-3 rounded-md bg-[#EF4444]" />
+            <span class="w-3 h-3 rounded-md bg-error" />
             <span>Lịch kiểm tra</span>
           </div>
           <div class="flex items-center gap-1.5">
-            <span class="w-3 h-3 rounded-md bg-[#EDE9FE] border border-[#DDD6FE]" />
+            <span class="w-3 h-3 rounded-md bg-primary-container border border-primary-border" />
             <span>Chặng ôn tập AI</span>
           </div>
         </div>
-        <div class="text-[11px] text-[#94A3B8]">
+        <div class="text-[11px] text-text-muted">
           * Bấm vào từng ô để xem chi tiết.
         </div>
       </div>
@@ -522,26 +526,26 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
           <div class="shrink-0 mt-1">
             <GraduationCap
               v-if="ev.event_type === 'exam'"
-              class="w-7 h-7 text-red-600"
+              class="w-7 h-7 text-error"
               :stroke-width="2.2"
             />
             <Sparkles
               v-else-if="ev.event_type === 'study_plan_item'"
-              class="w-7 h-7 text-[#7C3AED]"
+              class="w-7 h-7 text-primary-text"
               :stroke-width="2.2"
             />
-            <BookOpen v-else class="w-7 h-7 text-[#7C3AED]" :stroke-width="2.2" />
+            <BookOpen v-else class="w-7 h-7 text-primary-text" :stroke-width="2.2" />
           </div>
 
           <div>
             <div class="flex items-center gap-2 mb-1">
               <Badge variant="neutral">{{ ev.course_code || 'Chung' }}</Badge>
-              <span class="text-xs text-[#94A3B8]">{{ formatDateVN(ev.start_time) }}</span>
+              <span class="text-xs text-text-muted">{{ formatDateVN(ev.start_time) }}</span>
             </div>
-            <h2 class="text-sm sm:text-base font-semibold text-[#334155]">{{ ev.title }}</h2>
+            <h2 class="text-sm sm:text-base font-semibold text-text-primary">{{ ev.title }}</h2>
             <p
               v-if="formatShortEventDescription(ev.description)"
-              class="mt-1 text-xs text-[#94A3B8] line-clamp-2"
+              class="mt-1 text-xs text-text-secondary line-clamp-2"
             >
               {{ formatShortEventDescription(ev.description) }}
             </p>
@@ -559,9 +563,9 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
       v-if="!isLoading && !isError && filteredEvents.length === 0"
       class="p-10 text-center space-y-3"
     >
-      <BookOpen class="w-10 h-10 text-[#6D28D9] mx-auto" />
-      <h2 class="text-sm font-bold text-[#334155]">Không có sự kiện nào</h2>
-      <p class="text-xs text-[#64748B]">
+      <BookOpen class="w-10 h-10 text-primary-text mx-auto" />
+      <h2 class="text-sm font-bold text-text-primary">Không có sự kiện nào</h2>
+      <p class="text-xs text-text-secondary">
         Không tìm thấy sự kiện nào thỏa mãn bộ lọc hiện tại.
       </p>
       <Button variant="outline" size="sm" @click="filterType = 'all'">
@@ -573,11 +577,11 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
     <Teleport to="body">
       <div
         v-if="selectedEvent"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-[var(--scrim)] backdrop-blur-xs p-4"
         @click="selectedEvent = null"
       >
         <div
-          class="bg-white rounded-3xl p-6 max-w-md w-full max-h-[85vh] overflow-y-auto border border-[#E5E7EB] shadow-xl space-y-4"
+          class="bg-surface rounded-3xl p-6 max-w-md w-full max-h-[85vh] overflow-y-auto border border-border shadow-[var(--elevation-modal)] space-y-4"
           @click.stop
         >
           <div class="flex items-start justify-between gap-3">
@@ -587,13 +591,13 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
                   {{ getEventTypeBadgeMeta(selectedEvent.event_type).label }}
                 </Badge>
               </div>
-              <h3 class="text-lg font-bold text-[#334155] leading-snug">
+              <h3 class="text-lg font-bold text-text-primary leading-snug">
                 {{ selectedEvent.title }}
               </h3>
             </div>
             <button
               type="button"
-              class="p-1 rounded-lg text-[#94A3B8] hover:text-[#334155] hover:bg-[#F3F4F6] cursor-pointer"
+              class="p-1 rounded-lg text-text-muted hover:text-text-primary hover:bg-surface-container cursor-pointer"
               @click="selectedEvent = null"
             >
               ✕
@@ -601,10 +605,10 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
           </div>
 
           <div
-            class="space-y-2.5 text-xs text-[#64748B] bg-[#F8FAFC] p-3.5 rounded-xl border border-[#E5E7EB]"
+            class="space-y-2.5 text-xs text-text-secondary bg-surface-container-low p-3.5 rounded-xl border border-border"
           >
             <div class="flex items-center gap-2">
-              <Clock class="w-4 h-4 text-[#7C3AED] shrink-0" />
+              <Clock class="w-4 h-4 text-primary-text shrink-0" />
               <span>
                 Thời gian: {{ formatTimeVN(selectedEvent.start_time)
                 }}{{
@@ -615,9 +619,9 @@ const formatDateVN = (iso: string) => new Date(iso).toLocaleDateString('vi-VN');
             </div>
             <div
               v-if="formatShortEventDescription(selectedEvent.description)"
-              class="flex items-start gap-2 pt-1.5 border-t border-[#E5E7EB]"
+              class="flex items-start gap-2 pt-1.5 border-t border-border"
             >
-              <Info class="w-4 h-4 text-[#7C3AED] shrink-0 mt-0.5" />
+              <Info class="w-4 h-4 text-primary-text shrink-0 mt-0.5" />
               <span class="leading-relaxed">
                 {{ formatShortEventDescription(selectedEvent.description) }}
               </span>

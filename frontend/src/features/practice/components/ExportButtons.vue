@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue';
-import { ChevronDown, Download, FileSpreadsheet, FileText } from 'lucide-vue-next';
+import { Download, FileSpreadsheet, FileText } from 'lucide-vue-next';
 import Button from '../../../components/ui/Button.vue';
 import { exportPracticeAttempt } from '../../../api/practice';
 import { exportQuestionBank } from '../../../api/questionBanks';
@@ -95,6 +95,7 @@ const triggerExport = async (
       type="button"
       variant="outline"
       size="sm"
+      class="whitespace-nowrap"
       :disabled="disabled || Boolean(activeActionKey)"
       :is-loading="Boolean(activeActionKey)"
       :aria-expanded="isMenuOpen"
@@ -102,10 +103,9 @@ const triggerExport = async (
       @click="isMenuOpen = !isMenuOpen"
     >
       <template #leftIcon>
-        <Download class="w-3.5 h-3.5" />
+        <Download class="w-3.5 h-3.5 shrink-0" />
       </template>
       <span>{{ compact ? 'Xuất' : 'Xuất đề' }}</span>
-      <ChevronDown class="w-3.5 h-3.5 ml-0.5" aria-hidden="true" />
     </Button>
 
     <div
