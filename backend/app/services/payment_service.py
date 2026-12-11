@@ -522,7 +522,9 @@ class PaymentService:
         session = getattr(self.payment_repo, "session", None)
         use_savepoint = session is not None and callable(getattr(session, "begin_nested", None))
         try:
-            if use_savepoint and session is not None:
+            if use_savepoint:
+                if session is None:
+                    raise RuntimeError("Savepoint requested without an active database session.")
                 async with session.begin_nested():
                     return await self._execute_webhook_phase2(
                         claimed=claimed,
@@ -1142,10 +1144,18 @@ class PaymentService:
             # cannot roll back previously activated subscriptions (R-3).
             try:
                 res = await self.process_sepay_webhook(payload=normalized_payload, _skip_auth=True)
-                if can_commit and session is not None:
+                if can_commit:
+                    if session is None:
+                        raise RuntimeError(
+                            "Reconciliation commit requested without an active database session."
+                        )
                     await session.commit()
             except Exception as exc:
-                if can_rollback and session is not None:
+                if can_rollback:
+                    if session is None:
+                        raise RuntimeError(
+                            "Reconciliation rollback requested without an active database session."
+                        )
                     await session.rollback()
                 logger.error(
                     "SePay reconciliation error for api_tx_id=%s ref=%s: %s",
