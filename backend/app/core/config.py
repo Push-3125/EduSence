@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     app_name: str = Field(default="EduSense API", alias="APP_NAME")
     app_env: str = Field(default="development", alias="APP_ENV")
     debug: bool = Field(default=True, alias="DEBUG")
+    enable_app_gzip: bool = Field(default=True, alias="ENABLE_APP_GZIP")
     seed_demo_data: bool | None = Field(default=None, alias="SEED_DEMO_DATA")
     demo_admin_password: str = Field(default="", alias="DEMO_ADMIN_PASSWORD")
     demo_student_password: str = Field(default="", alias="DEMO_STUDENT_PASSWORD")

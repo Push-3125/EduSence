@@ -1,6 +1,5 @@
 from fastapi import FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
@@ -225,8 +224,15 @@ from app.middleware.webhook_limit import WebhookPayloadLimitMiddleware
 
 app.add_middleware(WebhookPayloadLimitMiddleware)
 
-# Standardized Error Envelope Handlers
-app.add_middleware(GZipMiddleware, minimum_size=1000)
+# Selective GZip Middleware (compresslevel=5, skips binary/SSE, controlled by ENABLE_APP_GZIP)
+from app.middleware.selective_gzip import SelectiveGZipMiddleware
+
+app.add_middleware(
+    SelectiveGZipMiddleware,
+    minimum_size=1000,
+    compresslevel=5,
+    enabled=settings.enable_app_gzip,
+)
 
 # Standardized Error Envelope Handlers
 register_exception_handlers(app)
