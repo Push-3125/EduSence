@@ -1,14 +1,26 @@
 # Báo cáo Smoke Test Production — EduSense (`2026-12-11`)
 
 - **Môi trường**: `https://edusense.indonesiacentral.cloudapp.azure.com`
-- **Commit đang chạy trên Production**: `69f8860` (`main`)
-- **Khung giờ kiểm thử (UTC / GMT+7)**: `2026-12-11T15:11:12Z` → `2026-12-11T15:27:08Z` (`22:11:12` → `22:27:08` GMT+7)
+- **Commit kiểm thử**: Đợt 1 tại `69f8860` (`main`); **hiện trạng sau deploy & chạy lại: `7c3500a` (`main`)**
+- **Khung giờ kiểm thử (UTC / GMT+7)**:
+  - Đợt 1 (`69f8860`): `2026-12-11T15:11:12Z` → `2026-12-11T15:27:08Z` (`22:11:12` → `22:27:08` GMT+7)
+  - Đợt chạy lại & kiểm chứng (`7c3500a`): `2026-12-11T16:49:56Z` → `17:04:42Z` và `17:16:45Z` → `17:17:05Z`
 - **Tài khoản sử dụng**:
-  - Sinh viên test: `student@edusense.vn` (`plan_code: "free"`, hạn mức ngày: `15.000` tokens / `50` lượt AI; baseline đầu buổi: `0` tokens đã dùng).
+  - Sinh viên test: `student@edusense.vn` (đợt 1 dùng gói `free`; đợt chạy lại dùng gói `pro` — chi tiết hạn mức xác thực tại Mục 11 & 11.5).
   - Admin (chỉ xem): `admin@edusense.vn` (ghi nhận `admin@student` bị API `/api/v1/auth/login` trả HTTP `422` do không đạt định dạng `EmailStr`).
 - **Tài liệu nguồn (local, chỉ đọc)**:
   - Bài giảng: `POS361_Bai gianG.doc` (`.doc`, `707.072` bytes = `0,67 MB`, `109` trang Word; chuyển đổi tạm ngoài repo sang `POS361_Bai_giang_TTHCM.docx` `188.353` bytes / `301.614` ký tự / `1.104` đoạn để upload vì hệ thống chưa hỗ trợ `.doc`).
   - Ngân hàng câu hỏi nguồn: `SV BỘ NGÂN HÀNG CÂU HỎI_TT HCM..docx` (`90` câu, chọn 5 câu trải đều chương có đáp án rõ ràng làm bộ đánh giá RAG).
+
+---
+
+## Kết luận cuối cùng (sau deploy `7c3500a` & kiểm chứng ngày `2026-12-11`)
+
+- **Trạng thái hệ thống trên Production (`7c3500a`)**: **ĐẠT YÊU CẦU VẬN HÀNH & HỌC TẬP CỐT LÕI** _(vẫn còn 1 điểm tối ưu RAG Chat đối với câu hỏi cụm từ ngắn như Q3)_:
+  - **Hạ tầng & bảo mật vận hành**: Toàn bộ 9 container `Up`/`(healthy)`, `0` lỗi console/network không mong đợi ở đợt chạy lại, `0` lỗi hệ thống trong log VM; nén `zstd`/`gzip`, header `X-RateLimit-*`, burst limit (`429 + Retry-After`), và khóa hạn mức ngày (`Free: 20.000 tokens / 20 lượt`, `Pro: 300.000 tokens / 300 lượt` xác nhận qua `/api/v1/admin/ai/quotas`) hoạt động chính xác.
+  - **Các luồng chức năng PASS**: Xác thực & token (Luồng 1), Upload/Embedding `.docx` nhận đủ `109` trang / `198` chunks (Luồng 2), từ chối PDF scan rõ ràng không treo worker (Luồng 3), Tóm tắt cả môn & từng chương (Luồng 5), Sinh ngân hàng đề có tự luận (Luồng 6), Tạo đề thủ công & embedding (Luồng 7), Làm bài & Chấm tự luận AI theo rubric 3 tiêu chí (`9,16/10` điểm — Luồng 8), Export PDF/DOCX tiếng Việt (Luồng 9), Lịch thi/Thời khóa biểu (Luồng 10), Tạo đơn VietQR (Luồng 11), Usage & Admin chỉ xem (Luồng 12–13).
+  - **RAG Chat (`MAX_INPUT_TOKENS_CHAT = 4.000`)**: Đã khóa chặt `prompt_tokens <= 4.000` (`3.539–3.604` tokens/lượt ở 8/8 lượt test trên `7c3500a`). Khi khóa học chỉ có **1 tài liệu gốc `bcb2854a`**: **Q1 (`94%`), Q2 (`91%`) và Q5 (`95%`) trả lời Đúng** kèm trích dẫn tài liệu; câu ngoài môn **Q6 abstain hợp lý**. Tuy nhiên **Q3 (`"ham muốn tột bậc"`) vẫn `abstain`** dù câu trả lời xuất hiện trực tiếp trong giáo trình (`chunk 043`, `166`, `167`). Chẩn đoán trên localhost (Mục 11.5) chỉ rõ 3 nguyên nhân kết hợp: (1) `estimate_tokens()` đếm thấp `1,88×` so với `tiktoken` (`503,5` vs `947,5` tokens/chunk) khiến trần `4.000` tokens chỉ nạp trọn ~2,8 chunk và cắt bỏ hoàn toàn Slot #4–#5; (2) `chunk 167` (`L#02`) đứng `V#48` ngoài `vector_limit=30` nên bị các chunk khớp 2 nhánh ồn hơn đẩy xuống `RRF#08`; (3) `chunk 043` (`PG#136`) rớt khỏi `candidate_limit=60` trước bước lọc bigram. Đề xuất hướng khắc phục đã được tổng hợp tại Mục 11.5 (chưa sửa code).
+  - **Phạm vi chưa kiểm thử tự động**: Đăng nhập Google OAuth, webhook thanh toán SePay thành công thực tế (chuyển gói tự động), và luồng Quên mật khẩu / đặt lại mật khẩu.
 
 ---
 
@@ -199,7 +211,7 @@ Không phát sinh bất kỳ lỗi `500`, `Traceback` bất thường hay crash 
 ## 11. Chạy lại sau sửa lỗi (commit `7c3500a`)
 
 - **Thời gian thực hiện**: `2026-12-11T16:49:56Z` → `17:04:42Z` (`23:49:56` → `00:04:42` GMT+7)
-- **Tài khoản & gói**: `student@edusense.vn` (`subscription: pro`, `300.000` tokens/ngày; tổng phát sinh phiên chạy lại: `10` lời gọi AI / tối đa `12`, cách nhau `>= 7,5s`, `56.720` tokens lượt mới, tổng tích lũy trong ngày `67.231 / 300.000`).
+- **Tài khoản & gói**: `student@edusense.vn` (`subscription: pro`). Kiểm tra đối chiếu qua API chỉ đọc `GET /api/v1/admin/ai/quotas` (và `GET /api/v1/subscriptions/plans`) xác nhận hạn mức thực tế trên DB Production đang được cấu hình từ `2026-12-11T15:49Z–15:50Z` (do `admin@edusense.vn` cập nhật sau đợt 1) là: **Free = `20.000` tokens/ngày (`20` lượt AI/ngày)** và **Pro = `300.000` tokens/ngày (`300` lượt AI/ngày)** _(thay cho mức đầu buổi 15:11Z là Free `15.000 / 50`, Pro `80.000 / 300`; khớp hoàn toàn với `daily_token_budget: 300000` từ `/api/v1/usage/summary`)_. Tổng phát sinh phiên chạy lại 11.1–11.4 là `10` lời gọi AI / tối đa `12`, cách nhau `>= 7,5s`, `56.720` tokens lượt mới, tổng tích lũy trong ngày tại thời điểm kết thúc 11.4 là `67.231 / 300.000`.
 - **Hình thức**: Chạy trực tiếp trên giao diện trình duyệt (`/browser`) kết hợp kiểm tra telemetry API & log VM chỉ đọc; **`0` console error**, **`0` network error (`>= 400`)**, **`0` dòng `ERROR`/`Traceback`/`rate_limit_blocked`** trong log VM.
 
 ### 11.1. Luồng 2 — Upload lại 1 `.docx` bài giảng
@@ -237,4 +249,57 @@ Không phát sinh bất kỳ lỗi `500`, `Traceback` bất thường hay crash 
   - **Đã xóa (`DELETE 200 → GET 404`)**: Tài liệu `ed530cf1-b25c-4ff9-a8af-c50e22c6200e`, ngân hàng câu hỏi `78a5ee83-01bd-44e8-8a2d-3e29353a9fd1` (cascade xóa luôn bài làm `2701f97f-a42b-4e7f-b836-2afd8df2b5da`), hội thoại `5043fc30-82f3-46fd-ad4d-8f9a61449460`, cùng file upload tạm `POS361_Bai_giang_TTHCM_retest.docx`.
   - **Giữ nguyên theo chính sách**: Khóa học `923b27d1-c049-4952-b83e-2d33452c1f9e` và tài liệu gốc `bcb2854a-e646-496f-bb23-32a16316c3a8` (`GET 200 OK`).
   - **Không xóa được (chưa có endpoint xóa)**: Chương tự động `0aaac8e5-30c6-428a-9e66-0d991e519821` (`DELETE /courses/{id}/chapters/{id}` trả `405 Method Not Allowed`) và bản tóm tắt môn `77f42b23-e3b1-4b0d-8be8-3f834472562d` (tạo trên khóa học mẫu).
-- **Cập nhật kết luận tổng thể**: Các lỗi đã sửa ở commit `7c3500a` cải thiện rõ rệt trên Production: `DocxExtractor` nhận đủ `109 trang` (Luồng 2), prompt RAG bị chặn chặt `<= 4.000` tokens/lượt ở 6/6 câu (Luồng 4), Q1 & Q5 trả lời chính xác với trích dẫn tin cậy cao, Q6 ngoài môn abstain đúng, đồng thời Luồng 5 (tóm tắt), Luồng 6 (sinh đề tự luận) và Luồng 8 (chấm tự luận AI) đều **PASS**. Còn tồn tại 1 điểm cần cải thiện thêm ở lần sau: RAG vẫn `abstain` ở Q2/Q3 khi có 2 bản sao giống hệt nhau trong cùng khóa học hoặc khi chunk dài chiếm hết ngân sách 4.000 tokens ở top 3–4 đoạn.
+- **Cập nhật kết luận tổng thể (sau 11.1–11.4)**: Các lỗi đã sửa ở commit `7c3500a` cải thiện rõ rệt trên Production: `DocxExtractor` nhận đủ `109 trang` (Luồng 2), prompt RAG bị chặn chặt `<= 4.000` tokens/lượt ở 6/6 câu (Luồng 4), Q1 & Q5 trả lời chính xác với trích dẫn tin cậy cao, Q6 ngoài môn abstain đúng, đồng thời Luồng 5 (tóm tắt), Luồng 6 (sinh đề tự luận) và Luồng 8 (chấm tự luận AI) đều **PASS**.
+
+### 11.5. Kiểm chứng giả thuyết tài liệu trùng (Production — 1 tài liệu) & Chẩn đoán Q2/Q3 (Localhost)
+
+#### a) Kiểm chứng trên Production với 1 tài liệu duy nhất (`bcb2854a`, commit `7c3500a`)
+
+- **Thời gian thực hiện**: `2026-12-11T17:16:45Z` → `17:17:05Z` (`00:16:45` → `00:17:05` GMT+7), cách nhau `8s` giữa Q2 và Q3 (tổng 2 lời gọi AI).
+- **Điều kiện trước test**: `GET /api/v1/documents?course_id=923b27d1-c049-4952-b83e-2d33452c1f9e` trả về **`total=1`**, chỉ còn duy nhất tài liệu gốc `bcb2854a-e646-496f-bb23-32a16316c3a8` (`POS361_Bai_giang_TTHCM.docx`, `embedded`, `198` chunks). Tạo hội thoại RAG mới `a6dac16c-e5e9-49c8-9acc-f53c2f307f3e`, hỏi lại nguyên văn Q2 & Q3, đối chiếu `GET /api/v1/admin/ai/logs`, sau đó xóa ngay (`DELETE 200 → GET 404`).
+
+| Câu | `gate_decision` | `confidence` | Tóm tắt câu trả lời | Trích dẫn | `prompt_tokens` | `completion_tokens` | `latency_ms` | Kết luận giả thuyết |
+|---|---|---:|---|---|---:|---:|---:|---|
+| **Q2** | **`answer`** | **`0,9113`** (`high`: ret=`0,8727`, ground=`0,95`) | Nêu đúng **chủ nghĩa Mác - Lênin** là tiền đề quyết định sự chuyển biến về chất | **4 trích dẫn** (`POS361_Bai_giang_TTHCM`, Tr. 1) | **3.539** | 504 | 2.167 | **XÁC NHẬN ĐÚNG**: Khi có 2 bản sao giống nhau, slot trùng đẩy chunk đáp án khỏi top-K/ngân sách; chỉ còn 1 bản sao thì Q2 trả lời Đúng ngay |
+| **Q3** | **`abstain`** | `0,0` | *"Không tìm thấy thông tin phù hợp trong các tài liệu đã chọn..."* | Không (`[]`) | **3.563** | 7 | 404 | **CHƯA ĐỦ** nếu chỉ bỏ file trùng → kích hoạt chẩn đoán Q2/Q3 trên localhost |
+
+#### b) Chẩn đoán trên Localhost (tái tạo pipeline `7c3500a`, không sửa code hay DB Production)
+
+- **Thiết lập**: Bóc tách và chunk đúng `198` đoạn từ `POS361_Bai gianG.doc` qua `DocxExtractor` + `ChunkingService` (`7c3500a`), nhúng ONNX bằng `intfloat/multilingual-e5-small` (`passage:` / `query:`) trong `edusense-ai`, chạy `to_tsvector('simple')` + `ts_rank_cd` thật trên `edusense-postgres` (PostgreSQL 16) + bộ lọc unigram/bigram `chunk_repo.py` (`candidate_limit=60`), RRF `top_k=5` (`vector_limit=30`, `lexical_limit=20`, `rrf_k=60`), và `_fit_context_blocks_to_budget(max_input_tokens=4000)` với `cl100k_base` (`tiktoken`).
+- **Đo kích thước token thực tế của 198 chunk (`0` cặp chunk trùng tuyệt đối nội bộ)**:
+  - `ChunkingService.estimate_tokens()` (mục tiêu 450): min `94`, **median `503,5`**, max `565` tokens.
+  - `tiktoken` (`cl100k_base`) thực tế trên văn bản tiếng Việt: min `172`, **median `947,5`**, `p90 = 1.040`, max `1.099`, mean `921,1` tokens (**lớn gấp `1,88×`** bộ ước lượng heuristic!).
+
+**1. Kết quả truy hồi & cắt ngân sách cho Q2 (`available_ctx = 2.871` tokens sau `overhead = 1.097`)**:
+- **Top-10 Vector**: `V#01 c057 (0,8821; 927 tok)`, `V#02 c006 (0,8768; 991)`, `V#03 c069 (0,8762; 897)`, `V#04 c034 (0,8758; 946)`, `V#05 c007 (0,8755; 796)`, **`V#06 c020 (0,8739; 701)`**, `V#07 c036 (0,8735; 838)`, `V#08 c035 (0,8712; 898)`, `V#09 c169 (0,8699; 921)`, `V#10 c062 (0,8691; 941)`. _(Chunk chứa đáp án trực tiếp **`c016`** đứng **`V#21`**, `sim=0,8645`, `966 tok`.)_
+- **Top-10 Lexical (sau bộ lọc overlap, từ 60 ứng viên PG)**: `L#01 c038 (comb=0,9400; pg=9,60; 1036 tok)`, **`L#02 c016 (0,8719; pg=5,70; uni=15/16; bg=10/15; 966 tok)`**, `L#03 c007 (0,8237; 796)`, `L#04 c065 (0,7675; 980)`, `L#05 c014 (0,7194; 816)`, `L#06 c116 (0,7275; 1047)`, `L#07 c022 (0,6994; 984)`, `L#08 c009 (0,6431; 1032)`, **`L#09 c020 (0,6431; bg=7/15; 701 tok)`**, `L#10 c072 (0,7638; 1050)`.
+- **Top-5 RRF & Cắt bởi trần 4.000 tokens (`total_prompt = 3.953 cl100k_base`)**:
+  - Slot #1 `c007` (`rrf=0,031258`, `816 blk_tok`) → **Giữ nguyên** (`cum=816`).
+  - Slot #2 `c038` (`rrf=0,030282`, `1.056 blk_tok`) → **Giữ nguyên** (`cum=1.874`).
+  - Slot #3 **`c020`** (`rrf=0,029644`, `720 blk_tok`, có ý bổ trợ Mác–Lênin) → **Giữ nguyên** (`cum=2.596`).
+  - Slot #4 **`c016`** (`rrf=0,028475`, `986 blk_tok`, **đáp án chính** ở đầu đoạn char `316–536`) → **Bị cắt ngắn từ `986 → 273` tokens** (vừa kịp giữ phần đáp án đầu đoạn).
+  - Slot #5 `c065` (`rrf=0,027390`, `1.000 blk_tok`) → **Bị loại bỏ hoàn toàn** (`budget exhausted`).
+
+**2. Kết quả truy hồi & cắt ngân sách cho Q3 (`available_ctx = 2.891` tokens sau `overhead = 1.077`)**:
+- **Top-10 Vector** (tất cả 10 đứng từ `0,8579–0,8690`): `V#01 c187 (0,8690; 993 tok)`, `V#02 c179 (0,8652; 1050)`, `V#03 c109 (0,8616; 741)`, `V#04 c174 (0,8606; 1022)`, `V#05 c069 (0,8605; 897)`, `V#06 c067 (0,8600; 1010)`, `V#07 c033 (0,8597; 870)`, `V#08 c018 (0,8592; 985)`, `V#09 c163 (0,8584; 1034)`, `V#10 c190 (0,8579; 1004)` _(c190 chỉ chứa `"ít lòng ham muốn vật chất"`, không chứa `"ham muốn tột bậc"`)_.
+- **Top-10 Lexical (sau lọc overlap)**: `L#01 c148 (0,6769; pg=3,70; 989 tok)`, **`L#02 c167 (0,6865; pg=2,70; uni=9/13; bg=5/12; 791 tok)`**, **`L#03 c166 (0,6865; pg=2,70; bg=5/12; 850 tok)`**, `L#04 c190 (0,6615; 1004)`, `L#05 c153 (0,6615; 1056)`, `L#06 c100 (0,6269; 996)`, `L#07 c103 (0,6365; 1006)`, `L#08 c039 (0,6365; 815)`, `L#09 c040 (0,6365; 971)`, `L#10 c085 (0,6019; 1020)`.
+- **Vị trí các chunk chứa đáp án thật `"ham muốn tột bậc... cơm ăn áo mặc... học hành"`**:
+  - **`chunk 167`** (`791` tiktoken tokens): đứng **`L#02`** (khớp chính xác bigram `'ham muốn'`, `'muốn tột'`, `'tột bậc'`), nhưng **Vector đứng `V#48` (`sim=0,8514`) nên rớt khỏi `vector_limit=30`** → RRF chỉ nhận điểm từ 1 nhánh lexical (`0,016129`), đứng **`RRF#08`** (ngoài Top-5).
+  - **`chunk 166`** (`850` tokens): **`L#03`** và **`V#46` (`sim=0,8516`, ngoài `vector_limit=30`)** → **`RRF#10`** (ngoài Top-5).
+  - **`chunk 043`** (`852` tokens, trích dẫn gốc mục *"Tôi chỉ có một sự ham muốn..."*): **`V#89` (`sim=0,8454`)** và **`PG#136` (`raw_rank=1,60`)** → **bị loại trước khi vào Python overlap filter do `PG#136 > candidate_limit=60`** (vì OR `to_tsquery` chấm điểm cao cho các chunk lặp nhiều âm tiết phổ thông như `'hồ chí minh'`), nên hoàn toàn vắng mặt ở cả Vector pool lẫn Lexical pool!
+- **Top-5 RRF & Cắt bởi trần 4.000 tokens (`total_prompt = 3.953 cl100k_base`)**:
+  - Slot #1 `c190` (`V#10+L#04`, `rrf=0,029911`, `1.025 blk_tok`) → **Giữ nguyên** (`cum=1.025`).
+  - Slot #2 `c179` (`V#02+L#17`, `rrf=0,029116`, `1.070 blk_tok`) → **Giữ nguyên** (`cum=2.097`).
+  - Slot #3 `c040` (`V#12+L#09`, `rrf=0,028382`, `991 blk_tok`) → **Bị cắt ngắn từ `991 → 792` tokens**.
+  - Slot #4 `c085` (`V#14+L#10`, `rrf=0,027799`, `1.040 blk_tok`) → **Bị loại bỏ hoàn toàn** (`budget exhausted`).
+  - Slot #5 `c163` (`V#09+L#20`, `rrf=0,026993`, `1.054 blk_tok`) → **Bị loại bỏ hoàn toàn** (`budget exhausted`).
+  - **Kết quả**: Không có bất kỳ chunk nào trong 3 chunk nạp vào LLM (`c190`, `c179`, `c040`) chứa `"ham muốn tột bậc"` → DeepSeek trả `[OUT_OF_SCOPE]` (`abstain`).
+
+#### c) Đề xuất hướng sửa (chỉ phân tích, chưa sửa code)
+
+1. **Giữ & hoàn thiện khử trùng lặp chunk/nội dung trong `RetrievalService`** _(tác động đã kiểm chứng)_: Khi trộn ứng viên từ nhiều tài liệu trong cùng khóa học, loại bỏ các chunk trùng content-hash hoặc near-duplicate (`cosine >= 0,97` / normalized text match) trước khi lấy `top_k`. Tác động: ngăn tài liệu upload trùng chiếm mất 2× slot Top-5 và 2× ngân sách token (đã giúp Q2 chuyển từ `abstain` sang `91% answer`).
+2. **Đếm token chunking bằng `tiktoken` (`count_tokens`) và giảm kích thước chunk về `~400–450` `tiktoken` tokens** _(tác động lớn tới ngân sách & độ chính xác vector)_: Hiện `estimate_tokens()` làm chunk thực tế nặng `~947,5` `tiktoken` tokens (gấp `1,88×` thiết kế), khiến trần `4.000` tokens (`available_ctx ~ 2.891`) **chỉ chứa được 2,8 chunk và chắc chắn rơi 100% Slot #4–#5** (kể cả `c016` của Q2 ở Slot #4 cũng bị cắt còn 273 tokens). Khi giảm xuống `~400–450` `tiktoken` tokens/chunk (~tăng `~1,9×` số chunk nhưng giảm `~53%` tokens/chunk), toàn bộ **5–6 chunk** lọt trọn vào `2.891` tokens (`~2.000–2.400` tokens ngữ cảnh) mà không cắt cụt giữa chừng, đồng thời làm vector E5 tập trung đúng ý chính thay vì pha loãng trên 40–50 dòng text. _(Lưu ý vận hành: cần re-chunk/re-embed tài liệu cũ khi áp dụng.)_
+3. **Nâng cấp Hybrid Lexical & RRF chống nhiễu âm tiết tiếng Việt** _(giải quyết trực tiếp Q3)_:
+   - Nới `candidate_limit` ở Postgres từ `60` lên `>= 150–200` (hoặc tách truy vấn `phraseto_tsquery` / cụm bigram hiếm song song OR `to_tsquery`) để chunk khớp nguyên cụm hiếm như `c043` (`PG#136`) không bị rớt trước khi Python lọc bigram.
+   - Nới `vector_limit` lên `>= 60` (hoặc cộng thêm thưởng khớp bigram hiếm / cross-encoder rerank nhẹ cho Top-15 RRF trước khi cắt `top_k=5`) để `c167` (`L#02`, `sim=0,8514` ở `V#48`) không bị các chunk chỉ khớp từ vựng chung chung (`c190`, `c179`, `c085`) vượt điểm 2× RRF và loại khỏi Top-5.
+   - Ước lượng ảnh hưởng kết hợp (2 + 3): đưa trực tiếp `c167`/`c043` vào Top-1–Top-3 và giữ đủ 5–6 chunk trong ngân sách `<= 4.000` tokens (`~3.100–3.500` tokens prompt), giải quyết triệt để lỗi false-negative `abstain` ở các câu hỏi cụm từ đặc thù như Q3.
