@@ -82,9 +82,13 @@ async def test_p3_5_commits_after_claim_and_each_micro_batch_without_duplicate_c
         for row in chunks_data:
             chunks_store[int(row["chunk_index"])] = row  # type: ignore[arg-type]
 
+    async def _count_null_embeddings(_document_id: uuid.UUID) -> int:
+        return sum(1 for row in chunks_store.values() if row.get("embedding") is None)
+
     chunk_repo.upsert_chunks = AsyncMock(side_effect=_upsert)
     chunk_repo.delete_chunks_above_index = AsyncMock()
     chunk_repo.delete_chunks_by_document = AsyncMock()
+    chunk_repo.count_null_embedding_chunks = AsyncMock(side_effect=_count_null_embeddings)
 
     storage = MagicMock()
 

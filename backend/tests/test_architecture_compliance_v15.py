@@ -404,6 +404,7 @@ async def test_document_ingestion_records_embedding_model_and_dimension() -> Non
     chunk_repo.session = MagicMock()
     chunk_repo.upsert_chunks = AsyncMock(return_value=[])
     chunk_repo.delete_chunks_above_index = AsyncMock(return_value=0)
+    chunk_repo.count_null_embedding_chunks = AsyncMock(return_value=0)
     storage_client = MagicMock()
     storage_client.download_file = MagicMock(return_value=b"%PDF-1.4 mock")
     extraction_svc = MagicMock()
