@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Save, Sliders, AlertCircle, RefreshCw } from 'lucide-vue-next';
+import { Save, Sliders, AlertCircle, RefreshCw, RotateCcw } from 'lucide-vue-next';
 import Card from '../../components/ui/Card.vue';
 import Button from '../../components/ui/Button.vue';
 import Badge from '../../components/ui/Badge.vue';
@@ -9,9 +9,12 @@ import Skeleton from '../../components/ui/Skeleton.vue';
 import { useUIStore } from '../../stores/ui';
 import type { QuotaPolicyData } from '../../types/admin';
 import {
-  useQuotaPolicies,
-  useUpdateQuotaPolicy,
-} from './composables';
+  isQuotaDraftDirty,
+  toQuotaDraftStrings,
+  validateQuotaDraft,
+  type QuotaDraftStrings,
+} from './adminUtils';
+import { useQuotaPolicies, useUpdateQuotaPolicy } from './composables';
 
 const uiStore = useUIStore();
 
@@ -24,49 +27,73 @@ const {
 
 const updatePolicyMutation = useUpdateQuotaPolicy();
 
-const drafts = ref<Record<string, QuotaPolicyData>>({});
+const originals = ref<Record<string, QuotaPolicyData>>({});
+const drafts = ref<Record<string, QuotaDraftStrings>>({});
+const savingPlanCode = ref<string | null>(null);
 
 watch(
   aiQuotas,
   (aiList) => {
     const source = aiList || [];
-    const nextDrafts: Record<string, QuotaPolicyData> = {};
+    const nextOriginals: Record<string, QuotaPolicyData> = {};
+    const nextDrafts: Record<string, QuotaDraftStrings> = {};
     source.forEach((p) => {
-      nextDrafts[p.plan_code] = { ...p };
+      nextOriginals[p.plan_code] = p;
+      nextDrafts[p.plan_code] = toQuotaDraftStrings(p);
     });
+    originals.value = nextOriginals;
     drafts.value = nextDrafts;
   },
-  { immediate: true }
+  { immediate: true },
 );
 
-const policies = computed(() => Object.values(drafts.value));
+const policies = computed(() => Object.values(originals.value));
+
+const getDraft = (planCode: string): QuotaDraftStrings =>
+  drafts.value[planCode] ?? {
+    request_limit_per_day: '',
+    token_limit_per_day: '',
+    warning_threshold_percent: '',
+  };
+
+const validationsByPlan = computed(() => {
+  const map: Record<string, ReturnType<typeof validateQuotaDraft>> = {};
+  for (const policy of policies.value) {
+    map[policy.plan_code] = validateQuotaDraft(getDraft(policy.plan_code));
+  }
+  return map;
+});
 
 const handleFieldChange = (
   planCode: string,
-  field: 'request_limit_per_day' | 'token_limit_per_day' | 'warning_threshold_percent',
-  rawValue: string | number
+  field: keyof QuotaDraftStrings,
+  rawValue: string | number,
 ) => {
-  const current = drafts.value[planCode];
-  if (!current) return;
+  const current = getDraft(planCode);
   drafts.value = {
     ...drafts.value,
     [planCode]: {
       ...current,
-      [field]: Number(rawValue),
+      [field]: String(rawValue),
     },
   };
 };
 
-const handleSavePolicy = (planCode: string) => {
-  const target = drafts.value[planCode];
-  if (!target) return;
-
-  const payload = {
-    request_limit_per_day: Number(target.request_limit_per_day) || 20,
-    token_limit_per_day:
-      target.token_limit_per_day != null ? Number(target.token_limit_per_day) : null,
-    warning_threshold_percent: Number(target.warning_threshold_percent) || 80,
+const handleResetDraft = (planCode: string) => {
+  const original = originals.value[planCode];
+  if (!original) return;
+  drafts.value = {
+    ...drafts.value,
+    [planCode]: toQuotaDraftStrings(original),
   };
+};
+
+const handleSavePolicy = (planCode: string) => {
+  const validation = validationsByPlan.value[planCode];
+  if (!validation || !validation.valid || !validation.payload) return;
+
+  const payload = validation.payload;
+  savingPlanCode.value = planCode;
 
   updatePolicyMutation.mutate(
     { planCode, payload },
@@ -85,7 +112,12 @@ const handleSavePolicy = (planCode: string) => {
           variant: 'error',
         });
       },
-    }
+      onSettled: () => {
+        if (savingPlanCode.value === planCode) {
+          savingPlanCode.value = null;
+        }
+      },
+    },
   );
 };
 </script>
@@ -97,13 +129,13 @@ const handleSavePolicy = (planCode: string) => {
     >
       <div>
         <h1 class="text-xl sm:text-2xl font-extrabold text-text-primary">
-          Chính sách Hạn ngạch AI (Quotas)
+          Chính sách Hạn ngạch AI
         </h1>
         <p class="text-xs sm:text-sm text-text-secondary mt-0.5">
           Quy định số lượt gọi mô hình ngôn ngữ lớn (LLM), giới hạn token hàng ngày và ngưỡng cảnh báo cho từng gói cước.
         </p>
       </div>
-      <Badge variant="lavender">Quota Policies</Badge>
+      <Badge variant="lavender">{{ policies.length }} gói dịch vụ</Badge>
     </div>
 
     <!-- State 1: Loading -->
@@ -166,10 +198,18 @@ const handleSavePolicy = (planCode: string) => {
       class="grid grid-cols-1 md:grid-cols-2 gap-6"
     >
       <Card v-for="p in policies" :key="p.id" class="space-y-4">
-        <div class="flex items-center justify-between">
-          <Badge :variant="p.plan_code === 'pro' ? 'primary' : 'neutral'">
-            {{ p.plan_name }}
-          </Badge>
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <Badge :variant="p.plan_code === 'pro' ? 'primary' : 'neutral'">
+              {{ p.plan_name }}
+            </Badge>
+            <Badge
+              v-if="isQuotaDraftDirty(drafts[p.plan_code], p)"
+              variant="warning"
+            >
+              Chưa lưu
+            </Badge>
+          </div>
           <span class="text-xs font-mono font-bold text-primary-text">
             {{ p.plan_code.toUpperCase() }}
           </span>
@@ -177,32 +217,37 @@ const handleSavePolicy = (planCode: string) => {
 
         <div class="space-y-3">
           <Input
-            label="Số yêu cầu tối đa / ngày (request_limit_per_day)"
+            label="Số lượt yêu cầu AI tối đa mỗi ngày"
             type="number"
             :min="1"
-            :model-value="String(p.request_limit_per_day)"
+            :model-value="getDraft(p.plan_code).request_limit_per_day"
+            :error="validationsByPlan[p.plan_code]?.errors.request_limit_per_day"
             @update:model-value="
               handleFieldChange(p.plan_code, 'request_limit_per_day', $event)
             "
           />
 
           <Input
-            label="Giới hạn Token / ngày (token_limit_per_day)"
+            label="Giới hạn Token mỗi ngày"
             type="number"
+            placeholder="Để trống nếu không giới hạn"
+            helper-text="Để trống để áp dụng mức không giới hạn token theo ngày."
             :min="1000"
             :step="1000"
-            :model-value="String(p.token_limit_per_day ?? 0)"
+            :model-value="getDraft(p.plan_code).token_limit_per_day"
+            :error="validationsByPlan[p.plan_code]?.errors.token_limit_per_day"
             @update:model-value="
               handleFieldChange(p.plan_code, 'token_limit_per_day', $event)
             "
           />
 
           <Input
-            label="Ngưỡng cảnh báo % (warning_threshold_percent)"
+            label="Ngưỡng cảnh báo sắp hết hạn mức (%)"
             type="number"
             :min="10"
             :max="100"
-            :model-value="String(p.warning_threshold_percent)"
+            :model-value="getDraft(p.plan_code).warning_threshold_percent"
+            :error="validationsByPlan[p.plan_code]?.errors.warning_threshold_percent"
             @update:model-value="
               handleFieldChange(p.plan_code, 'warning_threshold_percent', $event)
             "
@@ -210,23 +255,44 @@ const handleSavePolicy = (planCode: string) => {
         </div>
 
         <div
-          class="pt-2 border-t border-border flex items-center justify-between text-xs text-text-muted"
+          class="pt-3 border-t border-border flex flex-wrap items-center justify-between gap-2 text-xs text-text-muted"
         >
           <span>
             Cập nhật bởi:
             <strong class="text-text-secondary">{{ p.updater_email || 'Admin' }}</strong>
           </span>
-          <Button
-            variant="primary"
-            size="sm"
-            :is-loading="updatePolicyMutation.isPending.value"
-            @click="handleSavePolicy(p.plan_code)"
-          >
-            <template #leftIcon>
-              <Save class="w-4 h-4" />
-            </template>
-            Cập nhật
-          </Button>
+
+          <div class="flex items-center gap-2">
+            <Button
+              v-if="isQuotaDraftDirty(drafts[p.plan_code], p)"
+              variant="ghost"
+              size="sm"
+              :disabled="savingPlanCode === p.plan_code"
+              @click="handleResetDraft(p.plan_code)"
+            >
+              <template #leftIcon>
+                <RotateCcw class="w-3.5 h-3.5" />
+              </template>
+              Hủy
+            </Button>
+
+            <Button
+              variant="primary"
+              size="sm"
+              :disabled="
+                !isQuotaDraftDirty(drafts[p.plan_code], p) ||
+                !validationsByPlan[p.plan_code]?.valid ||
+                (savingPlanCode !== null && savingPlanCode !== p.plan_code)
+              "
+              :is-loading="savingPlanCode === p.plan_code"
+              @click="handleSavePolicy(p.plan_code)"
+            >
+              <template #leftIcon>
+                <Save class="w-4 h-4" />
+              </template>
+              Lưu thay đổi
+            </Button>
+          </div>
         </div>
       </Card>
     </div>
