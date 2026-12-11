@@ -549,11 +549,12 @@ async def test_automatic_failover_with_context_injection_and_normalization(
     assert res.citations[0].page_number == 4
     assert res.citations[0].excerpt is not None
 
-    # Verify strict 1-1 notebook_id isolation & 3-5 turn context injection
+    # Verify strict 1-1 notebook_id isolation & last 3-turn context injection
     assert len(harness["nlm_calls"]) == 1
     called_nb_id, called_prompt = harness["nlm_calls"][0]
     assert called_nb_id == "nb-course-isolated-001"
-    assert "Prior question 1" in called_prompt
+    assert "Prior question 1" not in called_prompt
+    assert "Prior question 2" in called_prompt
     assert "Prior answer 4" in called_prompt
     assert "How does Raft elect leaders?" in called_prompt
     assert harness["quota_service"].used == 1
