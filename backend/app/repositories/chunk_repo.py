@@ -611,25 +611,36 @@ class DocumentChunkRepository:
         stmt = stmt.order_by(rank.desc()).limit(candidate_limit)
         result = await self.session.execute(stmt)
 
-        # Require minimum distinct content-word overlap to reject single-word out-of-scope hits.
-        min_overlap = min(len(terms), max(2, math.ceil(len(terms) * 0.35)))
-        scored: list[tuple[int, float, DocumentChunk]] = []
+        # Require content-word overlap + bigram phrase support to avoid Vietnamese syllable noise.
+        min_overlap = min(len(terms), max(2, math.ceil(len(terms) * 0.50)))
+        high_overlap = min(len(terms), max(2, math.ceil(len(terms) * 0.70)))
+        query_bigrams = [f"{terms[i]} {terms[i + 1]}" for i in range(len(terms) - 1)]
+        scored: list[tuple[int, int, float, DocumentChunk]] = []
         for chunk, raw_score in result.all():
             raw_rank = float(raw_score or 0.0)
             if raw_rank <= 0.0:
                 continue
-            chunk_tokens = set(
-                _LEXICAL_TOKEN_RE.findall(unicodedata.normalize("NFC", chunk.content or "").lower())
+            chunk_tokens_list = _LEXICAL_TOKEN_RE.findall(
+                unicodedata.normalize("NFC", chunk.content or "").lower()
             )
+            chunk_tokens = set(chunk_tokens_list)
             matched_count = sum(1 for t in terms if t in chunk_tokens)
             if matched_count < min_overlap:
                 continue
-            coverage = matched_count / len(terms)
-            combined_score = min(0.95, round(0.4 * coverage + 0.6 * min(1.0, raw_rank), 6))
-            scored.append((matched_count, combined_score, chunk))
+            norm_chunk = " ".join(chunk_tokens_list)
+            matched_bigrams = sum(1 for bg in query_bigrams if bg in norm_chunk)
+            if len(query_bigrams) >= 2 and matched_bigrams == 0 and matched_count < high_overlap:
+                continue
+            uni_cov = matched_count / len(terms)
+            bi_cov = (matched_bigrams / len(query_bigrams)) if query_bigrams else 1.0
+            combined_score = min(
+                0.95,
+                round(0.45 * uni_cov + 0.30 * bi_cov + 0.25 * min(1.0, raw_rank), 6),
+            )
+            scored.append((matched_bigrams, matched_count, combined_score, chunk))
 
-        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return [(chunk, score) for _, score, chunk in scored[:safe_limit]]
+        scored.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        return [(chunk, score) for _, _, score, chunk in scored[:safe_limit]]
 
     async def get_system_chunk_stats(self) -> dict[str, int]:
         """Aggregate total document chunks and total embedded chunks across the system.
