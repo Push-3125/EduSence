@@ -145,6 +145,8 @@ _LATEX_SYMBOLS: list[tuple[str, str]] = [
 ]
 
 _FONT_LOCK = threading.Lock()
+# ReportLab TTFontFile.makeSubset mutates shared singleton font stream cursors without locking.
+_PDF_RENDER_LOCK = threading.Lock()
 _REGISTERED_PDF_FONTS: dict[str, str] | None = None
 
 
@@ -947,7 +949,8 @@ def _render_pdf(snapshot: _ExportDocumentSnapshot) -> bytes:
 
         story.append(Spacer(1, 4))
 
-    doc.build(story)
+    with _PDF_RENDER_LOCK:
+        doc.build(story)
     return buf.getvalue()
 
 

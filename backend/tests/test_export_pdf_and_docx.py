@@ -319,3 +319,60 @@ async def test_export_practice_attempt_pdf_docx_and_guards() -> None:
     )
     with pytest.raises(ExportForbiddenError):
         await service.export_practice_attempt(owner_id, in_progress_id, fmt="pdf")
+
+
+def test_render_pdf_concurrent_vietnamese_thread_safe() -> None:
+    """Concurrent ReportLab PDF builds sharing Unicode TTF fonts must not race in makeSubset()."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.services.export_service import (
+        _ExportDocumentSnapshot,
+        _ExportQuestionItem,
+        _render_pdf,
+    )
+
+    snapshot = _ExportDocumentSnapshot(
+        title="Bộ đề Kiểm tra Tư tưởng Hồ Chí Minh — Chương 1–6",
+        subtitle="EduSense — Đề bài kèm đáp án & giải thích",
+        course_name="Tư tưởng Hồ Chí Minh (POS 361)",
+        mode="with_answers",
+        exported_at="11/12/2026 21:00",
+        metadata_lines=[
+            "Môn học: Tư tưởng Hồ Chí Minh",
+            "Số câu hỏi: 12 | Chế độ: Đề bài kèm đáp án & giải thích",
+        ],
+        questions=[
+            _ExportQuestionItem(
+                index=idx,
+                question_type="multiple_choice" if idx % 2 else "essay",
+                difficulty="medium",
+                content=(
+                    f"Câu {idx}: Phân tích quan điểm về độc lập dân tộc gắn liền với chủ nghĩa xã hội "
+                    "và các ký tự tổ hợp tiếng Việt: ă, â, đ, ê, ô, ơ, ư, ệ, ộ, ự, ữ, ẳ, ặ, ẩ, ậ, ể, ễ, ổ, ỗ, ở, ỡ."
+                ),
+                options=[
+                    "A. Độc lập tự do là quyền thiêng liêng bất khả xâm phạm",
+                    "B. Phát triển kinh tế tri thức hiện đại hóa",
+                    "C. Xây dựng khối đại đoàn kết toàn dân tộc",
+                    "D. Kết hợp sức mạnh dân tộc với sức mạnh thời đại",
+                ],
+                correct_answer="A. Độc lập tự do là quyền thiêng liêng bất khả xâm phạm",
+                explanation="Giải thích chi tiết có dấu tiếng Việt đầy đủ: ệ, ộ, ự, ữ, ẳ, ặ, ẩ, ậ.",
+                clo_codes=["CLO1", "CLO2"],
+            )
+            for idx in range(1, 13)
+        ],
+    )
+
+    workers = 8
+    rounds = 4
+    for _ in range(rounds):
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(_render_pdf, snapshot) for _ in range(workers)]
+            results = [fut.result() for fut in futures]
+
+        assert len(results) == workers
+        for pdf_bytes in results:
+            assert pdf_bytes.startswith(b"%PDF")
+            assert len(pdf_bytes) > 1000
+
