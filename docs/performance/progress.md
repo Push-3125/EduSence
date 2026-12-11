@@ -1,0 +1,13 @@
+# EduSense — Compression & Rate Limit Progress Log
+
+Branch: `feat/compression-ratelimit` (from `main` at `de348ba`)
+
+| Mục | Trạng thái | Ghi chú |
+|---|---|---|
+| Branch | DONE | Tạo nhánh `feat/compression-ratelimit` từ `main` (`de348ba`) |
+| A1 | DONE | Đo baseline production (15 GET chỉ-đọc): index.html, JS, CSS, KaTeX `.ttf` (phát hiện `.ttf` bị serve `application/octet-stream` nên chưa nén!), `/health` |
+| A2 | DONE | Đo baseline localhost: 10 API endpoint + 5 static asset + benchmark 50 lần `question_banks_list` (726 KB, level 9 avg 165.15 ms vs raw 141.17 ms); xác nhận PDF bị nén thừa |
+| A3 | DONE | Kiểm toán 6 endpoint polling ở frontend (chu kỳ 2s–5s) và mô phỏng phiên người dùng bình thường (35 req/phiên, 0 lỗi 429; đỉnh ước lượng general ~35 req/phút, AI ~3, heavy_io ~3) |
+| B1 | DONE | `SelectiveGZipMiddleware` (`compresslevel=5`, bỏ qua PDF/DOCX/ZIP/ảnh/video/audio/SSE/pre-encoded), cờ `ENABLE_APP_GZIP` (local `true`, Azure `false`), 12/12 test PASS, `check_env_drift.py` PASS |
+| B2 | DONE | Xác nhận `deploy/azure/Caddyfile` đặt `encode zstd gzip` ở cấp site block `{$DOMAIN}` nên tự động áp dụng cho cả `/api/*`, `/health`, `/health/ready` và frontend SPA sau khi backend tắt nén — không cần sửa Caddyfile |
+| B3 | DONE | Cập nhật `frontend/nginx.conf` và `frontend/nginx.tls.conf`: `gzip_comp_level 5`, bổ sung `font/ttf` (kèm MIME type `.ttf -> font/ttf`) và `application/wasm`; `nginx -t` PASS |
