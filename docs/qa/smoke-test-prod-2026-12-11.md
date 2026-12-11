@@ -151,3 +151,45 @@ Không phát sinh bất kỳ lỗi `500`, `Traceback` bất thường hay crash 
 - Webhook thanh toán SePay thành công (cộng gói Pro tự động).
 - Luồng Quên mật khẩu / đặt lại mật khẩu.
 - Các luồng gọi AI LLM dừng theo quy tắc 0a sau khi chạm `429 TOKEN_BUDGET_EXCEEDED`: câu hỏi RAG #4–#6 (Luồng 4), tóm tắt chương/môn học (Luồng 5), sinh ngân hàng câu hỏi AI có tự luận (Luồng 6), và chấm câu tự luận bằng AI trong bài làm (Luồng 8).
+
+---
+
+## 10. Xử lý phát hiện
+
+### 10.1. Bảng phân loại và xử lý từng phát hiện
+
+| STT | Phát hiện từ Smoke Test | Nhóm | Commit trên `main` | Test tái hiện / kiểm chứng | Trạng thái |
+|---:|---|---|---|---|---|
+| 1 | **RAG Chat từ chối sai (`abstain`) với Q1 & Q21** (`plainto_tsquery` AND toàn bộ hư từ/từ để hỏi tiếng Việt; vector candidate pool chỉ `top_k*2=10` bỏ sót chunk #21) | **A** | `62c95d0`, `325762d` | `backend/tests/test_rag_hybrid_retrieval.py` (gồm `@pytest.mark.postgres` trên Postgres 16 + `simple` GIN + đối chiếu 198 chunk TTHCM) | **ĐÃ SỬA & PASS** |
+| 2 | **RAG Chat vượt trần `MAX_INPUT_TOKENS_CHAT` (4.000)** (gửi 5.162–5.335 tokens/lượt làm user Free chạm ngưỡng 15k sau 2 câu) | **A** | `3adc333`, `7c3500a` | `backend/tests/test_rag_prompt_budget.py` + `tests/test_audit_p1_4_tokens_quota.py` (`<= 4.000` tokens/prompt, giữ nguyên pre-flight audit) | **ĐÃ SỬA & PASS** |
+| 3 | **`DocxExtractor` gán cứng `total_pages=1`** dù tài liệu `.docx` dài nhiều trang (109 trang Word hiển thị `1 trang`) | **A** | `925e2ef` | `backend/tests/test_text_extraction.py` (`test_docx_page_count_from_app_xml_metadata`, `test_docx_splits_pages_on_explicit_page_breaks`) | **ĐÃ SỬA & PASS** |
+| 4 | Luồng 4 Q42 trả `HTTP 429 TOKEN_BUDGET_EXCEEDED` (10.511/15.000 tokens Free ngày) | **B** | — | Hệ thống chặn đúng thiết kế hạn mức ngày Free; nguyên nhân tiêu tốn nhanh ở câu 1–2 đã được xử lý tại STT #2 | **Đóng (Đúng thiết kế)** |
+| 5 | Đăng nhập `admin@student` trả `422 VALIDATION_ERROR` (`EmailStr`) | **B** | — | Email không có TLD là lỗi dữ liệu đầu vào test; tài khoản Admin hợp lệ trên hệ thống là `admin@edusense.vn` | **Đóng (Đầu vào test)** |
+| 6 | `GET /api/v1/documents?course_id=...` không đính kèm header `X-RateLimit-*` | **B** | — | Endpoint polling (chu kỳ 3s) nằm trong danh sách miễn trừ chủ đích của `RateLimitMiddleware` (`docs/performance/compression-ratelimit-report.md` Mục 3.3) | **Đóng (Đúng thiết kế)** |
+| 7 | Log worker có Traceback `ScannedPDFNotSupportedError` (Luồng 3) & backend có 2 dòng `rate_limit_blocked` (Luồng 14) | **B** | — | Log ghi nhận đúng các bước test phủ định chủ đích (`scan_only_test.pdf` fail sau `0,16s`; burst 21x export bị chặn `429`) | **Đóng (Kỳ vọng)** |
+| 8 | Cấu hình ngân sách token ngày / re-ingest tài liệu mẫu `.docx` `bcb2854a-...` / dọn đơn `pending` test `f4264d1c-...` | **C** | — | Cần thao tác/cân nhắc cấu hình vận hành từ phía người dùng (xem Mục 10.2) | **Chờ người dùng** |
+| 9 | Hỗ trợ `.doc` gốc (Word 97–2003), thêm tab `Payments` trên Admin UI, API hủy đơn VietQR `pending` của sinh viên | **D** | — | Chưa có tính năng hoặc cần quyết định sản phẩm (xem Mục 10.3) | **Chờ quyết định** |
+| 10 | DeepSeek API (`738–1.112ms`), Google OAuth, SePay live webhook, SMTP Quên mật khẩu | **E** | — | DeepSeek hoạt động ổn định trong Luồng 4; Google OAuth / SePay live webhook / Quên mật khẩu nằm ngoài phạm vi tự động hóa | **Ghi nhận ngoài** |
+
+### 10.2. Danh sách việc Cấu hình / Vận hành cần người dùng xem xét (Nhóm C)
+
+1. **Deploy nhánh `main` (`7c3500a`) lên Production** theo quy trình chuẩn khi sẵn sàng (hệ thống hiện vẫn giữ nguyên commit `69f8860` theo đúng ràng buộc không tự đụng Azure).
+2. **Rà soát ngưỡng `DAILY_USER_TOKEN_BUDGET` (`15.000`) & `MAX_INPUT_TOKENS_CHAT` (`4.000`)**: Sau khi đã khóa prompt RAG `<= 4.000` tokens/lượt, mỗi câu hỏi RAG sẽ tốn tối đa ~4–6k tokens cả input+output; cân nhắc giữ `15.000` hoặc nâng nhẹ cho gói Free (ví dụ `20.000–25.000`) tùy bài toán chi phí.
+3. **Cập nhật số trang cho tài liệu mẫu `bcb2854a-e646-496f-bb23-32a16316c3a8`** (tùy chọn): Sau khi deploy `7c3500a`, có thể re-upload hoặc re-ingest lại tài liệu này nếu muốn `page_count` hiển thị đúng số trang thực tế thay vì `1`.
+4. **Dọn đơn thanh toán test `pending` (`f4264d1c-7e4c-46ec-99c1-e4f8493a9a75`, mã `EDUA0FCBB26`)** (tùy chọn): Nếu muốn DB production sạch hoàn toàn dữ liệu thử nghiệm, có thể đánh dấu expired/hủy trực tiếp qua thao tác quản trị DB có kiểm soát (hoặc để tự hết hạn theo `PAYMENT_EXPIRED_GRACE_DAYS`).
+
+### 10.3. Danh sách Tính năng / Quyết định Sản phẩm cần người dùng quyết (Nhóm D)
+
+1. **Có cần hỗ trợ file `.doc` (Word 97–2003) hay giữ yêu cầu chỉ nhận `.docx`/`.pdf`/`.pptx`/ảnh?**: Hỗ trợ `.doc` đòi hỏi cài `LibreOffice`/`antiword` vào container worker (tăng mạnh dung lượng image & RAM trên VM 8 GB); khuyến nghị cân nhắc giữa việc thêm công cụ chuyển đổi vs hướng dẫn người dùng lưu `.docx`/`.pdf` trên UI.
+2. **Bổ sung màn hình Quản lý / Tra soát Giao dịch (`Payments`) trên Admin Console UI**: API `GET /api/v1/admin/payments` đã sẵn sàng (`200 OK`), hiện chỉ thiếu trang/tab UI ở frontend Admin Console.
+3. **Bổ sung nút & API hủy đơn thanh toán `pending` cho sinh viên**: Hiện chỉ có `POST /api/v1/payments/create-qr` và `GET /api/v1/payments/{id}/status`, chưa có `DELETE`/`POST /cancel` cho đơn `pending` tạo nhầm.
+
+### 10.4. Các luồng cần chạy lại trên Production sau khi Deploy `main` (`7c3500a`)
+
+1. **Luồng 2** _(tùy chọn trên file `.docx` mới)_: Upload lại bản `.docx` xuất trực tiếp từ Word và xác nhận `page_count > 1` hiển thị đúng trên API & UI.
+2. **Luồng 4 (Ưu tiên số 1)**: Hỏi đủ **5 câu TTHCM** (`Q1`, `Q21`, `Q42`, `Q62`, `Q90`) + **1 câu ngoài môn học**, kiểm tra:
+   - `Q1`, `Q21` trả lời đúng, có `citations` trỏ đúng giáo trình (`gate_decision != "abstain"`).
+   - Câu ngoài môn bị từ chối/abstain hợp lý.
+   - `prompt_tokens` mỗi lượt RAG trong `ai_usage_logs` nằm trong ngưỡng `<= 4.000` (không còn đốt >5k tokens/lượt).
+3. **Luồng 5**: Tóm tắt 1 chương & tóm tắt cả môn học (chưa chạy được ở đợt trước do chạm `429` ngày).
+4. **Luồng 6 & Luồng 8 (phần tự luận)**: Sinh ngân hàng câu hỏi AI có ít nhất 1 câu tự luận, làm bài và kiểm tra chấm điểm tự luận AI.
