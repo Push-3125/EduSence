@@ -10,31 +10,26 @@ import { useUIStore } from '../../stores/ui';
 import type { QuotaPolicyData } from '../../types/admin';
 import {
   useQuotaPolicies,
-  useQuotaPoliciesAlias,
   useUpdateQuotaPolicy,
-  useUpdateQuotaPolicyAlias,
 } from './composables';
 
 const uiStore = useUIStore();
 
-// Nối cả nhóm admin-ai-quotas (/admin/ai/quotas) và admin-quotas (/admin/quotas)
 const {
   data: aiQuotas,
   isLoading,
   isError,
   refetch,
 } = useQuotaPolicies();
-const { data: aliasQuotas } = useQuotaPoliciesAlias();
 
 const updatePolicyMutation = useUpdateQuotaPolicy();
-const updateAliasMutation = useUpdateQuotaPolicyAlias();
 
 const drafts = ref<Record<string, QuotaPolicyData>>({});
 
 watch(
-  [aiQuotas, aliasQuotas],
-  ([aiList, aliasList]) => {
-    const source = aiList || aliasList || [];
+  aiQuotas,
+  (aiList) => {
+    const source = aiList || [];
     const nextDrafts: Record<string, QuotaPolicyData> = {};
     source.forEach((p) => {
       nextDrafts[p.plan_code] = { ...p };
@@ -77,7 +72,6 @@ const handleSavePolicy = (planCode: string) => {
     { planCode, payload },
     {
       onSuccess: () => {
-        updateAliasMutation.mutate({ planCode, payload });
         uiStore.addToast({
           title: 'Đã lưu chính sách hạn ngạch',
           description: `Hạn ngạch gói ${planCode.toUpperCase()} đã được cập nhật thành ${payload.request_limit_per_day} lượt/ngày.`,

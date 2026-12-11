@@ -77,13 +77,6 @@ export function useQuotaPolicies() {
   });
 }
 
-export function useQuotaPoliciesAlias() {
-  return useQuery({
-    queryKey: ['admin', 'quotas', 'alias'],
-    queryFn: () => adminApi.listQuotaPoliciesAlias(),
-  });
-}
-
 export function useUpdateQuotaPolicy() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -94,22 +87,6 @@ export function useUpdateQuotaPolicy() {
       planCode: string;
       payload: UpdateQuotaPolicyRequest;
     }) => adminApi.updateQuotaPolicy(planCode, payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['admin', 'quotas'] });
-    },
-  });
-}
-
-export function useUpdateQuotaPolicyAlias() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      planCode,
-      payload,
-    }: {
-      planCode: string;
-      payload: UpdateQuotaPolicyRequest;
-    }) => adminApi.updateQuotaPolicyAlias(planCode, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'quotas'] });
     },

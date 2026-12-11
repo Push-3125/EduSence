@@ -76,22 +76,6 @@ export async function updateQuotaPolicy(
   });
 }
 
-export async function listQuotaPoliciesAlias(): Promise<QuotaPolicyData[]> {
-  return requestData<QuotaPolicyData[]>('/api/v1/admin/quotas', {
-    method: 'GET',
-  });
-}
-
-export async function updateQuotaPolicyAlias(
-  plan_code: string,
-  payload: UpdateQuotaPolicyRequest
-): Promise<QuotaPolicyData> {
-  return requestData<QuotaPolicyData>(`/api/v1/admin/quotas/${plan_code}`, {
-    method: 'PATCH',
-    body: payload,
-  });
-}
-
 export async function getAiAnalytics(params?: {
   days?: number;
 }): Promise<PaginatedResult<AIAnalyticsData, Record<string, unknown> | null>> {
