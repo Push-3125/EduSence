@@ -338,3 +338,19 @@ async def get_plan_entitlements(
         allow_db_fallback=allow_db_fallback,
     )
     return all_ent[norm]
+
+
+async def invalidate_plan_entitlements_cache(*, redis_client: Any = None) -> None:
+    """Clear cached `plan_entitlements` JSON in Redis so limits refresh immediately."""
+    client = redis_client
+    if client is None:
+        try:
+            from app.clients.redis_client import get_redis_client
+
+            client = get_redis_client()
+        except Exception:
+            return
+    try:
+        await client.delete(ENTITLEMENTS_CACHE_KEY)
+    except REDIS_ERRORS as exc:
+        logger.warning("Redis cache invalidation failed for plan_entitlements: %s", exc)

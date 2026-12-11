@@ -33,6 +33,12 @@ DEFAULT_PRO_QUESTION_GEN_QUOTA: int = 50
 WARNING_THRESHOLD_PERCENT: float = 80.0
 KEY_TTL_SECONDS: int = 86400 * 2  # 48 hours retention for daily counters
 _POLICY_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (*REDIS_ERRORS, ValueError, RuntimeError)
+_FEATURE_POLICY_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (
+    *REDIS_ERRORS,
+    ValueError,
+    RuntimeError,
+    TypeError,
+)
 
 # Lua script for atomic reservation:
 # Checks if current usage >= limit; if so, returns -1 (quota exceeded).
@@ -286,6 +292,29 @@ class AIQuotaService:
             logger.warning("Falling back to static quota limit for plan '%s': %s", plan_code, exc)
             return self.get_limit_for_plan(plan_code), self.warning_threshold_percent
 
+    async def _resolve_feature_limit(self, plan_code: str | None, feature: str) -> int:
+        """Resolve feature daily limit from DB/Redis plan_entitlements (respecting test overrides)."""
+        normalized = plan_code.strip().lower() if plan_code else "free"
+        norm_feature = self._normalize_feature(feature)
+        if norm_feature == "question_gen":
+            if normalized == "pro" and getattr(self, "_pro_question_gen_limit", None) is not None:
+                return int(self._pro_question_gen_limit)  # type: ignore[arg-type]
+            if normalized != "pro" and getattr(self, "_free_question_gen_limit", None) is not None:
+                return int(self._free_question_gen_limit)  # type: ignore[arg-type]
+            try:
+                from app.services.plan_entitlements import get_plan_entitlements
+
+                entitlements = await get_plan_entitlements(plan_code, redis_client=self.redis)
+                return entitlements.question_gen_limit_per_day
+            except _FEATURE_POLICY_LOOKUP_ERRORS as exc:
+                logger.warning(
+                    "Falling back to static feature quota limit for plan '%s' (%s): %s",
+                    plan_code,
+                    norm_feature,
+                    exc,
+                )
+        return self.get_limit_for_plan(plan_code, feature=norm_feature)
+
     def get_quota_key(
         self,
         user_id: uuid.UUID | str,
@@ -349,7 +378,7 @@ class AIQuotaService:
         if norm_feature is None:
             limit, warning_pct = await self._resolve_global_policy(plan_code)
         else:
-            limit = self.get_limit_for_plan(plan_code, feature=norm_feature)
+            limit = await self._resolve_feature_limit(plan_code, norm_feature)
             warning_pct = self.warning_threshold_percent
         key = self.get_quota_key(uid, target_date=target_date, feature=norm_feature)
 
@@ -425,7 +454,7 @@ class AIQuotaService:
                 )
             limit = global_limit
         else:
-            feature_limit = self.get_limit_for_plan(plan_code, feature=norm_feature)
+            feature_limit = await self._resolve_feature_limit(plan_code, norm_feature)
             feature_key = self.get_quota_key(uid, target_date=target_date, feature=norm_feature)
             try:
                 result = await self.redis.eval(

@@ -17,6 +17,7 @@ scripts/*
 !scripts/run_migrations.py
 !scripts/backfill_embeddings.py
 !scripts/rechunk_documents.py
+!scripts/update_quota_policies.py
 swagger.json
 pytest.ini
 mypy.ini
