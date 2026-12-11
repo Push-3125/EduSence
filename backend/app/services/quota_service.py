@@ -32,6 +32,7 @@ DEFAULT_FREE_QUESTION_GEN_QUOTA: int = 5
 DEFAULT_PRO_QUESTION_GEN_QUOTA: int = 50
 WARNING_THRESHOLD_PERCENT: float = 80.0
 KEY_TTL_SECONDS: int = 86400 * 2  # 48 hours retention for daily counters
+_POLICY_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (*REDIS_ERRORS, ValueError, RuntimeError)
 
 # Lua script for atomic reservation:
 # Checks if current usage >= limit; if so, returns -1 (quota exceeded).
@@ -281,7 +282,7 @@ class AIQuotaService:
             policy = await get_cached_quota_policy(plan_code, redis_client=self.redis)
             return policy.request_limit_per_day, policy.warning_threshold_percent
         # Fail-open on policy lookup only: fall back to static plan defaults (quota counters remain fail-closed).
-        except (*REDIS_ERRORS, ValueError, RuntimeError) as exc:
+        except _POLICY_LOOKUP_ERRORS as exc:
             logger.warning("Falling back to static quota limit for plan '%s': %s", plan_code, exc)
             return self.get_limit_for_plan(plan_code), self.warning_threshold_percent
 

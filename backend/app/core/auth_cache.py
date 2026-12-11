@@ -27,6 +27,7 @@ AUTH_USER_CACHE_PREFIX = "cache:auth:user:"
 AUTH_USER_CACHE_TTL_SECONDS = 60
 TOKEN_INVALID_BEFORE_PREFIX = "token_invalid_before:"
 PENDING_AUTH_CACHE_INVALIDATIONS_KEY = "_edusense_pending_auth_cache_invalidations"
+_TOKEN_INVALIDATION_ERRORS: tuple[type[BaseException], ...] = (*REDIS_ERRORS, ValueError, TypeError)
 
 
 def _build_key(user_id: uuid.UUID) -> str:
@@ -135,7 +136,7 @@ async def is_token_invalidated(user_id: uuid.UUID, token_issued_at: float) -> bo
         if not raw:
             return False
         return token_issued_at < float(raw)
-    except (*REDIS_ERRORS, ValueError, TypeError) as exc:
+    except _TOKEN_INVALIDATION_ERRORS as exc:
         # Fail-open with warning when Redis is unavailable (P4.8 default policy).
         logger.warning("Redis unavailable checking token_invalid_before for %s: %s", user_id, exc)
         return False

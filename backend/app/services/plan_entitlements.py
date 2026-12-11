@@ -23,6 +23,7 @@ logger = logging.getLogger("edusense.services.plan_entitlements")
 POLICY_CACHE_TTL_SECONDS: int = 60
 QUOTA_POLICY_CACHE_PREFIX: str = "edusense:policy:quota:"
 ENTITLEMENTS_CACHE_KEY: str = "edusense:policy:entitlements"
+_POLICY_CACHE_READ_ERRORS: tuple[type[BaseException], ...] = (*REDIS_ERRORS, ValueError, TypeError)
 
 
 @dataclass(frozen=True)
@@ -190,7 +191,7 @@ async def get_cached_quota_policy(
                         ),
                     )
         # Fail-open on cache read: fall back to DB / static defaults (quota enforcement itself stays fail-closed).
-        except (*REDIS_ERRORS, ValueError, TypeError) as exc:
+        except _POLICY_CACHE_READ_ERRORS as exc:
             logger.warning("Redis cache read failed for plan_entitlements: %s", exc)
 
     if not allow_db_fallback or (session is None and _is_test_env()):
@@ -282,7 +283,7 @@ async def get_all_plan_entitlements(
                 if isinstance(parsed, dict):
                     raw_map = parsed
         # Fail-open on cache read: fall back to DB / static defaults (quota enforcement itself stays fail-closed).
-        except (*REDIS_ERRORS, ValueError, TypeError) as exc:
+        except _POLICY_CACHE_READ_ERRORS as exc:
             logger.warning("Redis cache read failed for plan_entitlements: %s", exc)
 
     if raw_map is None and allow_db_fallback and not (session is None and _is_test_env()):

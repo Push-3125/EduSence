@@ -1456,7 +1456,7 @@ class ChatService:
                 )
 
             def _on_not_synced() -> None:
-                if conv.course_id is not None:
+                if conv.course_id is not None and self.sync_dispatcher is not None:
                     self.sync_dispatcher(
                         course_id=conv.course_id,
                         user_id=user_id,

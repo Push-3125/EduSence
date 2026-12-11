@@ -401,7 +401,7 @@ class DocumentChunkRepository:
             return []
 
         # Literal regconfig matches idx_document_chunks_content_gin even under asyncpg prepared generic plans (P5.2).
-        ts_cfg = literal_column("'simple'::regconfig")
+        ts_cfg: Any = literal_column("'simple'::regconfig")
         ts_vec = func.to_tsvector(ts_cfg, DocumentChunk.content)
         ts_query = func.plainto_tsquery(ts_cfg, cleaned)
         rank = func.ts_rank_cd(ts_vec, ts_query).label("lexical_score")

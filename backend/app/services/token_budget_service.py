@@ -55,6 +55,7 @@ from app.core.errors import (
 logger = logging.getLogger("edusense.services.token_budget")
 
 TaskComplexity = Literal["light", "standard", "heavy"]
+_BUDGET_POLICY_LOOKUP_ERRORS: tuple[type[BaseException], ...] = (*REDIS_ERRORS, ValueError, RuntimeError)
 
 # Atomic Redis Lua script: check & reserve daily token budget
 _RESERVE_TOKENS_LUA = """
@@ -325,7 +326,7 @@ class TokenBudgetService:
             if policy.token_limit_per_day > 0:
                 return policy.token_limit_per_day
         # Fail-open on policy lookup only: fall back to static budget defaults (token reservation remains fail-closed).
-        except (*REDIS_ERRORS, ValueError, RuntimeError) as exc:
+        except _BUDGET_POLICY_LOOKUP_ERRORS as exc:
             logger.warning("Falling back to static daily token budget for plan '%s': %s", plan_code, exc)
         return self.resolve_daily_budget(plan_code)
 
