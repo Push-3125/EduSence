@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onUnmounted, ref } from 'vue';
 import {
   Search,
   Eye,
@@ -32,9 +32,11 @@ const uiStore = useUIStore();
 // Query filters for GET /admin/users
 const page = ref<number>(1);
 const pageSize = ref<number>(10);
+const searchInput = ref<string>('');
 const searchTerm = ref<string>('');
 const activeFilter = ref<'all' | 'active' | 'locked'>('all');
 const planFilter = ref<'all' | 'free' | 'pro'>('all');
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 // Detail Modal state
 const detailUserId = ref<string | null>(null);
@@ -88,10 +90,26 @@ const meta = computed(
     }
 );
 
-const handleSearchUpdate = (val: string) => {
-  searchTerm.value = val;
-  page.value = 1;
+const hasActiveFilters = computed(
+  () =>
+    Boolean(searchInput.value.trim()) ||
+    activeFilter.value !== 'all' ||
+    planFilter.value !== 'all'
+);
+
+const handleSearchUpdate = (val: string | number) => {
+  const nextVal = String(val);
+  searchInput.value = nextVal;
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(() => {
+    searchTerm.value = nextVal;
+    page.value = 1;
+  }, 300);
 };
+
+onUnmounted(() => {
+  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+});
 
 const handleActiveFilterChange = (event: Event) => {
   activeFilter.value = (event.target as HTMLSelectElement).value as
@@ -199,6 +217,11 @@ const handleConfirmPlanOverride = () => {
 };
 
 const handleResetFilters = () => {
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  searchInput.value = '';
   searchTerm.value = '';
   activeFilter.value = 'all';
   planFilter.value = 'all';
@@ -226,7 +249,7 @@ const handleResetFilters = () => {
         <div class="w-full sm:w-72">
           <Input
             placeholder="Tìm theo tên hoặc email..."
-            :model-value="searchTerm"
+            :model-value="searchInput"
             @update:model-value="handleSearchUpdate"
           >
             <template #leftIcon>
@@ -242,7 +265,7 @@ const handleResetFilters = () => {
           <select
             aria-label="Lọc theo trạng thái tài khoản"
             :value="activeFilter"
-            class="px-3 py-2 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
+            class="min-h-[38px] max-sm:min-h-[44px] px-3 py-1.5 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:border-primary"
             @change="handleActiveFilterChange"
           >
             <option value="all">Tất cả trạng thái</option>
@@ -253,7 +276,7 @@ const handleResetFilters = () => {
           <select
             aria-label="Lọc theo gói dịch vụ"
             :value="planFilter"
-            class="px-3 py-2 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
+            class="min-h-[38px] max-sm:min-h-[44px] px-3 py-1.5 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:border-primary"
             @change="handlePlanFilterChange"
           >
             <option value="all">Tất cả gói dịch vụ</option>
@@ -264,35 +287,54 @@ const handleResetFilters = () => {
           <select
             aria-label="Số dòng mỗi trang"
             :value="pageSize"
-            class="px-3 py-2 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
+            class="min-h-[38px] max-sm:min-h-[44px] px-3 py-1.5 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:border-primary"
             @change="handlePageSizeChange"
           >
             <option :value="10">10 / trang</option>
             <option :value="20">20 / trang</option>
             <option :value="50">50 / trang</option>
           </select>
+
+          <Button
+            v-if="hasActiveFilters"
+            variant="ghost"
+            size="sm"
+            @click="handleResetFilters"
+          >
+            <template #leftIcon>
+              <RotateCcw class="w-3.5 h-3.5" />
+            </template>
+            Đặt lại bộ lọc
+          </Button>
         </div>
 
-        <span class="text-xs font-mono text-text-secondary">
+        <span class="text-xs font-mono tabular-nums text-text-secondary">
           Trang <strong>{{ meta.page }}</strong> / {{ meta.total_pages }} ({{ meta.total_count }} kết quả)
         </span>
       </div>
     </div>
 
     <!-- State 1: Loading -->
-    <div v-if="isLoading" class="grid grid-cols-1 md:grid-cols-2 gap-4">
-      <Card v-for="n in 4" :key="n" class="p-5 space-y-3.5">
-        <div class="flex justify-between">
-          <Skeleton class-name="h-5 w-40" />
-          <Skeleton class-name="h-5 w-20" />
-        </div>
-        <Skeleton class-name="h-24 w-full rounded-xl" />
-        <div class="flex justify-end gap-2">
-          <Skeleton class-name="h-8 w-24 rounded-xl" />
-          <Skeleton class-name="h-8 w-24 rounded-xl" />
+    <template v-if="isLoading">
+      <Card no-padding class="hidden md:block overflow-hidden">
+        <div class="p-4 space-y-3">
+          <Skeleton v-for="n in 6" :key="n" class-name="h-12 w-full rounded-xl" />
         </div>
       </Card>
-    </div>
+      <div class="md:hidden space-y-3">
+        <Card v-for="n in 4" :key="n" class="p-4 space-y-3">
+          <div class="flex justify-between">
+            <Skeleton class-name="h-5 w-40" />
+            <Skeleton class-name="h-5 w-20" />
+          </div>
+          <Skeleton class-name="h-12 w-full rounded-xl" />
+          <div class="flex justify-end gap-2">
+            <Skeleton class-name="h-8 w-24 rounded-xl" />
+            <Skeleton class-name="h-8 w-24 rounded-xl" />
+          </div>
+        </Card>
+      </div>
+    </template>
 
     <!-- State 2: Error -->
     <Card
@@ -335,74 +377,175 @@ const handleResetFilters = () => {
       </div>
     </Card>
 
-    <!-- State 4: Student Cards Grid -->
+    <!-- State 4: Desktop Data Table + Mobile Flat Cards -->
     <template v-if="!isLoading && !isError && students.length > 0">
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <Card
-          v-for="s in students"
-          :key="s.id"
-          hoverable
-          class="space-y-3.5 flex flex-col justify-between"
-        >
-          <div class="space-y-3.5">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <div class="flex flex-wrap items-center gap-2 mb-1">
-                  <h2 class="text-base font-extrabold text-text-primary">
+      <!-- Desktop Data Table -->
+      <Card no-padding class="hidden md:block overflow-hidden">
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-border bg-surface-container-low text-text-secondary">
+                <th scope="col" class="py-3 px-4 font-semibold">Người học</th>
+                <th scope="col" class="py-3 px-4 font-semibold">Vai trò</th>
+                <th scope="col" class="py-3 px-4 font-semibold">Gói dịch vụ</th>
+                <th scope="col" class="py-3 px-4 font-semibold">Trạng thái</th>
+                <th scope="col" class="py-3 px-4 font-semibold">Đăng nhập gần nhất</th>
+                <th scope="col" class="py-3 px-4 font-semibold text-right">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-border">
+              <tr
+                v-for="s in students"
+                :key="s.id"
+                class="hover:bg-surface-container-low/70 transition-colors"
+              >
+                <td class="py-3.5 px-4 max-w-[280px]">
+                  <p class="font-bold text-sm text-text-primary truncate">
                     {{ s.full_name }}
-                  </h2>
+                  </p>
+                  <p class="text-xs font-mono text-text-secondary truncate">
+                    {{ s.email }}
+                  </p>
+                  <p v-if="s.university || s.major" class="text-[11px] text-text-muted mt-0.5 truncate">
+                    {{ [s.university, s.major].filter(Boolean).join(' • ') }}
+                  </p>
+                </td>
+                <td class="py-3.5 px-4 whitespace-nowrap">
                   <Badge :variant="s.roles.includes('admin') ? 'primary' : 'neutral'">
                     {{ s.roles.includes('admin') ? 'Quản trị' : 'Học viên' }}
                   </Badge>
-                </div>
-                <p class="text-xs font-mono text-text-secondary">{{ s.email }}</p>
-              </div>
-
-              <Badge :variant="s.is_active ? 'success' : 'danger'">
-                {{ s.is_active ? 'Hoạt động' : 'Đã khóa' }}
-              </Badge>
-            </div>
-
-            <div
-              class="bg-surface-container-low p-3.5 rounded-xl border border-border text-xs space-y-1.5 text-text-primary"
-            >
-              <div class="flex justify-between">
-                <span class="text-text-secondary">Gói dịch vụ hiện tại:</span>
-                <span class="font-mono font-bold text-primary-text uppercase">
-                  {{ s.current_plan_code }}
-                </span>
-              </div>
-              <div class="flex justify-between">
-                <span class="text-text-secondary">Đơn vị / Nền tảng học:</span>
-                <span class="font-semibold">
-                  {{ s.university || 'Chưa cập nhật' }}
-                </span>
-              </div>
-              <div class="flex justify-between">
-                <span class="text-text-secondary">Chuyên ngành:</span>
-                <span class="font-semibold">{{ s.major || 'Chưa cập nhật' }}</span>
-              </div>
-              <div class="flex justify-between">
-                <span class="text-text-secondary">Đăng nhập gần nhất:</span>
-                <span class="font-mono text-text-secondary">
+                </td>
+                <td class="py-3.5 px-4 whitespace-nowrap">
+                  <Badge :variant="s.current_plan_code === 'pro' ? 'lavender' : 'neutral'">
+                    {{ s.current_plan_code.toUpperCase() }}
+                  </Badge>
+                </td>
+                <td class="py-3.5 px-4 whitespace-nowrap">
+                  <Badge :variant="s.is_active ? 'success' : 'danger'">
+                    {{ s.is_active ? 'Hoạt động' : 'Đã khóa' }}
+                  </Badge>
+                </td>
+                <td class="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums text-text-secondary">
                   {{
                     s.last_login_at
                       ? new Date(s.last_login_at).toLocaleDateString('vi-VN')
                       : 'Chưa ghi nhận'
                   }}
-                </span>
+                </td>
+                <td class="py-3.5 px-4 whitespace-nowrap">
+                  <div class="flex items-center justify-end gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      :aria-label="`Chi tiết ${s.email}`"
+                      @click="detailUserId = s.id"
+                    >
+                      <template #leftIcon>
+                        <Eye class="w-3.5 h-3.5" />
+                      </template>
+                      Chi tiết
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      :aria-label="`Đổi gói ${s.email}`"
+                      @click="openPlanModal(s)"
+                    >
+                      <template #leftIcon>
+                        <Crown class="w-3.5 h-3.5 text-primary-text" />
+                      </template>
+                      Đổi gói
+                    </Button>
+                    <Button
+                      :variant="s.is_active ? 'outline' : 'primary'"
+                      size="sm"
+                      :aria-label="`${s.is_active ? 'Khóa tài khoản' : 'Mở khóa'} ${s.email}`"
+                      @click="openStatusModal(s)"
+                    >
+                      <template #leftIcon>
+                        <Lock v-if="s.is_active" class="w-3.5 h-3.5 text-error" />
+                        <Unlock v-else class="w-3.5 h-3.5" />
+                      </template>
+                      {{ s.is_active ? 'Khóa' : 'Mở khóa' }}
+                    </Button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <!-- Mobile Flat Cards (no nested bordered boxes) -->
+      <div class="md:hidden space-y-3">
+        <Card
+          v-for="s in students"
+          :key="`mobile-${s.id}`"
+          class="p-4 space-y-3"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5 mb-0.5">
+                <h2 class="text-sm font-extrabold text-text-primary truncate">
+                  {{ s.full_name }}
+                </h2>
+                <Badge :variant="s.roles.includes('admin') ? 'primary' : 'neutral'">
+                  {{ s.roles.includes('admin') ? 'Quản trị' : 'Học viên' }}
+                </Badge>
               </div>
+              <p class="text-xs font-mono text-text-secondary truncate">{{ s.email }}</p>
             </div>
+
+            <Badge :variant="s.is_active ? 'success' : 'danger'">
+              {{ s.is_active ? 'Hoạt động' : 'Đã khóa' }}
+            </Badge>
           </div>
 
-          <div class="pt-1 flex flex-wrap items-center justify-end gap-2">
-            <Button variant="outline" size="sm" @click="detailUserId = s.id">
+          <dl class="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-2.5 border-t border-border text-xs">
+            <div>
+              <dt class="text-text-muted">Gói dịch vụ</dt>
+              <dd class="font-mono font-bold text-primary-text uppercase mt-0.5">
+                {{ s.current_plan_code }}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-text-muted">Đăng nhập gần nhất</dt>
+              <dd class="font-mono tabular-nums text-text-secondary mt-0.5">
+                {{
+                  s.last_login_at
+                    ? new Date(s.last_login_at).toLocaleDateString('vi-VN')
+                    : 'Chưa ghi nhận'
+                }}
+              </dd>
+            </div>
+            <div v-if="s.university">
+              <dt class="text-text-muted">Đơn vị / Nền tảng</dt>
+              <dd class="font-medium text-text-primary truncate mt-0.5">{{ s.university }}</dd>
+            </div>
+            <div v-if="s.major">
+              <dt class="text-text-muted">Chuyên ngành</dt>
+              <dd class="font-medium text-text-primary truncate mt-0.5">{{ s.major }}</dd>
+            </div>
+          </dl>
+
+          <div class="pt-2 border-t border-border flex flex-wrap items-center justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              class="min-h-[44px]"
+              @click="detailUserId = s.id"
+            >
               <template #leftIcon>
                 <Eye class="w-3.5 h-3.5" />
               </template>
               Chi tiết
             </Button>
-            <Button variant="secondary" size="sm" @click="openPlanModal(s)">
+            <Button
+              variant="secondary"
+              size="sm"
+              class="min-h-[44px]"
+              @click="openPlanModal(s)"
+            >
               <template #leftIcon>
                 <Crown class="w-3.5 h-3.5 text-primary-text" />
               </template>
@@ -411,6 +554,7 @@ const handleResetFilters = () => {
             <Button
               :variant="s.is_active ? 'outline' : 'primary'"
               size="sm"
+              class="min-h-[44px]"
               @click="openStatusModal(s)"
             >
               <template #leftIcon>
@@ -641,7 +785,7 @@ const handleResetFilters = () => {
         <Input
           v-if="overridePlanCode === 'pro'"
           :model-value="String(overrideDurationDays)"
-          label="Số ngày hiệu lực (duration_days)"
+          label="Số ngày hiệu lực"
           type="number"
           :min="1"
           :max="365"
