@@ -160,7 +160,7 @@ class RetrievalService:
             raw_results = await self.chunk_repo.search_similar_chunks(
                 user_id=user_id,
                 query_embedding=query_vector,
-                limit=top_k * 2 if settings.hybrid_bm25_enabled else top_k,
+                limit=max(top_k * 6, 30) if settings.hybrid_bm25_enabled else top_k,
                 min_similarity=min_similarity,
                 course_id=course_id,
                 document_ids=document_ids,
@@ -178,7 +178,7 @@ class RetrievalService:
                 lexical_results = await self.chunk_repo.search_lexical_chunks(
                     user_id=user_id,
                     query_text=cleaned_query,
-                    limit=top_k * 2,
+                    limit=max(top_k * 4, 20),
                     course_id=course_id,
                     document_ids=document_ids,
                 )

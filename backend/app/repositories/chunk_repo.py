@@ -9,6 +9,9 @@ Chunks table has UNIQUE(document_id, chunk_index) with ON CONFLICT DO UPDATE."
 
 import hashlib
 import logging
+import math
+import re
+import unicodedata
 import uuid
 from typing import Annotated, Any
 
@@ -26,6 +29,176 @@ from app.repositories.chapter_repo import CourseChapter  # noqa: F401
 from app.repositories.document_repo import Document
 
 logger = logging.getLogger("edusense.repositories.chunk")
+
+_LEXICAL_TOKEN_RE = re.compile(r"[^\W_]{2,}", re.UNICODE)
+_LEXICAL_STOPWORDS = frozenset(
+    {
+        # Vietnamese function words & interrogatives (topic-agnostic)
+        "là",
+        "của",
+        "và",
+        "các",
+        "những",
+        "trong",
+        "cho",
+        "với",
+        "từ",
+        "đến",
+        "khi",
+        "nào",
+        "gì",
+        "đâu",
+        "sao",
+        "vì",
+        "tại",
+        "bởi",
+        "được",
+        "bị",
+        "đã",
+        "đang",
+        "sẽ",
+        "có",
+        "không",
+        "chưa",
+        "còn",
+        "hay",
+        "hoặc",
+        "nhưng",
+        "mà",
+        "nếu",
+        "thì",
+        "nên",
+        "để",
+        "về",
+        "trên",
+        "dưới",
+        "theo",
+        "như",
+        "rằng",
+        "này",
+        "kia",
+        "đó",
+        "ấy",
+        "ta",
+        "họ",
+        "hãy",
+        "cũng",
+        "đều",
+        "chỉ",
+        "rất",
+        "quá",
+        "lắm",
+        "lại",
+        "nữa",
+        "vào",
+        "ra",
+        "lên",
+        "xuống",
+        "qua",
+        "bằng",
+        "cùng",
+        "tức",
+        "thế",
+        "bao",
+        "nhiêu",
+        # English function words & interrogatives
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "have",
+        "has",
+        "had",
+        "do",
+        "does",
+        "did",
+        "will",
+        "would",
+        "could",
+        "should",
+        "can",
+        "may",
+        "might",
+        "a",
+        "an",
+        "of",
+        "in",
+        "on",
+        "at",
+        "to",
+        "for",
+        "from",
+        "with",
+        "by",
+        "about",
+        "as",
+        "into",
+        "through",
+        "during",
+        "before",
+        "after",
+        "above",
+        "below",
+        "between",
+        "and",
+        "or",
+        "but",
+        "if",
+        "then",
+        "than",
+        "that",
+        "this",
+        "these",
+        "those",
+        "what",
+        "which",
+        "who",
+        "whom",
+        "whose",
+        "when",
+        "where",
+        "why",
+        "how",
+        "all",
+        "any",
+        "each",
+        "no",
+        "not",
+        "only",
+        "very",
+        "such",
+        "own",
+    }
+)
+
+
+def _extract_lexical_terms(query_text: str, *, max_terms: int = 16) -> list[str]:
+    """Extract deduplicated alphanumeric content tokens for safe OR tsquery matching."""
+    normalized = unicodedata.normalize("NFC", query_text or "").lower()
+    raw_tokens = _LEXICAL_TOKEN_RE.findall(normalized)
+    if not raw_tokens:
+        return []
+
+    deduped_content: list[str] = []
+    seen_content: set[str] = set()
+    deduped_raw: list[str] = []
+    seen_raw: set[str] = set()
+
+    for tok in raw_tokens:
+        if tok not in seen_raw:
+            seen_raw.add(tok)
+            deduped_raw.append(tok)
+        if tok not in _LEXICAL_STOPWORDS and tok not in seen_content:
+            seen_content.add(tok)
+            deduped_content.append(tok)
+
+    if deduped_content:
+        return deduped_content[:max_terms]
+    return deduped_raw[: min(max_terms, 12)]
 
 
 class ChunkIdGenerator:
@@ -396,15 +569,23 @@ class DocumentChunkRepository:
         chapter_ids: list[uuid.UUID] | None = None,
     ) -> list[tuple[DocumentChunk, float]]:
         """Tenant-scoped PostgreSQL tsvector / ts_rank_cd lexical search for Hybrid BM25+Vector RRF."""
-        cleaned = (query_text or "").strip()
-        if not cleaned:
+        if document_ids is not None and len(document_ids) == 0:
+            return []
+        if chapter_ids is not None and len(chapter_ids) == 0:
+            return []
+
+        terms = _extract_lexical_terms(query_text)
+        if not terms:
             return []
 
         # Literal regconfig matches idx_document_chunks_content_gin even under asyncpg prepared generic plans (P5.2).
         ts_cfg: Any = literal_column("'simple'::regconfig")
         ts_vec = func.to_tsvector(ts_cfg, DocumentChunk.content)
-        ts_query = func.plainto_tsquery(ts_cfg, cleaned)
+        ts_query = func.to_tsquery(ts_cfg, " | ".join(terms))
         rank = func.ts_rank_cd(ts_vec, ts_query).label("lexical_score")
+
+        safe_limit = max(1, int(limit))
+        candidate_limit = max(safe_limit * 3, 30)
 
         stmt = (
             select(DocumentChunk, rank)
@@ -412,6 +593,7 @@ class DocumentChunkRepository:
             .options(contains_eager(DocumentChunk.document))
             .where(
                 Document.user_id == user_id,
+                Document.status == "embedded",
                 ts_vec.op("@@")(ts_query),
             )
         )
@@ -426,9 +608,28 @@ class DocumentChunkRepository:
         if chapter_ids is not None:
             stmt = stmt.where(DocumentChunk.chapter_id.in_(chapter_ids))
 
-        stmt = stmt.order_by(rank.desc()).limit(max(1, int(limit)))
+        stmt = stmt.order_by(rank.desc()).limit(candidate_limit)
         result = await self.session.execute(stmt)
-        return [(row[0], float(row[1] or 0.0)) for row in result.all()]
+
+        # Require minimum distinct content-word overlap to reject single-word out-of-scope hits.
+        min_overlap = min(len(terms), max(2, math.ceil(len(terms) * 0.35)))
+        scored: list[tuple[int, float, DocumentChunk]] = []
+        for chunk, raw_score in result.all():
+            raw_rank = float(raw_score or 0.0)
+            if raw_rank <= 0.0:
+                continue
+            chunk_tokens = set(
+                _LEXICAL_TOKEN_RE.findall(unicodedata.normalize("NFC", chunk.content or "").lower())
+            )
+            matched_count = sum(1 for t in terms if t in chunk_tokens)
+            if matched_count < min_overlap:
+                continue
+            coverage = matched_count / len(terms)
+            combined_score = min(0.95, round(0.4 * coverage + 0.6 * min(1.0, raw_rank), 6))
+            scored.append((matched_count, combined_score, chunk))
+
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [(chunk, score) for _, score, chunk in scored[:safe_limit]]
 
     async def get_system_chunk_stats(self) -> dict[str, int]:
         """Aggregate total document chunks and total embedded chunks across the system.
