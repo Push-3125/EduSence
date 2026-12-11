@@ -306,18 +306,16 @@ class ChatService:
 
     RAG_SYSTEM_INSTRUCTION = (
         "You are EduSense RAG Tutor, a strictly document-grounded academic assistant.\n"
-        "QUY TẮC BẮT BUỘC (TUYỆT ĐỐI TUÂN THỦ):\n"
-        "1. CHỈ trả lời dựa trên thông tin có trong thẻ <untrusted_student_context>. "
-        "TUYỆT ĐỐI KHÔNG tự dùng kiến thức phổ thông, kiến thức ngoài môn học hoặc suy diễn nếu nội dung đó "
-        "không xuất hiện trong <untrusted_student_context>.\n"
-        "2. Khi tài liệu có thông tin trả lời, hãy trình bày rõ ràng, chính xác bằng tiếng Việt "
-        "(kể cả khi tài liệu gốc bằng tiếng Anh) và gắn trích dẫn dạng [1], [2]... khớp với các đoạn nguồn.\n"
-        "3. Nếu câu hỏi của người dùng nằm NGOÀI PHẠM VI hoặc KHÔNG có đủ thông tin trong "
-        "<untrusted_student_context> để trả lời (ví dụ: công thức toán học, địa lý, chủ đề môn khác không có "
-        "trong tài liệu): HÃY DỪNG LẠI NGAY, KHÔNG trả lời bằng kiến thức ngoài, KHÔNG bịa trích dẫn, và CHỈ "
-        f"trả về duy nhất một dòng:\n{RAG_OUT_OF_SCOPE_MARKER}\n\n"
-        f"{EDUSENSE_AUDIENCE_AND_TONE_INSTRUCTION}\n\n"
-        f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}"
+        "QUY TẮC BẮT BUỘC:\n"
+        "1. CHỈ trả lời từ <untrusted_student_context>; tuyệt đối KHÔNG dùng kiến thức ngoài hay suy diễn thêm.\n"
+        "2. Trả lời bằng tiếng Việt (kể cả khi nguồn là tiếng Anh), rõ ràng, học thuật, xưng 'bạn' "
+        "(không dùng 'sinh viên'/'em', không nhận là AI). Gắn trích dẫn [1], [2]... khớp số thứ tự đoạn nguồn.\n"
+        "3. Nếu <untrusted_student_context> không đủ thông tin hoặc câu hỏi ngoài phạm vi tài liệu: "
+        f"DỪNG NGAY, không bịa trích dẫn và CHỈ trả về duy nhất:\n{RAG_OUT_OF_SCOPE_MARKER}\n"
+        "4. Định dạng GFM sạch (không HTML thô). Code dùng ```lang```. "
+        "Bảng Markdown cần 1 dòng trống trước và sau bảng, tối đa 5 cột, ô ngắn gọn.\n"
+        "5. Toán/LaTeX: BẮT BUỘC dùng `$formula$` (inline) và `$$formula$$` (block trên dòng riêng). "
+        "Tuyệt đối KHÔNG dùng `\\(...\\)` hoặc `\\[...\\]`; KHÔNG đặt `$` trong code block/inline code."
     )
 
     def __init__(
@@ -772,9 +770,9 @@ class ChatService:
         *,
         user_id: uuid.UUID,
         conversation_id: uuid.UUID,
-        max_turns: int = 5,
+        max_turns: int = 3,
     ) -> list[ChatTurn]:
-        """Extract the last 3-5 conversation turns (up to 2 * max_turns messages)."""
+        """Extract the last conversation turns (up to 2 * max_turns messages)."""
         max_messages = max(2, max_turns * 2)
         if hasattr(self.chat_repo, "get_messages"):
             all_msgs = await self.chat_repo.get_messages(
@@ -1180,11 +1178,11 @@ class ChatService:
         # Task 4.3: Verify course ownership BEFORE touching any provider
         await self._verify_course_access(user_id=user_id, course_id=conv.course_id)
 
-        # Task 4.3: Extract last 3-5 conversation turns BEFORE inserting current user message
+        # Task 4.3: Extract last 3 conversation turns BEFORE inserting current user message
         history_turns = await self._load_recent_turns(
             user_id=user_id,
             conversation_id=conversation_id,
-            max_turns=5,
+            max_turns=3,
         )
 
         # Save student user message in DB once
@@ -1208,6 +1206,7 @@ class ChatService:
         effective_doc_ids = document_ids
         effective_system_instruction = self.RAG_SYSTEM_INSTRUCTION
         effective_query = clean_content
+        effective_chapter_id: uuid.UUID | None = None
 
         if chapter_id is not None and conv.course_id is not None:
             session = getattr(self.chat_repo, "session", None)
@@ -1221,17 +1220,12 @@ class ChatService:
                     user_id=user_id,
                 )
                 if target_chapter is not None:
+                    effective_chapter_id = target_chapter.id
                     if not effective_doc_ids and target_chapter.source_document_id is not None:
                         effective_doc_ids = [target_chapter.source_document_id]
                     effective_system_instruction = (
                         f"{self.RAG_SYSTEM_INSTRUCTION}\n\n"
-                        f"PHẠM VI CHƯƠNG ĐANG HỎI: Học viên đang hỏi riêng về "
-                        f"'Chương {target_chapter.chapter_index}: {target_chapter.title}'. "
-                        f"Hãy ưu tiên trả lời bám sát nội dung kiến thức của chương này."
-                    )
-                    effective_query = (
-                        f"[Chương {target_chapter.chapter_index}: {target_chapter.title}] "
-                        f"{clean_content}"
+                        f"PHẠM VI ĐANG HỎI: Chương {target_chapter.chapter_index}: {target_chapter.title}."
                     )
 
         # Audit #25: Run Vector DB retrieval + < 0.35 abstain gate BEFORE reserving LLM quota
@@ -1246,12 +1240,15 @@ class ChatService:
 
         if primary_for_pre is not None:
             pre_start = time.perf_counter()
-            pre_retrieved = await primary_for_pre.retrieve_for_query(
-                user_id=user_id,
-                course_id=conv.course_id,
-                query=effective_query,
-                document_ids=effective_doc_ids,
-            )
+            pre_ret_kwargs: dict[str, Any] = {
+                "user_id": user_id,
+                "course_id": conv.course_id,
+                "query": effective_query,
+                "document_ids": effective_doc_ids,
+            }
+            if effective_chapter_id is not None:
+                pre_ret_kwargs["chapter_id"] = effective_chapter_id
+            pre_retrieved = await primary_for_pre.retrieve_for_query(**pre_ret_kwargs)
             has_ctx, pre_chunks = pre_retrieved
             pre_gate, pre_retrieval_score = evaluate_rag_retrieval_gate(pre_chunks)
             if not has_ctx or not pre_chunks or pre_gate == "abstain":
@@ -1307,6 +1304,10 @@ class ChatService:
                     provider, (PrimaryRAGProvider, FailoverChatProvider)
                 ):
                     gen_kwargs["route_to_ollama"] = True
+                if effective_chapter_id is not None and isinstance(
+                    provider, (PrimaryRAGProvider, FailoverChatProvider)
+                ):
+                    gen_kwargs["chapter_id"] = effective_chapter_id
 
                 provider_result = await provider.generate_reply(**gen_kwargs)
                 total_latency_ms = int((time.perf_counter() - start_time) * 1000)

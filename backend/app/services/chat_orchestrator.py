@@ -35,7 +35,7 @@ from app.repositories.notebook_mapping_repo import NotebookMappingRepository
 from app.services.confidence_service import RagGateDecision, evaluate_rag_retrieval_gate
 from app.services.retrieval_service import (
     RetrievalService,
-    format_context_block,
+    format_compact_rag_blocks,
 )
 from app.services.sanitizer import (
     PROMPT_INJECTION_REFUSAL_TEXT,
@@ -111,19 +111,33 @@ def _fit_context_blocks_to_budget(
     return kept
 
 
-def format_history_context(history: list[ChatTurn], max_chars_per_turn: int = 400) -> str:
-    """Format the most recent conversation turns into a compact context block."""
+def format_history_context(
+    history: list[ChatTurn],
+    max_chars_per_turn: int = 400,
+    max_turns: int = 3,
+    max_tokens: int = 450,
+) -> str:
+    """Format up to max_turns recent conversation turns, trimming oldest lines first to fit max_tokens."""
     if not history:
         return ""
+    max_messages = max(2, max_turns * 2)
+    recent_turns = history[-max_messages:]
     lines: list[str] = []
-    for turn in history:
-        speaker = "Sinh viên" if turn.role == "user" else "Trợ lý AI"
+    for turn in recent_turns:
+        speaker = "Người học" if turn.role == "user" else "Trợ lý AI"
         cleaned = turn.content.strip()
         if cleaned:
             if len(cleaned) > max_chars_per_turn:
                 cleaned = cleaned[:max_chars_per_turn].rstrip() + "..."
             lines.append(f"{speaker}: {cleaned}")
-    return "\n".join(lines)
+    if not lines:
+        return ""
+    while len(lines) > 1 and count_tokens("\n".join(lines)) > max_tokens:
+        lines.pop(0)
+    joined = "\n".join(lines)
+    if count_tokens(joined) > max_tokens:
+        return truncate_text_to_tokens(joined, max_tokens).strip()
+    return joined
 
 
 def is_primary_failover_error(exc: Exception) -> bool:
@@ -202,6 +216,7 @@ class PrimaryRAGProvider(ChatProviderInterface):
         course_id: uuid.UUID | None,
         query: str,
         document_ids: list[uuid.UUID] | None = None,
+        chapter_id: uuid.UUID | None = None,
     ) -> tuple[bool, list[RetrievedChunk]]:
         """Run permission-scoped vector retrieval for the sanitized user query."""
         sanitized_query = query
@@ -209,12 +224,17 @@ class PrimaryRAGProvider(ChatProviderInterface):
             assessment = self.sanitizer.assess_prompt_injection(query)
             sanitized_query = assessment.sanitized_text or query
 
-        retrieval_result = await self.retrieval_service.retrieve_context(
-            user_id=user_id,
-            query=sanitized_query,
-            document_ids=document_ids,
-            course_id=course_id,
-        )
+        ret_kwargs: dict[str, Any] = {
+            "user_id": user_id,
+            "query": sanitized_query,
+            "document_ids": document_ids,
+            "course_id": course_id,
+            "top_k": 5,
+            "min_similarity": float(getattr(settings, "rag_chat_abstain_threshold", 0.35)),
+        }
+        if chapter_id is not None:
+            ret_kwargs["chapter_id"] = chapter_id
+        retrieval_result = await self.retrieval_service.retrieve_context(**ret_kwargs)
         return retrieval_result.has_relevant_context, list(retrieval_result.chunks)
 
     def _build_prompt_with_history(
@@ -226,7 +246,7 @@ class PrimaryRAGProvider(ChatProviderInterface):
         system_base: str,
     ) -> tuple[str, str]:
         """Build isolated prompt injecting recent turns and budgeted retrieved chunks."""
-        context_blocks = [format_context_block(chunk) for chunk in chunks]
+        context_blocks = format_compact_rag_blocks(chunks)
         history_block = format_history_context(history)
         max_input_tokens = int(getattr(settings, "max_input_tokens_chat", 4000) or 4000)
 
@@ -339,6 +359,7 @@ class PrimaryRAGProvider(ChatProviderInterface):
         pre_retrieved: tuple[bool, list[RetrievedChunk]] | None = None,
         pre_gate_result: tuple[RagGateDecision, float] | None = None,
         route_to_ollama: bool = False,
+        chapter_id: uuid.UUID | None = None,
     ) -> ChatProviderResult:
         """Execute vector retrieval + LLM generation with 3-5 turn context injection."""
         # Block CRITICAL prompt-injection attempts before retrieval/generation (P4.4 [H8])
@@ -366,12 +387,15 @@ class PrimaryRAGProvider(ChatProviderInterface):
         if pre_retrieved is not None:
             has_context, chunks = pre_retrieved
         else:
-            has_context, chunks = await self.retrieve_for_query(
-                user_id=user_id,
-                course_id=course_id,
-                query=query,
-                document_ids=document_ids,
-            )
+            ret_kwargs: dict[str, Any] = {
+                "user_id": user_id,
+                "course_id": course_id,
+                "query": query,
+                "document_ids": document_ids,
+            }
+            if chapter_id is not None:
+                ret_kwargs["chapter_id"] = chapter_id
+            has_context, chunks = await self.retrieve_for_query(**ret_kwargs)
 
         if pre_gate_result is not None:
             gate_decision, retrieval_score = pre_gate_result
@@ -458,6 +482,7 @@ class FailoverChatProvider(ChatProviderInterface):
         pre_retrieved: tuple[bool, list[RetrievedChunk]] | None = None,
         pre_gate_result: tuple[RagGateDecision, float] | None = None,
         route_to_ollama: bool = False,
+        chapter_id: uuid.UUID | None = None,
     ) -> ChatProviderResult:
         """Attempt PrimaryRAGProvider first; fail over to NotebookLM only on quota/infra failures."""
         sanitizer = self.primary_provider.sanitizer
@@ -487,12 +512,15 @@ class FailoverChatProvider(ChatProviderInterface):
         resolved_retrieved: tuple[bool, list[RetrievedChunk]] | None = pre_retrieved
         try:
             if resolved_retrieved is None:
-                resolved_retrieved = await self.primary_provider.retrieve_for_query(
-                    user_id=user_id,
-                    course_id=course_id,
-                    query=query,
-                    document_ids=document_ids,
-                )
+                ret_kwargs: dict[str, Any] = {
+                    "user_id": user_id,
+                    "course_id": course_id,
+                    "query": query,
+                    "document_ids": document_ids,
+                }
+                if chapter_id is not None:
+                    ret_kwargs["chapter_id"] = chapter_id
+                resolved_retrieved = await self.primary_provider.retrieve_for_query(**ret_kwargs)
             primary_kwargs: dict[str, Any] = {
                 "user_id": user_id,
                 "course_id": course_id,
@@ -506,6 +534,8 @@ class FailoverChatProvider(ChatProviderInterface):
                 primary_kwargs["pre_gate_result"] = pre_gate_result
             if route_to_ollama:
                 primary_kwargs["route_to_ollama"] = True
+            if chapter_id is not None:
+                primary_kwargs["chapter_id"] = chapter_id
             return await self.primary_provider.generate_reply(**primary_kwargs)
         except Exception as exc:
             if not is_primary_failover_error(exc):

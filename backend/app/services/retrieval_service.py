@@ -91,6 +91,27 @@ def format_context_block(chunk: RetrievedChunk) -> str:
     return f"{header} {chunk.content}"
 
 
+def format_compact_rag_blocks(chunks: list[RetrievedChunk]) -> list[str]:
+    """Format retrieved chunks with numbered inline citation headers and deduplicated document titles."""
+    blocks: list[str] = []
+    seen_docs: set[str] = set()
+    for idx, chunk in enumerate(chunks, start=1):
+        doc_key = str(chunk.document_id or chunk.document_title or "")
+        is_first = doc_key not in seen_docs
+        seen_docs.add(doc_key)
+        page = chunk.page_number
+        if is_first:
+            meta = (
+                f" ({chunk.document_title}, tr.{page})"
+                if page is not None
+                else f" ({chunk.document_title})"
+            )
+        else:
+            meta = f" (tr.{page})" if page is not None else ""
+        blocks.append(f"[{idx}]{meta} {chunk.content}")
+    return blocks
+
+
 # ---------------------------------------------------------------------------
 # Service
 # ---------------------------------------------------------------------------
@@ -115,6 +136,7 @@ class RetrievalService:
         course_id: uuid.UUID | None = None,
         top_k: int = 5,
         min_similarity: float = 0.5,
+        chapter_id: uuid.UUID | None = None,
     ) -> RetrievalResult:
         """Perform permission-scoped semantic search and format context for RAG.
 
@@ -167,6 +189,7 @@ class RetrievalService:
             raise RetrievalError(f"Embedding generation failed: {exc}") from exc
 
         # Step 3: Query chunk_repo with strict user_id filtering (Invariant 6 & 9)
+        optional_scope: dict[str, Any] = {"chapter_id": chapter_id} if chapter_id is not None else {}
         try:
             raw_results = await self.chunk_repo.search_similar_chunks(
                 user_id=user_id,
@@ -179,6 +202,7 @@ class RetrievalService:
                 min_similarity=min_similarity,
                 course_id=course_id,
                 document_ids=document_ids,
+                **optional_scope,
             )
         except Exception as exc:
             if isinstance(exc, RetrievalError):
@@ -196,6 +220,7 @@ class RetrievalService:
                     limit=max(top_k * 4, 20),
                     course_id=course_id,
                     document_ids=document_ids,
+                    **optional_scope,
                 )
             except Exception as exc:
                 logger.warning("Hybrid lexical search failed; continuing with vector results: %s", exc)
@@ -326,6 +351,7 @@ __all__ = [
     "RetrievalResult",
     "RetrievalService",
     "RetrievedChunk",
+    "format_compact_rag_blocks",
     "format_context_block",
     "get_retrieval_service",
 ]
