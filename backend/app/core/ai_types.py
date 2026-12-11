@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any, Literal
 
@@ -61,6 +62,12 @@ class GeminiResponse(BaseModel):
     )
     provider_used: str = Field(default="google", description="Provider that served this response")
     fallback_reason: str = Field(default="none", description="Reason for fallback, if any")
+    prompt_cache_hit_tokens: int = Field(
+        default=0, description="Input tokens served from provider prompt cache"
+    )
+    prompt_cache_miss_tokens: int = Field(
+        default=0, description="Input tokens not served from provider prompt cache"
+    )
 
 
 @dataclass
@@ -216,8 +223,22 @@ def truncate_text_to_tokens(text: str, max_tokens: int, model: str | None = None
 
 
 @dataclass(frozen=True)
+class LLMUsageEntry:
+    """Single provider call usage record inside an active LLMUsageAccumulator."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    prompt_cache_hit_tokens: int = 0
+    prompt_cache_miss_tokens: int = 0
+    model_name: str | None = None
+    provider_used: str | None = None
+    fallback_reason: str | None = None
+
+
+@dataclass(frozen=True)
 class RecordedLLMUsage:
-    """Actual token usage and routing telemetry captured at the LLM provider boundary."""
+    """Aggregated token usage and routing telemetry captured across provider calls."""
 
     prompt_tokens: int
     completion_tokens: int
@@ -225,6 +246,16 @@ class RecordedLLMUsage:
     model_name: str | None = None
     provider_used: str | None = None
     fallback_reason: str | None = None
+    prompt_cache_hit_tokens: int = 0
+    prompt_cache_miss_tokens: int = 0
+    call_count: int = 1
+    calls: tuple[LLMUsageEntry, ...] = ()
+
+
+def daily_token_budget_key(user_id: uuid.UUID, day: str | None = None) -> str:
+    """Return canonical Redis key for per-user daily token budget tracking."""
+    target_day = day or datetime.now(UTC).strftime("%Y-%m-%d")
+    return f"edusense:token_budget:{user_id}:{target_day}"
 
 
 @dataclass(frozen=True)
@@ -238,15 +269,147 @@ class AIUsageContext:
     auto_persist: bool = True
 
 
-_LAST_LLM_USAGE: contextvars.ContextVar[RecordedLLMUsage | None] = contextvars.ContextVar(
-    "edusense_last_llm_usage", default=None
-)
-_RESERVED_DAILY_TOKENS: contextvars.ContextVar[tuple[uuid.UUID, int] | None] = (
-    contextvars.ContextVar("edusense_reserved_daily_tokens", default=None)
+def _normalize_usage_counts(
+    *,
+    prompt_tokens: int,
+    completion_tokens: int,
+    total_tokens: int | None = None,
+    prompt_cache_hit_tokens: int = 0,
+    prompt_cache_miss_tokens: int = 0,
+) -> tuple[int, int, int, int, int]:
+    safe_p = max(0, int(prompt_tokens or 0))
+    safe_c = max(0, int(completion_tokens or 0))
+    raw_t = int(total_tokens or 0) if total_tokens is not None else (safe_p + safe_c)
+    if raw_t > safe_p + safe_c:
+        safe_c += raw_t - (safe_p + safe_c)
+    safe_t = safe_p + safe_c
+    safe_hit = max(0, int(prompt_cache_hit_tokens or 0))
+    safe_miss = max(0, int(prompt_cache_miss_tokens or 0))
+    return safe_p, safe_c, safe_t, safe_hit, safe_miss
+
+
+class LLMUsageAccumulator:
+    """Mutable per-request/task usage & reservation collector safe for asyncio.gather children.
+
+    A single mutable instance is bound once at the request/task boundary; concurrent child
+    tasks mutate `.entries` in place instead of overwriting a ContextVar value.
+    """
+
+    def __init__(self) -> None:
+        self.entries: list[LLMUsageEntry] = []
+        self.reserved_by_user: dict[uuid.UUID, int] = {}
+
+    def add_usage(
+        self,
+        *,
+        prompt_tokens: int,
+        completion_tokens: int,
+        total_tokens: int | None = None,
+        prompt_cache_hit_tokens: int = 0,
+        prompt_cache_miss_tokens: int = 0,
+        model_name: str | None = None,
+        provider_used: str | None = None,
+        fallback_reason: str | None = None,
+    ) -> None:
+        safe_p, safe_c, safe_t, safe_hit, safe_miss = _normalize_usage_counts(
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            total_tokens=total_tokens,
+            prompt_cache_hit_tokens=prompt_cache_hit_tokens,
+            prompt_cache_miss_tokens=prompt_cache_miss_tokens,
+        )
+        if safe_t <= 0 and not provider_used and not fallback_reason:
+            return
+        self.entries.append(
+            LLMUsageEntry(
+                prompt_tokens=safe_p,
+                completion_tokens=safe_c,
+                total_tokens=safe_t,
+                prompt_cache_hit_tokens=safe_hit,
+                prompt_cache_miss_tokens=safe_miss,
+                model_name=model_name,
+                provider_used=provider_used,
+                fallback_reason=fallback_reason,
+            )
+        )
+
+    def snapshot(self) -> RecordedLLMUsage | None:
+        if not self.entries:
+            return None
+        total_p = sum(e.prompt_tokens for e in self.entries)
+        total_c = sum(e.completion_tokens for e in self.entries)
+        total_t = sum(e.total_tokens for e in self.entries)
+        total_hit = sum(e.prompt_cache_hit_tokens for e in self.entries)
+        total_miss = sum(e.prompt_cache_miss_tokens for e in self.entries)
+
+        model_name: str | None = None
+        provider_used: str | None = None
+        fallback_reason: str | None = None
+        for entry in self.entries:
+            if entry.model_name:
+                model_name = entry.model_name
+            if entry.provider_used:
+                provider_used = entry.provider_used
+            if entry.fallback_reason and entry.fallback_reason.strip().lower() != "none":
+                fallback_reason = entry.fallback_reason
+            elif entry.fallback_reason and fallback_reason is None:
+                fallback_reason = entry.fallback_reason
+
+        return RecordedLLMUsage(
+            prompt_tokens=total_p,
+            completion_tokens=total_c,
+            total_tokens=total_t,
+            model_name=model_name,
+            provider_used=provider_used,
+            fallback_reason=fallback_reason,
+            prompt_cache_hit_tokens=total_hit,
+            prompt_cache_miss_tokens=total_miss,
+            call_count=len(self.entries),
+            calls=tuple(self.entries),
+        )
+
+    def consume(self) -> RecordedLLMUsage | None:
+        snap = self.snapshot()
+        self.entries.clear()
+        return snap
+
+    def add_reserved(self, user_id: uuid.UUID, estimated_tokens: int) -> None:
+        if estimated_tokens > 0:
+            self.reserved_by_user[user_id] = (
+                self.reserved_by_user.get(user_id, 0) + int(estimated_tokens)
+            )
+
+    def consume_reserved(self, user_id: uuid.UUID) -> int | None:
+        val = self.reserved_by_user.pop(user_id, None)
+        return val if (val is not None and val > 0) else None
+
+
+_LLM_USAGE_ACCUMULATOR: contextvars.ContextVar[LLMUsageAccumulator | None] = (
+    contextvars.ContextVar("edusense_llm_usage_accumulator", default=None)
 )
 _AI_USAGE_CONTEXT: contextvars.ContextVar[AIUsageContext | None] = contextvars.ContextVar(
     "edusense_ai_usage_context", default=None
 )
+
+
+@contextmanager
+def start_llm_usage_scope() -> Iterator[LLMUsageAccumulator]:
+    """Bind one mutable LLMUsageAccumulator for a request or worker task scope."""
+    accumulator = LLMUsageAccumulator()
+    token = _LLM_USAGE_ACCUMULATOR.set(accumulator)
+    try:
+        yield accumulator
+    finally:
+        _LLM_USAGE_ACCUMULATOR.reset(token)
+
+
+def get_or_create_usage_accumulator() -> LLMUsageAccumulator:
+    """Return active mutable accumulator, binding one if called outside an explicit scope."""
+    acc = _LLM_USAGE_ACCUMULATOR.get()
+    if acc is None:
+        acc = LLMUsageAccumulator()
+        _LLM_USAGE_ACCUMULATOR.set(acc)
+    return acc
 
 
 def record_last_llm_usage(
@@ -257,54 +420,44 @@ def record_last_llm_usage(
     model_name: str | None = None,
     provider_used: str | None = None,
     fallback_reason: str | None = None,
+    prompt_cache_hit_tokens: int = 0,
+    prompt_cache_miss_tokens: int = 0,
 ) -> None:
-    """Store actual token counts and provider telemetry from the most recent provider call."""
-    safe_p = max(0, int(prompt_tokens or 0))
-    safe_c = max(0, int(completion_tokens or 0))
-    raw_t = int(total_tokens or 0) if total_tokens is not None else (safe_p + safe_c)
-    if raw_t > safe_p + safe_c:
-        safe_c += raw_t - (safe_p + safe_c)
-    safe_t = safe_p + safe_c
-    if safe_t <= 0 and not provider_used and not fallback_reason:
-        return
-    _LAST_LLM_USAGE.set(
-        RecordedLLMUsage(
-            prompt_tokens=safe_p,
-            completion_tokens=safe_c,
-            total_tokens=safe_t,
-            model_name=model_name,
-            provider_used=provider_used,
-            fallback_reason=fallback_reason,
-        )
+    """Accumulate actual token counts and provider telemetry from a provider call."""
+    get_or_create_usage_accumulator().add_usage(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        total_tokens=total_tokens,
+        prompt_cache_hit_tokens=prompt_cache_hit_tokens,
+        prompt_cache_miss_tokens=prompt_cache_miss_tokens,
+        model_name=model_name,
+        provider_used=provider_used,
+        fallback_reason=fallback_reason,
     )
 
 
 def peek_last_llm_usage() -> RecordedLLMUsage | None:
-    """Read the task-local provider telemetry without clearing it."""
-    return _LAST_LLM_USAGE.get()
+    """Read the accumulated provider telemetry without clearing it."""
+    acc = _LLM_USAGE_ACCUMULATOR.get()
+    return acc.snapshot() if acc is not None else None
 
 
 def consume_last_llm_usage() -> RecordedLLMUsage | None:
-    """Read and clear the task-local provider token usage so it is never double-counted."""
-    usage = _LAST_LLM_USAGE.get()
-    if usage is not None:
-        _LAST_LLM_USAGE.set(None)
-    return usage
+    """Read and clear accumulated provider token entries in place."""
+    acc = _LLM_USAGE_ACCUMULATOR.get()
+    return acc.consume() if acc is not None else None
 
 
 def set_reserved_daily_tokens(user_id: uuid.UUID, estimated_tokens: int) -> None:
-    """Record pre-reserved tokens in the active async context for post-call reconciliation."""
+    """Accumulate pre-reserved tokens for user_id in active mutable scope."""
     if estimated_tokens > 0:
-        _RESERVED_DAILY_TOKENS.set((user_id, int(estimated_tokens)))
+        get_or_create_usage_accumulator().add_reserved(user_id, estimated_tokens)
 
 
 def consume_reserved_daily_tokens(user_id: uuid.UUID) -> int | None:
-    """Consume and return pre-reserved tokens for user_id, or None if not pre-reserved."""
-    entry = _RESERVED_DAILY_TOKENS.get()
-    if entry is not None and entry[0] == user_id:
-        _RESERVED_DAILY_TOKENS.set(None)
-        return entry[1]
-    return None
+    """Consume and return accumulated pre-reserved tokens for user_id, or None."""
+    acc = _LLM_USAGE_ACCUMULATOR.get()
+    return acc.consume_reserved(user_id) if acc is not None else None
 
 
 def get_ai_usage_context() -> AIUsageContext | None:
@@ -347,24 +500,52 @@ class ModelPricing:
 
     input_cost_per_million: float
     output_cost_per_million: float
+    cache_hit_input_cost_per_million: float | None = None
 
 
+# Official pricing sources verified on 2026-12-11 (USD per 1,000,000 tokens):
+# - DeepSeek API Pricing (Standard Peak list rates; Off-Peak is 50% of Peak):
+#   https://api-docs.deepseek.com/quick_start/pricing
+# - DeepSeek Context Caching usage fields (`prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`):
+#   https://api-docs.deepseek.com/guides/kv_cache
+# - Google Gemini Developer API Pricing (Standard Paid Tier, prompts <= 200k tokens where tiered;
+#   Gemini 3.8 Flash & 3.6 Flash introductory rates effective through 2026-12-31, scheduled to double 2027-01-01):
+#   https://ai.google.dev/gemini-api/docs/pricing
+# - Retired/legacy models absent from official 2026-12-11 pricing pages keep prior rates intact.
 MODEL_PRICING_TABLE: dict[str, ModelPricing] = {
+    # DeepSeek active models (Peak standard rates; verified 2026-12-11)
+    "deepseek-flash": ModelPricing(
+        input_cost_per_million=0.30,
+        output_cost_per_million=1.20,
+        cache_hit_input_cost_per_million=0.006,
+    ),
+    "deepseek-v4-pro": ModelPricing(
+        input_cost_per_million=1.32,
+        output_cost_per_million=3.96,
+        cache_hit_input_cost_per_million=0.044,
+    ),
+    # DeepSeek retired legacy identifiers (not listed on 2026-12-11 pricing page -> kept prior rates)
     "deepseek-chat": ModelPricing(input_cost_per_million=0.27, output_cost_per_million=1.10),
     "deepseek-reasoner": ModelPricing(input_cost_per_million=0.55, output_cost_per_million=2.19),
+    # Google Gemini active models (Standard Paid Tier, prompts <= 200k tokens; verified 2026-12-11)
     "gemini-3.8-flash": ModelPricing(input_cost_per_million=0.75, output_cost_per_million=3.75),
-    "gemini-3.6-flash": ModelPricing(input_cost_per_million=1.50, output_cost_per_million=7.50),
-    "gemini-3.5-flash-lite": ModelPricing(input_cost_per_million=0.05, output_cost_per_million=0.20),
-    "gemini-3.1-flash-lite": ModelPricing(input_cost_per_million=0.05, output_cost_per_million=0.20),
-    "gemini-2.5-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
+    "gemini-3.6-flash": ModelPricing(input_cost_per_million=0.75, output_cost_per_million=3.75),
+    "gemini-3.5-flash-lite": ModelPricing(input_cost_per_million=0.30, output_cost_per_million=2.50),
+    "gemini-3.1-flash-lite": ModelPricing(input_cost_per_million=0.25, output_cost_per_million=1.50),
+    "gemini-3.1-pro": ModelPricing(input_cost_per_million=2.00, output_cost_per_million=12.00),
+    "gemini-3-flash": ModelPricing(input_cost_per_million=0.50, output_cost_per_million=3.00),
+    "gemini-2.5-flash": ModelPricing(input_cost_per_million=0.30, output_cost_per_million=2.50),
+    "gemini-2.5-flash-lite": ModelPricing(input_cost_per_million=0.10, output_cost_per_million=0.40),
+    "gemini-2.5-pro": ModelPricing(input_cost_per_million=1.25, output_cost_per_million=10.00),
+    "gemini-embedding-2": ModelPricing(input_cost_per_million=0.20, output_cost_per_million=0.0),
+    "gemini-embedding-001": ModelPricing(input_cost_per_million=0.15, output_cost_per_million=0.0),
+    # Google Gemini legacy/retired models (not listed on 2026-12-11 pricing page -> kept prior rates)
     "gemini-2.0-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
     "gemini-1.5-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
     "gemini-1.5-flash-8b": ModelPricing(
         input_cost_per_million=0.0375, output_cost_per_million=0.15
     ),
-    "gemini-2.5-pro": ModelPricing(input_cost_per_million=1.25, output_cost_per_million=5.00),
     "gemini-1.5-pro": ModelPricing(input_cost_per_million=1.25, output_cost_per_million=5.00),
-    "gemini-embedding-2": ModelPricing(input_cost_per_million=0.02, output_cost_per_million=0.0),
     "text-embedding-004": ModelPricing(input_cost_per_million=0.02, output_cost_per_million=0.0),
     "gemini-embedding-exp-03-07": ModelPricing(
         input_cost_per_million=0.02, output_cost_per_million=0.0
@@ -377,6 +558,21 @@ MODEL_PRICING_TABLE: dict[str, ModelPricing] = {
 
 DEFAULT_MODEL_PRICING = ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30)
 ZERO_PRICING = ModelPricing(input_cost_per_million=0.0, output_cost_per_million=0.0)
+
+_MODEL_SUFFIX_RE = re.compile(
+    r"(?:-(?:preview|exp)(?:-\d{2}-\d{4}|-\d{2}-\d{2}|-\d{4})?|-latest|-customtools)$"
+)
+_DEEPSEEK_FLASH_ALIASES = frozenset({"deepseek-v4-flash", "deepseek-v4-flash-vision-exp"})
+
+
+def _strip_model_variant_suffix(normalized_model: str) -> str:
+    candidate = normalized_model
+    for _ in range(3):
+        stripped = _MODEL_SUFFIX_RE.sub("", candidate)
+        if stripped == candidate:
+            break
+        candidate = stripped
+    return candidate
 
 
 def get_model_pricing(model_name: str, *, provider: str | None = None) -> ModelPricing:
@@ -392,21 +588,34 @@ def get_model_pricing(model_name: str, *, provider: str | None = None) -> ModelP
     if normalized in MODEL_PRICING_TABLE:
         return MODEL_PRICING_TABLE[normalized]
 
-    if "deepseek" in normalized:
-        if "reasoner" in normalized:
+    if normalized in _DEEPSEEK_FLASH_ALIASES:
+        return MODEL_PRICING_TABLE["deepseek-flash"]
+
+    base_model = _strip_model_variant_suffix(normalized)
+    if base_model in MODEL_PRICING_TABLE:
+        return MODEL_PRICING_TABLE[base_model]
+    if base_model in _DEEPSEEK_FLASH_ALIASES:
+        return MODEL_PRICING_TABLE["deepseek-flash"]
+
+    if "deepseek" in base_model:
+        if "v4-pro" in base_model:
+            return MODEL_PRICING_TABLE["deepseek-v4-pro"]
+        if "flash" in base_model:
+            return MODEL_PRICING_TABLE["deepseek-flash"]
+        if "reasoner" in base_model:
             return MODEL_PRICING_TABLE["deepseek-reasoner"]
         return MODEL_PRICING_TABLE["deepseek-chat"]
 
-    if "embed" in normalized:
+    if "embed" in base_model:
         return ModelPricing(input_cost_per_million=0.02, output_cost_per_million=0.0)
 
-    if "pro" in normalized:
+    if "pro" in base_model:
         return ModelPricing(input_cost_per_million=1.25, output_cost_per_million=5.00)
 
-    if "8b" in normalized:
+    if "8b" in base_model:
         return ModelPricing(input_cost_per_million=0.0375, output_cost_per_million=0.15)
 
-    if "flash" in normalized:
+    if "flash" in base_model:
         return ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30)
 
     return DEFAULT_MODEL_PRICING
@@ -418,12 +627,26 @@ def calculate_cost(
     completion_tokens: int = 0,
     *,
     provider: str | None = None,
+    prompt_cache_hit_tokens: int = 0,
+    prompt_cache_miss_tokens: int | None = None,
 ) -> float:
-    """Calculate estimated cost in USD for token consumption."""
+    """Calculate estimated cost in USD for token consumption, honoring cache-hit discounts."""
     prompt_cnt = max(0, int(prompt_tokens))
     comp_cnt = max(0, int(completion_tokens))
+    cache_hit = min(prompt_cnt, max(0, int(prompt_cache_hit_tokens or 0)))
     pricing = get_model_pricing(model_name, provider=provider)
-    prompt_cost = (prompt_cnt / 1_000_000.0) * pricing.input_cost_per_million
+
+    if cache_hit > 0 and pricing.cache_hit_input_cost_per_million is not None:
+        if prompt_cache_miss_tokens is not None:
+            cache_miss = max(0, int(prompt_cache_miss_tokens))
+        else:
+            cache_miss = max(0, prompt_cnt - cache_hit)
+        prompt_cost = (cache_hit / 1_000_000.0) * pricing.cache_hit_input_cost_per_million + (
+            cache_miss / 1_000_000.0
+        ) * pricing.input_cost_per_million
+    else:
+        prompt_cost = (prompt_cnt / 1_000_000.0) * pricing.input_cost_per_million
+
     completion_cost = (comp_cnt / 1_000_000.0) * pricing.output_cost_per_million
     return round(prompt_cost + completion_cost, 6)
 
@@ -438,6 +661,53 @@ def infer_provider_from_model(model_name: str, fallback_provider: str) -> str:
     if "gemini" in norm:
         return "google"
     return (fallback_provider or "google").strip().lower()
+
+
+def summarize_usage_cost_and_billable(
+    captured: RecordedLLMUsage | None,
+    *,
+    fallback_model: str,
+    fallback_provider: str,
+    fallback_prompt_tokens: int,
+    fallback_completion_tokens: int,
+    fallback_total_tokens: int,
+) -> tuple[float, int]:
+    """Compute exact total USD cost and billable (non-free-provider) tokens across calls."""
+    if captured is not None and captured.calls:
+        total_cost = 0.0
+        billable = 0
+        for entry in captured.calls:
+            entry_model = (entry.model_name or fallback_model or "unknown").strip()
+            entry_provider = (
+                entry.provider_used or infer_provider_from_model(entry_model, fallback_provider)
+            ).strip().lower()
+            total_cost += calculate_cost(
+                entry_model,
+                entry.prompt_tokens,
+                entry.completion_tokens,
+                provider=entry_provider,
+                prompt_cache_hit_tokens=entry.prompt_cache_hit_tokens,
+                prompt_cache_miss_tokens=(
+                    entry.prompt_cache_miss_tokens if entry.prompt_cache_hit_tokens > 0 else None
+                ),
+            )
+            if entry_provider not in _FREE_PROVIDERS:
+                billable += entry.total_tokens
+        return round(total_cost, 6), billable
+
+    norm_provider = (fallback_provider or "google").strip().lower()
+    hit_tok = captured.prompt_cache_hit_tokens if captured else 0
+    miss_tok = captured.prompt_cache_miss_tokens if (captured and hit_tok > 0) else None
+    cost = calculate_cost(
+        fallback_model,
+        fallback_prompt_tokens,
+        fallback_completion_tokens,
+        provider=norm_provider,
+        prompt_cache_hit_tokens=hit_tok,
+        prompt_cache_miss_tokens=miss_tok,
+    )
+    billable = 0 if norm_provider in _FREE_PROVIDERS else max(0, int(fallback_total_tokens))
+    return cost, billable
 
 
 # ---------------------------------------------------------------------------
@@ -494,6 +764,8 @@ __all__ = [
     "GeminiResponse",
     "JevGradingResult",
     "JevRubricCriterionGrade",
+    "LLMUsageAccumulator",
+    "LLMUsageEntry",
     "MODEL_PRICING_TABLE",
     "ModelPricing",
     "NormalizedCitation",
@@ -508,12 +780,16 @@ __all__ = [
     "consume_reserved_daily_tokens",
     "cosine_similarity",
     "count_tokens",
+    "daily_token_budget_key",
     "get_ai_usage_context",
     "get_model_pricing",
+    "get_or_create_usage_accumulator",
     "infer_provider_from_model",
     "peek_last_llm_usage",
     "record_last_llm_usage",
     "sanitize_error_message",
     "set_reserved_daily_tokens",
+    "start_llm_usage_scope",
+    "summarize_usage_cost_and_billable",
     "truncate_text_to_tokens",
 ]

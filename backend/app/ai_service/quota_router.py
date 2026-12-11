@@ -30,6 +30,8 @@ from app.core.ai_types import (
     RetrievedChunk,
     RubricSpec,
     ai_usage_context,
+    consume_last_llm_usage,
+    start_llm_usage_scope,
 )
 from app.core.config import settings
 from app.core.errors import (
@@ -297,6 +299,55 @@ def _build_dynamic_schema_instruction(
     return directive
 
 
+def _collect_llm_usage_payload(fallback_resp: Any) -> dict[str, Any]:
+    """Drain any unconsumed LLMUsageAccumulator entries into internal HTTP response telemetry."""
+    captured = consume_last_llm_usage()
+    fallback_model = str(getattr(fallback_resp, "model", "") or "")
+    fallback_provider = str(getattr(fallback_resp, "provider_used", "google") or "google")
+    fallback_reason = str(getattr(fallback_resp, "fallback_reason", "none") or "none")
+    fallback_p = int(getattr(fallback_resp, "prompt_tokens", 0) or 0)
+    fallback_c = int(getattr(fallback_resp, "completion_tokens", 0) or 0)
+    fallback_t = int(getattr(fallback_resp, "total_tokens", 0) or 0)
+    fallback_hit = int(getattr(fallback_resp, "prompt_cache_hit_tokens", 0) or 0)
+    fallback_miss = int(getattr(fallback_resp, "prompt_cache_miss_tokens", 0) or 0)
+
+    if captured is not None and captured.total_tokens > 0:
+        return {
+            "model": captured.model_name or fallback_model,
+            "provider_used": captured.provider_used or fallback_provider,
+            "fallback_reason": captured.fallback_reason or fallback_reason,
+            "prompt_tokens": captured.prompt_tokens,
+            "completion_tokens": captured.completion_tokens,
+            "total_tokens": captured.total_tokens,
+            "prompt_cache_hit_tokens": captured.prompt_cache_hit_tokens,
+            "prompt_cache_miss_tokens": captured.prompt_cache_miss_tokens,
+            "usage_calls": [
+                {
+                    "prompt_tokens": e.prompt_tokens,
+                    "completion_tokens": e.completion_tokens,
+                    "total_tokens": e.total_tokens,
+                    "prompt_cache_hit_tokens": e.prompt_cache_hit_tokens,
+                    "prompt_cache_miss_tokens": e.prompt_cache_miss_tokens,
+                    "model_name": e.model_name,
+                    "provider_used": e.provider_used,
+                    "fallback_reason": e.fallback_reason,
+                }
+                for e in captured.calls
+            ],
+        }
+
+    return {
+        "model": fallback_model,
+        "provider_used": fallback_provider,
+        "fallback_reason": fallback_reason,
+        "prompt_tokens": fallback_p,
+        "completion_tokens": fallback_c,
+        "total_tokens": fallback_t,
+        "prompt_cache_hit_tokens": fallback_hit,
+        "prompt_cache_miss_tokens": fallback_miss,
+    }
+
+
 def _extract_json_dict(raw_text: str) -> dict[str, Any]:
     cleaned = (raw_text or "").strip()
     if cleaned.startswith("```"):
@@ -384,6 +435,7 @@ class RequestRouter:
                 await self.quota_manager.refund(user_id=req.user_id, feature="chat")
             raise
 
+        usage_payload = _collect_llm_usage_payload(answer_res)
         return {
             "status": answer_res.status,
             "answer": answer_res.answer,
@@ -392,12 +444,7 @@ class RequestRouter:
             "grounding_score": answer_res.grounding_score,
             "confidence_score": answer_res.confidence_score,
             "confidence_level": answer_res.confidence_level,
-            "model": answer_res.model,
-            "provider_used": answer_res.provider_used,
-            "fallback_reason": answer_res.fallback_reason,
-            "prompt_tokens": answer_res.prompt_tokens,
-            "completion_tokens": answer_res.completion_tokens,
-            "total_tokens": answer_res.total_tokens,
+            **usage_payload,
             "sources": [
                 {
                     "citation_order": src.citation_order,
@@ -499,15 +546,11 @@ class RequestRouter:
                     "confidence_level": conf.level,
                 }
 
+        usage_payload = _collect_llm_usage_payload(llm_resp)
         return {
             "answer": final_text,
             "quota_warning": quota_warning,
-            "model": llm_resp.model,
-            "provider_used": llm_resp.provider_used,
-            "fallback_reason": llm_resp.fallback_reason,
-            "prompt_tokens": llm_resp.prompt_tokens,
-            "completion_tokens": llm_resp.completion_tokens,
-            "total_tokens": llm_resp.total_tokens,
+            **usage_payload,
             **grounding_data,
             **confidence_data,
         }
@@ -527,108 +570,94 @@ class RequestRouter:
 
         adapter = _resolve_gemini_adapter()
         try:
-            if req.mode == "image_ocr":
-                if not req.image_base64 or not req.mime_type:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                        detail="image_base64 and mime_type are required for image_ocr mode.",
+            with start_llm_usage_scope():
+                if req.mode == "image_ocr":
+                    if not req.image_base64 or not req.mime_type:
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail="image_base64 and mime_type are required for image_ocr mode.",
+                        )
+                    if len(req.image_base64) > MAX_OCR_IMAGE_BASE64_CHARS:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail="Image payload exceeds maximum allowed size (10 MB).",
+                        )
+                    raw_bytes = base64.b64decode(req.image_base64)
+                    if len(raw_bytes) > MAX_OCR_IMAGE_BYTES:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail="Decoded image exceeds maximum allowed size (10 MB).",
+                        )
+                    extracted = await adapter.aextract_text_from_image(
+                        image_bytes=raw_bytes,
+                        mime_type=req.mime_type,
+                        prompt=req.prompt or None,
                     )
-                if len(req.image_base64) > MAX_OCR_IMAGE_BASE64_CHARS:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail="Image payload exceeds maximum allowed size (10 MB).",
-                    )
-                raw_bytes = base64.b64decode(req.image_base64)
-                if len(raw_bytes) > MAX_OCR_IMAGE_BYTES:
-                    raise HTTPException(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        detail="Decoded image exceeds maximum allowed size (10 MB).",
-                    )
-                extracted = await adapter.aextract_text_from_image(
-                    image_bytes=raw_bytes,
-                    mime_type=req.mime_type,
-                    prompt=req.prompt or None,
-                )
-                return {
-                    "text": extracted,
-                    "model": adapter.model,
-                    "provider_used": "google",
-                    "fallback_reason": "none",
-                    "prompt_tokens": 0,
-                    "completion_tokens": 0,
-                    "total_tokens": 0,
-                    "quota_warning": quota_warning,
-                }
+                    return {
+                        "text": extracted,
+                        "model": adapter.model,
+                        "provider_used": "google",
+                        "fallback_reason": "none",
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "quota_warning": quota_warning,
+                    }
 
-            if req.mode == "chat":
-                chat_msgs = [
-                    ChatMessage(role=m.get("role", "user"), content=m.get("content", ""))
-                    for m in req.messages
-                ]
-                llm_resp = await adapter.agenerate_chat(
-                    messages=chat_msgs,
-                    system_instruction=req.system_instruction,
-                    temperature=req.temperature if req.temperature is not None else 0.7,
-                    route_to_ollama=req.route_to_ollama,
-                    fallback_reason=req.fallback_reason,
-                )
-                return {
-                    "text": llm_resp.text,
-                    "model": llm_resp.model,
-                    "provider_used": llm_resp.provider_used,
-                    "fallback_reason": llm_resp.fallback_reason,
-                    "prompt_tokens": llm_resp.prompt_tokens,
-                    "completion_tokens": llm_resp.completion_tokens,
-                    "total_tokens": llm_resp.total_tokens,
-                    "finish_reason": llm_resp.finish_reason,
-                    "quota_warning": quota_warning,
-                }
+                if req.mode == "chat":
+                    chat_msgs = [
+                        ChatMessage(role=m.get("role", "user"), content=m.get("content", ""))
+                        for m in req.messages
+                    ]
+                    llm_resp = await adapter.agenerate_chat(
+                        messages=chat_msgs,
+                        system_instruction=req.system_instruction,
+                        temperature=req.temperature if req.temperature is not None else 0.7,
+                        route_to_ollama=req.route_to_ollama,
+                        fallback_reason=req.fallback_reason,
+                    )
+                    return {
+                        "text": llm_resp.text,
+                        **_collect_llm_usage_payload(llm_resp),
+                        "finish_reason": llm_resp.finish_reason,
+                        "quota_warning": quota_warning,
+                    }
 
-            if req.mode == "structured":
-                sys_inst = _build_dynamic_schema_instruction(
-                    req.system_instruction, req.json_schema
-                )
+                if req.mode == "structured":
+                    sys_inst = _build_dynamic_schema_instruction(
+                        req.system_instruction, req.json_schema
+                    )
+                    llm_resp = await adapter.agenerate_text(
+                        prompt=req.prompt,
+                        system_instruction=sys_inst,
+                        temperature=req.temperature if req.temperature is not None else 0.2,
+                        max_output_tokens=req.max_output_tokens,
+                        route_to_ollama=req.route_to_ollama,
+                        fallback_reason=req.fallback_reason,
+                    )
+                    parsed_json = _extract_json_dict(llm_resp.text)
+                    return {
+                        "parsed": parsed_json,
+                        "text": llm_resp.text,
+                        **_collect_llm_usage_payload(llm_resp),
+                        "quota_warning": quota_warning,
+                    }
+
+                # Default: mode == "text"
                 llm_resp = await adapter.agenerate_text(
                     prompt=req.prompt,
-                    system_instruction=sys_inst,
-                    temperature=req.temperature if req.temperature is not None else 0.2,
+                    system_instruction=req.system_instruction,
+                    temperature=req.temperature if req.temperature is not None else 0.7,
                     max_output_tokens=req.max_output_tokens,
                     route_to_ollama=req.route_to_ollama,
                     fallback_reason=req.fallback_reason,
                 )
-                parsed_json = _extract_json_dict(llm_resp.text)
                 return {
-                    "parsed": parsed_json,
                     "text": llm_resp.text,
-                    "model": llm_resp.model,
-                    "provider_used": llm_resp.provider_used,
-                    "fallback_reason": llm_resp.fallback_reason,
-                    "prompt_tokens": llm_resp.prompt_tokens,
-                    "completion_tokens": llm_resp.completion_tokens,
-                    "total_tokens": llm_resp.total_tokens,
+                    **_collect_llm_usage_payload(llm_resp),
+                    "finish_reason": llm_resp.finish_reason,
                     "quota_warning": quota_warning,
                 }
-
-            # Default: mode == "text"
-            llm_resp = await adapter.agenerate_text(
-                prompt=req.prompt,
-                system_instruction=req.system_instruction,
-                temperature=req.temperature if req.temperature is not None else 0.7,
-                max_output_tokens=req.max_output_tokens,
-                route_to_ollama=req.route_to_ollama,
-                fallback_reason=req.fallback_reason,
-            )
-            return {
-                "text": llm_resp.text,
-                "model": llm_resp.model,
-                "provider_used": llm_resp.provider_used,
-                "fallback_reason": llm_resp.fallback_reason,
-                "prompt_tokens": llm_resp.prompt_tokens,
-                "completion_tokens": llm_resp.completion_tokens,
-                "total_tokens": llm_resp.total_tokens,
-                "finish_reason": llm_resp.finish_reason,
-                "quota_warning": quota_warning,
-            }
         except Exception:
             if reserved and req.user_id is not None:
                 await self.quota_manager.refund(user_id=req.user_id, feature=req.feature)
@@ -745,12 +774,7 @@ class RequestRouter:
         return {
             "text": llm_resp.text,
             "quota_warning": quota_warning,
-            "model": llm_resp.model,
-            "provider_used": llm_resp.provider_used,
-            "fallback_reason": llm_resp.fallback_reason,
-            "prompt_tokens": llm_resp.prompt_tokens,
-            "completion_tokens": llm_resp.completion_tokens,
-            "total_tokens": llm_resp.total_tokens,
+            **_collect_llm_usage_payload(llm_resp),
         }
 
     async def handle_grade(self, req: InternalGradeRequest) -> dict[str, Any]:

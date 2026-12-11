@@ -21,7 +21,7 @@ from typing import Annotated, Any
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -388,6 +388,11 @@ class AIUsageRepository:
         Returns:
             SystemAnalyticsResult with overall metrics and breakdowns.
         """
+        success_latency = case(
+            (AIUsageLog.request_status == "success", AIUsageLog.latency_ms),
+            else_=None,
+        )
+
         # 1. Overall totals
         stmt_overall = (
             select(
@@ -400,7 +405,7 @@ class AIUsageRepository:
                 func.coalesce(func.sum(AIUsageLog.estimated_cost), Decimal("0.0")).label(
                     "estimated_cost"
                 ),
-                func.coalesce(func.avg(AIUsageLog.latency_ms), 0.0).label("avg_latency"),
+                func.coalesce(func.avg(success_latency), 0.0).label("avg_latency"),
             )
             .where(
                 AIUsageLog.created_at >= start_time,
@@ -423,7 +428,7 @@ class AIUsageRepository:
                 func.coalesce(func.sum(AIUsageLog.estimated_cost), Decimal("0.0")).label(
                     "estimated_cost"
                 ),
-                func.coalesce(func.avg(AIUsageLog.latency_ms), 0.0).label("avg_latency"),
+                func.coalesce(func.avg(success_latency), 0.0).label("avg_latency"),
             )
             .where(
                 AIUsageLog.created_at >= start_time,

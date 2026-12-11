@@ -11,7 +11,6 @@ from __future__ import annotations
 import inspect
 import logging
 import uuid
-from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -30,6 +29,12 @@ from app.core.ai_types import (
     ZERO_PRICING as ZERO_PRICING,
 )
 from app.core.ai_types import (
+    LLMUsageAccumulator as LLMUsageAccumulator,
+)
+from app.core.ai_types import (
+    LLMUsageEntry as LLMUsageEntry,
+)
+from app.core.ai_types import (
     ModelPricing as ModelPricing,
 )
 from app.core.ai_types import (
@@ -45,7 +50,10 @@ from app.core.ai_types import (
     consume_reserved_daily_tokens as consume_reserved_daily_tokens,
 )
 from app.core.ai_types import (
+    daily_token_budget_key,
     get_ai_usage_context,
+    start_llm_usage_scope,
+    summarize_usage_cost_and_billable,
 )
 from app.core.ai_types import (
     get_model_pricing as get_model_pricing,
@@ -89,8 +97,7 @@ class _RedisDailyTokenCounter:
 
     @staticmethod
     def _daily_budget_key(user_id: uuid.UUID) -> str:
-        today = datetime.now(UTC).strftime("%Y-%m-%d")
-        return f"edusense:tokens:daily:{user_id}:{today}"
+        return daily_token_budget_key(user_id)
 
     async def record_daily_tokens(self, *, user_id: uuid.UUID, tokens: int) -> int:
         amount = max(0, int(tokens))
@@ -150,16 +157,25 @@ class AIUsageLogger:
         completion_tokens: int = 0,
         *,
         provider: str | None = None,
+        prompt_cache_hit_tokens: int = 0,
+        prompt_cache_miss_tokens: int | None = None,
     ) -> float:
-        return calculate_cost(model_name, prompt_tokens, completion_tokens, provider=provider)
+        return calculate_cost(
+            model_name,
+            prompt_tokens,
+            completion_tokens,
+            provider=provider,
+            prompt_cache_hit_tokens=prompt_cache_hit_tokens,
+            prompt_cache_miss_tokens=prompt_cache_miss_tokens,
+        )
 
     async def log_ai_call(
         self,
         user_id: uuid.UUID,
         feature: str,
         model_name: str,
-        prompt_tokens: int = 0,
-        completion_tokens: int = 0,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
         total_tokens: int | None = None,
         latency_ms: int | None = None,
         request_status: str = "success",
@@ -231,15 +247,15 @@ class AIUsageLogger:
             or "none"
         ).strip().lower()
 
-        if estimated_cost is None:
-            cost_value = self.calculate_cost(
-                effective_model_name,
-                safe_prompt_tokens,
-                safe_completion_tokens,
-                provider=effective_provider_used,
-            )
-        else:
-            cost_value = max(0.0, float(estimated_cost))
+        computed_cost, billable_tokens = summarize_usage_cost_and_billable(
+            captured,
+            fallback_model=effective_model_name,
+            fallback_provider=effective_provider_used,
+            fallback_prompt_tokens=safe_prompt_tokens,
+            fallback_completion_tokens=safe_completion_tokens,
+            fallback_total_tokens=safe_total_tokens,
+        )
+        cost_value = computed_cost if estimated_cost is None else max(0.0, float(estimated_cost))
 
         safe_latency = max(0, latency_ms) if latency_ms is not None else None
         sanitized_error = sanitize_error_message(error_message)
@@ -247,9 +263,6 @@ class AIUsageLogger:
         budget_svc = token_budget_service or self._token_budget_service
         if budget_svc is not None:
             reserved_est = consume_reserved_daily_tokens(user_id)
-            billable_tokens = (
-                0 if effective_provider_used in _FREE_PROVIDERS else safe_total_tokens
-            )
             if reserved_est is not None:
                 await budget_svc.reconcile_actual_tokens(
                     user_id=user_id,
@@ -386,4 +399,5 @@ __all__ = [
     "peek_last_llm_usage",
     "record_last_llm_usage",
     "sanitize_error_message",
+    "start_llm_usage_scope",
 ]

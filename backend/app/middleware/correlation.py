@@ -13,6 +13,7 @@ from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.ai_types import start_llm_usage_scope
 from app.core.logging import (
     CORRELATION_ID_HEADER,
     correlation_id_ctx,
@@ -62,7 +63,8 @@ class CorrelationIDMiddleware:
             await send(message)
 
         try:
-            await self.app(scope, receive, send_wrapper)
+            with start_llm_usage_scope():
+                await self.app(scope, receive, send_wrapper)
         finally:
             latency_ms = (time.perf_counter() - start) * 1000.0
             method = scope.get("method", "")

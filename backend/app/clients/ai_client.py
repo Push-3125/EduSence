@@ -266,10 +266,33 @@ class RemoteLLMAdapter:
 
     @staticmethod
     def _record_usage(data: dict[str, Any]) -> None:
+        raw_calls = data.get("usage_calls")
+        if isinstance(raw_calls, list) and raw_calls:
+            for item in raw_calls:
+                if not isinstance(item, dict):
+                    continue
+                record_last_llm_usage(
+                    prompt_tokens=int(item.get("prompt_tokens", 0) or 0),
+                    completion_tokens=int(item.get("completion_tokens", 0) or 0),
+                    total_tokens=int(item.get("total_tokens", 0) or 0),
+                    prompt_cache_hit_tokens=int(item.get("prompt_cache_hit_tokens", 0) or 0),
+                    prompt_cache_miss_tokens=int(item.get("prompt_cache_miss_tokens", 0) or 0),
+                    model_name=str(item.get("model_name") or data.get("model") or ""),
+                    provider_used=str(
+                        item.get("provider_used") or data.get("provider_used") or "google"
+                    ),
+                    fallback_reason=str(
+                        item.get("fallback_reason") or data.get("fallback_reason") or "none"
+                    ),
+                )
+            return
+
         record_last_llm_usage(
             prompt_tokens=int(data.get("prompt_tokens", 0) or 0),
             completion_tokens=int(data.get("completion_tokens", 0) or 0),
             total_tokens=int(data.get("total_tokens", 0) or 0),
+            prompt_cache_hit_tokens=int(data.get("prompt_cache_hit_tokens", 0) or 0),
+            prompt_cache_miss_tokens=int(data.get("prompt_cache_miss_tokens", 0) or 0),
             model_name=str(data.get("model") or ""),
             provider_used=str(data.get("provider_used") or "google"),
             fallback_reason=str(data.get("fallback_reason") or "none"),
@@ -308,6 +331,8 @@ class RemoteLLMAdapter:
             finish_reason=data.get("finish_reason"),
             provider_used=str(data.get("provider_used") or "google"),
             fallback_reason=str(data.get("fallback_reason") or "none"),
+            prompt_cache_hit_tokens=int(data.get("prompt_cache_hit_tokens", 0) or 0),
+            prompt_cache_miss_tokens=int(data.get("prompt_cache_miss_tokens", 0) or 0),
         )
 
     async def agenerate_structured(
@@ -377,6 +402,8 @@ class RemoteLLMAdapter:
             finish_reason=data.get("finish_reason"),
             provider_used=str(data.get("provider_used") or "google"),
             fallback_reason=str(data.get("fallback_reason") or "none"),
+            prompt_cache_hit_tokens=int(data.get("prompt_cache_hit_tokens", 0) or 0),
+            prompt_cache_miss_tokens=int(data.get("prompt_cache_miss_tokens", 0) or 0),
         )
 
     async def aextract_text_from_image(

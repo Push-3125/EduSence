@@ -462,17 +462,10 @@ class StudyPlanService:
             )
 
         # 7. Record Telemetry (Invariant 4 & 7)
-        prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
-        completion_tokens = max(1, len(str(structured_plan.model_dump()).split()))
-        total_tokens = prompt_tokens + completion_tokens
-
         await self.usage_logger.log_ai_call(
             user_id=user_id,
             feature="study_plan",
             model_name=self.gemini_adapter.model,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
             latency_ms=latency_ms,
             request_status="success",
         )

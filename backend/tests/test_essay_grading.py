@@ -34,7 +34,12 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.providers.gemini_adapter import GeminiAdapter
-from app.providers.usage_logger import AIUsageLog, AIUsageLogger
+from app.providers.usage_logger import (
+    AIUsageLog,
+    AIUsageLogger,
+    consume_last_llm_usage,
+    record_last_llm_usage,
+)
 from app.repositories.practice_repo import (
     PracticeAnswerResult,
     PracticeAttempt,
@@ -307,6 +312,13 @@ class MockGeminiAdapter(GeminiAdapter):
         self.last_prompt = prompt
         self.last_system_instruction = system_instruction
 
+        record_last_llm_usage(
+            prompt_tokens=180,
+            completion_tokens=95,
+            total_tokens=275,
+            model_name=self.model,
+            provider_used="google",
+        )
         if self.response_double is not None:
             return self.response_double
 
@@ -406,8 +418,8 @@ class MockUsageLogger(AIUsageLogger):
         user_id: uuid.UUID,
         feature: str,
         model_name: str,
-        prompt_tokens: int = 0,
-        completion_tokens: int = 0,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
         total_tokens: int | None = None,
         latency_ms: int | None = None,
         request_status: str = "success",
@@ -418,14 +430,20 @@ class MockUsageLogger(AIUsageLogger):
         provider: str = "google",
         repository: Any = None,
     ) -> AIUsageLog | None:
+        captured = consume_last_llm_usage()
+        safe_p = captured.prompt_tokens if captured else int(prompt_tokens or 0)
+        safe_c = captured.completion_tokens if captured else int(completion_tokens or 0)
+        safe_t = captured.total_tokens if captured else (total_tokens or (safe_p + safe_c))
         self.logged_calls.append(
             {
                 "user_id": user_id,
                 "feature": feature,
-                "model_name": model_name,
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": total_tokens or (prompt_tokens + completion_tokens),
+                "model_name": (
+                    captured.model_name if captured and captured.model_name else model_name
+                ),
+                "prompt_tokens": safe_p,
+                "completion_tokens": safe_c,
+                "total_tokens": safe_t,
                 "latency_ms": latency_ms,
                 "request_status": request_status,
             }

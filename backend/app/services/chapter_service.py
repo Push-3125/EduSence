@@ -1127,7 +1127,7 @@ class ChapterService:
                 # Ensure reserved tokens are never stranded if usage_logger lacks token_budget_service (R-10).
                 if self.token_budget_service is not None:
                     leftover_reserved = consume_reserved_daily_tokens(user_id)
-                    if leftover_reserved > 0:
+                    if leftover_reserved is not None and leftover_reserved > 0:
                         await self.token_budget_service.reconcile_actual_tokens(
                             user_id=user_id,
                             estimated_tokens=leftover_reserved,
@@ -1245,9 +1245,6 @@ class ChapterService:
             user_id=user_id,
             feature=feature,
             model_name=model_name,
-            prompt_tokens=0,
-            completion_tokens=0,
-            total_tokens=0,
             latency_ms=latency_ms,
             request_status=status,
             error_message=error_message,
