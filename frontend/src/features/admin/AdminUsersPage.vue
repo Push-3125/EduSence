@@ -316,12 +316,12 @@ const handleResetFilters = () => {
 
     <!-- State 1: Loading -->
     <template v-if="isLoading">
-      <Card no-padding class="hidden md:block overflow-hidden">
+      <Card no-padding class="hidden lg:block overflow-hidden">
         <div class="p-4 space-y-3">
           <Skeleton v-for="n in 6" :key="n" class-name="h-12 w-full rounded-xl" />
         </div>
       </Card>
-      <div class="md:hidden space-y-3">
+      <div class="lg:hidden space-y-3">
         <Card v-for="n in 4" :key="n" class="p-4 space-y-3">
           <div class="flex justify-between">
             <Skeleton class-name="h-5 w-40" />
@@ -380,104 +380,117 @@ const handleResetFilters = () => {
     <!-- State 4: Desktop Data Table + Mobile Flat Cards -->
     <template v-if="!isLoading && !isError && students.length > 0">
       <!-- Desktop Data Table -->
-      <Card no-padding class="hidden md:block overflow-hidden">
-        <div class="overflow-x-auto">
-          <table class="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr class="border-b border-border bg-surface-container-low text-text-secondary">
-                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Người học</th>
-                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Vai trò</th>
-                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Gói dịch vụ</th>
-                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Trạng thái</th>
-                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Đăng nhập gần nhất</th>
-                <th scope="col" class="py-3 px-4 font-semibold text-right whitespace-nowrap">Thao tác</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-border">
-              <tr
-                v-for="s in students"
-                :key="s.id"
-                class="hover:bg-surface-container-low/70 transition-colors"
-              >
-                <td class="py-3.5 px-4 max-w-[280px]">
-                  <p class="font-bold text-sm text-text-primary truncate">
-                    {{ s.full_name }}
-                  </p>
-                  <p class="text-xs font-mono text-text-secondary truncate">
-                    {{ s.email }}
-                  </p>
-                  <p v-if="s.university || s.major" class="text-[11px] text-text-muted mt-0.5 truncate">
-                    {{ [s.university, s.major].filter(Boolean).join(' • ') }}
-                  </p>
-                </td>
-                <td class="py-3.5 px-4 whitespace-nowrap">
-                  <Badge :variant="s.roles.includes('admin') ? 'primary' : 'neutral'">
-                    {{ s.roles.includes('admin') ? 'Quản trị' : 'Học viên' }}
-                  </Badge>
-                </td>
-                <td class="py-3.5 px-4 whitespace-nowrap">
-                  <Badge :variant="s.current_plan_code === 'pro' ? 'lavender' : 'neutral'">
-                    {{ s.current_plan_code.toUpperCase() }}
-                  </Badge>
-                </td>
-                <td class="py-3.5 px-4 whitespace-nowrap">
-                  <Badge :variant="s.is_active ? 'success' : 'danger'">
-                    {{ s.is_active ? 'Hoạt động' : 'Đã khóa' }}
-                  </Badge>
-                </td>
-                <td class="py-3.5 px-4 whitespace-nowrap font-mono tabular-nums text-text-secondary">
-                  {{
-                    s.last_login_at
-                      ? new Date(s.last_login_at).toLocaleDateString('vi-VN')
-                      : 'Chưa ghi nhận'
-                  }}
-                </td>
-                <td class="py-3.5 px-4 whitespace-nowrap">
-                  <div class="flex items-center justify-end gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      :aria-label="`Chi tiết ${s.email}`"
-                      @click="detailUserId = s.id"
-                    >
-                      <template #leftIcon>
-                        <Eye class="w-3.5 h-3.5" />
-                      </template>
-                      Chi tiết
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      :aria-label="`Đổi gói ${s.email}`"
-                      @click="openPlanModal(s)"
-                    >
-                      <template #leftIcon>
-                        <Crown class="w-3.5 h-3.5 text-primary-text" />
-                      </template>
-                      Đổi gói
-                    </Button>
-                    <Button
-                      :variant="s.is_active ? 'outline' : 'primary'"
-                      size="sm"
-                      :aria-label="`${s.is_active ? 'Khóa tài khoản' : 'Mở khóa'} ${s.email}`"
-                      @click="openStatusModal(s)"
-                    >
-                      <template #leftIcon>
-                        <Lock v-if="s.is_active" class="w-3.5 h-3.5 text-error" />
-                        <Unlock v-else class="w-3.5 h-3.5" />
-                      </template>
-                      {{ s.is_active ? 'Khóa' : 'Mở khóa' }}
-                    </Button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+      <Card no-padding class="hidden lg:block overflow-hidden">
+        <table class="table-fixed w-full border-collapse text-xs">
+          <colgroup>
+            <col class="w-[27%]" />
+            <col class="w-[10%]" />
+            <col class="w-[10%]" />
+            <col class="w-[12%]" />
+            <col class="w-[14%]" />
+            <col class="w-[27%]" />
+          </colgroup>
+          <thead>
+            <tr class="border-b border-border bg-surface-container-low text-text-secondary">
+              <th scope="col" class="py-3 px-2.5 xl:px-3.5 text-center font-semibold whitespace-nowrap">Người học</th>
+              <th scope="col" class="py-3 px-2.5 xl:px-3.5 text-center font-semibold whitespace-nowrap">Vai trò</th>
+              <th scope="col" class="py-3 px-2.5 xl:px-3.5 text-center font-semibold whitespace-nowrap">Gói dịch vụ</th>
+              <th scope="col" class="py-3 px-2.5 xl:px-3.5 text-center font-semibold whitespace-nowrap">Trạng thái</th>
+              <th scope="col" class="py-3 px-2.5 xl:px-3.5 text-center font-semibold whitespace-nowrap">Đăng nhập gần nhất</th>
+              <th scope="col" class="py-3 px-2.5 xl:px-3.5 text-center font-semibold whitespace-nowrap">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border">
+            <tr
+              v-for="s in students"
+              :key="s.id"
+              class="hover:bg-surface-container-low/70 transition-colors"
+            >
+              <td class="py-3.5 px-2.5 xl:px-3.5 text-left align-middle">
+                <p class="font-bold text-sm text-text-primary truncate" :title="s.full_name">
+                  {{ s.full_name }}
+                </p>
+                <p class="text-xs font-mono text-text-secondary truncate" :title="s.email">
+                  {{ s.email }}
+                </p>
+                <p
+                  v-if="s.university || s.major"
+                  class="text-[11px] text-text-muted mt-0.5 truncate"
+                  :title="[s.university, s.major].filter(Boolean).join(' • ')"
+                >
+                  {{ [s.university, s.major].filter(Boolean).join(' • ') }}
+                </p>
+              </td>
+              <td class="py-3.5 px-2.5 xl:px-3.5 text-center align-middle whitespace-nowrap">
+                <Badge :variant="s.roles.includes('admin') ? 'primary' : 'neutral'">
+                  {{ s.roles.includes('admin') ? 'Quản trị' : 'Học viên' }}
+                </Badge>
+              </td>
+              <td class="py-3.5 px-2.5 xl:px-3.5 text-center align-middle whitespace-nowrap">
+                <Badge :variant="s.current_plan_code === 'pro' ? 'lavender' : 'neutral'">
+                  {{ s.current_plan_code.toUpperCase() }}
+                </Badge>
+              </td>
+              <td class="py-3.5 px-2.5 xl:px-3.5 text-center align-middle whitespace-nowrap">
+                <Badge :variant="s.is_active ? 'success' : 'danger'">
+                  {{ s.is_active ? 'Hoạt động' : 'Đã khóa' }}
+                </Badge>
+              </td>
+              <td class="py-3.5 px-2.5 xl:px-3.5 text-center align-middle whitespace-nowrap font-mono tabular-nums text-text-secondary">
+                {{
+                  s.last_login_at
+                    ? new Date(s.last_login_at).toLocaleDateString('vi-VN')
+                    : 'Chưa ghi nhận'
+                }}
+              </td>
+              <td class="py-3.5 px-2.5 xl:px-3.5 text-center align-middle whitespace-nowrap">
+                <div class="flex flex-wrap xl:flex-nowrap items-center justify-center gap-1.5">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    class="!px-2.5"
+                    :aria-label="`Chi tiết ${s.email}`"
+                    @click="detailUserId = s.id"
+                  >
+                    <template #leftIcon>
+                      <Eye class="w-3.5 h-3.5" />
+                    </template>
+                    Chi tiết
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    class="!px-2.5"
+                    :aria-label="`Đổi gói ${s.email}`"
+                    @click="openPlanModal(s)"
+                  >
+                    <template #leftIcon>
+                      <Crown class="w-3.5 h-3.5 text-primary-text" />
+                    </template>
+                    Đổi gói
+                  </Button>
+                  <Button
+                    :variant="s.is_active ? 'outline' : 'primary'"
+                    size="sm"
+                    class="!px-2.5"
+                    :aria-label="`${s.is_active ? 'Khóa tài khoản' : 'Mở khóa'} ${s.email}`"
+                    @click="openStatusModal(s)"
+                  >
+                    <template #leftIcon>
+                      <Lock v-if="s.is_active" class="w-3.5 h-3.5 text-error" />
+                      <Unlock v-else class="w-3.5 h-3.5" />
+                    </template>
+                    {{ s.is_active ? 'Khóa' : 'Mở khóa' }}
+                  </Button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </Card>
 
-      <!-- Mobile Flat Cards (no nested bordered boxes) -->
-      <div class="md:hidden space-y-3">
+      <!-- Mobile & Tablet Flat Cards (no nested bordered boxes) -->
+      <div class="lg:hidden space-y-3">
         <Card
           v-for="s in students"
           :key="`mobile-${s.id}`"

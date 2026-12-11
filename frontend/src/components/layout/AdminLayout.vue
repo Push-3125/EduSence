@@ -23,7 +23,7 @@ const handleLogout = async () => {
       <!-- Admin Sidebar -->
       <aside
         aria-label="Điều hướng quản trị"
-        class="hidden md:flex flex-col w-68 bg-surface border-r border-border shrink-0 sticky top-0 h-screen overflow-y-auto"
+        class="hidden md:flex flex-col w-60 xl:w-64 bg-surface border-r border-border shrink-0 sticky top-0 h-screen overflow-y-auto"
       >
         <div class="h-16 px-6 border-b border-border flex items-center justify-between shrink-0">
           <div class="flex items-center gap-3">
@@ -194,7 +194,7 @@ const handleLogout = async () => {
           </nav>
         </header>
 
-        <main class="flex-1 px-4 sm:px-7 lg:px-[4.5rem] py-4 sm:py-5 lg:py-6 max-w-[var(--page-max-width)] w-full mx-auto">
+        <main class="flex-1 px-4 sm:px-6 lg:px-8 py-4 sm:py-5 lg:py-6 max-w-[var(--page-max-width)] w-full mx-auto">
           <RouterView />
         </main>
       </div>
