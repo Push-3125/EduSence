@@ -582,3 +582,14 @@ async def test_grading_tier4_degraded_drains_leaked_usage_before_returning() -> 
         assert res["grading_tier"] == "tier4_degraded"
         assert consume_last_llm_usage() is None
 
+
+def test_default_deepseek_model_is_deepseek_flash(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.core.ai_types import get_model_pricing
+    from app.core.config import Settings
+
+    monkeypatch.delenv("DEEPSEEK_MODEL", raising=False)
+    fresh_settings = Settings(_env_file=None)
+    assert fresh_settings.deepseek_model == "deepseek-flash"
+    assert get_model_pricing("deepseek-flash", provider="deepseek").input_cost_per_million == 0.30
+
+

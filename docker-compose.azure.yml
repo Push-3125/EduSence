@@ -115,7 +115,7 @@ x-ai-provider-env: &ai-provider-env
   DEEPSEEK_ENABLED: ${DEEPSEEK_ENABLED:-true}
   DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
   DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
-  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   GEMINI_API_KEYS: ${GEMINI_API_KEYS:-}
   GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}

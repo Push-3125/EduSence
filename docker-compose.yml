@@ -110,7 +110,7 @@ x-ai-provider-env: &ai-provider-env
   DEEPSEEK_ENABLED:
   DEEPSEEK_API_KEY:
   DEEPSEEK_BASE_URL:
-  DEEPSEEK_MODEL:
+  DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
   OLLAMA_ENABLED: ${OLLAMA_ENABLED:-true}
   OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
   OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:3b}

@@ -264,7 +264,7 @@ class Settings(BaseSettings):
     deepseek_enabled: bool = Field(default=True, alias="DEEPSEEK_ENABLED")
     deepseek_api_key: str | None = Field(default=None, alias="DEEPSEEK_API_KEY")
     deepseek_base_url: str = Field(default="https://api.deepseek.com", alias="DEEPSEEK_BASE_URL")
-    deepseek_model: str = Field(default="deepseek-chat", alias="DEEPSEEK_MODEL")
+    deepseek_model: str = Field(default="deepseek-flash", alias="DEEPSEEK_MODEL")
 
     # Jev AI Provider (RAG relevance filtering & rubric grading)
     jev_enabled: bool = Field(default=False, alias="JEV_ENABLED")
