@@ -19,11 +19,27 @@ export interface QuotaValidationResult {
 const FEATURE_LABELS: Record<string, string> = {
   rag_chat: 'Hỏi đáp tài liệu (RAG)',
   rag: 'Hỏi đáp tài liệu (RAG)',
-  question_generation: 'Tạo bộ câu hỏi AI',
+  chat: 'Trò chuyện AI chung',
+  question_generation: 'Tạo câu hỏi theo môn',
+  question_generation_course: 'Tạo câu hỏi theo môn',
+  question_generation_custom: 'Tạo câu hỏi tùy chỉnh',
   document_summarization: 'Tóm tắt tài liệu',
+  summary: 'Tóm tắt tài liệu',
+  course_summary: 'Tóm tắt môn học',
+  chapter_summary_cache: 'Tóm tắt chương (cache)',
   essay_grading: 'Chấm bài tự luận AI',
+  grading: 'Chấm bài tự luận AI',
   study_plan: 'Lập kế hoạch học tập',
   study_plan_generation: 'Lập kế hoạch học tập',
+  assignment_gen: 'Tạo bài tập (cũ)',
+  assignment_ai_review: 'Đánh giá bài tập (cũ)',
+};
+
+const STORAGE_STATUS_LABELS: Record<string, string> = {
+  embedded: 'Đã nhúng',
+  pending: 'Đang chờ',
+  processing: 'Đang xử lý',
+  failed: 'Lỗi',
 };
 
 const LOG_STATUS_LABELS: Record<string, string> = {
@@ -51,6 +67,43 @@ export function formatBytes(bytes: number): string {
 export function formatFeatureLabel(feature: string): string {
   const key = feature.trim().toLowerCase();
   return FEATURE_LABELS[key] || feature.replace(/_/g, ' ');
+}
+
+export function formatStorageStatusLabel(status: string): string {
+  const key = status.trim().toLowerCase();
+  return STORAGE_STATUS_LABELS[key] || status;
+}
+
+export function formatLatency(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) {
+    return '0ms';
+  }
+  if (ms < 1000) {
+    return `${Math.round(ms)}ms`;
+  }
+  if (ms < 59950) {
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+  const totalSeconds = Math.round(ms / 1000);
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return secs > 0 ? `${mins}p ${secs}s` : `${mins}p`;
+}
+
+export function formatUsdCost(cost: number | null | undefined): string {
+  if (cost === null || cost === undefined || !Number.isFinite(cost) || cost <= 0) {
+    return '$0.00';
+  }
+  if (cost < 0.0001) {
+    return '< $0.0001';
+  }
+  if (cost < 0.01) {
+    return `$${cost.toFixed(4)}`;
+  }
+  if (cost < 1) {
+    return `$${cost.toFixed(3)}`;
+  }
+  return `$${cost.toFixed(2)}`;
 }
 
 export function formatLogStatusLabel(status: string): string {

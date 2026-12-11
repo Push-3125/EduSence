@@ -22,8 +22,11 @@ import Skeleton from '../../components/ui/Skeleton.vue';
 import {
   formatBytes,
   formatFeatureLabel,
+  formatLatency,
   formatLogStatusLabel,
+  formatStorageStatusLabel,
   formatTokens,
+  formatUsdCost,
 } from './adminUtils';
 import {
   useSystemOverview,
@@ -38,6 +41,7 @@ import {
 // Query parameters for analytics, jobs, top users, and telemetry logs
 const days = ref<number>(30);
 const topLimit = ref<number>(10);
+const showAllFeatures = ref<boolean>(false);
 
 // Query parameters for GET /admin/ai/logs
 const logPage = ref<number>(1);
@@ -174,6 +178,41 @@ const handleRefreshAll = () => {
 
 const getFeaturePct = (featureTokens: number) =>
   Math.min(100, Math.round((featureTokens / (ai.value?.total_tokens || 1)) * 100));
+
+const visibleFeatures = computed(() => {
+  const list = ai.value?.by_feature ?? [];
+  return showAllFeatures.value ? list : list.slice(0, 5);
+});
+
+const avgCostPerRequest = computed(() => {
+  if (!ai.value || !ai.value.total_requests) return 0;
+  return ai.value.estimated_cost / ai.value.total_requests;
+});
+
+const FALLBACK_FEATURE_KEYS = [
+  'rag_chat',
+  'question_generation_course',
+  'course_summary',
+  'study_plan',
+  'grading',
+];
+
+const featureFilterOptions = computed(() => {
+  const keys = ai.value?.by_feature?.length
+    ? ai.value.by_feature.map((item) => item.feature)
+    : FALLBACK_FEATURE_KEYS;
+  const seen = new Set<string>();
+  return keys
+    .filter((key) => {
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((key) => ({
+      value: key,
+      label: formatFeatureLabel(key),
+    }));
+});
 </script>
 
 <template>
@@ -282,7 +321,7 @@ const getFeaturePct = (featureTokens: number) =>
             {{ formatTokens(ai.total_tokens) }}
           </p>
           <p class="text-[11px] text-text-muted mt-0.5 tabular-nums">
-            Độ trễ TB: {{ ai.average_latency_ms }}ms
+            Độ trễ TB: {{ formatLatency(ai.average_latency_ms) }}
           </p>
         </div>
         <Activity class="w-8 h-8 text-primary-text shrink-0" :stroke-width="2.2" />
@@ -301,10 +340,10 @@ const getFeaturePct = (featureTokens: number) =>
         <div>
           <p class="text-xs text-text-secondary font-semibold">Chi phí ước tính</p>
           <p class="text-2xl font-mono font-extrabold text-success mt-1 tabular-nums">
-            ${{ ai.estimated_cost }}
+            {{ formatUsdCost(ai.estimated_cost) }}
           </p>
           <p class="text-[11px] text-text-muted mt-0.5 tabular-nums">
-            Người dùng hoạt động: {{ overview ? `${overview.active_users}/${overview.total_users}` : '—' }}
+            TB {{ formatUsdCost(avgCostPerRequest) }} / lượt
           </p>
         </div>
         <DollarSign class="w-8 h-8 text-success shrink-0" :stroke-width="2.2" />
@@ -358,7 +397,7 @@ const getFeaturePct = (featureTokens: number) =>
         <template v-else>
           <div class="space-y-3">
             <div
-              v-for="f in ai.by_feature"
+              v-for="f in visibleFeatures"
               :key="f.feature"
               class="p-3.5 rounded-xl border border-border space-y-2"
             >
@@ -376,11 +415,21 @@ const getFeaturePct = (featureTokens: number) =>
               </div>
               <div class="flex justify-between items-center text-xs font-mono text-text-secondary tabular-nums">
                 <span>
-                  {{ f.total_tokens.toLocaleString() }} tokens ({{ getFeaturePct(f.total_tokens) }}%) • ${{ f.estimated_cost }}
+                  {{ f.total_tokens.toLocaleString('vi-VN') }} tokens ({{ getFeaturePct(f.total_tokens) }}%) • {{ formatUsdCost(f.estimated_cost) }}
                 </span>
-                <span>Độ trễ TB: {{ f.average_latency_ms }}ms</span>
+                <span>Độ trễ TB: {{ formatLatency(f.average_latency_ms) }}</span>
               </div>
             </div>
+          </div>
+
+          <div v-if="ai.by_feature.length > 5" class="flex justify-center pt-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              @click="showAllFeatures = !showAllFeatures"
+            >
+              {{ showAllFeatures ? 'Thu gọn' : `Xem tất cả (${ai.by_feature.length} tính năng)` }}
+            </Button>
           </div>
 
           <div
@@ -416,29 +465,45 @@ const getFeaturePct = (featureTokens: number) =>
           <p class="text-xs font-bold text-text-primary">Không thể tải thông số tác vụ nền</p>
           <Button variant="outline" size="sm" @click="refetchJobs()">Thử tải lại</Button>
         </div>
-        <div
-          v-else-if="jobs"
-          class="bg-surface-container-low border border-border p-4 rounded-xl space-y-2.5 text-xs text-text-primary"
-        >
-          <div class="flex justify-between items-center">
-            <span class="text-text-secondary">Trạng thái Worker:</span>
-            <Badge variant="success">{{ jobs.worker_status }}</Badge>
+        <div v-else-if="jobs" class="space-y-3 text-xs text-text-primary">
+          <div class="bg-surface-container-low border border-border p-3.5 rounded-xl flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-text-secondary">Trạng thái Worker:</span>
+              <Badge :variant="jobs.worker_status.toLowerCase() === 'healthy' ? 'success' : 'warning'">
+                {{ jobs.worker_status }}
+              </Badge>
+            </div>
+            <div class="flex items-center gap-3 font-mono tabular-nums text-text-secondary">
+              <span>Tổng việc ({{ jobs.days }}n): <strong class="text-text-primary">{{ jobs.total_jobs }}</strong></span>
+              <span v-if="overview">• Tài khoản hoạt động: <strong class="text-text-primary">{{ overview.active_users }}/{{ overview.total_users }}</strong></span>
+            </div>
           </div>
-          <div class="flex justify-between font-mono tabular-nums">
-            <span class="text-text-secondary font-sans">Tổng công việc ({{ jobs.days }} ngày):</span>
-            <span class="font-bold">{{ jobs.total_jobs }}</span>
-          </div>
-          <div class="flex justify-between font-mono tabular-nums">
-            <span class="text-text-secondary font-sans">Hoàn thành / Đang chạy / Hàng đợi:</span>
-            <span class="font-bold text-success">
-              {{ jobs.completed_jobs }} / {{ jobs.running_jobs }} / {{ jobs.queued_jobs }}
-            </span>
-          </div>
-          <div class="flex justify-between font-mono tabular-nums">
-            <span class="text-text-secondary font-sans">Thất bại (Tỷ lệ lỗi):</span>
-            <span class="font-bold text-error">
-              {{ jobs.failed_jobs }} ({{ jobs.failure_rate }}%)
-            </span>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div class="p-2.5 rounded-xl bg-success-container/60 border border-success-border text-center">
+              <span class="text-[11px] font-medium text-on-success-container block">Hoàn thành</span>
+              <span class="text-sm font-extrabold font-mono tabular-nums text-success">
+                {{ jobs.completed_jobs }}
+              </span>
+            </div>
+            <div class="p-2.5 rounded-xl bg-info-container/60 border border-info-border text-center">
+              <span class="text-[11px] font-medium text-on-info-container block">Đang chạy</span>
+              <span class="text-sm font-extrabold font-mono tabular-nums text-info">
+                {{ jobs.running_jobs }}
+              </span>
+            </div>
+            <div class="p-2.5 rounded-xl bg-warning-container/60 border border-warning-border text-center">
+              <span class="text-[11px] font-medium text-on-warning-container block">Hàng đợi</span>
+              <span class="text-sm font-extrabold font-mono tabular-nums text-warning">
+                {{ jobs.queued_jobs }}
+              </span>
+            </div>
+            <div class="p-2.5 rounded-xl bg-error-container/60 border border-error-border text-center">
+              <span class="text-[11px] font-medium text-on-error-container block">Thất bại ({{ jobs.failure_rate }}%)</span>
+              <span class="text-sm font-extrabold font-mono tabular-nums text-error">
+                {{ jobs.failed_jobs }}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -453,18 +518,23 @@ const getFeaturePct = (featureTokens: number) =>
           <p class="text-xs font-bold text-text-primary">Không thể tải phân bổ trạng thái lưu trữ</p>
           <Button variant="outline" size="sm" @click="refetchStorage()">Thử tải lại</Button>
         </div>
-        <div v-else-if="storage" class="grid grid-cols-3 gap-2 pt-1">
-          <div
-            v-for="st in storage.by_status"
-            :key="st.status"
-            class="p-2.5 rounded-xl bg-surface-container-low border border-border text-center"
-          >
-            <span class="text-[11px] font-mono uppercase text-text-secondary block">
-              {{ st.status }}
-            </span>
-            <span class="text-sm font-extrabold text-text-primary font-mono tabular-nums">
-              {{ st.count }} tài liệu
-            </span>
+        <div v-else-if="storage" class="space-y-2 pt-1">
+          <p class="text-[11px] font-semibold text-text-secondary">
+            Trạng thái xử lý tài liệu
+          </p>
+          <div class="grid grid-cols-3 gap-2">
+            <div
+              v-for="st in storage.by_status"
+              :key="st.status"
+              class="p-2.5 rounded-xl bg-surface-container-low border border-border text-center"
+            >
+              <span class="text-[11px] font-semibold text-text-secondary block">
+                {{ formatStorageStatusLabel(st.status) }}
+              </span>
+              <span class="text-sm font-extrabold text-text-primary font-mono tabular-nums">
+                {{ st.count }} tài liệu
+              </span>
+            </div>
           </div>
         </div>
       </Card>
@@ -504,7 +574,7 @@ const getFeaturePct = (featureTokens: number) =>
               <span class="font-bold text-primary-text block">
                 {{ u.total_requests }} lượt ({{ formatTokens(u.total_tokens) }} token)
               </span>
-              <span class="text-text-secondary">${{ u.estimated_cost }}</span>
+              <span class="text-text-secondary">{{ formatUsdCost(u.estimated_cost) }}</span>
             </div>
           </div>
         </div>
@@ -555,10 +625,13 @@ const getFeaturePct = (featureTokens: number) =>
         class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-border"
       >
         <div>
-          <h2 class="text-base font-extrabold text-text-primary">
-            Nhật ký truy vấn AI
-          </h2>
-          <p class="text-xs text-text-secondary">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="text-base font-extrabold text-text-primary">
+              Nhật ký truy vấn AI
+            </h2>
+            <Badge variant="neutral">Toàn bộ lịch sử</Badge>
+          </div>
+          <p class="text-xs text-text-secondary mt-0.5">
             Lịch sử chi tiết các lệnh gọi mô hình ngôn ngữ lớn, độ trễ và trạng thái xử lý.
           </p>
         </div>
@@ -571,11 +644,13 @@ const getFeaturePct = (featureTokens: number) =>
             @change="handleLogFeatureChange"
           >
             <option value="">Mọi tính năng</option>
-            <option value="rag_chat">Hỏi đáp tài liệu (RAG)</option>
-            <option value="question_generation">Tạo bộ câu hỏi AI</option>
-            <option value="document_summarization">Tóm tắt tài liệu</option>
-            <option value="essay_grading">Chấm bài tự luận AI</option>
-            <option value="study_plan">Lập kế hoạch học tập</option>
+            <option
+              v-for="opt in featureFilterOptions"
+              :key="opt.value"
+              :value="opt.value"
+            >
+              {{ opt.label }}
+            </option>
           </select>
 
           <select
@@ -645,10 +720,10 @@ const getFeaturePct = (featureTokens: number) =>
                   {{ log.total_tokens }} ({{ log.prompt_tokens }}/{{ log.completion_tokens }})
                 </td>
                 <td class="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
-                  {{ log.latency_ms ?? 0 }}ms
+                  {{ formatLatency(log.latency_ms) }}
                 </td>
                 <td class="py-2.5 px-3 font-mono text-success tabular-nums whitespace-nowrap">
-                  ${{ log.estimated_cost }}
+                  {{ formatUsdCost(log.estimated_cost) }}
                 </td>
                 <td class="py-2.5 px-3 whitespace-nowrap">
                   <Badge :variant="log.request_status === 'success' ? 'success' : 'danger'">

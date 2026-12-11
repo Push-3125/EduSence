@@ -5,8 +5,11 @@ import path from 'node:path';
 import {
   formatBytes,
   formatFeatureLabel,
+  formatLatency,
   formatLogStatusLabel,
+  formatStorageStatusLabel,
   formatTokens,
+  formatUsdCost,
   isQuotaDraftDirty,
   toQuotaDraftStrings,
   validateQuotaDraft,
@@ -49,12 +52,39 @@ describe('Admin UI formatting, validation, and API guards', () => {
     assert.equal(formatBytes(1.5 * 1024 * 1024 * 1024), '1.50 GB');
   });
 
-  it('maps AI feature keys and log status to Vietnamese labels', () => {
+  it('maps AI feature keys, storage statuses, and log statuses to Vietnamese labels', () => {
     assert.equal(formatFeatureLabel('rag_chat'), 'Hỏi đáp tài liệu (RAG)');
-    assert.equal(formatFeatureLabel('essay_grading'), 'Chấm bài tự luận AI');
+    assert.equal(formatFeatureLabel('question_generation_course'), 'Tạo câu hỏi theo môn');
+    assert.equal(formatFeatureLabel('course_summary'), 'Tóm tắt môn học');
+    assert.equal(formatFeatureLabel('chapter_summary_cache'), 'Tóm tắt chương (cache)');
+    assert.equal(formatFeatureLabel('grading'), 'Chấm bài tự luận AI');
+    assert.equal(formatFeatureLabel('chat'), 'Trò chuyện AI chung');
+    assert.equal(formatFeatureLabel('assignment_gen'), 'Tạo bài tập (cũ)');
+    assert.equal(formatFeatureLabel('assignment_ai_review'), 'Đánh giá bài tập (cũ)');
     assert.equal(formatFeatureLabel('custom_task'), 'custom task');
+    assert.equal(formatStorageStatusLabel('embedded'), 'Đã nhúng');
+    assert.equal(formatStorageStatusLabel('pending'), 'Đang chờ');
+    assert.equal(formatStorageStatusLabel('failed'), 'Lỗi');
     assert.equal(formatLogStatusLabel('success'), 'Thành công');
     assert.equal(formatLogStatusLabel('failed'), 'Thất bại');
+  });
+
+  it('formats latencies across ms, seconds, and minutes with 60s carry', () => {
+    assert.equal(formatLatency(null), '0ms');
+    assert.equal(formatLatency(0), '0ms');
+    assert.equal(formatLatency(420), '420ms');
+    assert.equal(formatLatency(43030.43), '43.0s');
+    assert.equal(formatLatency(59950), '1p');
+    assert.equal(formatLatency(60000), '1p');
+    assert.equal(formatLatency(293301.43), '4p 53s');
+  });
+
+  it('formats USD costs cleanly across micro and macro ranges', () => {
+    assert.equal(formatUsdCost(0), '$0.00');
+    assert.equal(formatUsdCost(0.00005), '< $0.0001');
+    assert.equal(formatUsdCost(0.000488), '$0.0005');
+    assert.equal(formatUsdCost(0.069904), '$0.070');
+    assert.equal(formatUsdCost(12.345), '$12.35');
   });
 
   it('treats blank token_limit_per_day as unlimited (null) and validates bounds', () => {
