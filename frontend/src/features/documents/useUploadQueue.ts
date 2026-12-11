@@ -3,11 +3,20 @@ import { useQueryClient } from '@tanstack/vue-query';
 import { uploadDocument, getDocument } from '../../api/documents';
 import { useAuthStore } from '../../stores/auth';
 import { useUIStore } from '../../stores/ui';
-import type { DocumentData, DocumentRole } from '../../types';
+import type {
+  Body_upload_document_api_v1_documents_upload_post,
+  DocumentData,
+  DocumentRole,
+} from '../../types';
 
 export const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024; // 20 MB (Free default)
 export const PRO_MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB (Pro cap)
 export const MAX_CONCURRENT_UPLOADS = 2;
+export const DEFAULT_RATE_LIMIT_RETRY_MS = 5_000;
+export const MIN_RATE_LIMIT_WAIT_MS = 1_000;
+export const MAX_RATE_LIMIT_WAIT_MS = 120_000;
+export const RATE_LIMIT_RESUME_BUFFER_MS = 250;
+export const MAX_RATE_LIMIT_RETRIES = 5;
 
 export function getMaxFileSizeBytesForPlan(planCode?: string | null): number {
   return (planCode || '').trim().toLowerCase() === 'pro'
@@ -37,7 +46,47 @@ export interface UploadQueueItem {
   docId?: string;
   error?: string;
   abortController?: AbortController;
+  rateLimitRetries?: number;
+  rateLimitUntil?: number;
   createdAt: number;
+}
+
+export function extractRateLimitRetryAfterMs(
+  err: unknown,
+  fallbackMs: number = DEFAULT_RATE_LIMIT_RETRY_MS,
+): number | null {
+  if (!err || typeof err !== 'object') {
+    return null;
+  }
+
+  const candidate = err as {
+    status?: unknown;
+    code?: unknown;
+    details?: unknown;
+    retry_after?: unknown;
+  };
+  if (candidate.status !== 429) {
+    return null;
+  }
+  if (
+    candidate.code !== undefined &&
+    candidate.code !== 'RATE_LIMIT_EXCEEDED' &&
+    candidate.code !== 'HTTP_429'
+  ) {
+    return null;
+  }
+
+  let rawRetryAfter: unknown = candidate.retry_after;
+  if (rawRetryAfter === undefined && candidate.details && typeof candidate.details === 'object') {
+    rawRetryAfter = (candidate.details as Record<string, unknown>).retry_after;
+  }
+
+  if (typeof rawRetryAfter === 'number' && Number.isFinite(rawRetryAfter) && rawRetryAfter > 0) {
+    const ms = Math.ceil(rawRetryAfter) * 1000;
+    return Math.min(MAX_RATE_LIMIT_WAIT_MS, Math.max(MIN_RATE_LIMIT_WAIT_MS, ms));
+  }
+
+  return Math.min(MAX_RATE_LIMIT_WAIT_MS, Math.max(MIN_RATE_LIMIT_WAIT_MS, fallbackMs));
 }
 
 export function formatFileSize(bytes: number): string {
@@ -68,39 +117,131 @@ export function getFileTypeBadge(filename: string): { label: string; color: stri
   }
 }
 
-export function useUploadQueue() {
+export interface UploadQueueDeps {
+  uploadFn: (
+    payload: Body_upload_document_api_v1_documents_upload_post,
+    options?: { signal?: AbortSignal },
+  ) => Promise<DocumentData>;
+  getDocumentFn: (documentId: string) => Promise<DocumentData>;
+  getPlanCode: () => string;
+  invalidateQueries: (keys: string[][]) => void;
+  addToast: (toast: { title: string; description?: string; variant: 'success' | 'error' | 'info' | 'warning' }) => void;
+  showUpgradePrompt: (payload: {
+    title: string;
+    message: string;
+    limitType: string;
+    ctaLabel: string;
+  }) => void;
+  now?: () => number;
+  retryBufferMs?: number;
+  maxRateLimitRetries?: number;
+  nextUploadDelayMs?: number;
+  enqueueDelayMs?: number;
+  progressTickMs?: number;
+}
+
+export function createUploadQueue(deps: UploadQueueDeps) {
   const items = ref<UploadQueueItem[]>([]);
-  const queryClient = useQueryClient();
-  const uiStore = useUIStore();
+  const now = deps.now ?? (() => Date.now());
+  const retryBufferMs = deps.retryBufferMs ?? RATE_LIMIT_RESUME_BUFFER_MS;
+  const maxRateLimitRetries = deps.maxRateLimitRetries ?? MAX_RATE_LIMIT_RETRIES;
+  const nextUploadDelayMs = deps.nextUploadDelayMs ?? 100;
+  const enqueueDelayMs = deps.enqueueDelayMs ?? 50;
+  const progressTickMs = deps.progressTickMs ?? 400;
 
   const pollingTimeouts = new Map<string, ReturnType<typeof setTimeout>>();
-
-  onUnmounted(() => {
-    pollingTimeouts.forEach((timeoutId) => clearTimeout(timeoutId));
-    pollingTimeouts.clear();
-  });
+  const progressIntervals = new Map<string, ReturnType<typeof setInterval>>();
+  let nextTriggerTimer: ReturnType<typeof setTimeout> | null = null;
+  let rateLimitResumeTimer: ReturnType<typeof setTimeout> | null = null;
+  let rateLimitPauseUntil = 0;
+  let rateLimitScheduledUntil = 0;
+  let disposed = false;
 
   const updateItem = (id: string, patch: Partial<UploadQueueItem>) => {
     items.value = items.value.map((item) => (item.id === id ? { ...item, ...patch } : item));
   };
 
+  const clearProgressInterval = (itemId: string) => {
+    const interval = progressIntervals.get(itemId);
+    if (interval !== undefined) {
+      clearInterval(interval);
+      progressIntervals.delete(itemId);
+    }
+  };
+
+  const scheduleTrigger = (delayMs: number) => {
+    if (disposed) return;
+    if (nextTriggerTimer !== null) {
+      clearTimeout(nextTriggerTimer);
+    }
+    nextTriggerTimer = setTimeout(() => {
+      nextTriggerTimer = null;
+      triggerNextUploads();
+    }, delayMs);
+  };
+
+  const scheduleRateLimitResume = (targetUntilMs: number) => {
+    if (disposed) return;
+    if (rateLimitResumeTimer !== null && targetUntilMs <= rateLimitScheduledUntil) {
+      return;
+    }
+    if (rateLimitResumeTimer !== null) {
+      clearTimeout(rateLimitResumeTimer);
+    }
+    rateLimitScheduledUntil = targetUntilMs;
+    const delayMs = Math.max(0, targetUntilMs - now());
+    rateLimitResumeTimer = setTimeout(() => {
+      rateLimitResumeTimer = null;
+      rateLimitScheduledUntil = 0;
+      const remainingMs = rateLimitPauseUntil - now();
+      if (remainingMs > 50) {
+        scheduleRateLimitResume(rateLimitPauseUntil);
+        return;
+      }
+      rateLimitPauseUntil = 0;
+      items.value = items.value.map((it) =>
+        it.status === 'pending' && it.rateLimitUntil !== undefined
+          ? { ...it, rateLimitUntil: undefined }
+          : it,
+      );
+      triggerNextUploads();
+    }, delayMs);
+  };
+
+  const dispose = () => {
+    disposed = true;
+    pollingTimeouts.forEach((timeoutId) => clearTimeout(timeoutId));
+    pollingTimeouts.clear();
+    progressIntervals.forEach((intervalId) => clearInterval(intervalId));
+    progressIntervals.clear();
+    if (nextTriggerTimer !== null) {
+      clearTimeout(nextTriggerTimer);
+      nextTriggerTimer = null;
+    }
+    if (rateLimitResumeTimer !== null) {
+      clearTimeout(rateLimitResumeTimer);
+      rateLimitResumeTimer = null;
+    }
+    rateLimitPauseUntil = 0;
+    rateLimitScheduledUntil = 0;
+  };
+
   const startCeleryPolling = (queueItemId: string, docId: string, filename: string) => {
-    const startTime = Date.now();
+    const startTime = now();
     const MAX_POLL_MS = 180_000;
 
     const poll = async () => {
+      if (disposed) return;
       try {
-        const doc: DocumentData = await getDocument(docId);
+        const doc: DocumentData = await deps.getDocumentFn(docId);
 
         if (doc.status === 'embedded') {
           updateItem(queueItemId, {
             status: 'completed',
             progress: 100,
           });
-          void queryClient.invalidateQueries({ queryKey: ['documents'] });
-          void queryClient.invalidateQueries({ queryKey: ['course-materials'] });
-          void queryClient.invalidateQueries({ queryKey: ['courses'] });
-          uiStore.addToast({
+          deps.invalidateQueries([['documents'], ['course-materials'], ['courses']]);
+          deps.addToast({
             title: 'Xử lý hoàn tất',
             description: `Tài liệu "${filename}" đã được trích xuất và sẵn sàng hỏi đáp AI.`,
             variant: 'success',
@@ -118,8 +259,8 @@ export function useUploadQueue() {
             status: 'failed',
             error: friendlyError,
           });
-          void queryClient.invalidateQueries({ queryKey: ['documents'] });
-          uiStore.addToast({
+          deps.invalidateQueries([['documents']]);
+          deps.addToast({
             title: isScanned ? 'Không hỗ trợ PDF dạng ảnh scan' : 'Bóc tách thất bại',
             description: isScanned
               ? `Tài liệu "${filename}" là PDF ảnh scan chưa có lớp chữ. Vui lòng dùng PDF có thể chọn/copy được chữ.`
@@ -130,7 +271,7 @@ export function useUploadQueue() {
           return;
         }
 
-        if (Date.now() - startTime < MAX_POLL_MS) {
+        if (now() - startTime < MAX_POLL_MS) {
           const timer = setTimeout(poll, 2500);
           pollingTimeouts.set(docId, timer);
         } else {
@@ -141,7 +282,7 @@ export function useUploadQueue() {
           pollingTimeouts.delete(docId);
         }
       } catch {
-        if (Date.now() - startTime < MAX_POLL_MS) {
+        if (now() - startTime < MAX_POLL_MS) {
           const timer = setTimeout(poll, 3000);
           pollingTimeouts.set(docId, timer);
         } else {
@@ -159,6 +300,14 @@ export function useUploadQueue() {
   };
 
   const triggerNextUploads = () => {
+    if (disposed) return;
+
+    const nowMs = now();
+    if (nowMs < rateLimitPauseUntil) {
+      scheduleRateLimitResume(rateLimitPauseUntil);
+      return;
+    }
+
     const currentList = items.value;
     const uploadingCount = currentList.filter((item) => item.status === 'uploading').length;
     const availableSlots = MAX_CONCURRENT_UPLOADS - uploadingCount;
@@ -173,6 +322,8 @@ export function useUploadQueue() {
       updateItem(item.id, {
         status: 'uploading',
         progress: 20,
+        error: undefined,
+        rateLimitUntil: undefined,
         abortController: controller,
       });
 
@@ -183,28 +334,30 @@ export function useUploadQueue() {
           }
           return it;
         });
-      }, 400);
+      }, progressTickMs);
+      progressIntervals.set(item.id, progressInterval);
 
-      uploadDocument(
-        {
-          file: item.file,
-          title: item.title,
-          course_id: item.courseId,
-          document_role: item.documentRole,
-        },
-        { signal: controller.signal },
-      )
+      deps
+        .uploadFn(
+          {
+            file: item.file,
+            title: item.title,
+            course_id: item.courseId,
+            document_role: item.documentRole,
+          },
+          { signal: controller.signal },
+        )
         .then((doc) => {
-          clearInterval(progressInterval);
+          clearProgressInterval(item.id);
           updateItem(item.id, {
             status: 'processing',
             progress: 90,
             docId: doc.id,
+            rateLimitRetries: 0,
+            rateLimitUntil: undefined,
           });
 
-          void queryClient.invalidateQueries({ queryKey: ['documents'] });
-          void queryClient.invalidateQueries({ queryKey: ['course-materials'] });
-          void queryClient.invalidateQueries({ queryKey: ['courses'] });
+          deps.invalidateQueries([['documents'], ['course-materials'], ['courses']]);
 
           if (doc.status === 'embedded') {
             updateItem(item.id, {
@@ -216,22 +369,45 @@ export function useUploadQueue() {
           }
         })
         .catch((err: unknown) => {
-          clearInterval(progressInterval);
+          clearProgressInterval(item.id);
           if (controller.signal.aborted) {
             updateItem(item.id, {
               status: 'aborted',
               error: 'Đã hủy tải lên.',
+              rateLimitUntil: undefined,
             });
-          } else {
-            const msg = err instanceof Error ? err.message : undefined;
-            updateItem(item.id, {
-              status: 'failed',
-              error: msg || 'Tải lên thất bại. Vui lòng thử lại.',
-            });
+            return;
           }
+
+          const retryAfterMs = extractRateLimitRetryAfterMs(err);
+          const currentItem = items.value.find((it) => it.id === item.id);
+          const attempts = (currentItem?.rateLimitRetries ?? item.rateLimitRetries ?? 0) + 1;
+
+          if (retryAfterMs !== null && attempts <= maxRateLimitRetries) {
+            const waitMs = retryAfterMs + retryBufferMs;
+            const resumeAt = Math.max(rateLimitPauseUntil, now() + waitMs);
+            rateLimitPauseUntil = resumeAt;
+            updateItem(item.id, {
+              status: 'pending',
+              progress: 0,
+              error: undefined,
+              abortController: undefined,
+              rateLimitRetries: attempts,
+              rateLimitUntil: resumeAt,
+            });
+            scheduleRateLimitResume(resumeAt);
+            return;
+          }
+
+          const msg = err instanceof Error ? err.message : undefined;
+          updateItem(item.id, {
+            status: 'failed',
+            error: msg || 'Tải lên thất bại. Vui lòng thử lại.',
+            rateLimitUntil: undefined,
+          });
         })
         .finally(() => {
-          setTimeout(triggerNextUploads, 100);
+          scheduleTrigger(nextUploadDelayMs);
         });
     });
   };
@@ -239,8 +415,7 @@ export function useUploadQueue() {
   const enqueueFiles = (files: File[], courseId?: string | null, documentRole?: DocumentRole) => {
     if (!files || files.length === 0) return;
 
-    const authStore = useAuthStore();
-    const planCode = (authStore.user?.current_plan_code || 'free').trim().toLowerCase();
+    const planCode = (deps.getPlanCode() || 'free').trim().toLowerCase();
     const maxBytes = getMaxFileSizeBytesForPlan(planCode);
     const maxMb = Math.round(maxBytes / (1024 * 1024));
     let triggeredUpgradePrompt = false;
@@ -261,7 +436,7 @@ export function useUploadQueue() {
         error = `Dung lượng ${formatFileSize(file.size)} vượt quá giới hạn ${maxMb}MB của gói ${planCode.toUpperCase()}.`;
         if (planCode !== 'pro' && file.size <= PRO_MAX_FILE_SIZE_BYTES && !triggeredUpgradePrompt) {
           triggeredUpgradePrompt = true;
-          uiStore.showUpgradePrompt({
+          deps.showUpgradePrompt({
             title: 'Tệp vượt giới hạn gói Free (20 MB)',
             message: `Tệp "${file.name}" (${formatFileSize(file.size)}) vượt quá giới hạn 20 MB của gói Free. Nâng cấp Pro để tải tệp tối đa 50 MB và 500 trang.`,
             limitType: 'file_size_mb',
@@ -271,7 +446,7 @@ export function useUploadQueue() {
       }
 
       return {
-        id: `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+        id: `${now()}-${Math.random().toString(36).substring(2, 9)}`,
         file,
         title: file.name,
         courseId,
@@ -279,12 +454,12 @@ export function useUploadQueue() {
         status,
         progress: 0,
         error,
-        createdAt: Date.now(),
+        createdAt: now(),
       };
     });
 
     items.value = [...items.value, ...newItems];
-    setTimeout(triggerNextUploads, 50);
+    scheduleTrigger(enqueueDelayMs);
   };
 
   const removeItem = (id: string) => {
@@ -292,6 +467,7 @@ export function useUploadQueue() {
     if (item?.abortController) {
       item.abortController.abort();
     }
+    clearProgressInterval(id);
     if (item?.docId) {
       const timer = pollingTimeouts.get(item.docId);
       if (timer) {
@@ -306,11 +482,11 @@ export function useUploadQueue() {
     items.value = items.value.map((it) => {
       if (it.id === id && it.abortController) {
         it.abortController.abort();
-        return { ...it, status: 'aborted', error: 'Người dùng đã hủy.' };
+        return { ...it, status: 'aborted', error: 'Người dùng đã hủy.', rateLimitUntil: undefined };
       }
       return it;
     });
-    setTimeout(triggerNextUploads, 100);
+    scheduleTrigger(nextUploadDelayMs);
   };
 
   const retryItem = (id: string) => {
@@ -322,11 +498,13 @@ export function useUploadQueue() {
           progress: 0,
           error: undefined,
           abortController: undefined,
+          rateLimitRetries: 0,
+          rateLimitUntil: undefined,
         };
       }
       return it;
     });
-    setTimeout(triggerNextUploads, 50);
+    scheduleTrigger(enqueueDelayMs);
   };
 
   const clearCompleted = () => {
@@ -348,5 +526,38 @@ export function useUploadQueue() {
     cancelItem,
     retryItem,
     clearCompleted,
+    dispose,
+  };
+}
+
+export function useUploadQueue() {
+  const queryClient = useQueryClient();
+  const uiStore = useUIStore();
+
+  const queue = createUploadQueue({
+    uploadFn: uploadDocument,
+    getDocumentFn: getDocument,
+    getPlanCode: () => useAuthStore().user?.current_plan_code || 'free',
+    invalidateQueries: (keys) => {
+      keys.forEach((queryKey) => {
+        void queryClient.invalidateQueries({ queryKey });
+      });
+    },
+    addToast: (toast) => uiStore.addToast(toast),
+    showUpgradePrompt: (payload) => uiStore.showUpgradePrompt(payload),
+  });
+
+  onUnmounted(() => {
+    queue.dispose();
+  });
+
+  return {
+    items: queue.items,
+    activeCount: queue.activeCount,
+    enqueueFiles: queue.enqueueFiles,
+    removeItem: queue.removeItem,
+    cancelItem: queue.cancelItem,
+    retryItem: queue.retryItem,
+    clearCompleted: queue.clearCompleted,
   };
 }

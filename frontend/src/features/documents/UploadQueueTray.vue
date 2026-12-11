@@ -176,7 +176,13 @@ const activeCount = computed(
             <span class="font-mono text-[10px]">{{ formatFileSize(item.file.size) }}</span>
 
             <span class="font-medium flex items-center gap-1">
-              <span v-if="item.status === 'pending'" class="text-slate-400">Đang chờ lượt...</span>
+              <span
+                v-if="item.status === 'pending' && item.rateLimitUntil"
+                class="text-amber-600 font-medium"
+              >
+                Đang chờ giới hạn tải lên...
+              </span>
+              <span v-else-if="item.status === 'pending'" class="text-slate-400">Đang chờ lượt...</span>
 
               <span v-else-if="item.status === 'uploading'" class="text-[#6D28D9] font-bold flex items-center gap-1">
                 <Loader2 class="w-3 h-3 animate-spin text-[#7C3AED]" />
