@@ -21,15 +21,28 @@ const onUpgradePromptEvent = (event: Event) => {
   }
 };
 
+const onRateLimitedEvent = (event: Event) => {
+  const detail = (event as CustomEvent<{ title?: string; message?: string }>).detail;
+  if (detail && detail.message) {
+    uiStore.addToast({
+      title: detail.title || 'Thao tác quá nhanh',
+      description: detail.message,
+      variant: 'warning',
+    });
+  }
+};
+
 onMounted(() => {
   if (!authStore.isInitialized) {
     void authStore.restoreSession();
   }
   window.addEventListener('edusense:upgrade-prompt', onUpgradePromptEvent);
+  window.addEventListener('edusense:rate-limited', onRateLimitedEvent);
 });
 
 onUnmounted(() => {
   window.removeEventListener('edusense:upgrade-prompt', onUpgradePromptEvent);
+  window.removeEventListener('edusense:rate-limited', onRateLimitedEvent);
 });
 </script>
 

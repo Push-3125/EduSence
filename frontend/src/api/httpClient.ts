@@ -47,15 +47,80 @@ function redirectToLoginOnAuthFailure(): void {
   }
 }
 
-export function normalizeApiError(status: number, payload: unknown): ApiError {
+let lastRateLimitToastAt = 0;
+const RATE_LIMIT_TOAST_COOLDOWN_MS = 2000;
+
+export function parseRetryAfterSeconds(
+  retryAfterHeader?: string | null,
+  payload?: unknown,
+): number | null {
+  if (retryAfterHeader) {
+    const trimmed = retryAfterHeader.trim();
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return Math.ceil(numeric);
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (!Number.isNaN(parsedDate)) {
+      const diffSec = Math.ceil((parsedDate - Date.now()) / 1000);
+      if (diffSec > 0) {
+        return diffSec;
+      }
+    }
+  }
+
+  if (payload && typeof payload === 'object') {
+    const errObj = (payload as { error?: Record<string, unknown> }).error;
+    if (errObj && typeof errObj === 'object') {
+      const direct = errObj.retry_after;
+      if (typeof direct === 'number' && Number.isFinite(direct) && direct > 0) {
+        return Math.ceil(direct);
+      }
+      const details = errObj.details;
+      if (details && typeof details === 'object') {
+        const nested = (details as Record<string, unknown>).retry_after;
+        if (typeof nested === 'number' && Number.isFinite(nested) && nested > 0) {
+          return Math.ceil(nested);
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+export function formatRateLimitMessage(retryAfterSeconds: number | null): string {
+  if (retryAfterSeconds !== null && retryAfterSeconds > 0) {
+    return `Bạn thao tác hơi nhanh, vui lòng thử lại sau ${retryAfterSeconds} giây.`;
+  }
+  return 'Bạn thao tác hơi nhanh, vui lòng thử lại sau ít giây.';
+}
+
+export function normalizeApiError(
+  status: number,
+  payload: unknown,
+  retryAfterHeader?: string | null,
+): ApiError {
+  const retryAfterSeconds = status === 429 ? parseRetryAfterSeconds(retryAfterHeader, payload) : null;
+
   if (payload && typeof payload === 'object') {
     const maybeRuntime = payload as Partial<RuntimeErrorEnvelope>;
     if (maybeRuntime.error && typeof maybeRuntime.error === 'object') {
+      const code = maybeRuntime.error.code || (status === 429 ? 'RATE_LIMIT_EXCEEDED' : `HTTP_${status}`);
+      const isRateLimit = status === 429 && (code === 'RATE_LIMIT_EXCEEDED' || code === 'HTTP_429');
+      const existingDetails =
+        maybeRuntime.error.details && typeof maybeRuntime.error.details === 'object'
+          ? (maybeRuntime.error.details as Record<string, unknown>)
+          : undefined;
       return new ApiError({
         status,
-        code: maybeRuntime.error.code || `HTTP_${status}`,
-        message: maybeRuntime.error.message || 'Đã xảy ra lỗi khi xử lý yêu cầu.',
-        details: maybeRuntime.error.details,
+        code,
+        message: isRateLimit
+          ? formatRateLimitMessage(retryAfterSeconds)
+          : maybeRuntime.error.message || 'Đã xảy ra lỗi khi xử lý yêu cầu.',
+        details: isRateLimit
+          ? { ...(existingDetails ?? {}), retry_after: retryAfterSeconds }
+          : maybeRuntime.error.details,
       });
     }
 
@@ -74,6 +139,15 @@ export function normalizeApiError(status: number, payload: unknown): ApiError {
         details: maybeValidation.detail,
       });
     }
+  }
+
+  if (status === 429) {
+    return new ApiError({
+      status,
+      code: 'RATE_LIMIT_EXCEEDED',
+      message: formatRateLimitMessage(retryAfterSeconds),
+      details: { retry_after: retryAfterSeconds },
+    });
   }
 
   return new ApiError({
@@ -238,13 +312,28 @@ async function executeRawRequest(
   }
 
   if (!response.ok) {
-    const apiErr = normalizeApiError(response.status, payload);
+    const retryAfterHeader = response.headers.get('retry-after');
+    const apiErr = normalizeApiError(response.status, payload, retryAfterHeader);
     if (typeof window !== 'undefined') {
       const errDetails =
         apiErr.details && typeof apiErr.details === 'object'
           ? (apiErr.details as Record<string, unknown>)
           : null;
-      if (apiErr.code === 'PLAN_LIMIT_EXCEEDED') {
+      if (apiErr.status === 429 && apiErr.code === 'RATE_LIMIT_EXCEEDED') {
+        const now = Date.now();
+        if (now - lastRateLimitToastAt >= RATE_LIMIT_TOAST_COOLDOWN_MS) {
+          lastRateLimitToastAt = now;
+          window.dispatchEvent(
+            new CustomEvent('edusense:rate-limited', {
+              detail: {
+                title: 'Thao tác quá nhanh',
+                message: apiErr.message,
+                retryAfter: typeof errDetails?.retry_after === 'number' ? errDetails.retry_after : null,
+              },
+            })
+          );
+        }
+      } else if (apiErr.code === 'PLAN_LIMIT_EXCEEDED') {
         window.dispatchEvent(
           new CustomEvent('edusense:upgrade-prompt', {
             detail: {

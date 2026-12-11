@@ -92,7 +92,10 @@ async function extractErrorFromFailedResponse(response: Response): Promise<ApiEr
         details: payload,
       });
     }
-    return normalizeApiError(response.status, payload);
+    return normalizeApiError(response.status, payload, response.headers.get('retry-after'));
+  }
+  if (response.status === 429) {
+    return normalizeApiError(response.status, null, response.headers.get('retry-after'));
   }
   const text = (await response.text().catch(() => '')).trim();
   return new ApiError({
