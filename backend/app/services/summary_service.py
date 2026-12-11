@@ -51,6 +51,7 @@ from app.services.token_budget_service import (
     TokenBudgetService,
     count_tokens,
     fit_contexts_to_token_budget,
+    fit_prompt_to_budget,
     get_feature_token_budget,
     get_token_budget_service,
 )
@@ -319,22 +320,23 @@ class SummaryService:
             model_name = batch_result.model_name
             total_batches = batch_result.total_batches
         else:
-            packed = fit_contexts_to_token_budget(source_texts, feature="summary")
-            contexts = ([clo_context] if clo_context else []) + packed
             system_base = SUMMARY_SYSTEM_INSTRUCTIONS[clean_type]
             if clean_scope == "document_outline":
                 system_base += "\nChế độ 'document_outline': Tập trung lập dàn ý mục lục tổng quan và các chủ đề chính của tài liệu."  # noqa: E501
-            isolated_prompt = self.sanitizer.build_isolated_prompt(
+            budgeted = fit_prompt_to_budget(
+                sanitizer=self.sanitizer,
                 system_base=system_base,
                 user_query=f"Hãy tạo bản tóm tắt mức '{clean_type}' (phạm vi: '{clean_scope}') cho tài liệu này.",
-                retrieved_contexts=contexts,
+                required_contexts=[clo_context] if clo_context else None,
+                contexts=source_texts,
+                feature="summary",
             )
 
             start_time = time.monotonic()
 
             async def _generate_doc_summary(system_inst: str, route_ollama: bool) -> Any:
                 return await self.gemini_adapter.agenerate_text(
-                    prompt=isolated_prompt.user_content,
+                    prompt=budgeted.user_content,
                     system_instruction=system_inst,
                     max_output_tokens=budget.max_output_tokens,
                     route_to_ollama=route_ollama,
@@ -343,10 +345,10 @@ class SummaryService:
             outcome = await run_grounded_generation(
                 user_id=user_id,
                 plan_code=plan_code,
-                system_instruction=isolated_prompt.system_instruction,
-                user_content=isolated_prompt.user_content,
+                system_instruction=budgeted.system_instruction,
+                user_content=budgeted.user_content,
                 max_output_tokens=budget.max_output_tokens,
-                source_texts=packed,
+                source_texts=list(budgeted.kept_contexts) or source_texts,
                 generate_fn=_generate_doc_summary,
                 extract_text_fn=lambda resp: resp.text if hasattr(resp, "text") else str(resp),
                 token_budget_service=self.token_budget_service,

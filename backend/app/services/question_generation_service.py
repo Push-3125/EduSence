@@ -43,7 +43,7 @@ from app.core.interfaces import (
     LLMAdapterProtocol,
     UsageLoggerProtocol,
 )
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS
 from app.repositories.chapter_repo import ChapterRepository, CourseChapter, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.clo_repo import CLORepository, get_clo_repo
@@ -66,10 +66,11 @@ from app.services.quota_service import (
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
-    count_tokens,
     fit_contexts_to_token_budget,
+    fit_prompt_to_budget,
     get_feature_token_budget,
     get_token_budget_service,
+    truncate_text_to_tokens,
 )
 from app.services.usage_service import get_usage_logger
 
@@ -1372,20 +1373,31 @@ class QuestionGenerationService:
             f"Ensure rigorous conceptual understanding, test higher-order thinking (Bloom's taxonomy), and avoid "
             f"trivial recall. "
             f"Each question MUST test a distinct concept or angle; NEVER repeat or paraphrase the same question within the set.\n\n"  # noqa: E501
-            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         user_query = (
             f"Generate {num_questions} academic questions (type: {clean_type}, difficulty: {clean_diff}) "
             f"from this document."
         )
-        isolated_prompt = self.sanitizer.build_isolated_prompt(
+        budgeted_prompt = fit_prompt_to_budget(
+            sanitizer=self.sanitizer,
             system_base=system_base,
             user_query=user_query,
-            retrieved_contexts=valid_chunks,
+            contexts=valid_chunks,
+            response_schema=GeneratedQuestionSet,
+            feature="question_gen",
         )
 
-        # 5. Atomic quota reservation before LLM call with Question Bank Fallback
+        # 5. Atomic quota reservation & optional token budget check before LLM call
+        route_to_ollama = False
+        if self.token_budget_service is not None:
+            q_budget = get_feature_token_budget("question_gen")
+            est_tokens = budgeted_prompt.total_input_tokens + q_budget.max_output_tokens
+            decision = await self.token_budget_service.check_and_reserve_daily_tokens(
+                user_id=user_id, estimated_tokens=est_tokens, plan_code=plan_code
+            )
+            route_to_ollama = decision.route_to_ollama
+
         start_time = time.monotonic()
         try:
             async with self.quota_service.reserve(
@@ -1393,11 +1405,20 @@ class QuestionGenerationService:
                 plan_code=plan_code,
                 feature="question_gen",
             ):
-                generated_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
-                    prompt=isolated_prompt.user_content,
-                    response_schema=GeneratedQuestionSet,
-                    system_instruction=isolated_prompt.system_instruction,
-                )
+                if route_to_ollama:
+                    generated_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
+                        prompt=budgeted_prompt.user_content,
+                        response_schema=GeneratedQuestionSet,
+                        system_instruction=budgeted_prompt.system_instruction,
+                        route_to_ollama=True,
+                        fallback_reason="budget_exceeded",
+                    )
+                else:
+                    generated_set = await self.gemini_adapter.agenerate_structured(
+                        prompt=budgeted_prompt.user_content,
+                        response_schema=GeneratedQuestionSet,
+                        system_instruction=budgeted_prompt.system_instruction,
+                    )
         except (
             QuotaExceededError,
             GeminiRateLimitError,
@@ -1573,24 +1594,29 @@ class QuestionGenerationService:
             if avoid_lines
             else ""
         )
+        if avoid_block:
+            avoid_block = truncate_text_to_tokens(avoid_block, 400).strip()
         system_base = (
             f"Bạn là chuyên gia khảo thí của EduSense. Hãy bổ sung chính xác {total_ask} câu hỏi HOÀN TOÀN MỚI "
             f"(khác hẳn về tình huống/góc độ/khái niệm so với các câu đã có) cho môn '{course_name}', mức độ '{difficulty}':\n"  # noqa: E501
             + "\n".join(parts)
             + (f"\n{avoid_block}\n" if avoid_block else "\n")
-            + f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n{AI_JSON_FORMAT_INSTRUCTIONS}"
+            + f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
-        contexts = ([clo_context] if clo_context else []) + sampled_chunks
-        isolated = self.sanitizer.build_isolated_prompt(
+        budgeted = fit_prompt_to_budget(
+            sanitizer=self.sanitizer,
             system_base=system_base,
             user_query=f"Sinh bổ sung {total_ask} câu hỏi mới không trùng lặp cho môn '{course_name}'.",
-            retrieved_contexts=contexts,
+            required_contexts=[clo_context] if clo_context else None,
+            contexts=sampled_chunks,
+            response_schema=GeneratedQuestionSet,
+            feature="question_gen",
         )
         try:
             extra_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
-                prompt=isolated.user_content,
+                prompt=budgeted.user_content,
                 response_schema=GeneratedQuestionSet,
-                system_instruction=isolated.system_instruction,
+                system_instruction=budgeted.system_instruction,
                 route_to_ollama=route_to_ollama,
             )
         except Exception as exc:
@@ -1961,6 +1987,8 @@ class QuestionGenerationService:
         objective_instructions = self._resolve_course_objective_instructions(
             course=course, chapters=selected_chapters
         )
+        if objective_instructions:
+            objective_instructions = truncate_text_to_tokens(objective_instructions, 450).strip()
 
         # YC 9 / Audit #9: 70% weak chapters + 30% reinforcement with progressive difficulty
         weakness_instruction = ""
@@ -2003,12 +2031,14 @@ class QuestionGenerationService:
                 logger.warning("Failed to fetch existing question stems for prompt avoidance: %s", avoid_exc)
 
         avoid_existing_block = (
-            "\nCÁC CÂU HỎI ĐÃ TỒN TẠI TRONG MÔN (TUYỆT ĐỐI KHÔNG HỎI LẠI CÙNG Ý — hãy tạo câu mới ở góc độ tình huống, tính toán, so sánh hoặc phân tích lỗi):\n"  # noqa: E501
+            "\nCÁC CÂU HỎI ĐÃ TỒN TẠI TRONG MÔN (TUYỆT ĐỐI KHÔNG HỎI LẠI CÙNG Ý — hãy tạo câu mới ở góc độ tình huống, tình huống số liệu, so sánh hoặc phân tích lỗi):\n"  # noqa: E501
             + "\n".join(f"- {line}" for line in db_avoid_contents[:30])
             + "\n"
             if db_avoid_contents
             else ""
         )
+        if avoid_existing_block:
+            avoid_existing_block = f"\n{truncate_text_to_tokens(avoid_existing_block, 400).strip()}\n"
 
         # Build isolated prompt ONLY for the delta (total_deficit = N - K)
         req_mc = deficit_counts["multiple_choice"]
@@ -2043,28 +2073,27 @@ class QuestionGenerationService:
             + "3. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n"  # noqa: E501
             + "4. Với câu 'short_answer', luôn cung cấp 'accepted_synonyms' gồm các từ đồng nghĩa/viết tắt hợp lệ.\n"
             + "5. Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, gắn đúng mã CLO vào 'clo_codes' (không tự bịa mã ngoài danh sách).\n"  # noqa: E501
-            + f"\n{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n{AI_JSON_FORMAT_INSTRUCTIONS}"
+            + f"\n{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         user_query = (
             f"Tạo bộ {total_deficit} câu hỏi tự định nghĩa ({req_mc} multiple_choice, "
             f"{req_sa} short_answer, {req_es} essay, độ khó {clean_diff}) cho môn '{course.name}'."
         )
-        prompt_contexts = ([clo_context] if clo_context else []) + sampled_chunks
-        isolated_prompt = self.sanitizer.build_isolated_prompt(
+        budgeted_custom = fit_prompt_to_budget(
+            sanitizer=self.sanitizer,
             system_base=system_base,
             user_query=user_query,
-            retrieved_contexts=prompt_contexts,
+            required_contexts=[clo_context] if clo_context else None,
+            contexts=sampled_chunks,
+            response_schema=GeneratedQuestionSet,
+            feature="question_gen",
         )
 
         # Audit #4/#5: Fail-closed daily token budget check before calling LLM
         route_to_ollama = False
         if self.token_budget_service is not None:
             q_budget = get_feature_token_budget("question_gen")
-            est_tokens = (
-                count_tokens(isolated_prompt.system_instruction)
-                + count_tokens(isolated_prompt.user_content)
-                + q_budget.max_output_tokens
-            )
+            est_tokens = budgeted_custom.total_input_tokens + q_budget.max_output_tokens
             decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                 user_id=user_id, estimated_tokens=est_tokens, plan_code=plan_code
             )
@@ -2079,9 +2108,9 @@ class QuestionGenerationService:
                 feature="question_gen",
             ):
                 generated_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
-                    prompt=isolated_prompt.user_content,
+                    prompt=budgeted_custom.user_content,
                     response_schema=GeneratedQuestionSet,
-                    system_instruction=isolated_prompt.system_instruction,
+                    system_instruction=budgeted_custom.system_instruction,
                     route_to_ollama=route_to_ollama,
                 )
         except (
@@ -2444,6 +2473,8 @@ class QuestionGenerationService:
         objective_instructions = self._resolve_course_objective_instructions(
             course=course, chapters=target_chapters
         )
+        if objective_instructions:
+            objective_instructions = truncate_text_to_tokens(objective_instructions, 450).strip()
 
         # 4. Build isolated prompt
         chapter_context = (
@@ -2464,26 +2495,24 @@ class QuestionGenerationService:
             + "5. Mỗi câu hỏi trong bộ đề phải kiểm tra một khía cạnh/ý khác nhau; tuyệt đối không lặp lại hoặc diễn đạt lại cùng một câu hỏi.\n"  # noqa: E501
             + "6. Với câu 'short_answer', BẮT BUỘC điền 'accepted_synonyms' (2-5 từ đồng nghĩa/viết tắt hợp lệ).\n"
             + "7. Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, gắn đúng mã CLO vào 'clo_codes'.\n\n"
-            + f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             + f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         user_query = f"Hãy tạo {preset_info['title']} cho môn học '{course.name}'{chapter_context} dựa trên tài liệu cung cấp."  # noqa: E501
 
-        prompt_contexts = ([clo_context] if clo_context else []) + sampled_chunks
-        isolated_prompt = self.sanitizer.build_isolated_prompt(
+        budgeted_course = fit_prompt_to_budget(
+            sanitizer=self.sanitizer,
             system_base=system_base,
             user_query=user_query,
-            retrieved_contexts=prompt_contexts,
+            required_contexts=[clo_context] if clo_context else None,
+            contexts=sampled_chunks,
+            response_schema=GeneratedQuestionSet,
+            feature="question_gen",
         )
 
         route_to_ollama = False
         if self.token_budget_service is not None:
             q_budget = get_feature_token_budget("question_gen")
-            est_tokens = (
-                count_tokens(isolated_prompt.system_instruction)
-                + count_tokens(isolated_prompt.user_content)
-                + q_budget.max_output_tokens
-            )
+            est_tokens = budgeted_course.total_input_tokens + q_budget.max_output_tokens
             decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                 user_id=user_id, estimated_tokens=est_tokens, plan_code=plan_code
             )
@@ -2519,16 +2548,16 @@ class QuestionGenerationService:
                     feature="question_gen",
                 ):
                     generated_set: GeneratedQuestionSet = await self.gemini_adapter.agenerate_structured(
-                        prompt=isolated_prompt.user_content,
+                        prompt=budgeted_course.user_content,
                         response_schema=GeneratedQuestionSet,
-                        system_instruction=isolated_prompt.system_instruction,
+                        system_instruction=budgeted_course.system_instruction,
                         route_to_ollama=route_to_ollama,
                     )
             else:
                 generated_set = await self.gemini_adapter.agenerate_structured(
-                    prompt=isolated_prompt.user_content,
+                    prompt=budgeted_course.user_content,
                     response_schema=GeneratedQuestionSet,
-                    system_instruction=isolated_prompt.system_instruction,
+                    system_instruction=budgeted_course.system_instruction,
                     route_to_ollama=route_to_ollama,
                 )
         except (

@@ -35,7 +35,7 @@ from app.core.interfaces import (
     LLMAdapterProtocol,
     UsageLoggerProtocol,
 )
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS
 from app.repositories.chapter_repo import ChapterRepository, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
 from app.repositories.clo_repo import CLORepository, get_clo_repo
@@ -57,7 +57,7 @@ from app.services.quota_service import (
 from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
-    fit_contexts_to_token_budget,
+    fit_prompt_to_budget,
     get_feature_token_budget,
     get_token_budget_service,
 )
@@ -451,8 +451,6 @@ class CourseSummaryService:
             elif getattr(course, "syllabus_clos", None):
                 clo_context = build_sanitized_clo_context(list(course.syllabus_clos), self.sanitizer)
 
-        packed_contexts = fit_contexts_to_token_budget(context_blocks, feature="course_summary")
-        contexts = ([clo_context] if clo_context else []) + packed_contexts
         safe_course_name = sanitize_clo_text(course.name, self.sanitizer, 150)
 
         scope_guidance = {
@@ -481,18 +479,21 @@ class CourseSummaryService:
             "- Chỉ tóm tắt NỘI DUNG KIẾN THỨC CHUYÊN MÔN; TUYỆT ĐỐI KHÔNG đưa thông tin hành chính (mã môn, tín chỉ, giờ giảng, tỷ lệ điểm).\n"  # noqa: E501
             "- Nếu có khối [DANH SÁCH CHUẨN ĐẦU RA (CLO)] trong ngữ cảnh, hãy bám sát và chỉ dẫn chiếu đúng mã CLO có trong danh sách đó.\n"  # noqa: E501
             "- Trả về JSON với: 'overview', 'chapters' (chapter_index >= 1, title, description, key_topics), 'key_concepts' (concept, definition, chapter_index).\n"  # noqa: E501
-            "- Viết bằng TIẾNG VIỆT chuẩn học thuật.\n\n"
-            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+            "- Viết bằng TIẾNG VIỆT chuẩn học thuật (dùng $...$/$$...$$ cho công thức toán nếu có).\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
-        isolated_prompt = self.sanitizer.build_isolated_prompt(
+        budgeted = fit_prompt_to_budget(
+            sanitizer=self.sanitizer,
             system_base=system_base,
             user_query=(
                 f"Dựa DUY NHẤT vào nội dung tài liệu trong ngữ cảnh được cung cấp "
                 f"(nhãn tham chiếu môn học: '{safe_course_name}'), hãy tổng hợp theo chế độ '{clean_scope}'. "
                 f"Không bổ sung bất kỳ kiến thức hay chương mục nào ngoài tài liệu."
             ),
-            retrieved_contexts=contexts,
+            required_contexts=[clo_context] if clo_context else None,
+            contexts=context_blocks,
+            response_schema=GeneratedCourseSummary,
+            feature="course_summary",
         )
 
         budget = get_feature_token_budget("course_summary")
@@ -501,7 +502,7 @@ class CourseSummaryService:
         async def _call_course_llm(system_inst: str, route_ollama: bool) -> GeneratedCourseSummary:
             try:
                 return await self.gemini_adapter.agenerate_structured(
-                    prompt=isolated_prompt.user_content,
+                    prompt=budgeted.user_content,
                     response_schema=GeneratedCourseSummary,
                     system_instruction=system_inst,
                     route_to_ollama=route_ollama,
@@ -524,10 +525,10 @@ class CourseSummaryService:
         outcome = await run_grounded_generation(
             user_id=user_id,
             plan_code=plan_code,
-            system_instruction=isolated_prompt.system_instruction,
-            user_content=isolated_prompt.user_content,
+            system_instruction=budgeted.system_instruction,
+            user_content=budgeted.user_content,
             max_output_tokens=budget.max_output_tokens,
-            source_texts=packed_contexts,
+            source_texts=list(budgeted.kept_contexts) or context_blocks,
             generate_fn=_call_course_llm,
             extract_text_fn=_build_grounding_payload,
             token_budget_service=self.token_budget_service,

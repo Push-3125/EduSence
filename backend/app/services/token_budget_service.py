@@ -113,7 +113,13 @@ def get_feature_token_budget(feature: str) -> FeatureTokenBudget:
             max_input_tokens=settings.max_input_tokens_summary,
             max_output_tokens=settings.max_output_tokens_summary,
         )
-    if key in ("question_gen", "questions", "question_generation"):
+    if key in (
+        "question_gen",
+        "questions",
+        "question_generation",
+        "question_generation_course",
+        "question_generation_custom",
+    ):
         return FeatureTokenBudget(
             feature=key,
             max_input_tokens=settings.max_input_tokens_question_gen,
@@ -125,7 +131,7 @@ def get_feature_token_budget(feature: str) -> FeatureTokenBudget:
             max_input_tokens=settings.max_input_tokens_grading,
             max_output_tokens=settings.max_output_tokens_grading,
         )
-    if key in ("clo_extract", "clo_extraction"):
+    if key in ("clo_extract", "clo_extraction", "syllabus_extraction"):
         return FeatureTokenBudget(
             feature=key,
             max_input_tokens=settings.max_input_tokens_clo_extract,
@@ -164,6 +170,269 @@ def fit_contexts_to_token_budget(
                 packed.append(truncate_text_to_tokens(clean, remaining))
             break
     return packed
+
+
+@dataclass(frozen=True)
+class BudgetedPrompt:
+    """Result of full-prompt token budgeting including system, schema, and context fences."""
+
+    system_instruction: str
+    user_content: str
+    estimated_input_tokens: int
+    schema_tokens: int
+    total_input_tokens: int
+    kept_contexts: tuple[str, ...]
+
+
+def schema_prompt_tokens(response_schema: Any | None) -> int:
+    """Count exact tokens added when a structured JSON Schema directive is injected."""
+    if response_schema is None:
+        return 0
+    schema_obj: dict[str, Any] | None = None
+    if isinstance(response_schema, dict):
+        schema_obj = response_schema
+    elif hasattr(response_schema, "model_json_schema"):
+        raw = response_schema.model_json_schema()
+        if isinstance(raw, dict):
+            schema_obj = raw
+    if not schema_obj:
+        return 0
+    schema_text = json.dumps(schema_obj, ensure_ascii=False)
+    directive = (
+        "\n\nReturn ONLY valid JSON matching the exact JSON Schema below "
+        "(no markdown fences, no commentary):\n"
+        f"{schema_text}"
+    )
+    return count_tokens(directive)
+
+
+def _truncate_head_tail_tokens(text: str, max_tokens: int) -> str:
+    """Truncate long text preserving both opening and closing context when possible."""
+    clean = (text or "").strip()
+    if not clean or max_tokens <= 0:
+        return ""
+    if count_tokens(clean) <= max_tokens:
+        return clean
+    if max_tokens <= 48:
+        return truncate_text_to_tokens(clean, max_tokens)
+    head_budget = max(16, int(max_tokens * 0.6))
+    tail_budget = max(16, max_tokens - head_budget - 4)
+    head = truncate_text_to_tokens(clean, head_budget).rstrip()
+    tail_words = clean.split()
+    tail_chars = max(40, tail_budget * 4)
+    tail_slice = clean[-tail_chars:] if len(clean) > tail_chars else clean
+    while tail_slice and count_tokens(tail_slice) > tail_budget:
+        if len(tail_words) > 4:
+            cut_idx = max(1, len(tail_slice) // 4)
+            tail_slice = tail_slice[cut_idx:].lstrip()
+        else:
+            tail_slice = tail_slice[max(1, len(tail_slice) // 2) :]
+    combined = f"{head}\n...\n{tail_slice.lstrip()}"
+    if count_tokens(combined) <= max_tokens:
+        return combined
+    return truncate_text_to_tokens(clean, max_tokens)
+
+
+def _build_isolated_prompt_raw(
+    sanitizer: Any | None,
+    *,
+    system_base: str,
+    user_query: str,
+    contexts: list[str],
+) -> tuple[str, str]:
+    if sanitizer is not None:
+        isolated = sanitizer.build_isolated_prompt(
+            system_base=system_base,
+            user_query=user_query,
+            retrieved_contexts=contexts,
+        )
+        return isolated.system_instruction, isolated.user_content
+    clean_ctx = [c.strip() for c in contexts if c and c.strip()]
+    query_block = f"<user_query>\n{user_query.strip()}\n</user_query>"
+    if clean_ctx:
+        ctx_body = "\n\n".join(clean_ctx)
+        user_content = f"<untrusted_student_context>\n{ctx_body}\n</untrusted_student_context>\n\n{query_block}"
+    else:
+        user_content = query_block
+    return system_base.strip(), user_content
+
+
+def enforce_hard_input_token_ceiling(
+    *,
+    sanitizer: Any | None,
+    system_base: str,
+    user_query: str,
+    contexts: list[str],
+    max_input_tokens: int,
+    response_schema: Any | None = None,
+) -> BudgetedPrompt:
+    """Strictly guarantee final assembled prompt + schema <= max_input_tokens."""
+    budget = max(128, int(max_input_tokens))
+    schema_toks = schema_prompt_tokens(response_schema)
+    cur_sys = (system_base or "").strip()
+    cur_query = (user_query or "").strip()
+    cur_contexts = [c.strip() for c in contexts if c and c.strip()]
+
+    for _ in range(16):
+        sys_inst, user_content = _build_isolated_prompt_raw(
+            sanitizer,
+            system_base=cur_sys,
+            user_query=cur_query,
+            contexts=cur_contexts,
+        )
+        prompt_toks = count_tokens(sys_inst) + count_tokens(user_content)
+        total = prompt_toks + schema_toks
+        if total <= budget:
+            return BudgetedPrompt(
+                system_instruction=sys_inst,
+                user_content=user_content,
+                estimated_input_tokens=prompt_toks,
+                schema_tokens=schema_toks,
+                total_input_tokens=total,
+                kept_contexts=tuple(cur_contexts),
+            )
+
+        excess = total - budget
+        if cur_contexts:
+            last_toks = count_tokens(cur_contexts[-1])
+            if last_toks - excess >= 80:
+                cur_contexts[-1] = truncate_text_to_tokens(cur_contexts[-1], last_toks - excess - 8).strip()
+                if not cur_contexts[-1]:
+                    cur_contexts.pop()
+            else:
+                cur_contexts.pop()
+            continue
+
+        q_toks = count_tokens(cur_query)
+        if q_toks > 32:
+            target_q = max(24, q_toks - excess - 16)
+            cur_query = _truncate_head_tail_tokens(cur_query, target_q)
+            continue
+
+        sys_toks = count_tokens(cur_sys)
+        target_sys = max(32, sys_toks - excess - 16)
+        cur_sys = truncate_text_to_tokens(cur_sys, target_sys)
+
+    sys_inst, user_content = _build_isolated_prompt_raw(
+        sanitizer,
+        system_base=cur_sys,
+        user_query=cur_query,
+        contexts=[],
+    )
+    prompt_toks = count_tokens(sys_inst) + count_tokens(user_content)
+    return BudgetedPrompt(
+        system_instruction=sys_inst,
+        user_content=user_content,
+        estimated_input_tokens=prompt_toks,
+        schema_tokens=schema_toks,
+        total_input_tokens=prompt_toks + schema_toks,
+        kept_contexts=(),
+    )
+
+
+def fit_prompt_to_budget(
+    *,
+    sanitizer: Any | None,
+    system_base: str,
+    user_query: str,
+    contexts: list[str],
+    feature: str = "summary",
+    required_contexts: list[str] | None = None,
+    response_schema: Any | None = None,
+    max_input_tokens: int | None = None,
+    safety_margin_tokens: int = 24,
+) -> BudgetedPrompt:
+    """Measure all fixed prompt components + JSON schema FIRST, then pack contexts within budget."""
+    budget = max(128, int(max_input_tokens or get_feature_token_budget(feature).max_input_tokens))
+    schema_toks = schema_prompt_tokens(response_schema)
+    cur_sys = (system_base or "").strip()
+    cur_query = (user_query or "").strip()
+
+    empty_sys, empty_user = _build_isolated_prompt_raw(
+        sanitizer,
+        system_base=cur_sys,
+        user_query=cur_query,
+        contexts=[],
+    )
+    # Reserve space for <untrusted_student_context> fences when contexts will be attached
+    wrapper_overhead = 18 if (required_contexts or contexts) else 0
+    margin = max(0, safety_margin_tokens)
+    fixed_toks = count_tokens(empty_sys) + count_tokens(empty_user) + schema_toks + wrapper_overhead + margin
+
+    if fixed_toks > budget:
+        excess = fixed_toks - budget
+        q_toks = count_tokens(cur_query)
+        if q_toks > 48:
+            target_q = max(32, q_toks - excess - 16)
+            cur_query = _truncate_head_tail_tokens(cur_query, target_q)
+            empty_sys, empty_user = _build_isolated_prompt_raw(
+                sanitizer,
+                system_base=cur_sys,
+                user_query=cur_query,
+                contexts=[],
+            )
+            fixed_toks = count_tokens(empty_sys) + count_tokens(empty_user) + schema_toks + wrapper_overhead + margin
+
+    available = max(0, budget - fixed_toks)
+    kept: list[str] = []
+    used = 0
+
+    def _pack_list(blocks: list[str] | None, *, min_partial: int) -> None:
+        nonlocal used
+        if not blocks or available <= used:
+            return
+        for raw_block in blocks:
+            clean = (raw_block or "").strip()
+            if not clean:
+                continue
+            sep = 2 if kept else 0
+            remaining = available - used - sep
+            if remaining <= 0:
+                break
+            b_toks = count_tokens(clean)
+            if b_toks <= remaining:
+                kept.append(clean)
+                used += b_toks + sep
+            else:
+                if remaining >= min_partial:
+                    trimmed = truncate_text_to_tokens(clean, remaining).strip()
+                    if trimmed:
+                        kept.append(trimmed)
+                        used += count_tokens(trimmed) + sep
+                break
+
+    req_list = [b for b in (required_contexts or []) if b and b.strip()]
+    if req_list and available > 0:
+        # Cap required_contexts so optional chunks still get room when possible, while preserving key ref_context
+        req_cap = available if not contexts else max(min(available, 900), int(available * 0.65))
+        orig_avail = available
+        # Pack required blocks up to req_cap
+        for raw_req in req_list:
+            clean = raw_req.strip()
+            sep = 2 if kept else 0
+            rem = min(orig_avail, req_cap) - used - sep
+            if rem <= 24:
+                break
+            b_toks = count_tokens(clean)
+            if b_toks <= rem:
+                kept.append(clean)
+                used += b_toks + sep
+            else:
+                trimmed = _truncate_head_tail_tokens(clean, rem).strip()
+                if trimmed:
+                    kept.append(trimmed)
+                    used += count_tokens(trimmed) + sep
+
+    _pack_list(contexts, min_partial=120)
+
+    return enforce_hard_input_token_ceiling(
+        sanitizer=sanitizer,
+        system_base=cur_sys,
+        user_query=cur_query,
+        contexts=kept,
+        max_input_tokens=budget,
+        response_schema=response_schema,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -553,6 +822,7 @@ async def get_token_budget_service(
 
 
 __all__ = [
+    "BudgetedPrompt",
     "FeatureTokenBudget",
     "TaskComplexity",
     "TokenBudgetDecision",
@@ -563,11 +833,14 @@ __all__ = [
     "compute_input_cache_key",
     "consume_reserved_daily_tokens",
     "count_tokens",
+    "enforce_hard_input_token_ceiling",
     "fit_contexts_to_token_budget",
+    "fit_prompt_to_budget",
     "get_feature_token_budget",
     "get_token_budget_service",
     "prefilter_document_pages",
     "prefilter_text",
+    "schema_prompt_tokens",
     "select_model_for_task",
     "set_reserved_daily_tokens",
     "truncate_text_to_tokens",

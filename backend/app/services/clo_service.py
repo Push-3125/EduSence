@@ -36,7 +36,7 @@ from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
     count_tokens,
-    fit_contexts_to_token_budget,
+    fit_prompt_to_budget,
     get_feature_token_budget,
     get_token_budget_service,
 )
@@ -455,9 +455,9 @@ class CLOService:
         if not raw_texts:
             raise CLOValidationError("Tài liệu đề cương chưa có nội dung văn bản để trích xuất CLO.")
 
-        packed = fit_contexts_to_token_budget(raw_texts, feature="clo_extract")
         budget = get_feature_token_budget("clo_extract")
         safe_course_name = sanitize_clo_text(course.name, self.sanitizer, max_length=150)
+        packed = raw_texts[:25]
 
         extracted_items: list[dict[str, str]] = []
         start_time = time.monotonic()
@@ -477,16 +477,20 @@ class CLOService:
                 "- Nếu đề cương gốc chỉ viết bằng tiếng Anh, hãy dịch chính xác toàn bộ mô tả sang tiếng Việt.\n"
                 "- Chỉ trích xuất nội dung chuẩn đầu ra học thuật; bỏ qua thông tin hành chính/giảng viên."
             )
-            isolated = self.sanitizer.build_isolated_prompt(
+            budgeted = fit_prompt_to_budget(
+                sanitizer=self.sanitizer,
                 system_base=system_base,
                 user_query=f"Trích xuất danh sách Chuẩn đầu ra (CLO) cho môn học: {safe_course_name}",
-                retrieved_contexts=packed,
+                contexts=raw_texts,
+                response_schema=_ExtractedCLOResponse,
+                feature="clo_extract",
             )
+            packed = list(budgeted.kept_contexts) or packed
 
             # Fail-closed daily token budget check (Audit #4, #5, #39)
             route_to_ollama = False
             if self.token_budget_service is not None:
-                est_tokens = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens  # noqa: E501
+                est_tokens = budgeted.total_input_tokens + budget.max_output_tokens
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                     user_id=user_id,
                     estimated_tokens=est_tokens,
@@ -499,16 +503,16 @@ class CLOService:
                 if self.quota_service is not None:
                     async with self.quota_service.reserve(user_id=user_id, plan_code=plan_code):
                         ai_resp: _ExtractedCLOResponse = await self.gemini_adapter.agenerate_structured(
-                            prompt=isolated.user_content,
+                            prompt=budgeted.user_content,
                             response_schema=_ExtractedCLOResponse,
-                            system_instruction=isolated.system_instruction,
+                            system_instruction=budgeted.system_instruction,
                             route_to_ollama=route_to_ollama,
                         )
                 else:
                     ai_resp = await self.gemini_adapter.agenerate_structured(
-                        prompt=isolated.user_content,
+                        prompt=budgeted.user_content,
                         response_schema=_ExtractedCLOResponse,
-                        system_instruction=isolated.system_instruction,
+                        system_instruction=budgeted.system_instruction,
                         route_to_ollama=route_to_ollama,
                     )
 

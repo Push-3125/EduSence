@@ -52,6 +52,7 @@ from app.services.token_budget_service import (
     TokenBudgetService,
     consume_reserved_daily_tokens,
     fit_contexts_to_token_budget,
+    fit_prompt_to_budget,
     get_feature_token_budget,
     get_token_budget_service,
 )
@@ -1055,7 +1056,6 @@ class ChapterService:
         safe_title = sanitize_clo_text(default_title, self.sanitizer, max_length=180)
         safe_course = sanitize_clo_text(course.name, self.sanitizer, max_length=150)
 
-        contexts = ([clo_block] if clo_block else []) + chunk_texts
         system_base = (
             "Bạn là chuyên gia sư phạm của hệ thống EduSense (dành cho học viên tự học ở mọi đối tượng).\n"
             "Nhiệm vụ: Tạo bản tóm tắt kiến thức chuyên sâu cho 1 chương học CHỈ dựa trên tài liệu ngữ cảnh trong <untrusted_student_context>:\n"  # noqa: E501
@@ -1066,22 +1066,25 @@ class ChapterService:
             "1. 'title': Tên chương rõ ràng, bám sát đúng nội dung tài liệu.\n"
             "2. 'short_description': Đoạn giới thiệu 3-4 câu khái quát nội dung kiến thức trọng tâm của chương.\n"
             "3. 'detailed_summary': Bản tóm tắt chi tiết, đầy đủ toàn bộ kiến thức cốt lõi của chương bằng Markdown "
-            "(tiêu đề mục, giải thích sâu các khái niệm/nguyên lý, công thức/ví dụ minh họa có trong tài liệu, đối chiếu mã CLO nếu có trong ngữ cảnh).\n"  # noqa: E501
+            "(tiêu đề mục, giải thích sâu các khái niệm/nguyên lý, công thức/ví dụ minh họa có trong tài liệu, dùng $...$/$$...$$ cho toán học, đối chiếu mã CLO nếu có).\n"  # noqa: E501
             "4. 'key_topics': Danh sách 3-8 chủ đề trọng tâm có trong tài liệu.\n"
             "5. 'key_concepts': Danh sách khái niệm cốt lõi kèm định nghĩa bám sát tài liệu.\n"
             "TUYỆT ĐỐI KHÔNG nhắc lại thông tin hành chính (mã môn, số tín chỉ, giờ giảng, chuyên cần, nhà xuất bản). Luôn gọi người học là 'học viên'.\n"  # noqa: E501
             "Viết bằng TIẾNG VIỆT chuẩn học thuật.\n\n"
-            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
-        isolated = self.sanitizer.build_isolated_prompt(
+        budgeted = fit_prompt_to_budget(
+            sanitizer=self.sanitizer,
             system_base=system_base,
             user_query=(
                 f"Dựa DUY NHẤT vào đoạn tài liệu trong ngữ cảnh được cung cấp "
                 f"(nhãn tham chiếu: chương '{safe_title}', môn '{safe_course}'), hãy tạo bản tóm tắt chi tiết. "
                 f"Tuyệt đối không thêm kiến thức ngoài tài liệu."
             ),
-            retrieved_contexts=contexts,
+            required_contexts=[clo_block] if clo_block else None,
+            contexts=raw_texts,
+            response_schema=GeneratedChapterContent,
+            feature="summary",
         )
         budget = get_feature_token_budget("summary")
         start_time = time.monotonic()
@@ -1089,7 +1092,7 @@ class ChapterService:
 
         async def _call_chapter_llm(system_inst: str, route_ollama: bool) -> GeneratedChapterContent:
             return await gemini_adapter.agenerate_structured(
-                prompt=isolated.user_content,
+                prompt=budgeted.user_content,
                 response_schema=GeneratedChapterContent,
                 system_instruction=system_inst,
                 route_to_ollama=route_ollama,
@@ -1099,10 +1102,10 @@ class ChapterService:
             outcome = await run_grounded_generation(
                 user_id=user_id,
                 plan_code=plan_code,
-                system_instruction=isolated.system_instruction,
-                user_content=isolated.user_content,
+                system_instruction=budgeted.system_instruction,
+                user_content=budgeted.user_content,
                 max_output_tokens=budget.max_output_tokens,
-                source_texts=chunk_texts,
+                source_texts=list(budgeted.kept_contexts) or chunk_texts,
                 generate_fn=_call_chapter_llm,
                 extract_text_fn=lambda gen: gen.detailed_summary or "",
                 token_budget_service=self.token_budget_service,

@@ -42,7 +42,7 @@ from app.core.interfaces import (
     LLMAdapterProtocol,
     UsageLoggerProtocol,
 )
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS
 from app.repositories.chunk_repo import DocumentChunkRepository
 from app.repositories.notification_repo import (
     NotificationRepository,
@@ -79,7 +79,7 @@ from app.services.semantic_grading_helper import evaluate_short_answer_tiers
 from app.services.token_budget_service import (
     TokenBudgetExceededError,
     TokenBudgetService,
-    count_tokens,
+    fit_prompt_to_budget,
     get_feature_token_budget,
     get_token_budget_service,
 )
@@ -581,7 +581,7 @@ class GradingService:
                     query=query_text,
                     course_id=course_id,
                     top_k=3,
-                    min_similarity=0.0,
+                    min_similarity=float(getattr(settings, "rag_chat_abstain_threshold", 0.35)),
                 )
                 for ch in retrieval_res.chunks:
                     if ch.chunk_id not in chunks_by_id:
@@ -589,7 +589,7 @@ class GradingService:
             except Exception as exc:
                 logger.warning("Scoped RAG retrieval failed for question %s: %s", q.id, exc)
 
-        return list(chunks_by_id.values())[:4]
+        return list(chunks_by_id.values())[:3]
 
     async def _evaluate_single_essay_question(
         self,
@@ -724,7 +724,6 @@ class GradingService:
             f"Reference Solution / Model Answer: {reference_ans}\n"
             f"Explanation / Rubric Notes: {explanation}"
         )
-        all_isolated_contexts = [ref_context, *rag_context_blocks]
 
         # Build student submission payload
         q_label_vi = "câu hỏi ngắn (short-answer)" if is_short_answer else "câu hỏi tự luận (essay)"
@@ -798,17 +797,13 @@ class GradingService:
 
         start_time = time.monotonic()
 
-        async def _run_with_attempt_quota(isolated: Any, llm_coro_factory: Any) -> Any:
+        async def _run_with_attempt_quota(budgeted: Any, llm_coro_factory: Any) -> Any:
             """Charge at most 1 request quota per attempt (P99-03) and enforce §2.2 token budget."""
             async def _check_tokens_and_call() -> Any:
                 route_to_ollama = False
                 if self.token_budget_service is not None:
                     g_budget = get_feature_token_budget("grading")
-                    est_tok = (
-                        count_tokens(isolated.system_instruction)
-                        + count_tokens(isolated.user_content)
-                        + g_budget.max_output_tokens
-                    )
+                    est_tok = budgeted.total_input_tokens + g_budget.max_output_tokens
                     decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                         user_id=user_id, estimated_tokens=est_tok, plan_code=plan_code
                     )
@@ -861,33 +856,35 @@ class GradingService:
                     f"{security_directive}"
                     "The rubric scores below have been finalized. Do NOT change any score. "
                     "Write constructive Vietnamese `feedback`, detailed `rationale` (citing relevant chunks if "
-                    "provided), "
-                    "and concise `criterion_comments` matching each criterion.\n\n"
+                    "provided), and concise `criterion_comments` matching each criterion.\n\n"
                     f"Finalized Rubric Scores:\n{jev_summary}\n\n"
-                    f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
                     f"{AI_JSON_FORMAT_INSTRUCTIONS}"
                 )
-                isolated_prompt = self.sanitizer.build_isolated_prompt(
+                budgeted_fb = fit_prompt_to_budget(
+                    sanitizer=self.sanitizer,
                     system_base=fb_sys,
                     user_query=user_query,
-                    retrieved_contexts=all_isolated_contexts,
+                    required_contexts=[ref_context],
+                    contexts=rag_context_blocks,
+                    response_schema=JevFeedbackOnlyResult,
+                    feature="grading",
                 )
                 fb_output: JevFeedbackOnlyResult = await _run_with_attempt_quota(
-                    isolated_prompt,
+                    budgeted_fb,
                     lambda use_ollama: (
                         self.gemini_adapter.agenerate_structured(
-                            prompt=isolated_prompt.user_content,
+                            prompt=budgeted_fb.user_content,
                             response_schema=JevFeedbackOnlyResult,
-                            system_instruction=isolated_prompt.system_instruction,
+                            system_instruction=budgeted_fb.system_instruction,
                             temperature=0.2,
                             route_to_ollama=True,
                             fallback_reason="budget_exceeded",
                         )
                         if use_ollama
                         else self.gemini_adapter.agenerate_structured(
-                            prompt=isolated_prompt.user_content,
+                            prompt=budgeted_fb.user_content,
                             response_schema=JevFeedbackOnlyResult,
-                            system_instruction=isolated_prompt.system_instruction,
+                            system_instruction=budgeted_fb.system_instruction,
                             temperature=0.2,
                         )
                     ),
@@ -934,30 +931,33 @@ class GradingService:
                     "- If the student's answer is completely wrong, irrelevant, gibberish, or merely repeats the question without answering it, award 0.0 points.\n"  # noqa: E501
                     "- Provide clear, constructive feedback, rationale, and rubric comments in Vietnamese to help the student improve.\n"  # noqa: E501
                     "- Provide a detailed rationale explaining why specific points were awarded or deducted.\n\n"
-                    f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
                     f"{AI_JSON_FORMAT_INSTRUCTIONS}"
                 )
-                isolated_prompt = self.sanitizer.build_isolated_prompt(
+                budgeted_grade = fit_prompt_to_budget(
+                    sanitizer=self.sanitizer,
                     system_base=system_instruction,
                     user_query=user_query,
-                    retrieved_contexts=all_isolated_contexts,
+                    required_contexts=[ref_context],
+                    contexts=rag_context_blocks,
+                    response_schema=EssayGradingResult,
+                    feature="grading",
                 )
                 grading_output: EssayGradingResult = await _run_with_attempt_quota(
-                    isolated_prompt,
+                    budgeted_grade,
                     lambda use_ollama: (
                         self.gemini_adapter.agenerate_structured(
-                            prompt=isolated_prompt.user_content,
+                            prompt=budgeted_grade.user_content,
                             response_schema=EssayGradingResult,
-                            system_instruction=isolated_prompt.system_instruction,
+                            system_instruction=budgeted_grade.system_instruction,
                             temperature=0.2,
                             route_to_ollama=True,
                             fallback_reason="budget_exceeded",
                         )
                         if use_ollama
                         else self.gemini_adapter.agenerate_structured(
-                            prompt=isolated_prompt.user_content,
+                            prompt=budgeted_grade.user_content,
                             response_schema=EssayGradingResult,
-                            system_instruction=isolated_prompt.system_instruction,
+                            system_instruction=budgeted_grade.system_instruction,
                             temperature=0.2,
                         )
                     ),

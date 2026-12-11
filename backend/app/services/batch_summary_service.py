@@ -21,6 +21,7 @@ from app.services.sanitizer import PromptSanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
     count_tokens,
+    fit_prompt_to_budget,
     get_feature_token_budget,
     truncate_text_to_tokens,
 )
@@ -219,7 +220,6 @@ class BatchSummaryService:
                 commit=True,
             )
 
-            contexts = ([clo_context] if clo_context else []) + batch_chunks
             map_system = (
                 "Bạn là chuyên gia sư phạm của hệ thống EduSense.\n"
                 f"Nhiệm vụ (Giai đoạn Map — phần {batch_idx + 1}/{total_batches}): "
@@ -227,15 +227,18 @@ class BatchSummaryService:
                 "bằng Markdown tiếng Việt có cấu trúc rõ ràng (tiêu đề mục, gạch đầu dòng, công thức/ví dụ). "
                 "Không thêm thông tin ngoài tài liệu, không đưa thông tin hành chính."
             )
-            isolated = self.sanitizer.build_isolated_prompt(
+            budgeted_map = fit_prompt_to_budget(
+                sanitizer=self.sanitizer,
                 system_base=map_system,
                 user_query=f"Tóm tắt phần {batch_idx + 1}/{total_batches} của tài liệu '{safe_title}' (chế độ: {scope_mode}, kiểu: {summary_type}).",  # noqa: E501
-                retrieved_contexts=contexts,
+                required_contexts=[clo_context] if clo_context else None,
+                contexts=batch_chunks,
+                feature="summary",
             )
 
             route_to_ollama = False
             if self.token_budget_service is not None:
-                est = count_tokens(isolated.system_instruction) + count_tokens(isolated.user_content) + budget.max_output_tokens  # noqa: E501
+                est = budgeted_map.total_input_tokens + budget.max_output_tokens
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                     user_id=user_id, estimated_tokens=est, plan_code=plan_code
                 )
@@ -243,8 +246,8 @@ class BatchSummaryService:
 
             try:
                 batch_resp = await self.gemini_adapter.agenerate_text(
-                    prompt=isolated.user_content,
-                    system_instruction=isolated.system_instruction,
+                    prompt=budgeted_map.user_content,
+                    system_instruction=budgeted_map.system_instruction,
                     max_output_tokens=min(budget.max_output_tokens, 1600),
                     route_to_ollama=route_to_ollama,
                 )
@@ -289,7 +292,6 @@ class BatchSummaryService:
         if len(ordered_partials) == 1:
             merged_raw = partial_summaries[0]
         else:
-            reduce_contexts = ([clo_context] if clo_context else []) + ordered_partials
             reduce_system = (
                 "Bạn là chuyên gia sư phạm của hệ thống EduSense.\n"
                 "Nhiệm vụ (Giai đoạn Reduce): Hợp nhất các bản tóm tắt thành phần dưới đây thành "
@@ -297,22 +299,32 @@ class BatchSummaryService:
                 "giữ đúng công thức/khái niệm cốt lõi và bám sát CLO (nếu có). "
                 "Viết bằng Markdown tiếng Việt chuẩn học thuật."
             )
-            isolated_reduce = self.sanitizer.build_isolated_prompt(
+            # Proportionally bound partials if total exceeds Reduce budget so no trailing chapters disappear
+            reduce_cap = max(1500, budget.max_input_tokens - 1200)
+            per_part_cap = max(180, reduce_cap // max(1, len(ordered_partials)))
+            bounded_partials = [
+                truncate_text_to_tokens(p, per_part_cap).strip()
+                for p in ordered_partials
+            ]
+            budgeted_reduce = fit_prompt_to_budget(
+                sanitizer=self.sanitizer,
                 system_base=reduce_system,
                 user_query=f"Hợp nhất bản tóm tắt hoàn chỉnh cho '{safe_title}' (chế độ: {scope_mode}).",
-                retrieved_contexts=reduce_contexts,
+                required_contexts=[clo_context] if clo_context else None,
+                contexts=bounded_partials,
+                feature="summary",
             )
             route_to_ollama = False
             if self.token_budget_service is not None:
-                est = count_tokens(isolated_reduce.system_instruction) + count_tokens(isolated_reduce.user_content) + budget.max_output_tokens  # noqa: E501
+                est = budgeted_reduce.total_input_tokens + budget.max_output_tokens
                 decision = await self.token_budget_service.check_and_reserve_daily_tokens(
                     user_id=user_id, estimated_tokens=est, plan_code=plan_code
                 )
                 route_to_ollama = decision.route_to_ollama
 
             merged_resp = await self.gemini_adapter.agenerate_text(
-                prompt=isolated_reduce.user_content,
-                system_instruction=isolated_reduce.system_instruction,
+                prompt=budgeted_reduce.user_content,
+                system_instruction=budgeted_reduce.system_instruction,
                 max_output_tokens=budget.max_output_tokens,
                 route_to_ollama=route_to_ollama,
             )
