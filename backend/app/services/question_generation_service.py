@@ -3083,6 +3083,22 @@ class QuestionGenerationService:
         if chapter_name is not None:
             q_payload["chapter_name"] = chapter_name
 
+        if self.embedding_adapter is not None:
+            try:
+                embed_fn = self.embedding_adapter.aembed_batch
+                try:
+                    vecs = await embed_fn([clean_content], input_type="passage")
+                except TypeError:
+                    vecs = await embed_fn([clean_content])
+                if vecs and vecs[0]:
+                    q_payload["question_embedding"] = vecs[0]
+            except Exception as emb_err:
+                logger.warning(
+                    "Failed to compute embedding for manually added question in bank %s: %s",
+                    bank_id,
+                    emb_err,
+                )
+
         questions = await self.question_repo.add_questions(
             bank_id=bank_id,
             questions_data=[q_payload],

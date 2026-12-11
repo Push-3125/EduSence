@@ -1260,6 +1260,13 @@ class DocumentService:
                 batch_chunks = chunks[start_idx : start_idx + batch_size]
                 batch_texts = [c.content for c in batch_chunks]
                 batch_embeddings = await embedding_adapter.aembed_batch(batch_texts)
+                if len(batch_embeddings) != len(batch_chunks) or any(
+                    emb is None or len(emb) == 0 for emb in batch_embeddings
+                ):
+                    raise RuntimeError(
+                        f"Incomplete embedding batch for document {document.id}: "
+                        f"received {len(batch_embeddings)} vectors for {len(batch_chunks)} chunks."
+                    )
                 batch_data = [
                     {
                         "chunk_index": c.chunk_index,
@@ -1286,6 +1293,19 @@ class DocumentService:
                     document_id=document.id,
                     max_exclusive_index=total_chunks,
                 )
+
+            if processed_count != total_chunks:
+                raise RuntimeError(
+                    f"Cannot mark document {document.id} as embedded: "
+                    f"processed_count={processed_count} != total_chunks={total_chunks}."
+                )
+            if has_chunk_session and hasattr(self.chunk_repo, "count_null_embedding_chunks"):
+                null_chunk_count = await self.chunk_repo.count_null_embedding_chunks(document.id)
+                if null_chunk_count > 0:
+                    raise RuntimeError(
+                        f"Cannot mark document {document.id} as embedded: "
+                        f"{null_chunk_count} chunk(s) still have NULL embedding."
+                    )
 
             scan_code = "SCAN_PDF_WARNING" if getattr(extracted, "is_scanned_pdf", False) else None
             document = await self.document_repo.update(

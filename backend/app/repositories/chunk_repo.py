@@ -533,6 +533,15 @@ class DocumentChunkRepository:
         res = await self.session.execute(stmt)
         return list(res.scalars().all())
 
+    async def count_null_embedding_chunks(self, document_id: uuid.UUID) -> int:
+        """Count chunks belonging to a document that still have NULL embeddings."""
+        stmt = select(func.count(DocumentChunk.id)).where(
+            DocumentChunk.document_id == document_id,
+            DocumentChunk.embedding.is_(None),
+        )
+        res = await self.session.execute(stmt)
+        return int(res.scalar_one())
+
 
 def get_chunk_repo(
     session: Annotated[AsyncSession, Depends(get_db)],
