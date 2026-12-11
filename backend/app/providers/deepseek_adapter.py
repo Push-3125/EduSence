@@ -91,7 +91,12 @@ class DeepSeekAdapter:
             out.append({"role": "user", "content": user_content})
         return out
 
-    def _parse_response(self, data: dict[str, Any]) -> GeminiResponse:
+    def _parse_response(
+        self,
+        data: dict[str, Any],
+        *,
+        record_usage: bool = True,
+    ) -> GeminiResponse:
         from app.providers.gemini_adapter import GeminiResponse
         from app.providers.usage_logger import record_last_llm_usage
 
@@ -120,15 +125,16 @@ class DeepSeekAdapter:
         if raw_total > prompt_tokens + completion_tokens:
             completion_tokens += raw_total - (prompt_tokens + completion_tokens)
         total_tokens = prompt_tokens + completion_tokens
-        record_last_llm_usage(
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
-            prompt_cache_hit_tokens=cache_hit_tokens,
-            prompt_cache_miss_tokens=cache_miss_tokens,
-            model_name=model_used,
-            provider_used="deepseek",
-        )
+        if record_usage:
+            record_last_llm_usage(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                prompt_cache_hit_tokens=cache_hit_tokens,
+                prompt_cache_miss_tokens=cache_miss_tokens,
+                model_name=model_used,
+                provider_used="deepseek",
+            )
         return GeminiResponse(
             text=text,
             model=model_used,
@@ -271,5 +277,17 @@ class DeepSeekAdapter:
             "response_format": {"type": "json_object"},
         }
         data = await self._apost(payload)
-        parsed = self._parse_response(data)
-        return self._validate_structured_output(parsed.text, response_schema)
+        parsed = self._parse_response(data, record_usage=False)
+        validated = self._validate_structured_output(parsed.text, response_schema)
+        from app.providers.usage_logger import record_last_llm_usage
+
+        record_last_llm_usage(
+            prompt_tokens=parsed.prompt_tokens,
+            completion_tokens=parsed.completion_tokens,
+            total_tokens=parsed.total_tokens,
+            prompt_cache_hit_tokens=parsed.prompt_cache_hit_tokens,
+            prompt_cache_miss_tokens=parsed.prompt_cache_miss_tokens,
+            model_name=parsed.model,
+            provider_used="deepseek",
+        )
+        return validated

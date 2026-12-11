@@ -463,3 +463,122 @@ async def test_clo_extract_respects_max_input_tokens_clo_extract() -> None:
     )
     assert total_tok <= settings.max_input_tokens_clo_extract
     assert AI_OUTPUT_FORMAT_INSTRUCTIONS not in captured["system"]
+
+
+@pytest.mark.asyncio
+async def test_deepseek_agenerate_structured_invalid_json_does_not_record_usage() -> None:
+    from unittest.mock import patch
+
+    from pydantic import BaseModel
+
+    from app.core.ai_types import consume_last_llm_usage, start_llm_usage_scope
+    from app.providers.deepseek_adapter import DeepSeekAdapter
+
+    class _MiniSchema(BaseModel):
+        answer: str
+
+    adapter = DeepSeekAdapter(api_key="test-key", model="deepseek-flash")
+    bad_resp = MagicMock()
+    bad_resp.status_code = 200
+    bad_resp.json.return_value = {
+        "model": "deepseek-flash",
+        "choices": [{"message": {"content": '{"wrong_field": 123}'}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 1200, "completion_tokens": 50, "total_tokens": 1250},
+    }
+    good_resp = MagicMock()
+    good_resp.status_code = 200
+    good_resp.json.return_value = {
+        "model": "deepseek-flash",
+        "choices": [{"message": {"content": '{"answer": "ok"}'}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 800, "completion_tokens": 20, "total_tokens": 820},
+    }
+
+    with (
+        start_llm_usage_scope(),
+        patch("app.clients.redis_client.get_shared_http_client") as mock_get_client,
+    ):
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(side_effect=[bad_resp, good_resp])
+        mock_get_client.return_value = mock_client
+
+        with pytest.raises(Exception):
+            await adapter.agenerate_structured("prompt", _MiniSchema)
+        assert consume_last_llm_usage() is None
+
+        parsed = await adapter.agenerate_structured("prompt", _MiniSchema)
+        assert parsed.answer == "ok"
+        u = consume_last_llm_usage()
+        assert u is not None
+        assert u.prompt_tokens == 800
+
+
+def test_gemini_parse_structured_response_invalid_json_does_not_record_usage() -> None:
+    from pydantic import BaseModel
+
+    from app.core.ai_types import consume_last_llm_usage, start_llm_usage_scope
+    from app.providers.gemini_adapter import GeminiAdapter, GeminiAdapterError
+
+    class _MiniSchema(BaseModel):
+        answer: str
+
+    adapter = GeminiAdapter(test_mode=True)
+    fake_resp = SimpleNamespace(
+        parsed=None,
+        text='{"wrong": 1}',
+        usage_metadata={"prompt_token_count": 950, "candidates_token_count": 30, "total_token_count": 980},
+    )
+
+    with start_llm_usage_scope():
+        with pytest.raises(GeminiAdapterError):
+            adapter._parse_structured_response(fake_resp, _MiniSchema, model_name="gemini-3-flash-preview")
+        assert consume_last_llm_usage() is None
+
+
+@pytest.mark.asyncio
+async def test_grading_tier4_degraded_drains_leaked_usage_before_returning() -> None:
+    from app.core.ai_types import consume_last_llm_usage, record_last_llm_usage, start_llm_usage_scope
+    from app.core.errors import AllAIProvidersUnavailableError
+
+    async def failing_with_leak(**_: object) -> EssayGradingResult:
+        record_last_llm_usage(
+            prompt_tokens=1500,
+            completion_tokens=10,
+            total_tokens=1510,
+            model_name="deepseek-flash",
+            provider_used="deepseek",
+        )
+        raise AllAIProvidersUnavailableError("all down")
+
+    uid = uuid.uuid4()
+    quota_cm = MagicMock()
+    quota_cm.__aenter__ = AsyncMock(return_value=None)
+    quota_cm.__aexit__ = AsyncMock(return_value=False)
+    svc = GradingService(
+        practice_repo=SimpleNamespace(session=None),
+        question_repo=SimpleNamespace(session=None),
+        gemini_adapter=SimpleNamespace(model="deepseek-flash", agenerate_structured=failing_with_leak),
+        quota_service=SimpleNamespace(reserve=MagicMock(return_value=quota_cm)),
+        usage_logger=SimpleNamespace(log_ai_call=AsyncMock()),
+        sanitizer=PromptSanitizer(),
+    )
+    q = SimpleNamespace(
+        id=uuid.uuid4(),
+        course_id=None,
+        question_type="essay",
+        content="Câu hỏi?",
+        correct_answer="Đáp án.",
+        explanation="",
+        rubric=[],
+    )
+
+    with start_llm_usage_scope():
+        res = await svc._evaluate_single_essay_question(
+            user_id=uid,
+            q=q,
+            student_ans="Trả lời thử.",
+            max_score_per_q=10.0,
+            plan_code="pro",
+        )
+        assert res["grading_tier"] == "tier4_degraded"
+        assert consume_last_llm_usage() is None
+

@@ -809,6 +809,7 @@ class GeminiAdapter:
             if not isinstance(response, dict)
             else response.get("usage_metadata")
         )
+        pending_usage: tuple[int, int, str] | None = None
         if u is not None:
             if isinstance(u, dict):
                 p_tok = int(u.get("prompt_token_count", 0) or 0)
@@ -821,21 +822,30 @@ class GeminiAdapter:
                 t_raw = int(getattr(u, "thoughts_token_count", 0) or 0)
                 tot_raw = int(getattr(u, "total_token_count", 0) or 0)
             c_tok = max(c_raw + t_raw, tot_raw - p_tok if tot_raw >= p_tok else c_raw)
+            pending_usage = (p_tok, c_tok, model_name or self.model)
+
+        def _commit_usage() -> None:
+            if pending_usage is None:
+                return
             from app.providers.usage_logger import record_last_llm_usage
 
+            p_t, c_t, m_n = pending_usage
             record_last_llm_usage(
-                prompt_tokens=p_tok,
-                completion_tokens=c_tok,
-                total_tokens=p_tok + c_tok,
-                model_name=model_name or self.model,
+                prompt_tokens=p_t,
+                completion_tokens=c_t,
+                total_tokens=p_t + c_t,
+                model_name=m_n,
                 provider_used="google",
             )
 
         if hasattr(response, "parsed") and response.parsed is not None:
             if isinstance(response.parsed, response_schema):
+                _commit_usage()
                 return response.parsed
             if isinstance(response.parsed, dict):
-                return response_schema.model_validate(response.parsed)
+                validated_obj = response_schema.model_validate(response.parsed)
+                _commit_usage()
+                return validated_obj
 
         text = ""
         if hasattr(response, "text") and response.text is not None:
@@ -861,13 +871,17 @@ class GeminiAdapter:
         clean_text = clean_text.strip()
 
         try:
-            return response_schema.model_validate_json(clean_text)
+            validated_json = response_schema.model_validate_json(clean_text)
+            _commit_usage()
+            return validated_json
         except Exception:
             from app.core.prompts import sanitize_json_latex_escapes
 
             try:
                 fixed_text = sanitize_json_latex_escapes(clean_text)
-                return response_schema.model_validate_json(fixed_text)
+                validated_fixed = response_schema.model_validate_json(fixed_text)
+                _commit_usage()
+                return validated_fixed
             except Exception as exc:
                 # Audit #15: never log raw LLM response text in plain form
                 logger.error(

@@ -33,7 +33,7 @@ from app.clients.ai_client import (
     get_llm_client,
 )
 from app.clients.storage_client import MinIOStorageClient, get_storage_client
-from app.core.ai_types import JevGradingResult, RubricSpec
+from app.core.ai_types import JevGradingResult, RubricSpec, consume_last_llm_usage
 from app.core.config import settings
 from app.core.errors import AllAIProvidersUnavailableError, JevAdapterError
 from app.core.interfaces import (
@@ -972,6 +972,7 @@ class GradingService:
                 rationale_msg = grading_output.rationale
                 telemetry_dump = grading_output.model_dump()
         except AllAIProvidersUnavailableError:
+            consume_last_llm_usage()
             # YC 12 Tier 4 Graceful Degradation: preserve answer for later regrade
             degraded_conf = compute_grading_confidence(grading_tier="tier4_degraded")
             return {
