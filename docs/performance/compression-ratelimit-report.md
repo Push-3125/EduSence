@@ -199,16 +199,17 @@ docker compose -f docker-compose.azure.yml logs backend --since 24h | grep rate_
 
 1. **Merge & Deploy**: Review báo cáo → merge `feat/compression-ratelimit` vào `main` (`--ff-only`) → push → chờ CI xanh → deploy lên Azure VM theo quy trình chuẩn (`backup DB` → `git pull --ff-only` → `dc up -d --build` → kiểm tra migration exit 0 & `/health` 200).
 2. **Dùng thử 5 phút**: Đăng nhập web production, mở khóa học, upload tài liệu, chat, luyện tập, xem lịch thi/thống kê — xác nhận không xuất hiện 429 bất thường.
-3. **Đo lại A1 trên Production (≤ 20 GET)** và điền vào bảng đối chiếu dưới đây (đặc biệt kiểm tra API JSON đã nhận `Content-Encoding: zstd` từ Caddy và `.ttf` đã giảm ~45–50%):
+3. **Đo lại A1 trên Production (`2026-12-11`, commit `69f8860`)** bằng `curl.exe` (`identity`, `gzip`, `zstd`, `zstd, gzip`):
 
 | Tài nguyên Production (Sau deploy) | Content-Type | Gốc (B) | GZip (B) | Zstd (B) | % giảm Zstd | Tầng nén xác nhận |
 |---|---:|---:|---:|---:|---:|---|
-| `index.html` (`/`) | _(chờ đo)_ | | | | | |
-| File JS lớn nhất | _(chờ đo)_ | | | | | |
-| File CSS lớn nhất | _(chờ đo)_ | | | | | |
-| `KaTeX_AMS-Regular-*.ttf` | _(kỳ vọng `font/ttf`)_ | 63.632 | _(kỳ vọng ~34 KB)_ | _(kỳ vọng ~30 KB)_ | | |
-| API JSON lớn #1 (nếu có tài khoản test) | `application/json` | | | _(kỳ vọng `zstd`)_ | | Caddy (`ENABLE_APP_GZIP=false`) |
-| API JSON lớn #2 (nếu có tài khoản test) | `application/json` | | | _(kỳ vọng `zstd`)_ | | Caddy (`ENABLE_APP_GZIP=false`) |
+| `index.html` (`/`) | `text/html; charset=utf-8` | 1.702 | 707 | 731 | 57,1% | Caddy (`zstd` khi gửi `zstd`; `gzip` khi gửi `zstd, gzip`) |
+| File JS lớn nhất (`/assets/index-ByVzY6vf.js`) | `application/javascript` | 155.282 | 48.437 | 51.106 | 67,1% | Caddy (`zstd` khi gửi `zstd`; `gzip` khi gửi `zstd, gzip` — giảm 68,8%) |
+| File CSS lớn nhất (`/assets/index-wq6krrJq.css`) | `text/css; charset=utf-8` | 137.882 | 26.806 | 26.780 | 80,6% | Caddy (`zstd` khi gửi `zstd`; `gzip` khi gửi `zstd, gzip`) |
+| `KaTeX_AMS-Regular-DRggAlZN.ttf` | `font/ttf` | 63.632 | 34.705 | 35.547 | 44,1% | Caddy + Nginx MIME `font/ttf` (`gzip` giảm 45,5% với `zstd, gzip`) |
+| API JSON #1 (`GET /api/v1/question-banks/{id}`) | `application/json` | 3.036 | 1.177 | 1.201 | 60,4% | Caddy `zstd` khi gửi `zstd, gzip` (`ENABLE_APP_GZIP=false`) |
+| API JSON #2 (`GET /api/v1/chat/conversations/{id}`) | `application/json` | 2.881 | 1.016 | 1.018 | 64,7% | Caddy `zstd` khi gửi `zstd, gzip` (`ENABLE_APP_GZIP=false`) |
+| API JSON #3 (`GET /api/v1/documents?course_id={id}`) | `application/json` | 1.808 | 809 | 816 | 54,9% | Caddy `zstd` khi gửi `zstd, gzip` (`ENABLE_APP_GZIP=false`) |
 
 ---
 
