@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink, RouterView, useRouter } from 'vue-router';
-import { Users, BarChart3, Sliders, LogOut, Shield, Activity } from 'lucide-vue-next';
+import { Users, BarChart3, Sliders, LogOut, Shield } from 'lucide-vue-next';
 import { useAuthStore } from '../../stores/auth';
 import MockBanner from '../MockBanner.vue';
 import ToastContainer from '../ui/ToastContainer.vue';
@@ -104,15 +104,7 @@ const handleLogout = async () => {
           </RouterLink>
         </nav>
 
-        <div class="p-4 border-t border-[#E5E7EB] space-y-3">
-          <div class="px-3 py-2.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] flex items-center justify-between text-xs">
-            <span class="text-[#64748B] font-medium flex items-center gap-1.5">
-              <Activity class="w-3.5 h-3.5 text-emerald-600" :stroke-width="2.2" />
-              API Gateway
-            </span>
-            <span class="font-mono font-bold text-emerald-700 text-[11px]">● ONLINE</span>
-          </div>
-
+        <div class="p-4 border-t border-[#E5E7EB]">
           <button
             type="button"
             class="w-full flex items-center justify-center gap-2 text-xs font-bold text-red-600 p-2.5 rounded-xl hover:bg-red-50 transition-colors cursor-pointer border border-transparent hover:border-red-200"

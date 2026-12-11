@@ -50,7 +50,11 @@ const { data: storage, isLoading: isStorageLoading } = useSystemStorage();
 const { data: topStorageUsersData } = useTopStorageUsers(
   computed(() => ({ limit: topLimit.value }))
 );
-const { data: jobs, isLoading: isJobsLoading } = useSystemJobs(
+const {
+  data: jobs,
+  isLoading: isJobsLoading,
+  isError: isJobsError,
+} = useSystemJobs(
   computed(() => ({ days: days.value }))
 );
 const { data: ai, isLoading: isAiLoading } = useAiAnalytics(
@@ -97,6 +101,26 @@ const successRequestsCount = computed(
     ai.value?.by_status.find((s) => s.request_status === 'success')
       ?.total_requests ?? 0
 );
+
+const systemStatusBadge = computed<{
+  variant: 'neutral' | 'success' | 'warning' | 'danger';
+  text: string;
+}>(() => {
+  if (isOverviewLoading.value || isJobsLoading.value) {
+    return { variant: 'neutral', text: 'Đang kiểm tra trạng thái' };
+  }
+  if (isOverviewError.value || isJobsError.value) {
+    return { variant: 'danger', text: 'Lỗi kết nối dịch vụ' };
+  }
+  const workerStatus = jobs.value?.worker_status?.toLowerCase() ?? '';
+  if (workerStatus && !['online', 'healthy', 'active', 'running', 'ok'].includes(workerStatus)) {
+    return { variant: 'warning', text: `Worker: ${jobs.value?.worker_status}` };
+  }
+  if ((jobs.value?.failure_rate ?? 0) > 5) {
+    return { variant: 'warning', text: `Tỷ lệ lỗi ${jobs.value?.failure_rate}%` };
+  }
+  return { variant: 'success', text: 'Hệ thống hoạt động' };
+});
 
 const handleLogFeatureChange = (event: Event) => {
   logFeature.value = (event.target as HTMLSelectElement).value;
@@ -153,7 +177,7 @@ const getFeaturePct = (featureTokens: number) =>
           <option :value="20">Top 20 người dùng</option>
         </select>
 
-        <Badge variant="success">● Hệ thống ổn định</Badge>
+        <Badge :variant="systemStatusBadge.variant">{{ systemStatusBadge.text }}</Badge>
       </div>
     </div>
 
