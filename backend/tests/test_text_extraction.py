@@ -674,3 +674,76 @@ def test_docx_splits_pages_on_explicit_page_breaks() -> None:
     assert "Page one content" in result.pages[0].text
     assert "Page two content" in result.pages[1].text
     assert "Page three content" in result.pages[2].text
+
+
+def test_estimate_tokens_matches_tiktoken_count_tokens_for_vietnamese() -> None:
+    """DEFAULT_TARGET_TOKENS must be 425 and estimate_tokens must use real tiktoken count_tokens."""
+    from app.core.ai_types import count_tokens
+
+    assert DEFAULT_TARGET_TOKENS == 425
+    assert DEFAULT_OVERLAP_TOKENS == 70
+
+    vn_sample = (
+        "Tư tưởng Hồ Chí Minh là hệ thống quan điểm toàn diện và sâu sắc về những vấn đề cơ bản "
+        "của cách mạng Việt Nam, kết quả của sự vận dụng và phát triển sáng tạo chủ nghĩa Mác - Lênin "
+        "vào điều kiện cụ thể của nước ta, kế thừa và phát triển các giá trị truyền thống tốt đẹp "
+        "của dân tộc, tiếp thu tinh hoa văn hóa nhân loại."
+    )
+    assert estimate_tokens(vn_sample) == count_tokens(vn_sample)
+
+
+def test_chunk_text_vietnamese_respects_425_tiktoken_target_and_sentence_boundaries() -> None:
+    """Vietnamese prose must stay <= 425 tiktoken tokens, match count_tokens, and not cut mid-sentence."""
+    from app.core.ai_types import count_tokens
+
+    para = (
+        "Chủ nghĩa yêu nước truyền thống của dân tộc Việt Nam là động lực to lớn xuyên suốt "
+        "lịch sử dựng nước và giữ nước. "
+        "Hồ Chí Minh khẳng định rằng từ chủ nghĩa yêu nước, Người đến với chủ nghĩa Mác - Lênin "
+        "để tìm con đường cứu nước đúng đắn. "
+        "Đây là bước ngoặt có ý nghĩa quyết định đối với sự chuyển biến về chất trong tư tưởng "
+        "cách mạng Việt Nam hiện đại. "
+        "Mọi chủ trương, đường lối đều hướng tới mục tiêu độc lập dân tộc gắn liền với "
+        "chủ nghĩa xã hội và hạnh phúc của nhân dân."
+    )
+    full_text = "\n\n".join([para] * 12)
+    assert count_tokens(full_text) > 1500
+
+    service = get_chunking_service()
+    chunks = service.chunk_text(full_text, page_number=1)
+
+    assert len(chunks) >= 5
+    for idx, chunk in enumerate(chunks):
+        real_tokens = count_tokens(chunk.content)
+        assert chunk.token_count == real_tokens
+        assert real_tokens <= DEFAULT_TARGET_TOKENS
+        if idx < len(chunks) - 1:
+            tail = chunk.content.rstrip()
+            assert tail[-1] in (".", "!", "?", "…", '"', "”", ")"), (
+                f"Chunk {idx} ended mid-sentence: ...{tail[-40:]!r}"
+            )
+
+    # Adjacent chunks share overlapping sentence content
+    overlap_words = set(chunks[0].content.split()).intersection(chunks[1].content.split())
+    assert len(overlap_words) >= 5
+
+
+def test_chunk_text_handles_oversized_single_sentence_without_mid_word_cut() -> None:
+    """A single unpunctuated clause exceeding target_tokens must split cleanly on word boundaries."""
+    from app.core.ai_types import count_tokens
+
+    giant_sentence = " ".join(["hồ_chí_minh_tư_tưởng"] * 120)
+    assert count_tokens(giant_sentence) > 500
+
+    service = get_chunking_service()
+    chunks = service.chunk_text(giant_sentence, target_tokens=200, overlap_tokens=30)
+
+    assert len(chunks) >= 3
+    for chunk in chunks:
+        assert chunk.token_count == count_tokens(chunk.content)
+        assert count_tokens(chunk.content) <= 200
+        assert not chunk.content.startswith(" ")
+        assert not chunk.content.endswith(" ")
+        for token in chunk.content.split():
+            assert token == "hồ_chí_minh_tư_tưởng"
+
