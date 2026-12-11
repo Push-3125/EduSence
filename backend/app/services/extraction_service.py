@@ -8,10 +8,12 @@ import io
 import logging
 import re
 import unicodedata
+import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import docx
 from PIL import Image
@@ -307,6 +309,66 @@ class PDFExtractor:
         return "\n".join(result_lines).strip()
 
 
+def _extract_docx_app_pages(file_bytes: bytes) -> int | None:
+    """Safely extract positive <Pages> count from DOCX docProps/app.xml if present."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
+            if "docProps/app.xml" not in zf.namelist():
+                return None
+            info = zf.getinfo("docProps/app.xml")
+            if info.file_size > 1_000_000:
+                return None
+            xml_bytes = zf.read("docProps/app.xml")
+    except Exception:
+        return None
+
+    upper_head = xml_bytes[:1024].upper()
+    if b"<!DOCTYPE" in upper_head or b"<!ENTITY" in upper_head:
+        return None
+
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError:
+        return None
+
+    for elem in root.iter():
+        if elem.tag.rsplit("}", 1)[-1] == "Pages" and elem.text:
+            try:
+                parsed = int(elem.text.strip())
+            except ValueError:
+                return None
+            if parsed > 0:
+                return parsed
+    return None
+
+
+def _paragraph_page_break_flags(paragraph: Any) -> tuple[bool, bool]:
+    """Return (break_before_text, break_after_text) based on WordprocessingML break elements."""
+    break_before = False
+    break_after = False
+    seen_text = False
+    for elem in paragraph._element.iter():
+        local_name = elem.tag.rsplit("}", 1)[-1]
+        if local_name == "t" and (elem.text or "").strip():
+            seen_text = True
+        elif local_name == "lastRenderedPageBreak":
+            if seen_text:
+                break_after = True
+            else:
+                break_before = True
+        elif local_name == "br":
+            br_type = next(
+                (v for k, v in elem.attrib.items() if k.rsplit("}", 1)[-1] == "type"),
+                "",
+            )
+            if br_type == "page":
+                if seen_text:
+                    break_after = True
+                else:
+                    break_before = True
+    return break_before, break_after
+
+
 class DocxExtractor:
     """Extractor for Microsoft Word (.docx) files using python-docx."""
 
@@ -317,7 +379,7 @@ class DocxExtractor:
             file_bytes: Raw binary content of the DOCX file.
 
         Returns:
-            ExtractedDocument containing pages (page 1), full_text.
+            ExtractedDocument containing logical pages and full_text.
 
         Raises:
             EmptyDocumentError: If file has no extractable text or is 0 bytes.
@@ -333,16 +395,24 @@ class DocxExtractor:
         except Exception as exc:
             raise CorruptFileError(f"Corrupt or invalid DOCX document: {exc}") from exc
 
-        parts: list[str] = []
+        page_buckets: list[list[str]] = [[]]
 
-        # Extract paragraphs
+        # Extract paragraphs and split on explicit or rendered page breaks
         for paragraph in doc.paragraphs:
+            break_before, break_after = _paragraph_page_break_flags(paragraph)
+            if break_before and page_buckets[-1]:
+                page_buckets.append([])
+
             text = paragraph.text.strip()
             if text:
                 cleaned = re.sub(r"[ \t]+", " ", text)
-                parts.append(cleaned)
+                page_buckets[-1].append(cleaned)
 
-        # Extract table cells
+            if break_after and page_buckets[-1]:
+                page_buckets.append([])
+
+        # Extract table cells into the trailing non-empty page bucket
+        table_parts: list[str] = []
         for table in doc.tables:
             for row in table.rows:
                 row_cells: list[str] = []
@@ -352,17 +422,29 @@ class DocxExtractor:
                         cleaned = re.sub(r"[ \t]+", " ", ct)
                         row_cells.append(cleaned)
                 if row_cells:
-                    parts.append(" | ".join(row_cells))
+                    table_parts.append(" | ".join(row_cells))
 
-        if not parts:
+        non_empty_buckets = [b for b in page_buckets if b]
+        if table_parts:
+            if non_empty_buckets:
+                non_empty_buckets[-1].extend(table_parts)
+            else:
+                non_empty_buckets = [table_parts]
+
+        if not non_empty_buckets:
             raise EmptyDocumentError("DOCX document contains no extractable text.")
 
-        full_text = "\n\n".join(parts).strip()
-        pages = [ExtractedPage(page_number=1, text=full_text)]
+        pages = [
+            ExtractedPage(page_number=idx, text="\n\n".join(bucket))
+            for idx, bucket in enumerate(non_empty_buckets, start=1)
+        ]
+        full_text = "\n\n".join(p.text for p in pages).strip()
+        app_pages = _extract_docx_app_pages(file_bytes)
+        total_pages = max(len(pages), app_pages or 1)
 
         return ExtractedDocument(
             pages=pages,
-            total_pages=1,
+            total_pages=total_pages,
             full_text=full_text,
             file_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )

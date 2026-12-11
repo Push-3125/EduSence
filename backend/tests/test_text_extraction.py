@@ -620,3 +620,57 @@ def test_gemini_ocr_allowed_when_flag_enabled(monkeypatch: pytest.MonkeyPatch) -
         result = gemini_ocr_engine(img)
         assert result == "Extracted text via Gemini 3.8 Flash OCR"
         mock_adapter.extract_text_from_image.assert_called_once()
+
+
+def test_docx_page_count_from_app_xml_metadata() -> None:
+    """DocxExtractor should read page count from docProps/app.xml when present."""
+    import zipfile
+
+    base_docx = _create_docx_bytes(paragraphs=["Tư tưởng Hồ Chí Minh — Chương 1."])
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(base_docx), "r") as zin, zipfile.ZipFile(
+        out_buf, "w", zipfile.ZIP_DEFLATED
+    ) as zout:
+        for item in zin.infolist():
+            if item.filename != "docProps/app.xml":
+                zout.writestr(item, zin.read(item.filename))
+        zout.writestr(
+            "docProps/app.xml",
+            (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+                "<Pages>12</Pages>"
+                "</Properties>"
+            ),
+        )
+
+    service = get_extraction_service()
+    result = service.extract(
+        out_buf.getvalue(),
+        file_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    assert result.total_pages == 12
+    assert "Chương 1" in result.full_text
+
+
+def test_docx_splits_pages_on_explicit_page_breaks() -> None:
+    """DocxExtractor should split logical pages across explicit page breaks."""
+    doc = docx.Document()
+    doc.add_paragraph("Page one content")
+    doc.add_page_break()
+    doc.add_paragraph("Page two content")
+    doc.add_page_break()
+    doc.add_paragraph("Page three content")
+    buf = io.BytesIO()
+    doc.save(buf)
+
+    service = get_extraction_service()
+    result = service.extract(
+        buf.getvalue(),
+        file_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    assert result.total_pages == 3
+    assert [p.page_number for p in result.pages] == [1, 2, 3]
+    assert "Page one content" in result.pages[0].text
+    assert "Page two content" in result.pages[1].text
+    assert "Page three content" in result.pages[2].text
