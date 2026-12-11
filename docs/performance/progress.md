@@ -12,3 +12,4 @@ Branch: `feat/compression-ratelimit` (from `main` at `de348ba`)
 | B2 | DONE | Xác nhận `deploy/azure/Caddyfile` đặt `encode zstd gzip` ở cấp site block `{$DOMAIN}` nên tự động áp dụng cho cả `/api/*`, `/health`, `/health/ready` và frontend SPA sau khi backend tắt nén — không cần sửa Caddyfile |
 | B3 | DONE | Cập nhật `frontend/nginx.conf` và `frontend/nginx.tls.conf`: `gzip_comp_level 5`, bổ sung `font/ttf` (kèm MIME type `.ttf -> font/ttf`) và `application/wasm`; `nginx -t` PASS |
 | C1 | DONE | Tạo `app/services/rate_limit_service.py` dùng Lua nguyên tử (`INCR` + `PEXPIRE`, tiền tố `edusense:rl:{policy}:{subject}:{window}`), fail-open khi Redis lỗi; 3/3 test (gồm Redis thật) + ruff + mypy PASS |
+| C2 | DONE | Chuyển auth rate limit trong `app/api/v1/auth.py` sang dùng `RateLimitService` (Lua nguyên tử, luôn có TTL, giữ nguyên ngưỡng); 33/33 auth + rate limit test + ruff + mypy PASS |

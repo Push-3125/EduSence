@@ -46,8 +46,25 @@ class _IsolatedAuthRateLimitRedis:
     async def ttl(self, key: str) -> int:
         return self._ttls.get(key, -1)
 
+    async def pttl(self, key: str) -> int:
+        ttl_s = self._ttls.get(key, -1)
+        return ttl_s * 1000 if ttl_s > 0 else -1
+
+    async def eval(self, _script: str, _numkeys: int, *args: str) -> list[int]:
+        key = args[0]
+        window_ms = int(args[1])
+        count = self._counts.get(key, 0) + 1
+        self._counts[key] = count
+        if count == 1 or self._ttls.get(key, -1) < 0:
+            self._ttls[key] = max(1, window_ms // 1000)
+        return [count, self._ttls[key] * 1000]
+
     async def get(self, key: str) -> str | None:
-        return self._values.get(key)
+        if key in self._values:
+            return self._values[key]
+        if key in self._counts:
+            return str(self._counts[key])
+        return None
 
     async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool:
         if nx and key in self._values:
@@ -75,3 +92,4 @@ def _isolate_auth_rate_limit_redis(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_redis = _IsolatedAuthRateLimitRedis()
     monkeypatch.setattr("app.api.v1.auth.get_redis_client", lambda: fake_redis)
     monkeypatch.setattr("app.core.auth_cache.get_redis_client", lambda: fake_redis)
+    monkeypatch.setattr("app.services.rate_limit_service.get_redis_client", lambda: fake_redis)

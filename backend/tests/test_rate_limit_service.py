@@ -121,3 +121,36 @@ async def test_live_redis_lua_script_always_sets_ttl() -> None:
     finally:
         await client.delete(r1.key)
         await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_c2_auth_rate_limit_helpers_always_set_ttl_atomically() -> None:
+    """Verify auth.py helpers use atomic Lua via RateLimitService so keys always have TTL."""
+    from unittest.mock import patch
+
+    from app.api.v1.auth import (
+        _check_redis_rate_limit,
+        _is_redis_rate_limited,
+        _record_redis_rate_limit_hit,
+    )
+
+    fake = _FakeLuaRedis()
+    with patch("app.api.v1.auth.get_redis_client", return_value=fake):
+        # 1. check_and_increment path (register / reset / otp)
+        reg_kwargs = {"scope": "register_email", "identifier": "a@b.vn", "limit": 2, "window_seconds": 3600}
+        assert await _check_redis_rate_limit(**reg_kwargs) is None
+        assert await _check_redis_rate_limit(**reg_kwargs) is None
+        resp_429 = await _check_redis_rate_limit(**reg_kwargs)
+        assert resp_429 is not None and resp_429.status_code == 429
+        assert all(ttl > 0 for ttl in fake.pttls.values())
+
+        # 2. failed-only login path (record_hit + check_only)
+        login_kwargs = {"scope": "login_email", "identifier": "u@b.vn", "limit": 2, "window_seconds": 900}
+        assert await _is_redis_rate_limited(**login_kwargs) is None
+        await _record_redis_rate_limit_hit(scope="login_email", identifier="u@b.vn", window_seconds=900)
+        assert await _is_redis_rate_limited(**login_kwargs) is None
+        await _record_redis_rate_limit_hit(scope="login_email", identifier="u@b.vn", window_seconds=900)
+        login_429 = await _is_redis_rate_limited(**login_kwargs)
+        assert login_429 is not None and login_429.status_code == 429
+        assert fake.eval_calls == 5
+        assert all(ttl > 0 for ttl in fake.pttls.values())

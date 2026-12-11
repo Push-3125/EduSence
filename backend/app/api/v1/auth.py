@@ -49,15 +49,19 @@ from app.services.auth_service import (
     WeakPasswordError,
     get_auth_service,
 )
+from app.services.rate_limit_service import RateLimitService
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 
+def _rate_limit_subject(identifier: str) -> str:
+    return hashlib.sha256(identifier.strip().lower().encode("utf-8")).hexdigest()[:32]
+
+
 def _rate_limit_key(scope: str, identifier: str) -> str:
-    digest = hashlib.sha256(identifier.strip().lower().encode("utf-8")).hexdigest()[:32]
-    return f"edusense:auth_rl:{scope}:{digest}"
+    return f"edusense:auth_rl:{scope}:{_rate_limit_subject(identifier)}"
 
 
 def _rate_limit_429_response(
@@ -85,24 +89,21 @@ async def _check_redis_rate_limit(
     limit: int,
     window_seconds: int,
 ) -> JSONResponse | None:
-    """Increment Redis counter for (scope, identifier); return 429 JSONResponse if limit exceeded.
+    """Atomically increment Redis counter via RateLimitService; return 429 if limit exceeded.
 
-    Fail-open with warning log if Redis is unavailable so auth is not globally locked out.
+    Uses atomic Lua INCR+PEXPIRE so keys never lose TTL, and fails open on Redis error.
     """
     if not identifier:
         return None
-    key = _rate_limit_key(scope, identifier)
-    try:
-        redis = get_redis_client()
-        count = int(await redis.incr(key))
-        if count == 1:
-            await redis.expire(key, window_seconds)
-        if count > limit:
-            ttl = int(await redis.ttl(key))
-            retry_after = ttl if ttl > 0 else window_seconds
-            return _rate_limit_429_response(retry_after)
-    except Exception as exc:
-        logger.warning("Auth rate-limit Redis check unavailable for scope=%s: %s", scope, exc)
+    svc = RateLimitService(redis=get_redis_client())
+    result = await svc.check_and_increment(
+        policy=f"auth_{scope}",
+        subject=_rate_limit_subject(identifier),
+        limit=limit,
+        window_seconds=window_seconds,
+    )
+    if not result.allowed:
+        return _rate_limit_429_response(result.retry_after)
     return None
 
 
@@ -116,20 +117,18 @@ async def _is_redis_rate_limited(
     """Read-only Redis rate-limit check (used for failed-only login throttling). Fail-open on Redis error."""
     if not identifier:
         return None
-    key = _rate_limit_key(scope, identifier)
-    try:
-        redis = get_redis_client()
-        raw_count = await redis.get(key)
-        count = int(raw_count) if raw_count is not None else 0
-        if count >= limit:
-            ttl = int(await redis.ttl(key))
-            retry_after = ttl if ttl > 0 else window_seconds
-            return _rate_limit_429_response(
-                retry_after,
-                message="Too many failed login attempts. Please try again later.",
-            )
-    except Exception as exc:
-        logger.warning("Auth failed-login Redis check unavailable for scope=%s: %s", scope, exc)
+    svc = RateLimitService(redis=get_redis_client())
+    result = await svc.check_only(
+        policy=f"auth_{scope}",
+        subject=_rate_limit_subject(identifier),
+        limit=limit,
+        window_seconds=window_seconds,
+    )
+    if not result.allowed:
+        return _rate_limit_429_response(
+            result.retry_after,
+            message="Too many failed login attempts. Please try again later.",
+        )
     return None
 
 
@@ -139,17 +138,15 @@ async def _record_redis_rate_limit_hit(
     identifier: str,
     window_seconds: int,
 ) -> None:
-    """Increment Redis counter for a failed attempt (fail-open on Redis error)."""
+    """Atomically increment Redis counter with guaranteed TTL for a failed attempt (fail-open on Redis error)."""
     if not identifier:
         return
-    key = _rate_limit_key(scope, identifier)
-    try:
-        redis = get_redis_client()
-        count = int(await redis.incr(key))
-        if count == 1:
-            await redis.expire(key, window_seconds)
-    except Exception as exc:
-        logger.warning("Auth failed-login Redis increment unavailable for scope=%s: %s", scope, exc)
+    svc = RateLimitService(redis=get_redis_client())
+    await svc.record_hit(
+        policy=f"auth_{scope}",
+        subject=_rate_limit_subject(identifier),
+        window_seconds=window_seconds,
+    )
 
 
 # ---------------------------------------------------------------------------
