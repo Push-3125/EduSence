@@ -224,13 +224,13 @@ const handleSubmitExam = () => {
   <div class="space-y-6">
     <!-- Header -->
     <div
-      class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-2xs"
+      class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-surface p-6 rounded-2xl border border-border shadow-[var(--elevation-card)]"
     >
       <div>
-        <h1 class="text-xl sm:text-2xl font-extrabold text-[#334155] tracking-tight">
+        <h1 class="text-xl sm:text-2xl font-extrabold text-text-primary tracking-tight">
           Lịch kiểm tra &amp; Đánh giá
         </h1>
-        <p class="text-xs sm:text-sm text-[#64748B] mt-1">
+        <p class="text-xs sm:text-sm text-text-secondary mt-1">
           Lịch bài kiểm tra đánh giá và ghi chú chuẩn bị cho từng khóa học.
         </p>
       </div>
@@ -245,34 +245,34 @@ const handleSubmitExam = () => {
 
     <!-- Filters -->
     <div
-      class="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-xl border border-[#E5E7EB] shadow-2xs"
+      class="flex flex-wrap items-center justify-between gap-3 bg-surface p-4 rounded-xl border border-border shadow-[var(--elevation-card)]"
     >
       <div class="flex flex-wrap items-center gap-3">
         <select
           v-model="selectedCourseId"
           aria-label="Lọc lịch thi theo môn học"
-          class="px-3 py-2 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+          class="px-3 py-2 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
         >
-          <option value="all">Tất cả môn học</option>
-          <option v-for="c in courses" :key="c.id" :value="c.id">
+          <option value="all" class="bg-surface text-text-primary">Tất cả môn học</option>
+          <option v-for="c in courses" :key="c.id" :value="c.id" class="bg-surface text-text-primary">
             {{ c.course_code ? `${c.course_code} - ${c.name}` : c.name }}
           </option>
         </select>
 
         <label
-          class="inline-flex items-center gap-2 text-xs font-medium text-[#334155] cursor-pointer select-none"
+          class="inline-flex items-center gap-2 text-xs font-medium text-text-primary cursor-pointer select-none"
         >
           <input
             v-model="upcomingOnly"
             type="checkbox"
-            class="rounded border-[#E5E7EB] text-[#7C3AED] focus:ring-[#7C3AED]"
+            class="rounded border-outline accent-primary focus:ring-primary"
           />
           <span>Chỉ hiện kỳ thi sắp tới</span>
         </label>
       </div>
 
-      <span class="text-xs font-mono text-[#64748B]">
-        Tổng số: <strong>{{ exams.length }}</strong> kỳ thi
+      <span class="text-xs font-mono text-text-secondary">
+        Tổng số: <strong class="text-text-primary">{{ exams.length }}</strong> kỳ thi
       </span>
     </div>
 
@@ -291,11 +291,11 @@ const handleSubmitExam = () => {
     <!-- State 2: Error -->
     <Card
       v-if="isError && !isLoading"
-      class="p-8 text-center space-y-3 border-red-200 bg-red-50/40"
+      class="p-8 text-center space-y-3 border-error-border bg-error-container/30"
     >
-      <AlertCircle class="w-10 h-10 text-[#EF4444] mx-auto" />
-      <h2 class="text-base font-bold text-[#334155]">Không thể tải lịch thi</h2>
-      <p class="text-xs text-[#64748B]">
+      <AlertCircle class="w-10 h-10 text-error mx-auto" />
+      <h2 class="text-base font-bold text-text-primary">Không thể tải lịch thi</h2>
+      <p class="text-xs text-text-secondary">
         Đã xảy ra lỗi khi tải danh sách kỳ thi. Vui lòng thử lại.
       </p>
       <div>
@@ -310,11 +310,11 @@ const handleSubmitExam = () => {
       v-if="!isLoading && !isError && exams.length === 0"
       class="p-10 text-center space-y-3"
     >
-      <GraduationCap class="w-10 h-10 text-[#7C3AED] mx-auto" :stroke-width="2" />
-      <h2 class="text-base font-bold text-[#334155]">
+      <GraduationCap class="w-10 h-10 text-primary-text mx-auto" :stroke-width="2" />
+      <h2 class="text-base font-bold text-text-primary">
         Chưa có lịch kiểm tra trực tuyến nào
       </h2>
-      <p class="text-xs text-[#64748B] max-w-md mx-auto">
+      <p class="text-xs text-text-secondary max-w-md mx-auto">
         Hãy thêm lịch bài kiểm tra trực tuyến để hệ thống nhắc nhở và đồng bộ với lộ trình tự học.
       </p>
       <div class="pt-1">
@@ -338,7 +338,7 @@ const handleSubmitExam = () => {
         hoverable
         role="button"
         tabindex="0"
-        class="space-y-4 flex flex-col justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7C3AED]"
+        class="group space-y-4 flex flex-col justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
         @click="handleOpenExam(item.exam)"
         @keydown.enter.prevent="handleOpenExam(item.exam)"
         @keydown.space.prevent="handleOpenExam(item.exam)"
@@ -348,9 +348,9 @@ const handleSubmitExam = () => {
             <div class="flex flex-wrap items-center gap-2">
               <Badge variant="primary">Kỳ thi</Badge>
               <span
-                class="inline-flex items-center gap-1 text-xs font-semibold text-on-primary-container bg-primary-container border border-primary-border/40 px-2.5 py-0.5 rounded-lg"
+                class="inline-flex items-center gap-1 text-xs font-semibold text-on-primary-container bg-primary-container border border-primary-border px-2.5 py-0.5 rounded-lg"
               >
-                <BookOpen class="w-3.5 h-3.5" />
+                <BookOpen class="w-3.5 h-3.5 shrink-0" />
                 <span>{{ getCourseLabel(item.exam.course_id) }}</span>
               </span>
             </div>
@@ -358,47 +358,47 @@ const handleSubmitExam = () => {
             <span
               v-if="item.unlock?.isLocked"
               :title="item.unlock.lockReason || undefined"
-              class="inline-flex items-center gap-1 text-xs font-semibold text-[#64748B] bg-[#F1F5F9] px-2.5 py-1 rounded-lg shrink-0"
+              class="inline-flex items-center gap-1.5 text-xs font-semibold text-text-secondary bg-surface-container border border-border px-3 py-1 rounded-lg shrink-0"
             >
-              <Lock class="w-3.5 h-3.5" />
+              <Lock class="w-3.5 h-3.5 shrink-0" :stroke-width="2.2" />
               <span>Đã khóa</span>
             </span>
             <span
               v-else
-              class="inline-flex items-center gap-1 text-xs font-semibold text-[#6D28D9] bg-[#EDE9FE]/60 px-2.5 py-1 rounded-lg shrink-0"
+              class="inline-flex items-center gap-1.5 text-xs font-bold text-on-primary-container bg-primary-container border border-primary-border group-hover:bg-primary group-hover:text-on-primary group-hover:border-primary px-3 py-1 rounded-lg shrink-0 transition-colors"
             >
-              <Play class="w-3.5 h-3.5" />
+              <Play class="w-3.5 h-3.5 shrink-0" :stroke-width="2.4" />
               <span>{{ item.isStarting ? 'Đang mở...' : 'Làm bài' }}</span>
             </span>
           </div>
 
-          <h2 class="text-base sm:text-lg font-extrabold text-[#334155]">
+          <h2 class="text-base sm:text-lg font-extrabold text-text-primary">
             {{ item.exam.title }}
           </h2>
 
           <div
-            class="space-y-2 text-xs text-[#334155] bg-[#F8FAFC] p-3.5 rounded-xl border border-[#E5E7EB]"
+            class="space-y-2 text-xs text-text-secondary bg-surface-container-low p-3.5 rounded-xl border border-border"
           >
             <div class="flex items-center gap-2">
-              <Calendar class="w-4 h-4 text-[#7C3AED]" :stroke-width="2.2" />
+              <Calendar class="w-4 h-4 text-primary-text shrink-0" :stroke-width="2.2" />
               <span class="font-mono tabular-nums">
                 Ngày giờ thi:{{ ' ' }}
-                <strong :class="item.isUrgent ? 'text-[#EF4444]' : 'text-[#334155]'">
+                <strong :class="item.isUrgent ? 'text-error' : 'text-text-primary'">
                   {{ item.formattedExamAt }}
                 </strong>
               </span>
             </div>
             <div class="flex items-center gap-2">
-              <Clock class="w-4 h-4 text-[#6D28D9]" :stroke-width="2.2" />
+              <Clock class="w-4 h-4 text-primary-text shrink-0" :stroke-width="2.2" />
               <span class="font-mono tabular-nums">
-                Thời gian làm bài: <strong>{{ item.exam.duration_minutes ?? 60 }} phút</strong>
+                Thời gian làm bài: <strong class="text-text-primary">{{ item.exam.duration_minutes ?? 60 }} phút</strong>
               </span>
             </div>
             <div class="flex items-center gap-2">
-              <MapPin class="w-4 h-4 text-[#6D28D9]" :stroke-width="2.2" />
+              <MapPin class="w-4 h-4 text-primary-text shrink-0" :stroke-width="2.2" />
               <span>
                 Hình thức / Nền tảng:{{ ' ' }}
-                <strong>{{ item.exam.location || 'Làm bài trực tuyến trên EduSense Portal' }}</strong>
+                <strong class="text-text-primary">{{ item.exam.location || 'Làm bài trực tuyến trên EduSense Portal' }}</strong>
               </span>
             </div>
           </div>
@@ -406,7 +406,7 @@ const handleSubmitExam = () => {
 
         <p
           v-if="item.exam.notes"
-          class="text-xs text-[#64748B] pt-2 border-t border-[#E5E7EB]"
+          class="text-xs text-text-secondary pt-2 border-t border-border"
         >
           {{ formatShortExamNote(item.exam.notes) }}
         </p>
@@ -421,15 +421,15 @@ const handleSubmitExam = () => {
     >
       <form class="space-y-4" @submit.prevent="handleSubmitExam">
         <div class="space-y-1.5">
-          <label class="block text-sm font-medium text-[#334155]">
+          <label class="block text-sm font-medium text-text-primary">
             Môn học *
           </label>
           <select
             v-model="formCourseId"
             required
-            class="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] bg-white text-xs sm:text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-outline bg-surface text-xs sm:text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
           >
-            <option v-for="c in courses" :key="c.id" :value="c.id">
+            <option v-for="c in courses" :key="c.id" :value="c.id" class="bg-surface text-text-primary">
               {{ c.course_code ? `[${c.course_code}] ${c.name}` : c.name }}
             </option>
           </select>
