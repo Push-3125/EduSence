@@ -24,7 +24,12 @@ from fastapi import Depends
 from pydantic import BaseModel, Field
 
 from app.clients.ai_client import get_embedding_client, get_llm_client
-from app.core.ai_types import cosine_similarity
+from app.core.ai_types import (
+    consume_last_llm_usage,
+    consume_reserved_daily_tokens,
+    cosine_similarity,
+    summarize_usage_cost_and_billable,
+)
 from app.core.config import settings
 from app.core.errors import (
     GeminiAdapterError,
@@ -323,6 +328,26 @@ class QuestionGenerationService:
     def _cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
         """Compute cosine similarity between two dense embedding vectors."""
         return cosine_similarity(vec_a, vec_b)
+
+    async def _reconcile_fallback_reserved_tokens(self, user_id: uuid.UUID) -> None:
+        """Refund/reconcile pre-reserved daily tokens when question generation falls back or aborts."""
+        reserved = consume_reserved_daily_tokens(user_id)
+        captured = consume_last_llm_usage()
+        if self.token_budget_service is None or reserved is None:
+            return
+        _, billable = summarize_usage_cost_and_billable(
+            captured,
+            fallback_model=getattr(self.gemini_adapter, "model", "unknown"),
+            fallback_provider="google",
+            fallback_prompt_tokens=captured.prompt_tokens if captured else 0,
+            fallback_completion_tokens=captured.completion_tokens if captured else 0,
+            fallback_total_tokens=captured.total_tokens if captured else 0,
+        )
+        await self.token_budget_service.reconcile_actual_tokens(
+            user_id=user_id,
+            estimated_tokens=reserved,
+            actual_tokens=billable,
+        )
 
     @staticmethod
     def _normalize_taxonomy(raw_tax: str | None) -> str:
@@ -1381,6 +1406,7 @@ class QuestionGenerationService:
             GeminiServiceUnavailableError,
             GeminiAdapterError,
         ):
+            await self._reconcile_fallback_reserved_tokens(user_id)
             if doc.course_id is not None:
                 if clean_type == "mixed":
                     fb_counts = {
@@ -1466,17 +1492,10 @@ class QuestionGenerationService:
         await self._trigger_consolidation_if_needed(course_id=doc.course_id, user_id=user_id)
 
         # 7. Record AI telemetry (Invariant 4 & 7: no prompts logged)
-        prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
-        completion_tokens = max(1, len(str(generated_set.model_dump()).split()))
-        total_tokens = prompt_tokens + completion_tokens
-
         await self.usage_logger.log_ai_call(
             user_id=user_id,
             feature="questions",
             model_name=self.gemini_adapter.model,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
             latency_ms=latency_ms,
             request_status="success",
         )
@@ -2073,6 +2092,7 @@ class QuestionGenerationService:
             GeminiServiceUnavailableError,
             GeminiAdapterError,
         ):
+            await self._reconcile_fallback_reserved_tokens(user_id)
             return await self._fallback_from_course_question_bank(
                 user_id=user_id,
                 course_id=course_id,
@@ -2275,9 +2295,6 @@ class QuestionGenerationService:
             user_id=user_id,
             feature="question_generation_custom",
             model_name=self.gemini_adapter.model,
-            prompt_tokens=0,
-            completion_tokens=0,
-            total_tokens=0,
             latency_ms=latency_ms,
             request_status="success",
             confidence_score=conf_score,
@@ -2522,6 +2539,7 @@ class QuestionGenerationService:
             GeminiServiceUnavailableError,
             GeminiAdapterError,
         ):
+            await self._reconcile_fallback_reserved_tokens(user_id)
             target_ch_ids = [ch.id for ch in target_chapters] if target_chapters else None
             return await self._fallback_from_course_question_bank(
                 user_id=user_id,
@@ -2664,9 +2682,6 @@ class QuestionGenerationService:
             user_id=user_id,
             feature="question_generation_course",
             model_name=self.gemini_adapter.model,
-            prompt_tokens=0,
-            completion_tokens=0,
-            total_tokens=0,
             latency_ms=latency_ms,
             request_status="success",
             confidence_score=conf_score,

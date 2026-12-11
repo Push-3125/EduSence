@@ -23,7 +23,6 @@ import re
 import uuid
 from collections import Counter
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends
@@ -36,6 +35,9 @@ from app.core.ai_types import (
 )
 from app.core.ai_types import (
     count_tokens as count_tokens,
+)
+from app.core.ai_types import (
+    daily_token_budget_key,
 )
 from app.core.ai_types import (
     set_reserved_daily_tokens as set_reserved_daily_tokens,
@@ -298,8 +300,7 @@ class TokenBudgetService:
 
     @staticmethod
     def _daily_budget_key(user_id: uuid.UUID) -> str:
-        today = datetime.now(UTC).strftime("%Y-%m-%d")
-        return f"edusense:token_budget:{user_id}:{today}"
+        return daily_token_budget_key(user_id)
 
     @staticmethod
     def _cache_key(digest: str) -> str:

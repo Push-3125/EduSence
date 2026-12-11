@@ -994,9 +994,6 @@ class GradingService:
             }
 
         latency_ms = int((time.monotonic() - start_time) * 1000)
-        prompt_tokens = max(1, len(isolated_prompt.user_content.split()))
-        completion_tokens = max(1, len(str(telemetry_dump).split()))
-        total_tokens = prompt_tokens + completion_tokens
 
         rag_avg_sim = (
             round(sum(ch.similarity_score for ch in clean_chunks) / len(clean_chunks), 4)
@@ -1017,9 +1014,6 @@ class GradingService:
             user_id=user_id,
             feature="grading",
             model_name=grader_model_name,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            total_tokens=total_tokens,
             latency_ms=latency_ms,
             request_status="success",
             confidence_score=resolved_confidence_score,

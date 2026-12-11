@@ -41,6 +41,8 @@ from app.providers.gemini_adapter import (
 from app.providers.usage_logger import (
     AIUsageLog,
     AIUsageLogger,
+    consume_last_llm_usage,
+    record_last_llm_usage,
 )
 from app.repositories.chunk_repo import (
     DocumentChunk,
@@ -378,8 +380,8 @@ class FakeUsageLogger(AIUsageLogger):
         user_id: uuid.UUID,
         feature: str,
         model_name: str,
-        prompt_tokens: int = 0,
-        completion_tokens: int = 0,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
         total_tokens: int | None = None,
         latency_ms: int | None = None,
         request_status: str = "success",
@@ -390,13 +392,17 @@ class FakeUsageLogger(AIUsageLogger):
         provider: str = "google",
         repository: Any = None,
     ) -> AIUsageLog | None:
+        captured = consume_last_llm_usage()
+        safe_p = captured.prompt_tokens if captured else int(prompt_tokens or 0)
+        safe_c = captured.completion_tokens if captured else int(completion_tokens or 0)
+        safe_t = captured.total_tokens if captured else (total_tokens or (safe_p + safe_c))
         record = {
             "user_id": user_id,
             "feature": feature,
-            "model_name": model_name,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "total_tokens": total_tokens or (prompt_tokens + completion_tokens),
+            "model_name": (captured.model_name if captured and captured.model_name else model_name),
+            "prompt_tokens": safe_p,
+            "completion_tokens": safe_c,
+            "total_tokens": safe_t,
             "latency_ms": latency_ms,
             "request_status": request_status,
         }
@@ -464,6 +470,13 @@ class MockGeminiAdapter:
         if self.simulate_timeout:
             raise GeminiTimeoutError("Request timed out")
 
+        record_last_llm_usage(
+            prompt_tokens=120,
+            completion_tokens=80,
+            total_tokens=200,
+            model_name=self.model,
+            provider_used="google",
+        )
         if self.responses:
             return self.responses.pop(0)
 

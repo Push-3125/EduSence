@@ -20,6 +20,7 @@ from app.core.ai_types import (
     consume_reserved_daily_tokens,
     infer_provider_from_model,
     sanitize_error_message,
+    summarize_usage_cost_and_billable,
 )
 from app.core.errors import TokenBudgetUnavailableError
 from app.core.interfaces import TokenBudgetProtocol
@@ -132,8 +133,8 @@ class AIUsageRecorder:
         user_id: uuid.UUID,
         feature: str,
         model_name: str,
-        prompt_tokens: int = 0,
-        completion_tokens: int = 0,
+        prompt_tokens: int | None = None,
+        completion_tokens: int | None = None,
         total_tokens: int | None = None,
         latency_ms: int | None = None,
         request_status: str = "success",
@@ -200,23 +201,19 @@ class AIUsageRecorder:
             or "none"
         ).strip().lower()
 
-        cost_value = (
-            self.calculate_cost(
-                effective_model_name,
-                safe_prompt_tokens,
-                safe_completion_tokens,
-                provider=effective_provider_used,
-            )
-            if estimated_cost is None
-            else max(0.0, float(estimated_cost))
+        computed_cost, billable_tokens = summarize_usage_cost_and_billable(
+            captured,
+            fallback_model=effective_model_name,
+            fallback_provider=effective_provider_used,
+            fallback_prompt_tokens=safe_prompt_tokens,
+            fallback_completion_tokens=safe_completion_tokens,
+            fallback_total_tokens=safe_total_tokens,
         )
+        cost_value = computed_cost if estimated_cost is None else max(0.0, float(estimated_cost))
 
         budget_svc = token_budget_service or self._token_budget_service
         if budget_svc is not None:
             reserved_est = consume_reserved_daily_tokens(user_id)
-            billable_tokens = (
-                0 if effective_provider_used in _FREE_PROVIDERS else safe_total_tokens
-            )
             if reserved_est is not None:
                 await budget_svc.reconcile_actual_tokens(
                     user_id=user_id,

@@ -562,6 +562,7 @@ async def _execute_course_assessments(
             usage_logger=usage_logger,
             quota_service=quota_service,
             sanitizer=sanitizer,
+            token_budget_service=token_budget_service,
         )
 
         existing_banks, _ = await question_repo.list_banks(
@@ -879,6 +880,7 @@ async def _run_generate_question_bank(
                 clo_repo=CLORepository(session),
                 quota_service=get_quota_service(),
                 sanitizer=get_prompt_sanitizer(),
+                token_budget_service=token_budget_service,
             )
             quiz_set_uuid = (
                 uuid.UUID(str(payload["quiz_set_id"]))

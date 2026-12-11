@@ -20,6 +20,8 @@ from typing import Any, TypeVar
 
 from celery.signals import worker_process_init, worker_process_shutdown  # type: ignore
 
+from app.core.ai_types import start_llm_usage_scope
+
 logger = logging.getLogger("edusense.worker.async_runner")
 
 T = TypeVar("T")
@@ -62,7 +64,8 @@ def run_async(
         # Eager/test invocation inside an active asyncio loop: execute in a dedicated thread.
         def _thread_entry() -> T:
             coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
-            return asyncio.run(coro)
+            with start_llm_usage_scope():
+                return asyncio.run(coro)
 
         with ThreadPoolExecutor(max_workers=1) as executor:
             return executor.submit(_thread_entry).result()
@@ -71,7 +74,8 @@ def run_async(
     coro = coro_or_factory() if callable(coro_or_factory) else coro_or_factory
     if not inspect.iscoroutine(coro):
         raise TypeError("run_async expects a coroutine or a zero-arg coroutine factory.")
-    return loop.run_until_complete(coro)
+    with start_llm_usage_scope():
+        return loop.run_until_complete(coro)
 
 
 async def _shutdown_worker_resources() -> None:
