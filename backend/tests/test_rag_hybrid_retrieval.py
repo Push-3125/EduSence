@@ -529,3 +529,110 @@ async def test_retrieval_service_dedup_fuses_cross_copy_vector_and_lexical_hits(
     assert copy_vec.id in returned_ids
     assert copy_lex.id not in returned_ids
 
+
+def test_rag_candidate_limits_defaults_meet_wave1_thresholds() -> None:
+    """Configured vector and lexical candidate pools must default to >=60 and >=150."""
+    from app.core.config import settings
+
+    assert settings.rag_vector_candidate_limit >= 60
+    assert settings.rag_lexical_candidate_limit >= 150
+
+
+@pytest.mark.asyncio
+async def test_retrieval_service_uses_configured_vector_limit_to_rescue_rank48_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Widened vector_limit (>=60) rescues a rank-48 vector + rank-2 lexical chunk (Q3 scenario)."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "hybrid_bm25_enabled", True)
+    user_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+
+    noise_chunks = [
+        (
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                document_id=doc_id,
+                chunk_index=i,
+                page_number=1,
+                content=f"Đoạn văn tổng quát thứ {i} về đạo đức cách mạng.",
+                document=SimpleNamespace(title="TTHCM"),
+            ),
+            round(0.869 - i * 0.0003, 4),
+        )
+        for i in range(55)
+    ]
+    q3_chunk = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=doc_id,
+        chunk_index=167,
+        page_number=1,
+        content=(
+            "Sự ham muốn tột bậc của Người là làm sao cho nước ta được hoàn toàn độc lập, "
+            "dân ta được hoàn toàn tự do, đồng bào ai cũng có cơm ăn áo mặc, ai cũng được học hành."
+        ),
+        document=SimpleNamespace(title="TTHCM"),
+    )
+    all_vector = noise_chunks[:47] + [(q3_chunk, 0.8514)] + noise_chunks[47:]
+    recorded_limits: list[int] = []
+
+    async def mock_vector(*, limit: int, **kwargs: object) -> list[tuple[object, float]]:
+        recorded_limits.append(limit)
+        return all_vector[:limit]
+
+    async def mock_lexical(*, limit: int, **kwargs: object) -> list[tuple[object, float]]:
+        # Lexical hits rank q3_chunk #2 alongside one other chunk so q3 enters top-5 via dual RRF
+        return [(noise_chunks[8][0], 0.70), (q3_chunk, 0.69)]
+
+    chunk_repo = MagicMock()
+    chunk_repo.search_similar_chunks = AsyncMock(side_effect=mock_vector)
+    chunk_repo.search_lexical_chunks = AsyncMock(side_effect=mock_lexical)
+    embed_adapter = MagicMock()
+    embed_adapter.aembed_query = AsyncMock(return_value=[0.1] * 384)
+
+    svc = RetrievalService(chunk_repo=chunk_repo, embedding_adapter=embed_adapter)
+    result = await svc.retrieve_context(
+        user_id=user_id,
+        query='Nội dung "ham muốn tột bậc" của Chủ tịch Hồ Chí Minh nói về điều gì?',
+        top_k=5,
+        min_similarity=0.5,
+    )
+
+    assert recorded_limits[-1] >= 60
+    assert q3_chunk.id in [c.chunk_id for c in result.chunks]
+
+    # Verify runtime config override propagates
+    monkeypatch.setattr(settings, "rag_vector_candidate_limit", 90)
+    await svc.retrieve_context(user_id=user_id, query="ham muốn tột bậc", top_k=5, min_similarity=0.5)
+    assert recorded_limits[-1] == 90
+
+
+@pytest.mark.asyncio
+async def test_search_lexical_chunks_uses_configured_candidate_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SQL candidate_limit in search_lexical_chunks must honor >=150 config and runtime overrides."""
+    from app.core.config import settings
+
+    captured_params: list[dict[str, object]] = []
+    mock_result = MagicMock()
+    mock_result.all.return_value = []
+
+    async def fake_execute(stmt: object, *args: object, **kwargs: object) -> MagicMock:
+        compiled = stmt.compile(dialect=postgresql.dialect())  # type: ignore[attr-defined]
+        captured_params.append(dict(compiled.params))
+        return mock_result
+
+    mock_session = AsyncMock()
+    mock_session.execute.side_effect = fake_execute
+    repo = DocumentChunkRepository(session=mock_session)
+
+    await repo.search_lexical_chunks(user_id=uuid.uuid4(), query_text="ham muốn tột bậc", limit=20)
+    assert any(isinstance(v, int) and v >= 150 for v in captured_params[-1].values())
+
+    monkeypatch.setattr(settings, "rag_lexical_candidate_limit", 210)
+    await repo.search_lexical_chunks(user_id=uuid.uuid4(), query_text="ham muốn tột bậc", limit=20)
+    assert 210 in captured_params[-1].values()
+
+

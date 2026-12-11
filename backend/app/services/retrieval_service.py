@@ -171,7 +171,11 @@ class RetrievalService:
             raw_results = await self.chunk_repo.search_similar_chunks(
                 user_id=user_id,
                 query_embedding=query_vector,
-                limit=max(top_k * 6, 30) if settings.hybrid_bm25_enabled else top_k,
+                limit=(
+                    max(top_k * 6, int(settings.rag_vector_candidate_limit))
+                    if settings.hybrid_bm25_enabled
+                    else top_k
+                ),
                 min_similarity=min_similarity,
                 course_id=course_id,
                 document_ids=document_ids,

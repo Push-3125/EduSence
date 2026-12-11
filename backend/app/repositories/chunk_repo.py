@@ -23,6 +23,7 @@ from sqlalchemy.dialects.postgresql import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager, defer
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.models.chunk import DocumentChunk
 from app.repositories.chapter_repo import CourseChapter  # noqa: F401
@@ -585,7 +586,7 @@ class DocumentChunkRepository:
         rank = func.ts_rank_cd(ts_vec, ts_query).label("lexical_score")
 
         safe_limit = max(1, int(limit))
-        candidate_limit = max(safe_limit * 3, 30)
+        candidate_limit = max(safe_limit * 3, int(settings.rag_lexical_candidate_limit))
 
         stmt = (
             select(DocumentChunk, rank)

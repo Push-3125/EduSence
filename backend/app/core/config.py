@@ -171,6 +171,12 @@ class Settings(BaseSettings):
     )
     embedding_dimension: int = Field(default=384, alias="EMBEDDING_DIMENSION")
     hybrid_bm25_enabled: bool = Field(default=True, alias="HYBRID_BM25_ENABLED")
+    rag_vector_candidate_limit: int = Field(
+        default=60, ge=10, le=500, alias="RAG_VECTOR_CANDIDATE_LIMIT"
+    )
+    rag_lexical_candidate_limit: int = Field(
+        default=150, ge=30, le=1000, alias="RAG_LEXICAL_CANDIDATE_LIMIT"
+    )
     fastembed_cache_path: str = Field(
         default="/app/.fastembed_cache", alias="FASTEMBED_CACHE_PATH"
     )
