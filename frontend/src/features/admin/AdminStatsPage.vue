@@ -219,18 +219,21 @@ const featureFilterOptions = computed(() => {
   <div class="space-y-6">
     <!-- Header & Period Filter -->
     <div
-      class="bg-surface p-6 rounded-2xl border border-border shadow-[var(--elevation-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      class="bg-surface p-6 rounded-2xl border border-border shadow-[var(--elevation-card)] flex flex-col lg:flex-row lg:items-center justify-between gap-4"
     >
-      <div>
-        <h1 class="text-xl sm:text-2xl font-extrabold text-text-primary tracking-tight">
-          Thống kê AI &amp; Hệ thống
-        </h1>
+      <div class="min-w-0">
+        <div class="flex flex-wrap items-center gap-2.5">
+          <h1 class="text-xl sm:text-2xl font-extrabold text-text-primary tracking-tight">
+            Thống kê AI &amp; Hệ thống
+          </h1>
+          <Badge :variant="systemStatusBadge.variant">{{ systemStatusBadge.text }}</Badge>
+        </div>
         <p class="text-xs sm:text-sm text-text-secondary mt-1">
           Giám sát tổng quan hệ thống, dung lượng lưu trữ, tác vụ nền, phân tích AI và nhật ký truy vấn.
         </p>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2.5">
+      <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
         <select
           v-model.number="days"
           aria-label="Khoảng thời gian thống kê"
@@ -251,14 +254,17 @@ const featureFilterOptions = computed(() => {
           <option :value="20">Top 20 người dùng</option>
         </select>
 
-        <Button variant="outline" size="sm" @click="handleRefreshAll">
+        <Button
+          variant="outline"
+          size="sm"
+          class="min-h-[38px] max-sm:min-h-[44px] rounded-xl whitespace-nowrap"
+          @click="handleRefreshAll"
+        >
           <template #leftIcon>
             <RefreshCw class="w-3.5 h-3.5" />
           </template>
           Làm mới
         </Button>
-
-        <Badge :variant="systemStatusBadge.variant">{{ systemStatusBadge.text }}</Badge>
       </div>
     </div>
 
