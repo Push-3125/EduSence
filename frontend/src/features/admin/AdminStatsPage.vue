@@ -543,7 +543,7 @@ const getFeaturePct = (featureTokens: number) =>
           <select
             aria-label="Lọc nhật ký theo tính năng"
             :value="logFeature"
-            class="px-3 py-1.5 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary"
+            class="min-h-[38px] max-sm:min-h-[44px] px-3 py-1.5 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:border-primary"
             @change="handleLogFeatureChange"
           >
             <option value="">Mọi tính năng</option>
@@ -555,7 +555,7 @@ const getFeaturePct = (featureTokens: number) =>
           <select
             aria-label="Lọc nhật ký theo trạng thái"
             :value="logStatus"
-            class="px-3 py-1.5 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary"
+            class="min-h-[38px] max-sm:min-h-[44px] px-3 py-1.5 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:border-primary"
             @change="handleLogStatusChange"
           >
             <option value="">Mọi trạng thái</option>

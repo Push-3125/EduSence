@@ -596,7 +596,7 @@ const handleResetFilters = () => {
           </Button>
           <Button
             type="submit"
-            variant="primary"
+            :variant="statusTarget.is_active ? 'danger' : 'primary'"
             size="sm"
             :is-loading="updateStatusMutation.isPending.value"
           >
@@ -625,12 +625,13 @@ const handleResetFilters = () => {
         </p>
 
         <div class="space-y-1.5">
-          <label class="block text-sm font-medium text-text-primary">
+          <label for="override-plan-select" class="block text-sm font-medium text-text-primary">
             Gói dịch vụ mục tiêu *
           </label>
           <select
+            id="override-plan-select"
             v-model="overridePlanCode"
-            class="w-full px-3.5 py-2.5 rounded-xl border border-outline bg-surface text-xs sm:text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
+            class="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-outline bg-surface text-xs sm:text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:border-primary"
           >
             <option value="free">Gói Miễn Phí (free)</option>
             <option value="pro">Gói Nâng Cao (pro)</option>

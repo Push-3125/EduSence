@@ -23,7 +23,7 @@ const handleLogout = async () => {
       <!-- Admin Sidebar -->
       <aside
         aria-label="Điều hướng quản trị"
-        class="hidden md:flex flex-col w-68 bg-surface border-r border-border shrink-0 sticky top-0 h-[calc(100vh-33px)] overflow-y-auto"
+        class="hidden md:flex flex-col w-68 bg-surface border-r border-border shrink-0 sticky top-0 h-screen overflow-y-auto"
       >
         <div class="p-6 border-b border-border flex items-center justify-between">
           <div class="flex items-center gap-3">
@@ -45,7 +45,7 @@ const handleLogout = async () => {
           </span>
         </div>
 
-        <nav class="px-4 space-y-1.5 flex-1">
+        <nav aria-label="Menu quản trị" class="px-4 space-y-1.5 flex-1">
           <RouterLink
             to="/admin/users"
             v-slot="{ isActive }"
@@ -53,7 +53,8 @@ const handleLogout = async () => {
           >
             <a
               href="/admin/users"
-              :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all ${
+              :aria-current="isActive ? 'page' : undefined"
+              :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                 isActive
                   ? 'bg-primary-container text-on-primary-container shadow-2xs'
                   : 'text-text-primary hover:bg-surface-container hover:text-primary-text'
@@ -72,7 +73,8 @@ const handleLogout = async () => {
           >
             <a
               href="/admin/stats"
-              :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all ${
+              :aria-current="isActive ? 'page' : undefined"
+              :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                 isActive
                   ? 'bg-primary-container text-on-primary-container shadow-2xs'
                   : 'text-text-primary hover:bg-surface-container hover:text-primary-text'
@@ -91,7 +93,8 @@ const handleLogout = async () => {
           >
             <a
               href="/admin/quotas"
-              :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all ${
+              :aria-current="isActive ? 'page' : undefined"
+              :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                 isActive
                   ? 'bg-primary-container text-on-primary-container shadow-2xs'
                   : 'text-text-primary hover:bg-surface-container hover:text-primary-text'
@@ -107,7 +110,7 @@ const handleLogout = async () => {
         <div class="p-4 border-t border-border">
           <button
             type="button"
-            class="w-full flex items-center justify-center gap-2 text-xs font-bold text-error p-2.5 rounded-xl hover:bg-error-container transition-colors cursor-pointer border border-transparent hover:border-error-border"
+            class="w-full min-h-[44px] flex items-center justify-center gap-2 text-xs font-bold text-error px-3 py-2.5 rounded-xl hover:bg-error-container transition-colors cursor-pointer border border-transparent hover:border-error-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             @click="handleLogout"
           >
             <LogOut class="w-4.5 h-4.5" :stroke-width="2.2" />
@@ -118,50 +121,77 @@ const handleLogout = async () => {
 
       <!-- Admin Content Area -->
       <div class="flex-1 flex flex-col min-w-0">
-        <header class="h-16 bg-surface/95 backdrop-blur-md border-b border-border px-4 sm:px-6 flex items-center justify-between shrink-0 sticky top-0 z-20">
-          <div class="flex items-center gap-2.5">
-            <Badge variant="primary">Admin Portal</Badge>
-            <span class="text-xs text-border hidden sm:inline">|</span>
-            <span class="text-xs text-text-secondary hidden sm:inline">
-              Phiên quản trị: <strong class="text-text-primary font-mono">{{ authStore.user?.email }}</strong>
-            </span>
+        <header class="bg-surface/95 backdrop-blur-md border-b border-border shrink-0 sticky top-0 z-20">
+          <div class="h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <Badge variant="primary">Admin Portal</Badge>
+              <span class="text-xs text-border hidden sm:inline">|</span>
+              <span class="text-xs text-text-secondary hidden sm:inline truncate">
+                Phiên quản trị: <strong class="text-text-primary font-mono">{{ authStore.user?.email }}</strong>
+              </span>
+            </div>
+
+            <div class="flex items-center gap-3 md:hidden">
+              <button
+                type="button"
+                aria-label="Đăng xuất hệ thống"
+                class="min-h-[44px] px-2.5 rounded-xl text-xs font-bold text-error hover:bg-error-container cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                @click="handleLogout"
+              >
+                <LogOut class="w-4 h-4" :stroke-width="2.2" />
+                <span>Đăng xuất</span>
+              </button>
+            </div>
           </div>
 
           <!-- Mobile Admin Nav Links -->
-          <div class="flex md:hidden items-center gap-1">
-            <RouterLink
-              to="/admin/users"
-              class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-text-secondary"
-              active-class="bg-primary-container !text-on-primary-container"
-            >
-              Học viên
+          <nav
+            aria-label="Điều hướng quản trị trên di động"
+            class="flex md:hidden items-center gap-1.5 px-3 pb-2 border-t border-border/60 pt-1.5"
+          >
+            <RouterLink to="/admin/users" v-slot="{ isActive }" custom>
+              <a
+                href="/admin/users"
+                :aria-current="isActive ? 'page' : undefined"
+                :class="`flex-1 min-h-[44px] px-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  isActive
+                    ? 'bg-primary-container text-on-primary-container'
+                    : 'text-text-secondary hover:bg-surface-container hover:text-text-primary'
+                }`"
+                @click.prevent="router.push('/admin/users')"
+              >
+                Học viên
+              </a>
             </RouterLink>
-            <RouterLink
-              to="/admin/stats"
-              class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-text-secondary"
-              active-class="bg-primary-container !text-on-primary-container"
-            >
-              Thống kê
+            <RouterLink to="/admin/stats" v-slot="{ isActive }" custom>
+              <a
+                href="/admin/stats"
+                :aria-current="isActive ? 'page' : undefined"
+                :class="`flex-1 min-h-[44px] px-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  isActive
+                    ? 'bg-primary-container text-on-primary-container'
+                    : 'text-text-secondary hover:bg-surface-container hover:text-text-primary'
+                }`"
+                @click.prevent="router.push('/admin/stats')"
+              >
+                Thống kê
+              </a>
             </RouterLink>
-            <RouterLink
-              to="/admin/quotas"
-              class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-text-secondary"
-              active-class="bg-primary-container !text-on-primary-container"
-            >
-              Quotas
+            <RouterLink to="/admin/quotas" v-slot="{ isActive }" custom>
+              <a
+                href="/admin/quotas"
+                :aria-current="isActive ? 'page' : undefined"
+                :class="`flex-1 min-h-[44px] px-2.5 rounded-xl text-xs font-bold inline-flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                  isActive
+                    ? 'bg-primary-container text-on-primary-container'
+                    : 'text-text-secondary hover:bg-surface-container hover:text-text-primary'
+                }`"
+                @click.prevent="router.push('/admin/quotas')"
+              >
+                Hạn ngạch
+              </a>
             </RouterLink>
-          </div>
-
-          <div class="flex items-center gap-3">
-            <button
-              type="button"
-              class="text-xs font-bold text-error hover:underline cursor-pointer flex items-center gap-1.5"
-              @click="handleLogout"
-            >
-              <LogOut class="w-3.5 h-3.5" :stroke-width="2.2" />
-              <span class="hidden sm:inline">Đăng xuất</span>
-            </button>
-          </div>
+          </nav>
         </header>
 
         <main class="flex-1 px-4 sm:px-7 lg:px-[4.5rem] py-4 sm:py-5 lg:py-6 max-w-[var(--page-max-width)] w-full mx-auto">
