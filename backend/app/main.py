@@ -205,6 +205,11 @@ def custom_openapi() -> dict[str, object]:
 
 app.openapi = custom_openapi  # type: ignore
 
+# Per-Minute API Rate Limit Middleware (placed inside CORS so 429 carries CORS headers)
+from app.middleware.rate_limit import RateLimitMiddleware
+
+app.add_middleware(RateLimitMiddleware)
+
 # CORS Middleware
 if settings.cors_origins:
     app.add_middleware(
@@ -213,7 +218,13 @@ if settings.cors_origins:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["Content-Disposition"],
+        expose_headers=[
+            "Content-Disposition",
+            "Retry-After",
+            "X-RateLimit-Limit",
+            "X-RateLimit-Remaining",
+            "X-RateLimit-Reset",
+        ],
     )
 
 # Correlation ID & Structured JSON Request Logging Middleware

@@ -79,6 +79,19 @@ class Settings(BaseSettings):
     auth_verify_otp_max_per_email: int = Field(default=5, alias="AUTH_VERIFY_OTP_MAX_PER_EMAIL")
     auth_verify_otp_window_seconds: int = Field(default=900, alias="AUTH_VERIFY_OTP_WINDOW_SECONDS")
 
+    # API Rate Limiting (C3: fixed-window 60s atomic Lua counters)
+    rate_limit_enforce: bool = Field(default=True, alias="RATE_LIMIT_ENFORCE")
+    rate_limit_window_seconds: int = Field(default=60, alias="RATE_LIMIT_WINDOW_SECONDS")
+    rate_limit_general_per_min: int = Field(default=300, alias="RATE_LIMIT_GENERAL_PER_MIN")
+    rate_limit_anon_ip_per_min: int = Field(default=600, alias="RATE_LIMIT_ANON_IP_PER_MIN")
+    rate_limit_ai_burst_free_per_min: int = Field(
+        default=12, alias="RATE_LIMIT_AI_BURST_FREE_PER_MIN"
+    )
+    rate_limit_ai_burst_pro_per_min: int = Field(
+        default=30, alias="RATE_LIMIT_AI_BURST_PRO_PER_MIN"
+    )
+    rate_limit_heavy_io_per_min: int = Field(default=20, alias="RATE_LIMIT_HEAVY_IO_PER_MIN")
+
     # CORS
     cors_origins: list[str] | str = Field(
         default=["http://localhost:5173", "http://127.0.0.1:5173"],
