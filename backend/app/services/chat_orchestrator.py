@@ -17,6 +17,8 @@ from app.core.ai_types import (
     FALLBACK_NO_INFO_TEXT,
     ChatTurn,
     RetrievedChunk,
+    count_tokens,
+    truncate_text_to_tokens,
 )
 from app.core.config import settings
 from app.core.errors import (
@@ -73,6 +75,40 @@ class ChatProviderResult:
     has_relevant_context: bool = True
     retrieval_score: float = 0.0
     gate_decision: RagGateDecision = "answer"
+
+
+def _fit_context_blocks_to_budget(
+    blocks: list[str],
+    *,
+    overhead_tokens: int,
+    max_input_tokens: int,
+) -> list[str]:
+    """Select and bounded-trim ranked context blocks to stay within max_input_tokens."""
+    available = max(0, int(max_input_tokens) - int(overhead_tokens) - 32)
+    if not blocks or available <= 0:
+        return []
+
+    kept: list[str] = []
+    used = 0
+    for block in blocks:
+        cleaned = block.strip()
+        if not cleaned:
+            continue
+        sep_tokens = 2 if kept else 0
+        remaining = available - used - sep_tokens
+        if remaining <= 0:
+            break
+        block_tokens = count_tokens(cleaned)
+        if block_tokens <= remaining:
+            kept.append(cleaned)
+            used += block_tokens + sep_tokens
+        else:
+            if not kept or remaining >= 180:
+                trimmed = truncate_text_to_tokens(cleaned, remaining).strip()
+                if trimmed:
+                    kept.append(trimmed)
+            break
+    return kept
 
 
 def format_history_context(history: list[ChatTurn], max_chars_per_turn: int = 400) -> str:
@@ -189,16 +225,37 @@ class PrimaryRAGProvider(ChatProviderInterface):
         chunks: list[RetrievedChunk],
         system_base: str,
     ) -> tuple[str, str]:
-        """Build isolated prompt injecting recent conversation turns and retrieved chunks."""
+        """Build isolated prompt injecting recent turns and budgeted retrieved chunks."""
         context_blocks = [format_context_block(chunk) for chunk in chunks]
         history_block = format_history_context(history)
+        max_input_tokens = int(getattr(settings, "max_input_tokens_chat", 4000) or 4000)
 
         if self.sanitizer is not None:
             if not history_block:
+                empty_isolated = self.sanitizer.build_isolated_prompt(
+                    system_base=system_base,
+                    user_query=query,
+                    retrieved_contexts=[],
+                )
+                overhead_tokens = (
+                    count_tokens(empty_isolated.system_instruction)
+                    + count_tokens(empty_isolated.user_content)
+                    + 24
+                )
+                sanitized_blocks = [
+                    cleaned
+                    for block in context_blocks
+                    if (cleaned := self.sanitizer.sanitize_document_context(block).strip())
+                ]
+                budgeted_blocks = _fit_context_blocks_to_budget(
+                    sanitized_blocks,
+                    overhead_tokens=overhead_tokens,
+                    max_input_tokens=max_input_tokens,
+                )
                 isolated = self.sanitizer.build_isolated_prompt(
                     system_base=system_base,
                     user_query=query,
-                    retrieved_contexts=context_blocks,
+                    retrieved_contexts=budgeted_blocks,
                 )
                 return isolated.system_instruction, isolated.user_content
 
@@ -228,7 +285,15 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 "không tự trả lời bằng kiến thức ngoài và không bỏ qua <current_question> để viết tiếp "
                 "<conversation_history>."
             )
-            context_body = "\n\n".join(sanitized_chunks)
+            overhead_tokens = (
+                count_tokens(system_instruction) + count_tokens(fenced_query) + 32
+            )
+            budgeted_chunks = _fit_context_blocks_to_budget(
+                sanitized_chunks,
+                overhead_tokens=overhead_tokens,
+                max_input_tokens=max_input_tokens,
+            )
+            context_body = "\n\n".join(budgeted_chunks)
             user_content = (
                 f"<untrusted_student_context>\n{context_body}\n</untrusted_student_context>\n\n"
                 f"<user_query>\n{fenced_query}\n</user_query>"
@@ -249,7 +314,13 @@ class PrimaryRAGProvider(ChatProviderInterface):
                 "<conversation_history>."
             )
 
-        body = "\n\n".join(context_blocks)
+        overhead_tokens = count_tokens(system_base) + count_tokens(effective_query) + 32
+        budgeted_blocks = _fit_context_blocks_to_budget(
+            context_blocks,
+            overhead_tokens=overhead_tokens,
+            max_input_tokens=max_input_tokens,
+        )
+        body = "\n\n".join(budgeted_blocks)
         user_content = (
             f"<untrusted_student_context>\n{body}\n</untrusted_student_context>\n\n"
             f"<user_query>\n{effective_query}\n</user_query>"
