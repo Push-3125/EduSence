@@ -193,3 +193,48 @@ Không phát sinh bất kỳ lỗi `500`, `Traceback` bất thường hay crash 
    - `prompt_tokens` mỗi lượt RAG trong `ai_usage_logs` nằm trong ngưỡng `<= 4.000` (không còn đốt >5k tokens/lượt).
 3. **Luồng 5**: Tóm tắt 1 chương & tóm tắt cả môn học (chưa chạy được ở đợt trước do chạm `429` ngày).
 4. **Luồng 6 & Luồng 8 (phần tự luận)**: Sinh ngân hàng câu hỏi AI có ít nhất 1 câu tự luận, làm bài và kiểm tra chấm điểm tự luận AI.
+
+---
+
+## 11. Chạy lại sau sửa lỗi (commit `7c3500a`)
+
+- **Thời gian thực hiện**: `2026-12-11T16:49:56Z` → `17:04:42Z` (`23:49:56` → `00:04:42` GMT+7)
+- **Tài khoản & gói**: `student@edusense.vn` (`subscription: pro`, `300.000` tokens/ngày; tổng phát sinh phiên chạy lại: `10` lời gọi AI / tối đa `12`, cách nhau `>= 7,5s`, `56.720` tokens lượt mới, tổng tích lũy trong ngày `67.231 / 300.000`).
+- **Hình thức**: Chạy trực tiếp trên giao diện trình duyệt (`/browser`) kết hợp kiểm tra telemetry API & log VM chỉ đọc; **`0` console error**, **`0` network error (`>= 400`)**, **`0` dòng `ERROR`/`Traceback`/`rate_limit_blocked`** trong log VM.
+
+### 11.1. Luồng 2 — Upload lại 1 `.docx` bài giảng
+
+| Tệp tài liệu | ID tạo mới | Dung lượng | `page_count` | Số chunk | Thời gian xử lý | Trạng thái | Ghi chú |
+|---|---|---:|---:|---:|---:|---|---|
+| `POS361_Bai_giang_TTHCM_retest.docx` | `ed530cf1-b25c-4ff9-a8af-c50e22c6200e` | 188.570 B | **109** | 198 | `83,1s` | `embedded` | **PASS** — UI hiển thị `109 trang` · `Đã nhúng AI` · `RAG Vector` (`final` screenshot `step_18_shot_1_flow2_doc_embedded_done.png`). _(Trích dẫn từng chunk vẫn hiển thị `Tr. 1` do file chuyển từ Word COM chỉ chứa `<Pages>109</Pages>` ở `app.xml`, chưa có `<w:lastRenderedPageBreak/>` nội dòng.)_ |
+
+### 11.2. Luồng 4 — Đánh giá lại 5 câu TTHCM + 1 câu ngoài môn (Hội thoại `5043fc30-82f3-46fd-ad4d-8f9a61449460`)
+
+| STT | Câu hỏi | Đáp án / kết quả hệ thống | Đánh giá | Trích dẫn (Tài liệu / Trang) | `prompt_tokens` | `completion_tokens` | `latency_ms` |
+|---:|---|---|---|---|---:|---:|---:|
+| 1 | Thuật ngữ "Tư tưởng Hồ Chí Minh" dùng chính thức từ khi nào (Đại hội nào)? | Nêu đúng **Đại hội VII, năm 1991** (`conf=0.9377`, `gate=answer`) | **Đúng** | Có (2): `POS361_Bai_giang_TTHCM_retest.docx` (Tr. 1), `POS361_Bai_giang_TTHCM` (Tr. 1) | **3.540** | 95 | 1.044 |
+| 2 | Tiền đề lý luận giữ vai trò quyết định bước phát triển mới về chất? | `gate=abstain` (`0%`) | **Sai (`abstain`)** | Không (`[]`) | **3.561** | 7 | 433 |
+| 3 | Nội dung "ham muốn tột bậc" của Chủ tịch Hồ Chí Minh? | `gate=abstain` (`0%`) | **Sai (`abstain`)** | Không (`[]`) | **3.560** | 7 | 316 |
+| 4 | Câu nói "Sông to, biển rộng..." trong tư tưởng đại đoàn kết? | `gate=abstain` (`0%`) | **`abstain`** _(không có nguyên văn câu này trong `.docx` bài giảng)_ | Không (`[]`) | **3.604** | 7 | 530 |
+| 5 | Việc tu dưỡng đạo đức cách mạng thực hiện như thế nào & phạm vi nào? | Nêu đúng cả cách thức (tự giác rèn luyện qua thực tiễn...) và phạm vi (suốt đời, `conf=0.9504`) | **Đúng** | Có (3): `POS361_Bai_giang_TTHCM` (Tr. 1), `POS361_Bai_giang_TTHCM_retest.docx` (Tr. 1) ×2 | **3.548** | 584 | 2.608 |
+| 6 | Công thức tính đạo hàm của hàm số `sin(x)` là gì? _(ngoài môn)_ | `gate=abstain` (`0%`) | **Abstain hợp lý** | Không (`[]`) | **3.567** | 7 | 425 |
+
+- **Đánh giá Luồng 4**: Giới hạn `prompt_tokens <= 4.000` đạt **6/6 lượt** (`3.540–3.604`, giảm mạnh so với `5.162–5.335` trước sửa); Q1 chuyển từ `abstain` sang trả lời **Đúng** có trích dẫn chuẩn; Q5 trả lời **Đúng** (`95%`); câu ngoài môn Q6 **abstain hợp lý**. Điểm còn hạn chế: Q2 & Q3 vẫn `abstain` một phần vì khóa học đang bật `Tất cả tài liệu (2)` gồm 2 bản sao giống hệt nhau (`bcb2854a` và `ed530cf1`), khiến các chunk trùng nhau chiếm mất 2× slot trong top-K và trần `4.000` tokens chỉ nạp được khoảng 3 chunk dài (`~1.000` token/chunk).
+
+### 11.3. Luồng 5, 6, 8 — Tóm tắt, Sinh câu hỏi có tự luận, Làm bài & Chấm tự luận
+
+| Luồng | Chức năng & ID | Kết quả | Chi tiết quan sát & Token (`admin/ai/logs`) |
+|---|---|---|---|
+| **5a** | Tóm tắt cả môn học (`77f42b23-e3b1-4b0d-8be8-3f834472562d`) | **PASS** | `status="completed"`, `1.116` ký tự tổng quan + `8` khái niệm cốt lõi (`step_45_shot_1_flow5_course_summary.png`). Tokens: `prompt=6.464`, `completion=2.153`, `total=8.617`, `9.016ms`. |
+| **5b** | Tóm tắt 1 chương (Chương 2 `0aaac8e5-30c6-428a-9e66-0d991e519821`) | **PASS** | `status="ready"`, chia 4 mục I–IV + `7` chủ đề trọng tâm + `7` khái niệm (`step_49_shot_1_flow5_chapter_summary.png`). Tokens: `prompt=6.332`, `completion=3.504`, `total=9.836`, `14.828ms`. |
+| **6** | Sinh ngân hàng câu hỏi tùy chỉnh (`78a5ee83-01bd-44e8-8a2d-3e29353a9fd1`) | **PASS** | Sinh `3` câu chuẩn tiếng Việt đúng môn TTHCM, không trùng nhau (`2` `multiple_choice` + `1` `essay`, `step_55_shot_1_flow6_questions_view.png`). Tokens: `prompt=5.238`, `completion=2.962`, `total=8.200`, `10.620ms`. |
+| **8** | Làm bài & Chấm tự luận AI (`2701f97f-a42b-4e7f-b836-2afd8df2b5da`) | **PASS** | `status="graded"`, tổng điểm **`9.16 / 10.0`** (`91.6%`, UI `9.2 / 10`): 2 câu MCQ đạt `3.33 / 3.33` (`Chính xác !`), câu Tự luận đạt **`2.5 / 3.33`** (`tier3_llm`, `conf=0.9585`) kèm bảng 3 tiêu chí rubric và nhận xét tiếng Việt (`step_57_shot_1/2_flow8_graded_*.png`). Tokens: `prompt=6.244`, `completion=1.736`, `total=7.980`, `9.801ms`. |
+
+### 11.4. Log VM & Dọn dẹp sau lượt chạy lại
+
+- **Log VM (`dc logs backend worker ai-service --since "2026-12-11T16:49:56Z" | grep -E "ERROR|Traceback|rate_limit_blocked"`)**: **`NONE`** (`0` dòng lỗi).
+- **Dọn dẹp chỉ theo ID tạo trong lượt chạy lại**:
+  - **Đã xóa (`DELETE 200 → GET 404`)**: Tài liệu `ed530cf1-b25c-4ff9-a8af-c50e22c6200e`, ngân hàng câu hỏi `78a5ee83-01bd-44e8-8a2d-3e29353a9fd1` (cascade xóa luôn bài làm `2701f97f-a42b-4e7f-b836-2afd8df2b5da`), hội thoại `5043fc30-82f3-46fd-ad4d-8f9a61449460`, cùng file upload tạm `POS361_Bai_giang_TTHCM_retest.docx`.
+  - **Giữ nguyên theo chính sách**: Khóa học `923b27d1-c049-4952-b83e-2d33452c1f9e` và tài liệu gốc `bcb2854a-e646-496f-bb23-32a16316c3a8` (`GET 200 OK`).
+  - **Không xóa được (chưa có endpoint xóa)**: Chương tự động `0aaac8e5-30c6-428a-9e66-0d991e519821` (`DELETE /courses/{id}/chapters/{id}` trả `405 Method Not Allowed`) và bản tóm tắt môn `77f42b23-e3b1-4b0d-8be8-3f834472562d` (tạo trên khóa học mẫu).
+- **Cập nhật kết luận tổng thể**: Các lỗi đã sửa ở commit `7c3500a` cải thiện rõ rệt trên Production: `DocxExtractor` nhận đủ `109 trang` (Luồng 2), prompt RAG bị chặn chặt `<= 4.000` tokens/lượt ở 6/6 câu (Luồng 4), Q1 & Q5 trả lời chính xác với trích dẫn tin cậy cao, Q6 ngoài môn abstain đúng, đồng thời Luồng 5 (tóm tắt), Luồng 6 (sinh đề tự luận) và Luồng 8 (chấm tự luận AI) đều **PASS**. Còn tồn tại 1 điểm cần cải thiện thêm ở lần sau: RAG vẫn `abstain` ở Q2/Q3 khi có 2 bản sao giống hệt nhau trong cùng khóa học hoặc khi chunk dài chiếm hết ngân sách 4.000 tokens ở top 3–4 đoạn.
