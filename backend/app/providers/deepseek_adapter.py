@@ -104,6 +104,18 @@ class DeepSeekAdapter:
         model_used = str(data.get("model") or self._model)
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         completion_tokens = int(usage.get("completion_tokens") or 0)
+        raw_cache_hit = usage.get("prompt_cache_hit_tokens")
+        if raw_cache_hit is None:
+            details = usage.get("prompt_tokens_details") or {}
+            if isinstance(details, dict):
+                raw_cache_hit = details.get("cached_tokens")
+        cache_hit_tokens = min(prompt_tokens, max(0, int(raw_cache_hit or 0)))
+        raw_cache_miss = usage.get("prompt_cache_miss_tokens")
+        cache_miss_tokens = (
+            max(0, int(raw_cache_miss))
+            if raw_cache_miss is not None
+            else max(0, prompt_tokens - cache_hit_tokens)
+        )
         raw_total = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
         if raw_total > prompt_tokens + completion_tokens:
             completion_tokens += raw_total - (prompt_tokens + completion_tokens)
@@ -112,6 +124,8 @@ class DeepSeekAdapter:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=total_tokens,
+            prompt_cache_hit_tokens=cache_hit_tokens,
+            prompt_cache_miss_tokens=cache_miss_tokens,
             model_name=model_used,
             provider_used="deepseek",
         )
@@ -124,6 +138,8 @@ class DeepSeekAdapter:
             finish_reason=str(finish_reason) if finish_reason is not None else None,
             provider_used="deepseek",
             fallback_reason="none",
+            prompt_cache_hit_tokens=cache_hit_tokens,
+            prompt_cache_miss_tokens=cache_miss_tokens,
         )
 
     @staticmethod

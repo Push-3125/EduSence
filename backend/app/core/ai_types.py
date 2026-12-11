@@ -500,24 +500,52 @@ class ModelPricing:
 
     input_cost_per_million: float
     output_cost_per_million: float
+    cache_hit_input_cost_per_million: float | None = None
 
 
+# Official pricing sources verified on 2026-12-11 (USD per 1,000,000 tokens):
+# - DeepSeek API Pricing (Standard Peak list rates; Off-Peak is 50% of Peak):
+#   https://api-docs.deepseek.com/quick_start/pricing
+# - DeepSeek Context Caching usage fields (`prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`):
+#   https://api-docs.deepseek.com/guides/kv_cache
+# - Google Gemini Developer API Pricing (Standard Paid Tier, prompts <= 200k tokens where tiered;
+#   Gemini 3.8 Flash & 3.6 Flash introductory rates effective through 2026-12-31, scheduled to double 2027-01-01):
+#   https://ai.google.dev/gemini-api/docs/pricing
+# - Retired/legacy models absent from official 2026-12-11 pricing pages keep prior rates intact.
 MODEL_PRICING_TABLE: dict[str, ModelPricing] = {
+    # DeepSeek active models (Peak standard rates; verified 2026-12-11)
+    "deepseek-flash": ModelPricing(
+        input_cost_per_million=0.30,
+        output_cost_per_million=1.20,
+        cache_hit_input_cost_per_million=0.006,
+    ),
+    "deepseek-v4-pro": ModelPricing(
+        input_cost_per_million=1.32,
+        output_cost_per_million=3.96,
+        cache_hit_input_cost_per_million=0.044,
+    ),
+    # DeepSeek retired legacy identifiers (not listed on 2026-12-11 pricing page -> kept prior rates)
     "deepseek-chat": ModelPricing(input_cost_per_million=0.27, output_cost_per_million=1.10),
     "deepseek-reasoner": ModelPricing(input_cost_per_million=0.55, output_cost_per_million=2.19),
+    # Google Gemini active models (Standard Paid Tier, prompts <= 200k tokens; verified 2026-12-11)
     "gemini-3.8-flash": ModelPricing(input_cost_per_million=0.75, output_cost_per_million=3.75),
-    "gemini-3.6-flash": ModelPricing(input_cost_per_million=1.50, output_cost_per_million=7.50),
-    "gemini-3.5-flash-lite": ModelPricing(input_cost_per_million=0.05, output_cost_per_million=0.20),
-    "gemini-3.1-flash-lite": ModelPricing(input_cost_per_million=0.05, output_cost_per_million=0.20),
-    "gemini-2.5-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
+    "gemini-3.6-flash": ModelPricing(input_cost_per_million=0.75, output_cost_per_million=3.75),
+    "gemini-3.5-flash-lite": ModelPricing(input_cost_per_million=0.30, output_cost_per_million=2.50),
+    "gemini-3.1-flash-lite": ModelPricing(input_cost_per_million=0.25, output_cost_per_million=1.50),
+    "gemini-3.1-pro": ModelPricing(input_cost_per_million=2.00, output_cost_per_million=12.00),
+    "gemini-3-flash": ModelPricing(input_cost_per_million=0.50, output_cost_per_million=3.00),
+    "gemini-2.5-flash": ModelPricing(input_cost_per_million=0.30, output_cost_per_million=2.50),
+    "gemini-2.5-flash-lite": ModelPricing(input_cost_per_million=0.10, output_cost_per_million=0.40),
+    "gemini-2.5-pro": ModelPricing(input_cost_per_million=1.25, output_cost_per_million=10.00),
+    "gemini-embedding-2": ModelPricing(input_cost_per_million=0.20, output_cost_per_million=0.0),
+    "gemini-embedding-001": ModelPricing(input_cost_per_million=0.15, output_cost_per_million=0.0),
+    # Google Gemini legacy/retired models (not listed on 2026-12-11 pricing page -> kept prior rates)
     "gemini-2.0-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
     "gemini-1.5-flash": ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30),
     "gemini-1.5-flash-8b": ModelPricing(
         input_cost_per_million=0.0375, output_cost_per_million=0.15
     ),
-    "gemini-2.5-pro": ModelPricing(input_cost_per_million=1.25, output_cost_per_million=5.00),
     "gemini-1.5-pro": ModelPricing(input_cost_per_million=1.25, output_cost_per_million=5.00),
-    "gemini-embedding-2": ModelPricing(input_cost_per_million=0.02, output_cost_per_million=0.0),
     "text-embedding-004": ModelPricing(input_cost_per_million=0.02, output_cost_per_million=0.0),
     "gemini-embedding-exp-03-07": ModelPricing(
         input_cost_per_million=0.02, output_cost_per_million=0.0
@@ -530,6 +558,21 @@ MODEL_PRICING_TABLE: dict[str, ModelPricing] = {
 
 DEFAULT_MODEL_PRICING = ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30)
 ZERO_PRICING = ModelPricing(input_cost_per_million=0.0, output_cost_per_million=0.0)
+
+_MODEL_SUFFIX_RE = re.compile(
+    r"(?:-(?:preview|exp)(?:-\d{2}-\d{4}|-\d{2}-\d{2}|-\d{4})?|-latest|-customtools)$"
+)
+_DEEPSEEK_FLASH_ALIASES = frozenset({"deepseek-v4-flash", "deepseek-v4-flash-vision-exp"})
+
+
+def _strip_model_variant_suffix(normalized_model: str) -> str:
+    candidate = normalized_model
+    for _ in range(3):
+        stripped = _MODEL_SUFFIX_RE.sub("", candidate)
+        if stripped == candidate:
+            break
+        candidate = stripped
+    return candidate
 
 
 def get_model_pricing(model_name: str, *, provider: str | None = None) -> ModelPricing:
@@ -545,21 +588,34 @@ def get_model_pricing(model_name: str, *, provider: str | None = None) -> ModelP
     if normalized in MODEL_PRICING_TABLE:
         return MODEL_PRICING_TABLE[normalized]
 
-    if "deepseek" in normalized:
-        if "reasoner" in normalized:
+    if normalized in _DEEPSEEK_FLASH_ALIASES:
+        return MODEL_PRICING_TABLE["deepseek-flash"]
+
+    base_model = _strip_model_variant_suffix(normalized)
+    if base_model in MODEL_PRICING_TABLE:
+        return MODEL_PRICING_TABLE[base_model]
+    if base_model in _DEEPSEEK_FLASH_ALIASES:
+        return MODEL_PRICING_TABLE["deepseek-flash"]
+
+    if "deepseek" in base_model:
+        if "v4-pro" in base_model:
+            return MODEL_PRICING_TABLE["deepseek-v4-pro"]
+        if "flash" in base_model:
+            return MODEL_PRICING_TABLE["deepseek-flash"]
+        if "reasoner" in base_model:
             return MODEL_PRICING_TABLE["deepseek-reasoner"]
         return MODEL_PRICING_TABLE["deepseek-chat"]
 
-    if "embed" in normalized:
+    if "embed" in base_model:
         return ModelPricing(input_cost_per_million=0.02, output_cost_per_million=0.0)
 
-    if "pro" in normalized:
+    if "pro" in base_model:
         return ModelPricing(input_cost_per_million=1.25, output_cost_per_million=5.00)
 
-    if "8b" in normalized:
+    if "8b" in base_model:
         return ModelPricing(input_cost_per_million=0.0375, output_cost_per_million=0.15)
 
-    if "flash" in normalized:
+    if "flash" in base_model:
         return ModelPricing(input_cost_per_million=0.075, output_cost_per_million=0.30)
 
     return DEFAULT_MODEL_PRICING
@@ -571,12 +627,26 @@ def calculate_cost(
     completion_tokens: int = 0,
     *,
     provider: str | None = None,
+    prompt_cache_hit_tokens: int = 0,
+    prompt_cache_miss_tokens: int | None = None,
 ) -> float:
-    """Calculate estimated cost in USD for token consumption."""
+    """Calculate estimated cost in USD for token consumption, honoring cache-hit discounts."""
     prompt_cnt = max(0, int(prompt_tokens))
     comp_cnt = max(0, int(completion_tokens))
+    cache_hit = min(prompt_cnt, max(0, int(prompt_cache_hit_tokens or 0)))
     pricing = get_model_pricing(model_name, provider=provider)
-    prompt_cost = (prompt_cnt / 1_000_000.0) * pricing.input_cost_per_million
+
+    if cache_hit > 0 and pricing.cache_hit_input_cost_per_million is not None:
+        if prompt_cache_miss_tokens is not None:
+            cache_miss = max(0, int(prompt_cache_miss_tokens))
+        else:
+            cache_miss = max(0, prompt_cnt - cache_hit)
+        prompt_cost = (cache_hit / 1_000_000.0) * pricing.cache_hit_input_cost_per_million + (
+            cache_miss / 1_000_000.0
+        ) * pricing.input_cost_per_million
+    else:
+        prompt_cost = (prompt_cnt / 1_000_000.0) * pricing.input_cost_per_million
+
     completion_cost = (comp_cnt / 1_000_000.0) * pricing.output_cost_per_million
     return round(prompt_cost + completion_cost, 6)
 
@@ -616,17 +686,25 @@ def summarize_usage_cost_and_billable(
                 entry.prompt_tokens,
                 entry.completion_tokens,
                 provider=entry_provider,
+                prompt_cache_hit_tokens=entry.prompt_cache_hit_tokens,
+                prompt_cache_miss_tokens=(
+                    entry.prompt_cache_miss_tokens if entry.prompt_cache_hit_tokens > 0 else None
+                ),
             )
             if entry_provider not in _FREE_PROVIDERS:
                 billable += entry.total_tokens
         return round(total_cost, 6), billable
 
     norm_provider = (fallback_provider or "google").strip().lower()
+    hit_tok = captured.prompt_cache_hit_tokens if captured else 0
+    miss_tok = captured.prompt_cache_miss_tokens if (captured and hit_tok > 0) else None
     cost = calculate_cost(
         fallback_model,
         fallback_prompt_tokens,
         fallback_completion_tokens,
         provider=norm_provider,
+        prompt_cache_hit_tokens=hit_tok,
+        prompt_cache_miss_tokens=miss_tok,
     )
     billable = 0 if norm_provider in _FREE_PROVIDERS else max(0, int(fallback_total_tokens))
     return cost, billable

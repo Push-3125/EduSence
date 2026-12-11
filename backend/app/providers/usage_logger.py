@@ -157,8 +157,17 @@ class AIUsageLogger:
         completion_tokens: int = 0,
         *,
         provider: str | None = None,
+        prompt_cache_hit_tokens: int = 0,
+        prompt_cache_miss_tokens: int | None = None,
     ) -> float:
-        return calculate_cost(model_name, prompt_tokens, completion_tokens, provider=provider)
+        return calculate_cost(
+            model_name,
+            prompt_tokens,
+            completion_tokens,
+            provider=provider,
+            prompt_cache_hit_tokens=prompt_cache_hit_tokens,
+            prompt_cache_miss_tokens=prompt_cache_miss_tokens,
+        )
 
     async def log_ai_call(
         self,

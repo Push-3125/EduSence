@@ -191,8 +191,8 @@ class FakeAIUsageRepository(AIUsageRepository):
 def test_pricing_exact_match() -> None:
     """Verify exact model pricing resolution from official reference table."""
     flash_pricing = get_model_pricing("gemini-2.5-flash")
-    assert flash_pricing.input_cost_per_million == 0.075
-    assert flash_pricing.output_cost_per_million == 0.30
+    assert flash_pricing.input_cost_per_million == 0.30
+    assert flash_pricing.output_cost_per_million == 2.50
 
     pro_pricing = get_model_pricing("gemini-1.5-pro")
     assert pro_pricing.input_cost_per_million == 1.25
@@ -234,14 +234,14 @@ def test_pricing_heuristics_fallback() -> None:
 
 def test_calculate_cost_values() -> None:
     """Verify mathematical calculation of token cost."""
-    # 1,000,000 prompt tokens + 1,000,000 completion tokens on Flash
+    # 1,000,000 prompt tokens + 1,000,000 completion tokens on Gemini 2.5 Flash ($0.30 / $2.50)
     cost = calculate_cost("gemini-2.5-flash", prompt_tokens=1_000_000, completion_tokens=1_000_000)
-    assert cost == pytest.approx(0.375, rel=1e-5)
+    assert cost == pytest.approx(2.80, rel=1e-5)
 
-    # 10,000 prompt tokens + 5,000 completion tokens on Flash
-    # (10_000 * 0.075 / 1M) + (5_000 * 0.30 / 1M) = 0.00075 + 0.0015 = 0.00225
+    # 10,000 prompt tokens + 5,000 completion tokens on Gemini 2.5 Flash
+    # (10_000 * 0.30 / 1M) + (5_000 * 2.50 / 1M) = 0.003 + 0.0125 = 0.0155
     cost = calculate_cost("gemini-2.5-flash", prompt_tokens=10_000, completion_tokens=5_000)
-    assert cost == pytest.approx(0.00225, rel=1e-5)
+    assert cost == pytest.approx(0.0155, rel=1e-5)
 
     # Embedding cost (only prompt tokens cost money, output is $0)
     cost = calculate_cost("text-embedding-004", prompt_tokens=500_000, completion_tokens=0)
@@ -588,9 +588,9 @@ async def test_usage_logger_successful_call() -> None:
     assert log.user_id == user_id
     assert log.total_tokens == 1000
     assert log.request_status == "success"
-    # Cost for 200 prompt + 800 completion on gemini-2.5-flash:
-    # (200 * 0.075 / 1M) + (800 * 0.30 / 1M) = 0.000015 + 0.00024 = 0.000255
-    expected_cost = Decimal("0.000255")
+    # Cost for 200 prompt + 800 completion on gemini-2.5-flash ($0.30 / $2.50):
+    # (200 * 0.30 / 1M) + (800 * 2.50 / 1M) = 0.00006 + 0.00200 = 0.00206
+    expected_cost = Decimal("0.00206")
     assert log.estimated_cost == expected_cost
 
 
