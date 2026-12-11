@@ -12,12 +12,19 @@ import {
   AlertCircle,
   ChevronLeft,
   ChevronRight,
+  RefreshCw,
 } from 'lucide-vue-next';
 import Card from '../../components/ui/Card.vue';
 import Badge from '../../components/ui/Badge.vue';
 import Button from '../../components/ui/Button.vue';
 import Input from '../../components/ui/Input.vue';
 import Skeleton from '../../components/ui/Skeleton.vue';
+import {
+  formatBytes,
+  formatFeatureLabel,
+  formatLogStatusLabel,
+  formatTokens,
+} from './adminUtils';
 import {
   useSystemOverview,
   useSystemStorage,
@@ -150,9 +157,19 @@ const handleLogStatusChange = (event: Event) => {
   logPage.value = 1;
 };
 
-const handleLogUserIdUpdate = (val: string) => {
-  logUserId.value = val;
+const handleLogUserIdUpdate = (val: string | number) => {
+  logUserId.value = String(val);
   logPage.value = 1;
+};
+
+const handleRefreshAll = () => {
+  refetchOverview();
+  refetchStorage();
+  refetchTopStorage();
+  refetchJobs();
+  refetchAi();
+  refetchTopAi();
+  refetchLogs();
 };
 
 const getFeaturePct = (featureTokens: number) =>
@@ -177,8 +194,8 @@ const getFeaturePct = (featureTokens: number) =>
       <div class="flex flex-wrap items-center gap-2.5">
         <select
           v-model.number="days"
-          aria-label="Khoảng thời gian thống kê (days)"
-          class="px-3 py-2 rounded-xl border border-outline bg-surface-container-low text-xs font-semibold text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
+          aria-label="Khoảng thời gian thống kê"
+          class="min-h-[38px] max-sm:min-h-[44px] px-3 py-1.5 rounded-xl border border-outline bg-surface-container-low text-xs font-semibold text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:border-primary"
         >
           <option :value="7">7 ngày qua</option>
           <option :value="30">30 ngày qua</option>
@@ -187,13 +204,20 @@ const getFeaturePct = (featureTokens: number) =>
 
         <select
           v-model.number="topLimit"
-          aria-label="Số lượng Top Users (limit)"
-          class="px-3 py-2 rounded-xl border border-outline bg-surface-container-low text-xs font-semibold text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
+          aria-label="Số lượng người dùng hiển thị"
+          class="min-h-[38px] max-sm:min-h-[44px] px-3 py-1.5 rounded-xl border border-outline bg-surface-container-low text-xs font-semibold text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:border-primary"
         >
           <option :value="5">Top 5 người dùng</option>
           <option :value="10">Top 10 người dùng</option>
           <option :value="20">Top 20 người dùng</option>
         </select>
+
+        <Button variant="outline" size="sm" @click="handleRefreshAll">
+          <template #leftIcon>
+            <RefreshCw class="w-3.5 h-3.5" />
+          </template>
+          Làm mới
+        </Button>
 
         <Badge :variant="systemStatusBadge.variant">{{ systemStatusBadge.text }}</Badge>
       </div>
@@ -227,16 +251,16 @@ const getFeaturePct = (featureTokens: number) =>
         <p class="text-xs font-bold text-text-primary">Lỗi tải yêu cầu AI</p>
         <Button variant="outline" size="sm" @click="refetchAi()">Thử lại</Button>
       </Card>
-      <Card v-else-if="ai" class="flex items-center justify-between">
+      <Card v-else-if="ai" class="flex items-center justify-between gap-3">
         <div>
           <p class="text-xs text-text-secondary font-semibold">
             Tổng yêu cầu AI ({{ days }} ngày)
           </p>
           <p class="text-2xl font-mono font-extrabold text-text-primary mt-1 tabular-nums">
-            {{ ai.total_requests.toLocaleString() }}
+            {{ ai.total_requests.toLocaleString('vi-VN') }}
           </p>
-          <p class="text-[11px] text-text-muted mt-0.5">
-            Người dùng hoạt động: {{ overview ? `${overview.active_users}/${overview.total_users}` : '—' }}
+          <p class="text-[11px] text-text-muted mt-0.5 tabular-nums">
+            Thành công: {{ successRequestsCount.toLocaleString('vi-VN') }}/{{ ai.total_requests.toLocaleString('vi-VN') }}
           </p>
         </div>
         <Cpu class="w-8 h-8 text-primary-text shrink-0" :stroke-width="2.2" />
@@ -248,20 +272,20 @@ const getFeaturePct = (featureTokens: number) =>
         <Skeleton class-name="h-3 w-28" />
       </Card>
       <Card v-else-if="isAiError" class="border-error-border bg-error-container/50 space-y-2">
-        <p class="text-xs font-bold text-text-primary">Lỗi tải lượng Tokens</p>
+        <p class="text-xs font-bold text-text-primary">Lỗi tải lượng token</p>
         <Button variant="outline" size="sm" @click="refetchAi()">Thử lại</Button>
       </Card>
-      <Card v-else-if="ai" class="flex items-center justify-between">
+      <Card v-else-if="ai" class="flex items-center justify-between gap-3">
         <div>
-          <p class="text-xs text-text-secondary font-semibold">Tổng Tokens tiêu thụ</p>
+          <p class="text-xs text-text-secondary font-semibold">Tổng token tiêu thụ</p>
           <p class="text-2xl font-mono font-extrabold text-text-primary mt-1 tabular-nums">
-            {{ (ai.total_tokens / 1000).toFixed(0) }}k
+            {{ formatTokens(ai.total_tokens) }}
           </p>
-          <p class="text-[11px] text-text-muted mt-0.5">
+          <p class="text-[11px] text-text-muted mt-0.5 tabular-nums">
             Độ trễ TB: {{ ai.average_latency_ms }}ms
           </p>
         </div>
-        <Activity class="w-8 h-8 text-tertiary shrink-0" :stroke-width="2.2" />
+        <Activity class="w-8 h-8 text-primary-text shrink-0" :stroke-width="2.2" />
       </Card>
 
       <Card v-if="isAiLoading" class="space-y-2">
@@ -273,14 +297,14 @@ const getFeaturePct = (featureTokens: number) =>
         <p class="text-xs font-bold text-text-primary">Lỗi tải chi phí AI</p>
         <Button variant="outline" size="sm" @click="refetchAi()">Thử lại</Button>
       </Card>
-      <Card v-else-if="ai" class="flex items-center justify-between">
+      <Card v-else-if="ai" class="flex items-center justify-between gap-3">
         <div>
           <p class="text-xs text-text-secondary font-semibold">Chi phí ước tính</p>
           <p class="text-2xl font-mono font-extrabold text-success mt-1 tabular-nums">
             ${{ ai.estimated_cost }}
           </p>
-          <p class="text-[11px] text-text-muted mt-0.5">
-            Chunks đã nhúng: {{ overview ? `${overview.embedded_chunks}/${overview.total_chunks}` : '—' }}
+          <p class="text-[11px] text-text-muted mt-0.5 tabular-nums">
+            Người dùng hoạt động: {{ overview ? `${overview.active_users}/${overview.total_users}` : '—' }}
           </p>
         </div>
         <DollarSign class="w-8 h-8 text-success shrink-0" :stroke-width="2.2" />
@@ -295,17 +319,17 @@ const getFeaturePct = (featureTokens: number) =>
         <p class="text-xs font-bold text-text-primary">Lỗi tải dung lượng</p>
         <Button variant="outline" size="sm" @click="refetchStorage()">Thử lại</Button>
       </Card>
-      <Card v-else-if="storage" class="flex items-center justify-between">
+      <Card v-else-if="storage" class="flex items-center justify-between gap-3">
         <div>
           <p class="text-xs text-text-secondary font-semibold">Dung lượng lưu trữ</p>
           <p class="text-2xl font-mono font-extrabold text-text-primary mt-1 tabular-nums">
-            {{ (storage.total_bytes / (1024 * 1024)).toFixed(0) }} MB
+            {{ formatBytes(storage.total_bytes) }}
           </p>
-          <p class="text-[11px] text-text-muted mt-0.5">
-            Tổng tài liệu: {{ storage.total_documents }}
+          <p class="text-[11px] text-text-muted mt-0.5 tabular-nums">
+            {{ storage.total_documents }} tài liệu • {{ overview ? `${overview.embedded_chunks}/${overview.total_chunks} đoạn nhúng` : '—' }}
           </p>
         </div>
-        <Database class="w-8 h-8 text-warning shrink-0" :stroke-width="2.2" />
+        <Database class="w-8 h-8 text-text-secondary shrink-0" :stroke-width="2.2" />
       </Card>
     </div>
 
@@ -339,10 +363,10 @@ const getFeaturePct = (featureTokens: number) =>
               class="p-3.5 rounded-xl border border-border space-y-2"
             >
               <div class="flex justify-between items-center text-xs">
-                <span class="font-mono font-bold text-text-primary uppercase">
-                  {{ f.feature }}
+                <span class="font-semibold text-text-primary">
+                  {{ formatFeatureLabel(f.feature) }}
                 </span>
-                <Badge variant="lavender">{{ f.total_requests }} requests</Badge>
+                <Badge variant="lavender">{{ f.total_requests }} lượt gọi</Badge>
               </div>
               <div class="w-full h-1.5 bg-surface-container-high rounded-full overflow-hidden">
                 <div
@@ -478,7 +502,7 @@ const getFeaturePct = (featureTokens: number) =>
             </div>
             <div class="text-right font-mono tabular-nums">
               <span class="font-bold text-primary-text block">
-                {{ u.total_requests }} requests ({{ u.total_tokens.toLocaleString() }} tokens)
+                {{ u.total_requests }} lượt ({{ formatTokens(u.total_tokens) }} token)
               </span>
               <span class="text-text-secondary">${{ u.estimated_cost }}</span>
             </div>
@@ -516,7 +540,7 @@ const getFeaturePct = (featureTokens: number) =>
             </div>
             <div class="text-right font-mono tabular-nums">
               <span class="font-bold text-text-primary block">
-                {{ (u.total_bytes / (1024 * 1024)).toFixed(1) }} MB
+                {{ formatBytes(u.total_bytes) }}
               </span>
               <span class="text-text-secondary">{{ u.document_count }} tài liệu</span>
             </div>
@@ -532,10 +556,10 @@ const getFeaturePct = (featureTokens: number) =>
       >
         <div>
           <h2 class="text-base font-extrabold text-text-primary">
-            Nhật ký truy vấn AI (Telemetry Logs)
+            Nhật ký truy vấn AI
           </h2>
           <p class="text-xs text-text-secondary">
-            Lịch sử chi tiết các lệnh gọi LLM, độ trễ và trạng thái xử lý.
+            Lịch sử chi tiết các lệnh gọi mô hình ngôn ngữ lớn, độ trễ và trạng thái xử lý.
           </p>
         </div>
 
@@ -547,9 +571,11 @@ const getFeaturePct = (featureTokens: number) =>
             @change="handleLogFeatureChange"
           >
             <option value="">Mọi tính năng</option>
-            <option value="rag_chat">rag_chat</option>
-            <option value="question_generation">question_generation</option>
-            <option value="document_summarization">document_summarization</option>
+            <option value="rag_chat">Hỏi đáp tài liệu (RAG)</option>
+            <option value="question_generation">Tạo bộ câu hỏi AI</option>
+            <option value="document_summarization">Tóm tắt tài liệu</option>
+            <option value="essay_grading">Chấm bài tự luận AI</option>
+            <option value="study_plan">Lập kế hoạch học tập</option>
           </select>
 
           <select
@@ -559,13 +585,13 @@ const getFeaturePct = (featureTokens: number) =>
             @change="handleLogStatusChange"
           >
             <option value="">Mọi trạng thái</option>
-            <option value="success">Thành công (success)</option>
-            <option value="failed">Thất bại (failed)</option>
+            <option value="success">Thành công</option>
+            <option value="failed">Thất bại</option>
           </select>
 
-          <div class="w-44">
+          <div class="w-48">
             <Input
-              placeholder="Lọc theo user_id..."
+              placeholder="Lọc theo mã người dùng..."
               :model-value="logUserId"
               @update:model-value="handleLogUserIdUpdate"
             />
@@ -606,27 +632,27 @@ const getFeaturePct = (featureTokens: number) =>
             </thead>
             <tbody class="divide-y divide-border">
               <tr v-for="log in logs" :key="log.id" class="hover:bg-surface-container-low">
-                <td class="py-2.5 px-3 font-mono text-text-secondary">
+                <td class="py-2.5 px-3 font-mono tabular-nums text-text-secondary whitespace-nowrap">
                   {{ new Date(log.created_at).toLocaleString('vi-VN') }}
                 </td>
-                <td class="py-2.5 px-3 font-mono font-bold text-text-primary">
-                  {{ log.feature }}
+                <td class="py-2.5 px-3 font-semibold text-text-primary">
+                  {{ formatFeatureLabel(log.feature) }}
                 </td>
                 <td class="py-2.5 px-3 font-mono text-primary-text">
                   {{ log.model_name }}
                 </td>
-                <td class="py-2.5 px-3 font-mono tabular-nums">
+                <td class="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
                   {{ log.total_tokens }} ({{ log.prompt_tokens }}/{{ log.completion_tokens }})
                 </td>
-                <td class="py-2.5 px-3 font-mono tabular-nums">
+                <td class="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
                   {{ log.latency_ms ?? 0 }}ms
                 </td>
-                <td class="py-2.5 px-3 font-mono text-success tabular-nums">
+                <td class="py-2.5 px-3 font-mono text-success tabular-nums whitespace-nowrap">
                   ${{ log.estimated_cost }}
                 </td>
-                <td class="py-2.5 px-3">
+                <td class="py-2.5 px-3 whitespace-nowrap">
                   <Badge :variant="log.request_status === 'success' ? 'success' : 'danger'">
-                    {{ log.request_status }}
+                    {{ formatLogStatusLabel(log.request_status) }}
                   </Badge>
                 </td>
               </tr>
