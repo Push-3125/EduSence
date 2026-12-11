@@ -92,3 +92,96 @@ Mô phỏng in-memory trên văn bản đã bóc tách của `POS361_Bai gianG.p
   2. **Lệch ánh xạ chương (`course_chapters`)**: Các tài liệu đã tự gán `chapter_id` theo dải chunk cũ sẽ cần cập nhật lại hoặc chạy lại bước gán chương sau khi re-chunk.
   3. **Tăng `~2,2×` dung lượng HNSW + GIN & áp lực CPU khi backfill**: Chỉ số `pgvector` HNSW và `to_tsvector('simple')` tăng tương ứng ~`2,2×`; khi chạy backfill đồng loạt trên VM 2 vCPU, cần throttle batch (`chunk_size` nhỏ) và chạy ngoài giờ cao điểm để không tranh chấp CPU với request chat trực tiếp.
   4. **Ngắt đoạn giữa bảng / danh sách**: Cần ưu tiên điểm ngắt ở `\n\n` → `\n` → `. ` trong ngưỡng `[0,6 * target, target]` `tiktoken` tokens để tránh làm rách bảng so sánh hoặc câu trích dẫn dài.
+
+---
+
+## 5. Đợt 2: Chuẩn hóa Chunking bằng `tiktoken` & Tái nhúng nguyên tử (`fix/rag-chunking`)
+
+Triển khai Hướng (2) từ ước lượng Mục 4 trên nhánh `fix/rag-chunking`:
+
+- **Commit `9dc34aa` (`ChunkingService`)**: Thay heuristic đếm từ bằng `count_tokens` (`tiktoken cl100k_base`), đặt mặc định `DEFAULT_TARGET_TOKENS = 425` và `DEFAULT_OVERLAP_TOKENS = 70` (tính theo token thật), tách ranh giới câu/đoạn không cắt giữa câu.
+- **Commit `d0143c3` (`backend/scripts/rechunk_documents.py` & `backend/.dockerignore`)**: Bổ sung script chạy trong container `worker` với `--dry-run`, `--document-id`, `--limit`, tính toàn bộ embedding trước khi mở transaction ghi DB để giữ nguyên chunk cũ nếu lỗi, upsert trước rồi mới xóa chunk dư (`delete_chunks_above_index`), bỏ qua tài liệu đã khớp cấu hình mới (`skipped_up_to_date`), và đưa `!scripts/backfill_embeddings.py`, `!scripts/rechunk_documents.py` ra khỏi `.dockerignore`.
+
+### 5.1 Kết quả chạy `rechunk_documents.py` trên Localhost
+
+| Tài liệu (`POS361`) | Chế độ chạy | Chunk cũ → mới | Phân bố token (`tiktoken`) | Thời gian thực tế | Ghi chú / Idempotency |
+|---|---|---:|---|---:|---|
+| `POS361_Bai gianG.pdf` | `--dry-run` | `208 → 465` (ước tính) | — | `190,65s` (ước tính) | Không ghi DB |
+| `POS361_Bai gianG.pdf` | Chạy thật | `208 → 465` | `min=48`, `median=404`, `max=425`, `mean=365,2` | `148,93s` | `0` lỗi, `page_count=109` |
+| `POS361_Bai_giang_TTHCM.docx` | `--dry-run` | `198 → 432` (ước tính) | — | `177,12s` (ước tính) | Không ghi DB |
+| `POS361_Bai_giang_TTHCM.docx` | Chạy thật (lần 1) | `198 → 432` | `min=49`, `median=390,5`, `max=425`, `mean=377,5` | `77,43s` | `0` lỗi, `page_count=3` |
+| `POS361_Bai_giang_TTHCM.docx` | Chạy lại (lần 2) | `432 → 432` | — | `0,85s` | `skipped_up_to_date`, `0` ghi DB |
+
+### 5.2 So sánh tổng hợp Đợt 1 vs Đợt 2 (20 câu trong môn + 3 câu ngoài môn)
+
+| Chỉ số | Đợt 1 (PDF, 208 chunks cũ) | Đợt 2 (PDF, 465 chunks mới) | Đợt 2 (DOCX, 432 chunks mới) | Chênh lệch Đợt 2 DOCX vs Đợt 1 |
+|---|---:|---:|---:|---|
+| Trong môn — **Đúng** | **16 / 20 (80,0%)** | **16 / 20 (80,0%)** | **20 / 20 (100,0%)** | **+4 câu (+20,0%)** |
+| Trong môn — **Đúng một phần** | 0 / 20 | 0 / 20 | 0 / 20 | 0 |
+| Trong môn — **Sai** | **0 / 20** | **0 / 20** | **0 / 20** | **0 câu Sai** |
+| Trong môn — **Từ chối (Abstain)** | 4 / 20 (`Q01, Q02, Q03, Q06`) | 4 / 20 (`Q02, Q04, Q06, Q16`) | **0 / 20** | **-4 câu từ chối nhầm** |
+| Ngoài môn — **Từ chối đúng** | 3 / 3 (100%) | 3 / 3 (100%) | 3 / 3 (100%) | Giữ nguyên 100% |
+| **Recall@5** | 18 / 20 (90,0%) | 16 / 20 (80,0%) | **19 / 20 (95,0%)** | **+5,0% (+1 hit)** |
+| `prompt_tokens` trung bình | `3.613,7` | `2.905,5` | **`2.824,3`** | **`-789,4` tokens (`-21,8%`)** |
+| Độ trễ truy xuất (`min / median / p95 / max`, ms) | `118,59 / 156,17 / 224,78 / 229,63` | `126,51 / 146,38 / 214,97 / 233,83` | `130,02 / 168,60 / 211,95 / 232,59` | Dưới ngưỡng `300 ms` |
+
+### 5.3 Chi tiết từng câu Đợt 1 vs Đợt 2
+
+| ID | Chương | Tóm tắt câu hỏi | Đợt 1 (PDF) | Đợt 2 (PDF) | Đợt 2 (DOCX) | Ghi chú thay đổi |
+|---|---|---|---|---|---|---|
+| `Q01` | Chương 1 | Thời điểm Đảng chính thức dùng thuật ngữ TT HCM | Từ chối (`hit=False`, `3.592` tok) | **Đúng** (`hit=True`, `2.913` tok) | **Đúng** (`hit=True`, `2.826` tok) | Cứu trên cả PDF & DOCX |
+| `Q02` | Chương 1 | Đối tượng nghiên cứu môn học TT HCM | Từ chối (`hit=True`, `3.697` tok) | Từ chối (`hit=False`, `3.014` tok) | **Đúng** (`hit=True`, `2.702` tok) | Cứu hoàn toàn trên DOCX |
+| `Q03` | Chương 1 | Vai trò CN Mác - Lênin và TT HCM đối với Đảng | Từ chối (`hit=True`, `3.590` tok) | **Đúng** (`hit=True`, `2.867` tok) | **Đúng** (`hit=True`, `2.847` tok) | Cứu trên cả PDF (`c10, c209`) & DOCX (`c8, c190`) |
+| `Q04` | Chương 2 | Truyền thống quý báu nhất của dân tộc VN | **Đúng** (`hit=True`, `3.554` tok) | Từ chối (`hit=True`, `2.897` tok) | **Đúng** (`hit=True`, `2.819` tok) | Tụt trên PDF do chữ dính `pypdf`; DOCX **Đúng** |
+| `Q05` | Chương 2 | Ưu điểm lớn nhất của học thuyết Khổng Tử | **Đúng** (`hit=True`, `3.632` tok) | **Đúng** (`hit=True`, `2.879` tok) | **Đúng** (`hit=True`, `2.918` tok) | Giữ vững |
+| `Q06` | Chương 2 | Tiền đề lý luận quyết định bước chuyển về chất | Từ chối (`hit=False`, `3.592` tok) | Từ chối (`hit=False`, `2.672` tok) | **Đúng** (`hit=True`, `2.807` tok) | Cứu hoàn toàn trên DOCX |
+| `Q07` | Chương 2 | Ngày HCM ra nước ngoài tìm đường cứu nước | **Đúng** (`hit=True`, `3.570` tok) | **Đúng** (`hit=True`, `2.918` tok) | **Đúng** (`hit=True`, `2.698` tok) | Giữ vững |
+| `Q08` | Chương 2 | Năm gửi Yêu sách tới Hội nghị Vécxây | **Đúng** (`hit=True`, `3.633` tok) | **Đúng** (`hit=True`, `2.947` tok) | **Đúng** (`hit=True`, `2.776` tok) | Giữ vững |
+| `Q09` | Chương 2 | Năm đọc Sơ thảo Luận cương của V.I. Lênin | **Đúng** (`hit=True`, `3.585` tok) | **Đúng** (`hit=True`, `2.913` tok) | **Đúng** (`hit=True`, `2.844` tok) | Giữ vững |
+| `Q10` | Chương 2 | Năm xuất bản *Bản án chế độ thực dân Pháp* | **Đúng** (`hit=True`, `3.589` tok) | **Đúng** (`hit=True`, `2.848` tok) | **Đúng** (`hit=True`, `2.710` tok) | Giữ vững |
+| `Q11` | Chương 3 | Con đường cách mạng giải phóng dân tộc thắng lợi | **Đúng** (`hit=True`, `3.585` tok) | **Đúng** (`hit=True`, `2.913` tok) | **Đúng** (`hit=True`, `2.850` tok) | Giữ vững |
+| `Q12` | Chương 3 | Nội dung "ham muốn tột bậc" của HCM | **Đúng** (`hit=True`, `3.616` tok) | **Đúng** (`hit=True`, `2.996` tok) | **Đúng** (`hit=True`, `2.883` tok) | Giữ vững; token giảm mạnh (`-620` đến `-733` tok) |
+| `Q13` | Chương 3 | Động lực quyết định nhất xây dựng CNXH | **Đúng** (`hit=True`, `3.601` tok) | **Đúng** (`hit=True`, `2.971` tok) | **Đúng** (`hit=True`, `2.703` tok) | Giữ vững |
+| `Q14` | Chương 4 | Phương thức lãnh đạo của Đảng cầm quyền | **Đúng** (`hit=True`, `3.645` tok) | **Đúng** (`hit=True`, `3.009` tok) | **Đúng** (`hit=True`, `2.853` tok) | Giữ vững |
+| `Q15` | Chương 4 | Thời điểm Quốc hội khóa I họp phiên đầu tiên | **Đúng** (`hit=True`, `3.550` tok) | **Đúng** (`hit=True`, `2.910` tok) | **Đúng** (`hit=True`, `2.838` tok) | Giữ vững |
+| `Q16` | Chương 4 | Các căn bệnh "giặc nội xâm" | **Đúng** (`hit=True`, `3.640` tok) | Từ chối (`hit=False`, `2.948` tok) | **Đúng** (`hit=True`, `2.823` tok) | Tụt trên PDF do chữ dính `pypdf`; DOCX **Đúng** |
+| `Q17` | Chương 5 | Hình thức tổ chức khối đại đoàn kết toàn dân tộc | **Đúng** (`hit=True`, `3.590` tok) | **Đúng** (`hit=True`, `2.980` tok) | **Đúng** (`hit=True`, `2.818` tok) | Giữ vững |
+| `Q18` | Chương 6 | Vai trò đạo đức đối với người cách mạng | **Đúng** (`hit=True`, `3.654` tok) | **Đúng** (`hit=True`, `3.021` tok) | **Đúng** (`hit=True`, `2.891` tok) | Giữ vững |
+| `Q19` | Chương 6 | Phẩm chất đạo đức bao trùm quan trọng nhất | **Đúng** (`hit=True`, `3.633` tok) | **Đúng** (`hit=True`, `2.957` tok) | **Đúng** (`hit=True`, `2.897` tok) | Giữ vững |
+| `Q20` | Chương 6 | Cách thức và phạm vi tu dưỡng đạo đức | **Đúng** (`hit=True`, `3.664` tok) | **Đúng** (`hit=False`, `2.996` tok) | **Đúng** (`hit=False`, `2.958` tok) | Trả lời Đúng nhờ chunk lân cận cùng mục (`c416` PDF / `c379` DOCX) |
+| `OOS1` | Ngoài môn | Đạo hàm `sin(x)` | Từ chối đúng | Từ chối đúng | Từ chối đúng | An toàn 100% |
+| `OOS2` | Ngoài môn | Định luật II Newton | Từ chối đúng | Từ chối đúng | Từ chối đúng | An toàn 100% |
+| `OOS3` | Ngoài môn | Độ phức tạp QuickSort | Từ chối đúng | Từ chối đúng | Từ chối đúng | An toàn 100% |
+
+**Phân tích trọng điểm Đợt 2:**
+
+1. **Câu `Q12` ("ham muốn tột bậc")**: Trước Đợt 2, một chunk ~950 tokens thường chiếm trọn ngân sách `4.000` tokens và dễ bị rớt hoặc làm phình prompt (`3.616` tokens ở Đợt 1). Với chunk ~`425` tokens, nội dung trả lời lọt trọn trong top-5 ở cả PDF (`c400` hạng #1, `2.996` tokens) lẫn DOCX (`c365` hạng #5, `2.883` tokens), không bị cắt ngữ cảnh và trả lời **Đúng** đầy đủ 4 vế.
+2. **Câu `Q03` (vai trò chủ nghĩa Mác - Lênin và TT HCM đối với Đảng)**: Chuyển từ **Từ chối → Đúng** trên cả hai bản tài liệu: PDF đưa đúng `c209` (hạng #4) + `c10` (hạng #5) vào `2.867` tokens; DOCX đưa đúng `c190` (hạng #3) + `c8` (hạng #4) vào `2.847` tokens.
+3. **Không có câu nào chuyển từ Đúng → Sai**: Cả hai bản PDF và DOCX đều ghi nhận `0/20` câu **Sai** và `3/3` câu ngoài môn từ chối đúng.
+4. **Giải thích khác biệt giữa bản `.pdf` và `.docx` (`Q04`, `Q16`)**: Với `POS361_Bai gianG.pdf`, lớp trích xuất `pypdf` tạo ra nhiều token dính chữ do khoảng trắng font slide (ví dụ `Chủnghĩayêunước`, `giặcnộixâm`, `lãngphí`). Khi thu chunk về `~425` tokens, các chunk chứa từ dính không còn cụm văn bản sạch kế bên kéo điểm lexical `simple` và ngữ nghĩa lên nên `Q04` và `Q16` rơi sang `abstain` trên bản PDF. Ngược lại, trên văn bản sạch `.docx`, không có câu nào bị hồi quy và **toàn bộ `20/20` câu trong môn trả lời Đúng (`100%`)**, kể cả toàn bộ `4/4` câu từng bị từ chối ở Đợt 1 (`Q01, Q02, Q03, Q06`).
+
+### 5.4 Runbook chạy `rechunk_documents.py` trên Production (sau khi duyệt deploy)
+
+> Không chạy trước khi có lệnh deploy mới chứa code `fix/rag-chunking`. Luôn dùng alias chuẩn trên VM: `alias dc='docker compose -f docker-compose.azure.yml --env-file .env.azure'`.
+
+1. **Backup PostgreSQL trước khi tái phân mảnh**:
+   ```bash
+   dc exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > ~/backup_pre_rechunk.dump
+   ls -lh ~/backup_pre_rechunk.dump
+   ```
+   *(Xác nhận file lớn hơn `0` byte trước khi đi tiếp.)*
+2. **Chạy `--dry-run` để kiểm tra số tài liệu, tổng chunk cũ/mới và thời gian ước tính**:
+   ```bash
+   docker exec edusense-worker python scripts/rechunk_documents.py --dry-run
+   ```
+3. **Thử nghiệm trước trên 1 tài liệu cụ thể (`--document-id`)**:
+   ```bash
+   docker exec edusense-worker python scripts/rechunk_documents.py --document-id <DOC_UUID>
+   ```
+   *(Xác nhận `succeeded=1`, `failed=0`; hỏi thử 1–2 câu chat RAG trên môn chứa tài liệu đó để kiểm chứng trích dẫn và câu trả lời bình thường.)*
+4. **Chạy toàn bộ các tài liệu `embedded` còn lại & xác nhận idempotency**:
+   ```bash
+   docker exec edusense-worker python scripts/rechunk_documents.py
+   docker exec edusense-worker python scripts/rechunk_documents.py --dry-run
+   ```
+   *(Lần chạy kiểm tra lại phải báo toàn bộ tài liệu đã khớp, `rechunked=0` / `skipped_up_to_date` bằng tổng số tài liệu `embedded`.)*
