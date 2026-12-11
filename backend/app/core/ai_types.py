@@ -754,6 +754,11 @@ def sanitize_error_message(message: str | None, max_length: int = 500) -> str | 
     return sanitized
 
 
+NON_DAILY_BUDGET_FEATURES: frozenset[str] = frozenset(
+    {"syllabus_extraction", "chapter_toc_split"}
+)
+
+
 __all__ = [
     "AIUsageContext",
     "AnswerResult",
@@ -768,6 +773,7 @@ __all__ = [
     "LLMUsageEntry",
     "MODEL_PRICING_TABLE",
     "ModelPricing",
+    "NON_DAILY_BUDGET_FEATURES",
     "NormalizedCitation",
     "NotebookLMAskResult",
     "RecordedLLMUsage",

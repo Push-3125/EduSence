@@ -164,6 +164,7 @@ class UsageLoggerProtocol(Protocol):
         provider_used: str | None = None,
         fallback_reason: str | None = None,
         token_budget_service: TokenBudgetProtocol | None = None,
+        deduct_daily_tokens: bool | None = None,
     ) -> Any: ...
 
 

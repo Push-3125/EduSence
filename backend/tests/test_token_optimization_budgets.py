@@ -593,3 +593,100 @@ def test_default_deepseek_model_is_deepseek_flash(monkeypatch: pytest.MonkeyPatc
     assert get_model_pricing("deepseek-flash", provider="deepseek").input_cost_per_million == 0.30
 
 
+@pytest.mark.asyncio
+async def test_syllabus_extraction_prompt_capped_at_4500_tokens_and_drops_markdown_boilerplate() -> None:
+    from app.services.chapter_service import ExtractedSyllabusCLOs
+
+    captured: dict[str, str] = {}
+
+    async def fake_agenerate_structured(
+        *, prompt: str, response_schema: type, system_instruction: str, **_: object
+    ) -> ExtractedSyllabusCLOs:
+        captured["prompt"] = prompt
+        captured["system"] = system_instruction
+        return ExtractedSyllabusCLOs(
+            clos=[{"code": "CLO1", "description": "Trình bày được nội dung cơ bản của môn học."}],
+            main_topics=["Chủ đề 1"],
+        )
+
+    uid = uuid.uuid4()
+    cid = uuid.uuid4()
+    did = uuid.uuid4()
+    chunks = _make_chunks(30, words_per_chunk=350)
+    course = SimpleNamespace(id=cid, user_id=uid, name="Tư tưởng Hồ Chí Minh", syllabus_clos=None)
+    doc = SimpleNamespace(id=did, user_id=uid, course_id=cid, title="De_cuong.pdf")
+
+    course_repo = SimpleNamespace(update_syllabus_metadata=AsyncMock())
+    svc = ChapterService(
+        course_repo=course_repo,
+        chapter_repo=SimpleNamespace(),
+        chunk_repo=SimpleNamespace(),
+        gemini_adapter=SimpleNamespace(model="deepseek-flash", agenerate_structured=fake_agenerate_structured),
+        sanitizer=PromptSanitizer(),
+        usage_logger=SimpleNamespace(log_ai_call=AsyncMock()),
+    )
+
+    await svc._process_syllabus_document(course=course, document=doc, chunks=chunks)
+
+    assert "prompt" in captured and "system" in captured
+    assert AI_OUTPUT_FORMAT_INSTRUCTIONS not in captured["system"]
+    total_tok = (
+        count_tokens(captured["system"])
+        + count_tokens(captured["prompt"])
+        + schema_prompt_tokens(ExtractedSyllabusCLOs)
+    )
+    assert total_tok <= 4500
+
+
+@pytest.mark.asyncio
+async def test_syllabus_and_toc_usage_logged_without_deducting_daily_token_budget() -> None:
+    from app.core.ai_types import record_last_llm_usage, start_llm_usage_scope
+    from app.providers.usage_logger import AIUsageLogger
+    from app.services.usage_service import AIUsageRecorder
+
+    class _FakeRepo:
+        def __init__(self) -> None:
+            self.rows: list[dict[str, object]] = []
+
+        async def create_log(self, **kwargs: object) -> SimpleNamespace:
+            self.rows.append(kwargs)
+            return SimpleNamespace(**kwargs)
+
+    uid = uuid.uuid4()
+    for logger_cls in (AIUsageLogger, AIUsageRecorder):
+        repo = _FakeRepo()
+        budget_svc = SimpleNamespace(
+            record_daily_tokens=AsyncMock(),
+            reconcile_actual_tokens=AsyncMock(),
+        )
+        svc = logger_cls(repository=repo, token_budget_service=budget_svc)
+
+        with start_llm_usage_scope():
+            for feat in ("syllabus_extraction", "chapter_toc_split"):
+                record_last_llm_usage(
+                    prompt_tokens=1800,
+                    completion_tokens=200,
+                    total_tokens=2000,
+                    model_name="deepseek-flash",
+                    provider_used="deepseek",
+                )
+                await svc.log_ai_call(user_id=uid, feature=feat, model_name="deepseek-flash")
+
+            assert len(repo.rows) == 2
+            assert all(r["total_tokens"] == 2000 for r in repo.rows)
+            budget_svc.record_daily_tokens.assert_not_awaited()
+            budget_svc.reconcile_actual_tokens.assert_not_awaited()
+
+            # Normal interactive feature still deducts daily tokens
+            record_last_llm_usage(
+                prompt_tokens=900,
+                completion_tokens=100,
+                total_tokens=1000,
+                model_name="deepseek-flash",
+                provider_used="deepseek",
+            )
+            await svc.log_ai_call(user_id=uid, feature="chat", model_name="deepseek-flash")
+            budget_svc.record_daily_tokens.assert_awaited_once_with(user_id=uid, tokens=1000)
+
+
+

@@ -23,7 +23,7 @@ from app.core.interfaces import (
     LLMAdapterProtocol,
     UsageLoggerProtocol,
 )
-from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS, AI_OUTPUT_FORMAT_INSTRUCTIONS
+from app.core.prompts import AI_JSON_FORMAT_INSTRUCTIONS
 from app.repositories.chapter_repo import (
     ChapterRepository,
     CourseChapter,
@@ -615,14 +615,17 @@ class ChapterService:
                 f"- CHỈ xuất duy nhất 1 bản bằng TIẾNG VIỆT cho mỗi CLO (mã ngắn gọn duy nhất như CLO1, CLO2, ...).\n"
                 f"- Nếu đề cương là song ngữ Việt - Anh, TUYỆT ĐỐI KHÔNG tách thành 2 CLO (1 tiếng Anh, 1 tiếng Việt) "
                 f"và KHÔNG kèm bản dịch tiếng Anh trong phần mô tả.\n"
-                f"- Nếu đề cương gốc chỉ viết bằng tiếng Anh, hãy dịch mô tả CLO sang tiếng Việt.\n"
-                f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+                f"- Nếu đề cương gốc chỉ viết bằng tiếng Anh, hãy dịch mô tả CLO sang tiếng Việt.\n\n"
                 f"{AI_JSON_FORMAT_INSTRUCTIONS}"
             )
-            isolated = self.sanitizer.build_isolated_prompt(
+            isolated = fit_prompt_to_budget(
+                sanitizer=self.sanitizer,
                 system_base=system_base,
                 user_query="Trích xuất danh sách chuẩn đầu ra (CLOs) bằng tiếng Việt từ đề cương môn học.",
-                retrieved_contexts=chunk_texts,
+                contexts=chunk_texts,
+                feature="syllabus_extraction",
+                response_schema=ExtractedSyllabusCLOs,
+                max_input_tokens=4500,
             )
             start_time = time.monotonic()
             try:
@@ -860,8 +863,7 @@ class ChapterService:
             f"Yêu cầu:\n"
             f"- Trả về danh sách `chapters` theo thứ tự tăng dần của `start_chunk_index`.\n"
             f"- Các khoảng `[start_chunk_index, end_chunk_index]` không được chồng chéo và nằm trong "
-            f"[{chunks[0].chunk_index}, {chunks[-1].chunk_index}].\n"
-            f"{AI_OUTPUT_FORMAT_INSTRUCTIONS}\n\n"
+            f"[{chunks[0].chunk_index}, {chunks[-1].chunk_index}].\n\n"
             f"{AI_JSON_FORMAT_INSTRUCTIONS}"
         )
         isolated = self.sanitizer.build_isolated_prompt(

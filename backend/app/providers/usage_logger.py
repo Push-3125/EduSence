@@ -26,6 +26,9 @@ from app.core.ai_types import (
     MODEL_PRICING_TABLE as MODEL_PRICING_TABLE,
 )
 from app.core.ai_types import (
+    NON_DAILY_BUDGET_FEATURES as NON_DAILY_BUDGET_FEATURES,
+)
+from app.core.ai_types import (
     ZERO_PRICING as ZERO_PRICING,
 )
 from app.core.ai_types import (
@@ -191,6 +194,7 @@ class AIUsageLogger:
         provider_used: str | None = None,
         fallback_reason: str | None = None,
         token_budget_service: TokenBudgetProtocol | None = None,
+        deduct_daily_tokens: bool | None = None,
     ) -> AIUsageLog | None:
         """Record an AI invocation using real provider token counts and resolved model pricing."""
         captured = consume_last_llm_usage()
@@ -260,8 +264,14 @@ class AIUsageLogger:
         safe_latency = max(0, latency_ms) if latency_ms is not None else None
         sanitized_error = sanitize_error_message(error_message)
 
+        feature_key = (feature or "").strip().lower()
+        should_deduct_daily = (
+            deduct_daily_tokens
+            if deduct_daily_tokens is not None
+            else (feature_key not in NON_DAILY_BUDGET_FEATURES)
+        )
         budget_svc = token_budget_service or self._token_budget_service
-        if budget_svc is not None:
+        if budget_svc is not None and should_deduct_daily:
             reserved_est = consume_reserved_daily_tokens(user_id)
             if reserved_est is not None:
                 await budget_svc.reconcile_actual_tokens(

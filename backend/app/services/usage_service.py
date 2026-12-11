@@ -15,6 +15,7 @@ from typing import Annotated, Any
 from fastapi import Depends
 
 from app.core.ai_types import (
+    NON_DAILY_BUDGET_FEATURES,
     calculate_cost,
     consume_last_llm_usage,
     consume_reserved_daily_tokens,
@@ -159,6 +160,7 @@ class AIUsageRecorder:
         provider_used: str | None = None,
         fallback_reason: str | None = None,
         token_budget_service: TokenBudgetProtocol | None = None,
+        deduct_daily_tokens: bool | None = None,
     ) -> AIUsageLog | None:
         captured = consume_last_llm_usage()
         target_repo = repository or self._repository
@@ -220,8 +222,14 @@ class AIUsageRecorder:
         )
         cost_value = computed_cost if estimated_cost is None else max(0.0, float(estimated_cost))
 
+        feature_key = (feature or "").strip().lower()
+        should_deduct_daily = (
+            deduct_daily_tokens
+            if deduct_daily_tokens is not None
+            else (feature_key not in NON_DAILY_BUDGET_FEATURES)
+        )
         budget_svc = token_budget_service or self._token_budget_service
-        if budget_svc is not None:
+        if budget_svc is not None and should_deduct_daily:
             reserved_est = consume_reserved_daily_tokens(user_id)
             if reserved_est is not None:
                 await budget_svc.reconcile_actual_tokens(
