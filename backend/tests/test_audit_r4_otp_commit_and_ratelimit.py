@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import socket
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.security import hash_token
@@ -251,7 +252,10 @@ async def test_r4_postgres_otp_lockout_persists_across_rollback() -> None:
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     user_id = uuid.uuid4()
     email = f"r4_pg_{uuid.uuid4().hex[:8]}@edusense.local"
-    correct_otp = "778899"
+    while True:
+        correct_otp = f"{secrets.randbelow(900_000) + 100_000:06d}"
+        if not correct_otp.startswith("11111") and correct_otp != "778899":
+            break
     try:
         async with factory() as setup_session:
             user = User(
@@ -297,4 +301,10 @@ async def test_r4_postgres_otp_lockout_persists_across_rollback() -> None:
             assert db_tok.attempt_count == 5
             assert db_tok.consumed_at is not None
     finally:
+        async with factory() as cleanup_session:
+            await cleanup_session.execute(
+                delete(VerificationToken).where(VerificationToken.user_id == user_id)
+            )
+            await cleanup_session.execute(delete(User).where(User.id == user_id))
+            await cleanup_session.commit()
         await engine.dispose()
