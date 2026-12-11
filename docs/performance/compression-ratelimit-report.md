@@ -1,13 +1,14 @@
 # Báo cáo Tối ưu Hiệu suất: Nén dữ liệu & Rate Limit — EduSense
 
 **Nhánh triển khai:** `feat/compression-ratelimit` (từ `main` @ `de348ba`)  
+**Trạng thái triển khai:** Đã merge vào `main` và deploy trên Production tại commit `69f8860` (ngày `2026-12-11`).  
 **Hạ tầng mục tiêu:** Azure VM Standard_B2ms (2 vCPU burstable, 8 GB RAM), Caddy (`encode zstd gzip`) → Nginx (Vue 3 SPA) / FastAPI (`api-backend`, 2 workers) / `ai-service` (nội bộ), Redis 7.4, PostgreSQL 16 + pgvector.
 
 ---
 
 ## 1. Tóm tắt
 
-Hệ thống EduSense đã được bổ sung hoàn chỉnh hai lớp tối ưu hiệu suất ở mức production: **(1) Nén dữ liệu theo tầng (Selective GZip + Nginx level 5 + Caddy zstd/gzip)** và **(2) Giới hạn tần suất theo phút bằng Redis Lua nguyên tử (bật chặn thật HTTP 429)**. Trên dữ liệu JSON lớn nhất của backend (`726 KB`), giảm mức nén GZip từ 9 xuống 5 giúp **cắt giảm 50,6% thời gian CPU nén** (`38,65 ms` → `19,09 ms`) trong khi tỷ lệ nén chỉ chênh `0,14%` (`83,73%` vs `83,59%`), đồng thời loại bỏ hoàn toàn việc nén thừa PDF/DOCX/ảnh/SSE và tắt nén ở Python trên Azure để Caddy nén `zstd` ở biên. Trên tầng Nginx, nâng `gzip_comp_level 5` và bổ sung MIME type `font/ttf` + `application/wasm` giúp giảm thêm `23,3 KB` cho JS lớn nhất (`-70,0%`), `4,35 KB` cho CSS (`-80,6%`), và nén được font KaTeX `.ttf` **giảm 45,5%** (`63,6 KB` → `34,7 KB`, trước đó là `0%`). Về rate limit, thử nghiệm công bằng tài nguyên trong 60 giây cho thấy khi Client A spam PDF export (`heavy_io`), hệ thống chặn **98,9%** request thừa (`3.453/3.493` bị 429), giúp độ trễ của người dùng bình thường (Client B) **giảm 48,3% ở p50** (`48,42 ms` → `25,03 ms`) và **giảm 56,3% ở p95** (`107,25 ms` → `46,88 ms`) với **0 lỗi 429** cho phiên sử dụng bình thường.
+Hệ thống EduSense đã được bổ sung hoàn chỉnh hai lớp tối ưu hiệu suất ở mức production: **(1) Nén dữ liệu theo tầng (Selective GZip + Nginx level 5 + Caddy zstd/gzip)** và **(2) Giới hạn tần suất theo phút bằng Redis Lua nguyên tử (bật chặn thật HTTP 429)**. Trên dữ liệu JSON lớn nhất của backend (`726 KB`), giảm mức nén GZip từ 9 xuống 5 giúp **cắt giảm 50,6% thời gian CPU nén** (`38,65 ms` → `19,09 ms`) trong khi tỷ lệ nén chỉ chênh `0,65 điểm %` (`83,81%` vs `83,16%`, tức `+4,7 KB`), đồng thời loại bỏ hoàn toàn việc nén thừa PDF/DOCX/ảnh/SSE và tắt nén ở Python trên Azure để Caddy nén `zstd` ở biên. Trên tầng Nginx, nâng `gzip_comp_level 5` và bổ sung MIME type `font/ttf` + `application/wasm` giúp giảm thêm `23,3 KB` cho JS lớn nhất (`-70,0%`), `4,35 KB` cho CSS (`-80,6%`), và nén được font KaTeX `.ttf` **giảm 45,5%** (`63,6 KB` → `34,7 KB`, trước đó là `0%`). Về rate limit, thử nghiệm công bằng tài nguyên trong 60 giây cho thấy khi Client A spam PDF export (`heavy_io`), hệ thống chặn **98,9%** request thừa (`3.453/3.493` bị 429), giúp độ trễ của người dùng bình thường (Client B) **giảm 48,3% ở p50** (`48,42 ms` → `25,03 ms`) và **giảm 56,3% ở p95** (`107,25 ms` → `46,88 ms`) với **0 lỗi 429** cho phiên sử dụng bình thường.
 
 ---
 
@@ -17,7 +18,7 @@ Hệ thống EduSense đã được bổ sung hoàn chỉnh hai lớp tối ưu 
 
 | Tầng | Vai trò | Trước khi tối ưu | Sau khi tối ưu |
 |---|---|---|---|
-| **Caddy (Azure Edge)** (`deploy/azure/Caddyfile`) | Nén ở biên cho toàn bộ site `{$DOMAIN}` (`/api/*`, `/health*`, SPA) | `encode zstd gzip` nhưng bị backend nén gzip trước nên API không dùng được `zstd` | Giữ nguyên `encode zstd gzip` (đã bao phủ tất cả `handle` block); khi `ENABLE_APP_GZIP=false` trên Azure, Caddy nén **zstd/gzip** cho cả API lẫn static |
+| **Caddy (Azure Edge)** (`deploy/azure/Caddyfile`) | Nén ở biên cho toàn bộ site `{$DOMAIN}` (`/api/*`, `/health*`, SPA) | `encode zstd gzip` nhưng bị backend nén gzip trước nên API không dùng được `zstd` | Giữ nguyên `encode zstd gzip`; khi `ENABLE_APP_GZIP=false` trên Azure, Caddy nén **zstd/gzip** cho API JSON; với file tĩnh đã có Nginx nén `gzip` level 5 (`zstd, gzip`), Caddy chuyển tiếp `gzip` (và nén `zstd` khi client chỉ gửi `Accept-Encoding: zstd`) |
 | **Nginx Frontend** (`frontend/nginx.conf`, `nginx.tls.conf`) | Nén tài nguyên tĩnh (HTML/JS/CSS/SVG/TTF/WASM) | `gzip on` mặc định `level 1`; thiếu `font/ttf`, `application/wasm`; `.ttf` bị serve `application/octet-stream` nên không nén | `gzip_comp_level 5`, bổ sung MIME `font/ttf` cho `.ttf` + thêm `font/ttf`, `application/wasm` vào `gzip_types`; **không** nén `woff2`/ảnh/zip |
 | **FastAPI Backend** (`app/middleware/selective_gzip.py`) | Nén API khi chạy local (không có Caddy) | `GZipMiddleware(minimum_size=1000)` mức nén mặc định **9** (tốn CPU), nén cả PDF/DOCX/ảnh/SSE | `SelectiveGZipMiddleware(minimum_size=1000, compresslevel=5)`, bỏ qua `application/pdf`, `application/vnd.openxmlformats-*`, `application/zip`, `application/octet-stream`, `image/*`, `video/*`, `audio/*`, `text/event-stream` và response đã có `Content-Encoding`. Cờ `ENABLE_APP_GZIP`: `true` (local), `false` (Azure) |
 
@@ -33,23 +34,25 @@ Hệ thống EduSense đã được bổ sung hoàn chỉnh hai lớp tối ưu 
 | `KaTeX_AMS-Regular-DRggAlZN.ttf` | `application/octet-stream` | 63.632 | **63.632** (338,1 ms) | **63.632** (345,7 ms) | **0,0%** | **0,0%** | **Phát hiện điểm nghẽn**: Nginx thiếu MIME `font/ttf` → trả `octet-stream` → cả Nginx lẫn Caddy đều bỏ qua nén! Đã sửa ở B3 |
 | `/health` | `application/json` | 36 | 36 (229,2 ms) | 36 (212,5 ms) | 0,0% | 0,0% | Dưới ngưỡng `minimum_size=1000` (đúng kỳ vọng) |
 
-*(Bảng đo lại sau khi người deploy production được đặt tại Mục 7 để điền sau deploy.)*
+*(Bảng đo thực tế trên production sau deploy được trình bày tại Mục 7.)*
 
 ### 2.3. Số liệu Trước / Sau trên Localhost (A2 vs D1)
 
 #### A. Backend API (`http://localhost:8000`, `ENABLE_APP_GZIP=true`)
 
-| Endpoint | Content-Type | Gốc (B) | Trước — GZip lvl 9 (B) | Sau — Selective GZip lvl 5 (B) | % giảm (Sau) | Thời gian Trước → Sau (ms) | Ghi chú |
-|---|---|---:|---:|---:|---:|---:|---|
-| `GET /api/v1/courses?limit=50` | `application/json` | 4.638 | 1.006 (-78,3%) | 1.016 | -78,1% | 14,0 → 15,9 | Nén chuẩn |
-| `GET /api/v1/documents?limit=50` | `application/json` | 33.599 | 3.075 (-90,8%) | 3.216 | -90,4% | 51,7 → 24,9 | Nén chuẩn |
-| `GET /api/v1/documents/{id}` | `application/json` | 1.455 | 774 (-46,8%) | 775 | -46,7% | 21,8 → 20,7 | Nén chuẩn |
-| `GET /api/v1/chat/conversations/{id}` | `application/json` | 2.388 | 1.112 (-53,4%) | 1.112 | -53,4% | 35,2 → 21,9 | Nén chuẩn |
-| `GET /api/v1/question-banks?limit=50` | `application/json` | 726.264 | 117.591 (-83,8%) | 122.307 | -83,2% | xem bảng 2.4 | Payload JSON lớn nhất |
-| `GET /api/v1/question-banks/{id}` | `application/json` | 3.363 | 1.464 (-56,5%) | 1.465 | -56,4% | 32,0 → 21,9 | Nén chuẩn |
-| `GET /api/v1/admin/users?limit=50` | `application/json` | 7.153 | 1.358 (-81,0%) | 1.378 | -80,7% | 18,9 → 37,9 | Nén chuẩn |
-| `GET /api/v1/admin/system/overview` | `application/json` | 296 | 296 (none) | 296 (none) | 0,0% | 23,1 → 17,9 | `< 1000 B`, không nén |
-| `GET /api/v1/question-banks/{id}/export?format=pdf` | `application/pdf` | 48.039 | **44.773 (gzip)** | **48.038 (none)** | **0,0% (bỏ qua)** | 180,4 → 37,2 | **Đã loại bỏ nén thừa PDF** |
+| Endpoint | Content-Type | Gốc (B) | Trước — GZip lvl 9 (B) | Sau — Selective GZip lvl 5 (B) | % giảm (Sau) | Ghi chú |
+|---|---|---:|---:|---:|---:|---|
+| `GET /api/v1/courses?limit=50` | `application/json` | 4.638 | 1.006 (-78,3%) | 1.016 | -78,1% | Nén chuẩn |
+| `GET /api/v1/documents?limit=50` | `application/json` | 33.599 | 3.075 (-90,8%) | 3.216 | -90,4% | Nén chuẩn |
+| `GET /api/v1/documents/{id}` | `application/json` | 1.455 | 774 (-46,8%) | 775 | -46,7% | Nén chuẩn |
+| `GET /api/v1/chat/conversations/{id}` | `application/json` | 2.388 | 1.112 (-53,4%) | 1.112 | -53,4% | Nén chuẩn |
+| `GET /api/v1/question-banks?limit=50` | `application/json` | 726.264 | 117.591 (-83,8%) | 122.307 | -83,2% | Payload JSON lớn nhất (độ trễ & CPU xem Mục 2.4) |
+| `GET /api/v1/question-banks/{id}` | `application/json` | 3.363 | 1.464 (-56,5%) | 1.465 | -56,4% | Nén chuẩn |
+| `GET /api/v1/admin/users?limit=50` | `application/json` | 7.153 | 1.358 (-81,0%) | 1.378 | -80,7% | Nén chuẩn |
+| `GET /api/v1/admin/system/overview` | `application/json` | 296 | 296 (none) | 296 (none) | 0,0% | `< 1000 B`, không nén |
+| `GET /api/v1/question-banks/{id}/export?format=pdf` | `application/pdf` | 48.039 | **44.773 (gzip)** | **48.038 (none)** | **0,0% (bỏ qua)** | **Đã loại bỏ nén thừa PDF** |
+
+*(Ghi chú: Cột thời gian phản hồi từng endpoint đã được lược bỏ vì dữ liệu baseline đo 1 lần trên localhost, có nhiễu; so sánh độ trễ và thời gian CPU nén ổn định qua 50 lần đo xem Mục 2.4.)*
 
 #### B. Static Assets qua Nginx (`http://localhost:3000`)
 
@@ -101,7 +104,7 @@ Phiên mô phỏng người dùng bình thường trên localhost (đăng nhập
 |---|---|---|
 | CORS Preflight | `OPTIONS *` | Trình duyệt tự gửi trước mọi request cross-origin; chặn sẽ làm hỏng toàn bộ frontend |
 | Health probes | `GET /health`, `GET /health/ready` | Docker healthcheck và giám sát uptime cần phản hồi ổn định tuyệt đối |
-| Payment Webhook | `POST /api/v1/payments/sepay/webhook*` | Callback server-to-server từ SePay (đã có HMAC + 64KB body limit + idempotency riêng) |
+| Payment Webhook | `POST /api/v1/payments/sepay/webhook*` | Callback server-to-server từ SePay (xác thực API Key (hỗ trợ HMAC), body ≤ 64 KB, idempotency riêng) |
 | Polling trạng thái Job AI | `GET /api/v1/jobs/{job_id}` (2s/lần) | `pollQuestionBankJob` và `StudyPlansPage` chờ Celery hoàn tất |
 | Polling xử lý tài liệu | `GET /api/v1/documents/{id}` (2,5s/lần) & `GET /api/v1/documents?course_id=...` (3s/lần) | `useUploadQueue` và `useCourseDocuments` theo dõi tiến trình embedding nhiều file song song |
 | Polling tóm tắt môn học | `GET /api/v1/courses/{id}/summary` (5s/lần) | `CourseDetailPage` chờ trạng thái `generating` → `completed` |
@@ -115,6 +118,7 @@ Phiên mô phỏng người dùng bình thường trên localhost (đăng nhập
 - **Header chuẩn**: Mọi response đi qua middleware đều đính kèm `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (đã thêm vào `CORS expose_headers`). Khi vượt ngưỡng trả HTTP `429` + `Retry-After` + envelope lỗi `{"success": false, "error": {"code": "RATE_LIMIT_EXCEEDED", "message": "Bạn thao tác hơi nhanh, vui lòng thử lại sau X giây.", "details": {...}}}`.
 - **Xử lý ở Frontend**: `queryClient.ts` tắt auto-retry khi gặp HTTP `429` (`shouldRetryQuery` trả `false`), `httpClient.ts` đọc `Retry-After` và phát sự kiện `edusense:rate-limited` để `App.vue` hiện toast tiếng Việt thân thiện (có cooldown 2s tránh trùng lặp toast).
 - **Hành vi khi Redis lỗi**: **Fail-open** có ghi `logger.warning(...)` để API không bị sập diện rộng khi Redis gián đoạn tạm thời. Riêng quota AI theo ngày (`quota_service.py`) vẫn giữ **fail-closed** để bảo vệ chi phí LLM.
+- **Hàng đợi upload nhiều file (`useUploadQueue.ts`)**: Khi upload 30 file với giới hạn `heavy_io = 20 req/phút` (`MAX_CONCURRENT_UPLOADS = 2`, kiểm chứng trong `frontend/src/features/documents/uploadQueue.test.ts`), khi chạm HTTP `429` hàng đợi tự đọc `Retry-After` để tạm dừng, sau đó tự động chạy tiếp ở cửa sổ tiếp theo và hoàn thành **30/30 file với 0 file lỗi**.
 
 ---
 
@@ -136,6 +140,8 @@ Kịch bản: 4 luồng **Client A** spam liên tục endpoint tốn CPU `GET /a
 
 Ngoài ra, phiên người dùng bình thường lặp lại ở **D2** (35 request gồm dashboard, chi tiết môn học, polling, chat, luyện tập, export, admin) ghi nhận **0 lỗi 429**.
 
+*(Ghi chú kỹ thuật: `1` lỗi `HTTP 500` xuất hiện ở cột `RATE_LIMIT_ENFORCE=false` khi spam song song 4 luồng export PDF là race condition nội bộ của ReportLab khi nhiều thread cùng dựng `TTFontFile.makeSubset`. Lỗi này đã được khắc phục bằng `_PDF_RENDER_LOCK` trong `app/services/export_service.py` tại commit `7b8a0cb`; các số liệu D3 trong bảng trên được đo trước khi bổ sung lock này.)*
+
 ---
 
 ## 5. Cách Demo (Cho buổi chấm / bảo vệ)
@@ -155,7 +161,20 @@ python scripts/demo_rate_limit.py `
   --count 30
 ```
 
-*(Hoặc chạy với mặc định `--url http://localhost:8000/api/v1/courses --count 310` để xem chặn policy `general` ở request #301.)*
+*(Lưu ý: Lệnh kiểm chứng policy `general` với `--url http://localhost:8000/api/v1/courses --count 310` để xem chặn ở request #301 **chỉ chạy trên localhost**, không chạy burst 310 request lên production.)*
+
+**Demo an toàn trên Production** (gửi đúng 21 lần bằng tài khoản test trên `heavy_io = 20` → lần 1..20 trả `200`, lần thứ 21 trả `429` + `Retry-After`):
+
+```powershell
+# Lấy access token của tài khoản test (không gắn cứng mật khẩu trong script/lệnh)
+$PROD_URL = "https://edusense.indonesiacentral.cloudapp.azure.com"
+$TOKEN = "<ACCESS_TOKEN_TAI_KHOAN_TEST>"
+
+python scripts/demo_rate_limit.py `
+  --url "$PROD_URL/api/v1/question-banks/<BANK_ID>/export?format=pdf&mode=questions_only" `
+  --token $TOKEN `
+  --count 21
+```
 
 ### 5.2. Demo Nén dữ liệu trên Production bằng `curl`
 
@@ -195,21 +214,30 @@ docker compose -f docker-compose.azure.yml logs backend --since 24h | grep rate_
 
 ---
 
-## 7. Việc của người sau khi Deploy Production
+## 7. Kết quả trên production sau deploy
 
-1. **Merge & Deploy**: Review báo cáo → merge `feat/compression-ratelimit` vào `main` (`--ff-only`) → push → chờ CI xanh → deploy lên Azure VM theo quy trình chuẩn (`backup DB` → `git pull --ff-only` → `dc up -d --build` → kiểm tra migration exit 0 & `/health` 200).
-2. **Dùng thử 5 phút**: Đăng nhập web production, mở khóa học, upload tài liệu, chat, luyện tập, xem lịch thi/thống kê — xác nhận không xuất hiện 429 bất thường.
-3. **Đo lại A1 trên Production (`2026-12-11`, commit `69f8860`)** bằng `curl.exe` (`identity`, `gzip`, `zstd`, `zstd, gzip`):
+Đã kiểm chứng thực tế trên Production (`https://edusense.indonesiacentral.cloudapp.azure.com`, commit `69f8860`, ngày `2026-12-11`) qua `curl.exe` và smoke test bước 14 ([chi tiết tại báo cáo Smoke Test Production](../qa/smoke-test-prod-2026-12-11.md)).
+
+### 7.1. Kết quả đo nén dữ liệu trên Production (`curl.exe`)
 
 | Tài nguyên Production (Sau deploy) | Content-Type | Gốc (B) | GZip (B) | Zstd (B) | % giảm Zstd | Tầng nén xác nhận |
 |---|---:|---:|---:|---:|---:|---|
-| `index.html` (`/`) | `text/html; charset=utf-8` | 1.702 | 707 | 731 | 57,1% | Caddy (`zstd` khi gửi `zstd`; `gzip` khi gửi `zstd, gzip`) |
-| File JS lớn nhất (`/assets/index-ByVzY6vf.js`) | `application/javascript` | 155.282 | 48.437 | 51.106 | 67,1% | Caddy (`zstd` khi gửi `zstd`; `gzip` khi gửi `zstd, gzip` — giảm 68,8%) |
-| File CSS lớn nhất (`/assets/index-wq6krrJq.css`) | `text/css; charset=utf-8` | 137.882 | 26.806 | 26.780 | 80,6% | Caddy (`zstd` khi gửi `zstd`; `gzip` khi gửi `zstd, gzip`) |
-| `KaTeX_AMS-Regular-DRggAlZN.ttf` | `font/ttf` | 63.632 | 34.705 | 35.547 | 44,1% | Caddy + Nginx MIME `font/ttf` (`gzip` giảm 45,5% với `zstd, gzip`) |
-| API JSON #1 (`GET /api/v1/question-banks/{id}`) | `application/json` | 3.036 | 1.177 | 1.201 | 60,4% | Caddy `zstd` khi gửi `zstd, gzip` (`ENABLE_APP_GZIP=false`) |
-| API JSON #2 (`GET /api/v1/chat/conversations/{id}`) | `application/json` | 2.881 | 1.016 | 1.018 | 64,7% | Caddy `zstd` khi gửi `zstd, gzip` (`ENABLE_APP_GZIP=false`) |
-| API JSON #3 (`GET /api/v1/documents?course_id={id}`) | `application/json` | 1.808 | 809 | 816 | 54,9% | Caddy `zstd` khi gửi `zstd, gzip` (`ENABLE_APP_GZIP=false`) |
+| `index.html` (`/`) | `text/html; charset=utf-8` | 1.702 | 707 | 731 | 57,1% | Khi gửi `zstd, gzip`: Nginx `gzip` level 5 (Caddy chuyển tiếp, giảm 58,5%); khi gửi `zstd`: Caddy nén `zstd` |
+| File JS lớn nhất (`/assets/index-ByVzY6vf.js`) | `application/javascript` | 155.282 | 48.437 | 51.106 | 67,1% | Khi gửi `zstd, gzip`: Nginx `gzip` level 5 (Caddy chuyển tiếp, giảm 68,8%); khi gửi `zstd`: Caddy nén `zstd` |
+| File CSS lớn nhất (`/assets/index-wq6krrJq.css`) | `text/css; charset=utf-8` | 137.882 | 26.806 | 26.780 | 80,6% | Khi gửi `zstd, gzip`: Nginx `gzip` level 5 (Caddy chuyển tiếp, giảm 80,6%); khi gửi `zstd`: Caddy nén `zstd` |
+| `KaTeX_AMS-Regular-DRggAlZN.ttf` | `font/ttf` | 63.632 | 34.705 | 35.547 | 44,1% | Đã nhận `MIME font/ttf`; khi gửi `zstd, gzip`: Nginx `gzip` level 5 (Caddy chuyển tiếp, giảm 45,5%); khi gửi `zstd`: Caddy nén `zstd` |
+| API JSON #1 (`GET /api/v1/question-banks/{id}`) | `application/json` | 3.036 | 1.177 | 1.201 | 60,4% | Caddy nén `zstd` (`ENABLE_APP_GZIP=false`, gửi `zstd, gzip` trả `Content-Encoding: zstd`) |
+| API JSON #2 (`GET /api/v1/chat/conversations/{id}`) | `application/json` | 2.881 | 1.016 | 1.018 | 64,7% | Caddy nén `zstd` (`ENABLE_APP_GZIP=false`, gửi `zstd, gzip` trả `Content-Encoding: zstd`) |
+| API JSON #3 (`GET /api/v1/documents?course_id={id}`) | `application/json` | 1.808 | 809 | 816 | 54,9% | Caddy nén `zstd` (`ENABLE_APP_GZIP=false`, gửi `zstd, gzip` trả `Content-Encoding: zstd`) |
+
+### 7.2. Bằng chứng Rate Limit trên Production (Smoke Test bước 14)
+
+- **Header `X-RateLimit-*` trên API đã đăng nhập**: Các endpoint `GET /api/v1/courses`, `/courses/{id}`, `/question-banks/{id}`, `/chat/conversations/{id}`, `/subscriptions/plans`, `/usage/summary` đều trả đầy đủ `X-RateLimit-Limit: 300`, `X-RateLimit-Remaining` (giảm đều `293 → 288`), `X-RateLimit-Reset: 1797002473`. Riêng `GET /api/v1/documents?course_id={id}` được miễn trừ theo nhóm polling Mục 3.3 nên không đính kèm header rate limit.
+- **Kiểm chứng chặn `heavy_io` (21 lần Export PDF liên tiếp)**:
+  - URL: `GET /api/v1/question-banks/15b3e745-9c6e-4068-84c9-f3b113243d71/export?format=pdf&mode=questions_only`
+  - Lần `1..20`: `HTTP 200` (`48.035 B`), `X-RateLimit-Limit: 20`, `X-RateLimit-Remaining` giảm từ `19` về `0`, `X-RateLimit-Reset: 1797002737`.
+  - Lần `21`: **`HTTP 429`**, `Retry-After: 54`, `X-RateLimit-Limit: 20`, `X-RateLimit-Remaining: 0`, response JSON: `{"success":false,"error":{"code":"RATE_LIMIT_EXCEEDED","message":"Bạn thao tác hơi nhanh, vui lòng thử lại sau 54 giây.","details":{"policy":"heavy_io","limit":20,"retry_after":54}}}`.
+- **Kiểm chứng UI & Log VM**: Khi `Remaining = 0` và bấm **Xuất → Tải PDF — Chỉ đề bài** trên `/practice`, request trả `429` (`Retry-After: 31`) và giao diện hiển thị toast thân thiện **`Không thể xuất tệp PDF`** — **`Bạn thao tác hơi nhanh, vui lòng thử lại sau 31 giây.`**; log container `edusense-backend` ghi nhận đầy đủ `rate_limit_blocked policy=heavy_io count=21 limit=20`.
 
 ---
 
