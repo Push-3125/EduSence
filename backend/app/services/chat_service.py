@@ -1273,16 +1273,13 @@ class ChatService:
                 if self.token_budget_service is not None:
                     rag_budget = get_feature_token_budget("chat")
                     pre_chunks_list = pre_retrieved[1] if pre_retrieved is not None else []
-                    raw_input_tokens = (
+                    est_rag_tokens = (
                         count_tokens(effective_system_instruction or "")
                         + count_tokens(effective_query)
                         + sum(
                             count_tokens(getattr(c, "content", ""))
                             for c in pre_chunks_list
                         )
-                    )
-                    est_rag_tokens = (
-                        min(raw_input_tokens, rag_budget.max_input_tokens)
                         + rag_budget.max_output_tokens
                     )
                     decision = await self.token_budget_service.check_and_reserve_daily_tokens(
