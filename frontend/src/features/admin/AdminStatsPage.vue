@@ -46,21 +46,42 @@ const {
   refetch: refetchOverview,
 } = useSystemOverview();
 
-const { data: storage, isLoading: isStorageLoading } = useSystemStorage();
-const { data: topStorageUsersData } = useTopStorageUsers(
+const {
+  data: storage,
+  isLoading: isStorageLoading,
+  isError: isStorageError,
+  refetch: refetchStorage,
+} = useSystemStorage();
+const {
+  data: topStorageUsersData,
+  isLoading: isTopStorageLoading,
+  isError: isTopStorageError,
+  refetch: refetchTopStorage,
+} = useTopStorageUsers(
   computed(() => ({ limit: topLimit.value }))
 );
 const {
   data: jobs,
   isLoading: isJobsLoading,
   isError: isJobsError,
+  refetch: refetchJobs,
 } = useSystemJobs(
   computed(() => ({ days: days.value }))
 );
-const { data: ai, isLoading: isAiLoading } = useAiAnalytics(
+const {
+  data: ai,
+  isLoading: isAiLoading,
+  isError: isAiError,
+  refetch: refetchAi,
+} = useAiAnalytics(
   computed(() => ({ days: days.value }))
 );
-const { data: topAiUsersData } = useTopAiUsers(
+const {
+  data: topAiUsersData,
+  isLoading: isTopAiLoading,
+  isError: isTopAiError,
+  refetch: refetchTopAi,
+} = useTopAiUsers(
   computed(() => ({ days: days.value, limit: topLimit.value }))
 );
 
@@ -73,7 +94,12 @@ const logsParams = computed(() => ({
   user_id: logUserId.value.trim() || null,
 }));
 
-const { data: logsResult, isLoading: isLogsLoading } = useAiTelemetryLogs(logsParams);
+const {
+  data: logsResult,
+  isLoading: isLogsLoading,
+  isError: isLogsError,
+  refetch: refetchLogs,
+} = useAiTelemetryLogs(logsParams);
 
 const topStorageUsers = computed(() => topStorageUsersData.value ?? []);
 const topAiUsers = computed(() => topAiUsersData.value ?? []);
@@ -86,14 +112,6 @@ const logsMeta = computed(
       total_count: logs.value.length,
       total_pages: 1,
     }
-);
-
-const isInitialLoading = computed(
-  () =>
-    isOverviewLoading.value ||
-    isStorageLoading.value ||
-    isJobsLoading.value ||
-    isAiLoading.value
 );
 
 const successRequestsCount = computed(
@@ -181,99 +199,139 @@ const getFeaturePct = (featureTokens: number) =>
       </div>
     </div>
 
-    <!-- State 1: Loading -->
-    <div v-if="isInitialLoading" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      <Card v-for="n in 4" :key="n" class="p-5 space-y-2">
+    <!-- Overview error banner (does not hide other sections) -->
+    <Card
+      v-if="isOverviewError && !isOverviewLoading"
+      class="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-red-200 bg-red-50/40"
+    >
+      <div class="flex items-center gap-3">
+        <AlertCircle class="w-5 h-5 text-[#EF4444] shrink-0" />
+        <div>
+          <p class="text-sm font-bold text-[#334155]">Không thể tải số liệu tổng quan người dùng</p>
+          <p class="text-xs text-[#64748B]">Các biểu đồ khác vẫn hiển thị bình thường.</p>
+        </div>
+      </div>
+      <Button variant="outline" size="sm" @click="refetchOverview()">
+        Thử tải lại
+      </Button>
+    </Card>
+
+    <!-- Metric Bento Cards (each data source handles its own loading/error) -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <Card v-if="isAiLoading" class="space-y-2">
         <Skeleton class-name="h-4 w-32" />
         <Skeleton class-name="h-8 w-24" />
+        <Skeleton class-name="h-3 w-28" />
+      </Card>
+      <Card v-else-if="isAiError" class="border-red-200 bg-red-50/40 space-y-2">
+        <p class="text-xs font-bold text-[#334155]">Lỗi tải yêu cầu AI</p>
+        <Button variant="outline" size="sm" @click="refetchAi()">Thử lại</Button>
+      </Card>
+      <Card v-else-if="ai" class="flex items-center justify-between">
+        <div>
+          <p class="text-xs text-[#64748B] font-semibold">
+            Tổng yêu cầu AI ({{ days }} ngày)
+          </p>
+          <p class="text-2xl font-mono font-extrabold text-[#334155] mt-1 tabular-nums">
+            {{ ai.total_requests.toLocaleString() }}
+          </p>
+          <p class="text-[11px] text-[#94A3B8] mt-0.5">
+            Người dùng hoạt động: {{ overview ? `${overview.active_users}/${overview.total_users}` : '—' }}
+          </p>
+        </div>
+        <Cpu class="w-8 h-8 text-[#6D28D9] shrink-0" :stroke-width="2.2" />
+      </Card>
+
+      <Card v-if="isAiLoading" class="space-y-2">
+        <Skeleton class-name="h-4 w-32" />
+        <Skeleton class-name="h-8 w-24" />
+        <Skeleton class-name="h-3 w-28" />
+      </Card>
+      <Card v-else-if="isAiError" class="border-red-200 bg-red-50/40 space-y-2">
+        <p class="text-xs font-bold text-[#334155]">Lỗi tải lượng Tokens</p>
+        <Button variant="outline" size="sm" @click="refetchAi()">Thử lại</Button>
+      </Card>
+      <Card v-else-if="ai" class="flex items-center justify-between">
+        <div>
+          <p class="text-xs text-[#64748B] font-semibold">Tổng Tokens tiêu thụ</p>
+          <p class="text-2xl font-mono font-extrabold text-[#334155] mt-1 tabular-nums">
+            {{ (ai.total_tokens / 1000).toFixed(0) }}k
+          </p>
+          <p class="text-[11px] text-[#94A3B8] mt-0.5">
+            Độ trễ TB: {{ ai.average_latency_ms }}ms
+          </p>
+        </div>
+        <Activity class="w-8 h-8 text-indigo-700 shrink-0" :stroke-width="2.2" />
+      </Card>
+
+      <Card v-if="isAiLoading" class="space-y-2">
+        <Skeleton class-name="h-4 w-32" />
+        <Skeleton class-name="h-8 w-24" />
+        <Skeleton class-name="h-3 w-28" />
+      </Card>
+      <Card v-else-if="isAiError" class="border-red-200 bg-red-50/40 space-y-2">
+        <p class="text-xs font-bold text-[#334155]">Lỗi tải chi phí AI</p>
+        <Button variant="outline" size="sm" @click="refetchAi()">Thử lại</Button>
+      </Card>
+      <Card v-else-if="ai" class="flex items-center justify-between">
+        <div>
+          <p class="text-xs text-[#64748B] font-semibold">Chi phí ước tính</p>
+          <p class="text-2xl font-mono font-extrabold text-emerald-600 mt-1 tabular-nums">
+            ${{ ai.estimated_cost }}
+          </p>
+          <p class="text-[11px] text-[#94A3B8] mt-0.5">
+            Chunks đã nhúng: {{ overview ? `${overview.embedded_chunks}/${overview.total_chunks}` : '—' }}
+          </p>
+        </div>
+        <DollarSign class="w-8 h-8 text-emerald-700 shrink-0" :stroke-width="2.2" />
+      </Card>
+
+      <Card v-if="isStorageLoading" class="space-y-2">
+        <Skeleton class-name="h-4 w-32" />
+        <Skeleton class-name="h-8 w-24" />
+        <Skeleton class-name="h-3 w-28" />
+      </Card>
+      <Card v-else-if="isStorageError" class="border-red-200 bg-red-50/40 space-y-2">
+        <p class="text-xs font-bold text-[#334155]">Lỗi tải dung lượng</p>
+        <Button variant="outline" size="sm" @click="refetchStorage()">Thử lại</Button>
+      </Card>
+      <Card v-else-if="storage" class="flex items-center justify-between">
+        <div>
+          <p class="text-xs text-[#64748B] font-semibold">Dung lượng lưu trữ</p>
+          <p class="text-2xl font-mono font-extrabold text-[#334155] mt-1 tabular-nums">
+            {{ (storage.total_bytes / (1024 * 1024)).toFixed(0) }} MB
+          </p>
+          <p class="text-[11px] text-[#94A3B8] mt-0.5">
+            Tổng tài liệu: {{ storage.total_documents }}
+          </p>
+        </div>
+        <Database class="w-8 h-8 text-amber-700 shrink-0" :stroke-width="2.2" />
       </Card>
     </div>
 
-    <!-- State 2: Error -->
-    <Card
-      v-if="isOverviewError && !isInitialLoading"
-      class="p-8 text-center space-y-3 border-red-200 bg-red-50/40"
-    >
-      <AlertCircle class="w-10 h-10 text-[#EF4444] mx-auto" />
-      <h2 class="text-base font-bold text-[#334155]">
-        Không thể tải dữ liệu thống kê hệ thống
-      </h2>
-      <p class="text-xs text-[#64748B]">
-        Đã xảy ra lỗi khi lấy báo cáo tổng quan và phân tích AI. Vui lòng thử lại.
-      </p>
-      <div>
-        <Button variant="primary" size="sm" @click="refetchOverview()">
-          Thử tải lại
-        </Button>
-      </div>
-    </Card>
+    <!-- Feature Breakdown & System Jobs Bento Cards -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <Card class="space-y-4">
+        <h2 class="text-base font-extrabold text-[#334155] flex items-center gap-2">
+          <BarChart3 class="w-5 h-5 text-[#6D28D9]" :stroke-width="2.2" />
+          Mức tiêu thụ AI theo tính năng &amp; mô hình
+        </h2>
 
-    <!-- Metric Bento Cards -->
-    <template v-if="!isInitialLoading && !isOverviewError && overview && ai && storage">
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card class="flex items-center justify-between">
-          <div>
-            <p class="text-xs text-[#64748B] font-semibold">
-              Tổng yêu cầu AI ({{ days }} ngày)
-            </p>
-            <p class="text-2xl font-mono font-extrabold text-[#334155] mt-1 tabular-nums">
-              {{ ai.total_requests.toLocaleString() }}
-            </p>
-            <p class="text-[11px] text-[#94A3B8] mt-0.5">
-              Người dùng hoạt động: {{ overview.active_users }}/{{ overview.total_users }}
-            </p>
-          </div>
-          <Cpu class="w-8 h-8 text-[#6D28D9] shrink-0" :stroke-width="2.2" />
-        </Card>
-
-        <Card class="flex items-center justify-between">
-          <div>
-            <p class="text-xs text-[#64748B] font-semibold">Tổng Tokens tiêu thụ</p>
-            <p class="text-2xl font-mono font-extrabold text-[#334155] mt-1 tabular-nums">
-              {{ (ai.total_tokens / 1000).toFixed(0) }}k
-            </p>
-            <p class="text-[11px] text-[#94A3B8] mt-0.5">
-              Độ trễ TB: {{ ai.average_latency_ms }}ms
-            </p>
-          </div>
-          <Activity class="w-8 h-8 text-indigo-700 shrink-0" :stroke-width="2.2" />
-        </Card>
-
-        <Card class="flex items-center justify-between">
-          <div>
-            <p class="text-xs text-[#64748B] font-semibold">Chi phí ước tính</p>
-            <p class="text-2xl font-mono font-extrabold text-emerald-600 mt-1 tabular-nums">
-              ${{ ai.estimated_cost }}
-            </p>
-            <p class="text-[11px] text-[#94A3B8] mt-0.5">
-              Chunks đã nhúng: {{ overview.embedded_chunks }}/{{ overview.total_chunks }}
-            </p>
-          </div>
-          <DollarSign class="w-8 h-8 text-emerald-700 shrink-0" :stroke-width="2.2" />
-        </Card>
-
-        <Card class="flex items-center justify-between">
-          <div>
-            <p class="text-xs text-[#64748B] font-semibold">Dung lượng lưu trữ</p>
-            <p class="text-2xl font-mono font-extrabold text-[#334155] mt-1 tabular-nums">
-              {{ (storage.total_bytes / (1024 * 1024)).toFixed(0) }} MB
-            </p>
-            <p class="text-[11px] text-[#94A3B8] mt-0.5">
-              Tổng tài liệu: {{ storage.total_documents }}
-            </p>
-          </div>
-          <Database class="w-8 h-8 text-amber-700 shrink-0" :stroke-width="2.2" />
-        </Card>
-      </div>
-
-      <!-- Feature Breakdown & System Jobs Bento Cards -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card class="space-y-4">
-          <h2 class="text-base font-extrabold text-[#334155] flex items-center gap-2">
-            <BarChart3 class="w-5 h-5 text-[#6D28D9]" :stroke-width="2.2" />
-            Mức tiêu thụ AI theo tính năng &amp; mô hình
-          </h2>
-
+        <div v-if="isAiLoading" class="space-y-3">
+          <Skeleton v-for="n in 3" :key="n" class-name="h-16 w-full rounded-xl" />
+        </div>
+        <div
+          v-else-if="isAiError"
+          class="p-6 text-center space-y-2.5 rounded-xl border border-red-200 bg-red-50/40"
+        >
+          <AlertCircle class="w-7 h-7 text-[#EF4444] mx-auto" />
+          <p class="text-xs font-bold text-[#334155]">Không thể tải phân tích tiêu thụ AI</p>
+          <Button variant="outline" size="sm" @click="refetchAi()">Thử tải lại</Button>
+        </div>
+        <p v-else-if="!ai || ai.by_feature.length === 0" class="text-xs text-[#64748B] py-4 text-center">
+          Chưa có dữ liệu tiêu thụ AI trong khoảng thời gian đã chọn.
+        </p>
+        <template v-else>
           <div class="space-y-3">
             <div
               v-for="f in ai.by_feature"
@@ -315,108 +373,157 @@ const getFeaturePct = (featureTokens: number) =>
               / {{ ai.total_requests }}
             </span>
           </div>
-        </Card>
+        </template>
+      </Card>
 
-        <Card v-if="jobs" class="space-y-4">
-          <h2 class="text-base font-extrabold text-[#334155] flex items-center gap-2">
-            <Server class="w-5 h-5 text-[#6D28D9]" :stroke-width="2.2" />
-            Tác vụ nền &amp; Lưu trữ hệ thống
-          </h2>
+      <Card class="space-y-4">
+        <h2 class="text-base font-extrabold text-[#334155] flex items-center gap-2">
+          <Server class="w-5 h-5 text-[#6D28D9]" :stroke-width="2.2" />
+          Tác vụ nền &amp; Lưu trữ hệ thống
+        </h2>
 
-          <div class="bg-[#F8FAFC] border border-[#E5E7EB] p-4 rounded-xl space-y-2.5 text-xs text-[#334155]">
-            <div class="flex justify-between items-center">
-              <span class="text-[#64748B]">Trạng thái Worker:</span>
-              <Badge variant="success">{{ jobs.worker_status }}</Badge>
+        <div v-if="isJobsLoading" class="space-y-2">
+          <Skeleton class-name="h-28 w-full rounded-xl" />
+        </div>
+        <div
+          v-else-if="isJobsError"
+          class="p-5 text-center space-y-2 rounded-xl border border-red-200 bg-red-50/40"
+        >
+          <p class="text-xs font-bold text-[#334155]">Không thể tải thông số tác vụ nền</p>
+          <Button variant="outline" size="sm" @click="refetchJobs()">Thử tải lại</Button>
+        </div>
+        <div
+          v-else-if="jobs"
+          class="bg-[#F8FAFC] border border-[#E5E7EB] p-4 rounded-xl space-y-2.5 text-xs text-[#334155]"
+        >
+          <div class="flex justify-between items-center">
+            <span class="text-[#64748B]">Trạng thái Worker:</span>
+            <Badge variant="success">{{ jobs.worker_status }}</Badge>
+          </div>
+          <div class="flex justify-between font-mono tabular-nums">
+            <span class="text-[#64748B] font-sans">Tổng công việc ({{ jobs.days }} ngày):</span>
+            <span class="font-bold">{{ jobs.total_jobs }}</span>
+          </div>
+          <div class="flex justify-between font-mono tabular-nums">
+            <span class="text-[#64748B] font-sans">Hoàn thành / Đang chạy / Hàng đợi:</span>
+            <span class="font-bold text-emerald-600">
+              {{ jobs.completed_jobs }} / {{ jobs.running_jobs }} / {{ jobs.queued_jobs }}
+            </span>
+          </div>
+          <div class="flex justify-between font-mono tabular-nums">
+            <span class="text-[#64748B] font-sans">Thất bại (Tỷ lệ lỗi):</span>
+            <span class="font-bold text-red-600">
+              {{ jobs.failed_jobs }} ({{ jobs.failure_rate }}%)
+            </span>
+          </div>
+        </div>
+
+        <!-- Storage breakdown by status -->
+        <div v-if="isStorageLoading" class="grid grid-cols-3 gap-2 pt-1">
+          <Skeleton v-for="n in 3" :key="n" class-name="h-14 w-full rounded-xl" />
+        </div>
+        <div
+          v-else-if="isStorageError"
+          class="p-4 text-center space-y-2 rounded-xl border border-red-200 bg-red-50/40"
+        >
+          <p class="text-xs font-bold text-[#334155]">Không thể tải phân bổ trạng thái lưu trữ</p>
+          <Button variant="outline" size="sm" @click="refetchStorage()">Thử tải lại</Button>
+        </div>
+        <div v-else-if="storage" class="grid grid-cols-3 gap-2 pt-1">
+          <div
+            v-for="st in storage.by_status"
+            :key="st.status"
+            class="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-center"
+          >
+            <span class="text-[11px] font-mono uppercase text-[#64748B] block">
+              {{ st.status }}
+            </span>
+            <span class="text-sm font-extrabold text-[#334155] font-mono">
+              {{ st.count }} tài liệu
+            </span>
+          </div>
+        </div>
+      </Card>
+    </div>
+
+    <!-- Top AI Users & Top Storage Users -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <Card class="space-y-3">
+        <h2 class="text-sm sm:text-base font-extrabold text-[#334155] flex items-center gap-2">
+          <Users class="w-4.5 h-4.5 text-[#7C3AED]" />
+          Người dùng sử dụng AI nhiều nhất
+        </h2>
+        <div v-if="isTopAiLoading" class="space-y-2">
+          <Skeleton v-for="n in 3" :key="n" class-name="h-12 w-full rounded-xl" />
+        </div>
+        <div
+          v-else-if="isTopAiError"
+          class="p-4 text-center space-y-2 rounded-xl border border-red-200 bg-red-50/40"
+        >
+          <p class="text-xs font-bold text-[#334155]">Không thể tải danh sách người dùng AI</p>
+          <Button variant="outline" size="sm" @click="refetchTopAi()">Thử tải lại</Button>
+        </div>
+        <p v-else-if="topAiUsers.length === 0" class="text-xs text-[#64748B] py-4 text-center">
+          Chưa có dữ liệu sử dụng AI trong khoảng thời gian này.
+        </p>
+        <div v-else class="space-y-2">
+          <div
+            v-for="u in topAiUsers"
+            :key="u.user_id"
+            class="p-3 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] flex items-center justify-between text-xs"
+          >
+            <div>
+              <p class="font-bold text-[#334155]">{{ u.full_name }}</p>
+              <p class="font-mono text-[#64748B]">{{ u.email }}</p>
             </div>
-            <div class="flex justify-between font-mono tabular-nums">
-              <span class="text-[#64748B] font-sans">Tổng công việc ({{ jobs.days }} ngày):</span>
-              <span class="font-bold">{{ jobs.total_jobs }}</span>
-            </div>
-            <div class="flex justify-between font-mono tabular-nums">
-              <span class="text-[#64748B] font-sans">Hoàn thành / Đang chạy / Hàng đợi:</span>
-              <span class="font-bold text-emerald-600">
-                {{ jobs.completed_jobs }} / {{ jobs.running_jobs }} / {{ jobs.queued_jobs }}
+            <div class="text-right font-mono">
+              <span class="font-bold text-[#7C3AED] block">
+                {{ u.total_requests }} requests ({{ u.total_tokens.toLocaleString() }} tokens)
               </span>
-            </div>
-            <div class="flex justify-between font-mono tabular-nums">
-              <span class="text-[#64748B] font-sans">Thất bại (Tỷ lệ lỗi):</span>
-              <span class="font-bold text-red-600">
-                {{ jobs.failed_jobs }} ({{ jobs.failure_rate }}%)
-              </span>
+              <span class="text-[#64748B]">${{ u.estimated_cost }}</span>
             </div>
           </div>
+        </div>
+      </Card>
 
-          <!-- Storage breakdown by status -->
-          <div class="grid grid-cols-3 gap-2 pt-1">
-            <div
-              v-for="st in storage.by_status"
-              :key="st.status"
-              class="p-2.5 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] text-center"
-            >
-              <span class="text-[11px] font-mono uppercase text-[#64748B] block">
-                {{ st.status }}
+      <Card class="space-y-3">
+        <h2 class="text-sm sm:text-base font-extrabold text-[#334155] flex items-center gap-2">
+          <FileText class="w-4.5 h-4.5 text-[#7C3AED]" />
+          Người dùng lưu trữ nhiều nhất
+        </h2>
+        <div v-if="isTopStorageLoading" class="space-y-2">
+          <Skeleton v-for="n in 3" :key="n" class-name="h-12 w-full rounded-xl" />
+        </div>
+        <div
+          v-else-if="isTopStorageError"
+          class="p-4 text-center space-y-2 rounded-xl border border-red-200 bg-red-50/40"
+        >
+          <p class="text-xs font-bold text-[#334155]">Không thể tải danh sách lưu trữ</p>
+          <Button variant="outline" size="sm" @click="refetchTopStorage()">Thử tải lại</Button>
+        </div>
+        <p v-else-if="topStorageUsers.length === 0" class="text-xs text-[#64748B] py-4 text-center">
+          Chưa có người dùng nào lưu trữ tài liệu.
+        </p>
+        <div v-else class="space-y-2">
+          <div
+            v-for="u in topStorageUsers"
+            :key="u.user_id"
+            class="p-3 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] flex items-center justify-between text-xs"
+          >
+            <div>
+              <p class="font-bold text-[#334155]">{{ u.full_name }}</p>
+              <p class="font-mono text-[#64748B]">{{ u.email }}</p>
+            </div>
+            <div class="text-right font-mono">
+              <span class="font-bold text-[#334155] block">
+                {{ (u.total_bytes / (1024 * 1024)).toFixed(1) }} MB
               </span>
-              <span class="text-sm font-extrabold text-[#334155] font-mono">
-                {{ st.count }} tài liệu
-              </span>
+              <span class="text-[#64748B]">{{ u.document_count }} tài liệu</span>
             </div>
           </div>
-        </Card>
-      </div>
-
-      <!-- Top AI Users & Top Storage Users -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <Card class="space-y-3">
-          <h2 class="text-sm sm:text-base font-extrabold text-[#334155] flex items-center gap-2">
-            <Users class="w-4.5 h-4.5 text-[#7C3AED]" />
-            Người dùng sử dụng AI nhiều nhất
-          </h2>
-          <div class="space-y-2">
-            <div
-              v-for="u in topAiUsers"
-              :key="u.user_id"
-              class="p-3 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] flex items-center justify-between text-xs"
-            >
-              <div>
-                <p class="font-bold text-[#334155]">{{ u.full_name }}</p>
-                <p class="font-mono text-[#64748B]">{{ u.email }}</p>
-              </div>
-              <div class="text-right font-mono">
-                <span class="font-bold text-[#7C3AED] block">
-                  {{ u.total_requests }} requests ({{ u.total_tokens.toLocaleString() }} tokens)
-                </span>
-                <span class="text-[#64748B]">${{ u.estimated_cost }}</span>
-              </div>
-            </div>
-          </div>
-        </Card>
-
-        <Card class="space-y-3">
-          <h2 class="text-sm sm:text-base font-extrabold text-[#334155] flex items-center gap-2">
-            <FileText class="w-4.5 h-4.5 text-[#7C3AED]" />
-            Người dùng lưu trữ nhiều nhất
-          </h2>
-          <div class="space-y-2">
-            <div
-              v-for="u in topStorageUsers"
-              :key="u.user_id"
-              class="p-3 rounded-xl bg-[#F8FAFC] border border-[#E5E7EB] flex items-center justify-between text-xs"
-            >
-              <div>
-                <p class="font-bold text-[#334155]">{{ u.full_name }}</p>
-                <p class="font-mono text-[#64748B]">{{ u.email }}</p>
-              </div>
-              <div class="text-right font-mono">
-                <span class="font-bold text-[#334155] block">
-                  {{ (u.total_bytes / (1024 * 1024)).toFixed(1) }} MB
-                </span>
-                <span class="text-[#64748B]">{{ u.document_count }} tài liệu</span>
-              </div>
-            </div>
-          </div>
-        </Card>
-      </div>
-    </template>
+        </div>
+      </Card>
+    </div>
 
     <!-- AI Telemetry Logs Table -->
     <Card class="space-y-4">
@@ -469,6 +576,13 @@ const getFeaturePct = (featureTokens: number) =>
       <div v-if="isLogsLoading" class="space-y-2">
         <Skeleton class-name="h-10 w-full rounded-xl" />
         <Skeleton class-name="h-10 w-full rounded-xl" />
+      </div>
+      <div
+        v-else-if="isLogsError"
+        class="p-6 text-center space-y-2 rounded-xl border border-red-200 bg-red-50/40"
+      >
+        <p class="text-xs font-bold text-[#334155]">Không thể tải nhật ký truy vấn AI</p>
+        <Button variant="outline" size="sm" @click="refetchLogs()">Thử tải lại</Button>
       </div>
       <p
         v-else-if="logs.length === 0"
