@@ -521,7 +521,7 @@ const handleCancelSubscription = () => {
         </div>
 
         <div
-          class="flex items-center justify-center gap-2 text-xs font-medium text-[#7C3AED] bg-[#EDE9FE]/60 py-2.5 px-4 rounded-xl"
+          class="flex items-center justify-center gap-2 text-xs font-medium text-[#7C3AED] bg-[#F3F4F6] py-2.5 px-4 rounded-xl"
         >
           <Loader2 class="w-4 h-4 animate-spin" />
           <span>
