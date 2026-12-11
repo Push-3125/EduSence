@@ -93,13 +93,13 @@ const handleSavePolicy = (planCode: string) => {
 <template>
   <div class="space-y-6">
     <div
-      class="bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      class="bg-surface p-6 rounded-2xl border border-border shadow-[var(--elevation-card)] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
     >
       <div>
-        <h1 class="text-xl sm:text-2xl font-extrabold text-[#334155]">
+        <h1 class="text-xl sm:text-2xl font-extrabold text-text-primary">
           Chính sách Hạn ngạch AI (Quotas)
         </h1>
-        <p class="text-xs sm:text-sm text-[#64748B] mt-0.5">
+        <p class="text-xs sm:text-sm text-text-secondary mt-0.5">
           Quy định số lượt gọi mô hình ngôn ngữ lớn (LLM), giới hạn token hàng ngày và ngưỡng cảnh báo cho từng gói cước.
         </p>
       </div>
@@ -122,13 +122,13 @@ const handleSavePolicy = (planCode: string) => {
     <!-- State 2: Error -->
     <Card
       v-if="isError && !isLoading"
-      class="p-8 text-center space-y-3 border-red-200 bg-red-50/40"
+      class="p-8 text-center space-y-3 border-error-border bg-error-container/50"
     >
-      <AlertCircle class="w-10 h-10 text-[#EF4444] mx-auto" />
-      <h2 class="text-base font-bold text-[#334155]">
+      <AlertCircle class="w-10 h-10 text-error mx-auto" />
+      <h2 class="text-base font-bold text-text-primary">
         Không thể tải chính sách hạn ngạch
       </h2>
-      <p class="text-xs text-[#64748B]">
+      <p class="text-xs text-text-secondary">
         Đã xảy ra lỗi khi tải cấu hình hạn ngạch AI. Vui lòng thử lại.
       </p>
       <div>
@@ -146,11 +146,11 @@ const handleSavePolicy = (planCode: string) => {
       v-if="!isLoading && !isError && policies.length === 0"
       class="p-10 text-center space-y-3"
     >
-      <Sliders class="w-10 h-10 text-[#7C3AED] mx-auto" />
-      <h2 class="text-base font-bold text-[#334155]">
+      <Sliders class="w-10 h-10 text-primary-text mx-auto" />
+      <h2 class="text-base font-bold text-text-primary">
         Chưa có cấu hình hạn ngạch nào
       </h2>
-      <p class="text-xs text-[#64748B]">
+      <p class="text-xs text-text-secondary">
         Hệ thống chưa ghi nhận chính sách hạn mức cho các gói cước.
       </p>
       <div>
@@ -170,7 +170,7 @@ const handleSavePolicy = (planCode: string) => {
           <Badge :variant="p.plan_code === 'pro' ? 'primary' : 'neutral'">
             {{ p.plan_name }}
           </Badge>
-          <span class="text-xs font-mono font-bold text-[#7C3AED]">
+          <span class="text-xs font-mono font-bold text-primary-text">
             {{ p.plan_code.toUpperCase() }}
           </span>
         </div>
@@ -210,11 +210,11 @@ const handleSavePolicy = (planCode: string) => {
         </div>
 
         <div
-          class="pt-2 border-t border-[#E5E7EB] flex items-center justify-between text-xs text-[#94A3B8]"
+          class="pt-2 border-t border-border flex items-center justify-between text-xs text-text-muted"
         >
           <span>
             Cập nhật bởi:
-            <strong class="text-[#64748B]">{{ p.updater_email || 'Admin' }}</strong>
+            <strong class="text-text-secondary">{{ p.updater_email || 'Admin' }}</strong>
           </span>
           <Button
             variant="primary"

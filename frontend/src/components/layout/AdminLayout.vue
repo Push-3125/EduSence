@@ -16,23 +16,23 @@ const handleLogout = async () => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-[#F3F4F6] flex flex-col font-sans text-[#334155]">
+  <div class="min-h-screen bg-background flex flex-col font-sans text-text-primary">
     <MockBanner />
 
     <div class="flex flex-1 relative">
       <!-- Admin Sidebar -->
       <aside
         aria-label="Điều hướng quản trị"
-        class="hidden md:flex flex-col w-68 bg-white border-r border-[#E5E7EB] shrink-0 sticky top-0 h-[calc(100vh-33px)] overflow-y-auto"
+        class="hidden md:flex flex-col w-68 bg-surface border-r border-border shrink-0 sticky top-0 h-[calc(100vh-33px)] overflow-y-auto"
       >
-        <div class="p-6 border-b border-[#E5E7EB] flex items-center justify-between">
+        <div class="p-6 border-b border-border flex items-center justify-between">
           <div class="flex items-center gap-3">
-            <Shield class="w-7 h-7 text-[#6D28D9] shrink-0" :stroke-width="2.2" />
+            <Shield class="w-7 h-7 text-primary-text shrink-0" :stroke-width="2.2" />
             <div>
-              <span class="text-base font-extrabold text-[#334155] tracking-tight block leading-tight">
+              <span class="text-base font-extrabold text-text-primary tracking-tight block leading-tight">
                 EduSense Studio
               </span>
-              <span class="text-[10px] font-mono font-bold text-[#7C3AED] uppercase tracking-widest block mt-0.5">
+              <span class="text-[10px] font-mono font-bold text-primary-text uppercase tracking-widest block mt-0.5">
                 ADMIN CONSOLE
               </span>
             </div>
@@ -40,7 +40,7 @@ const handleLogout = async () => {
         </div>
 
         <div class="px-6 pt-5 pb-2">
-          <span class="text-[10px] font-mono font-bold uppercase tracking-wider text-[#94A3B8]">
+          <span class="text-[10px] font-mono font-bold uppercase tracking-wider text-text-muted">
             Quản trị vận hành
           </span>
         </div>
@@ -55,8 +55,8 @@ const handleLogout = async () => {
               href="/admin/users"
               :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all ${
                 isActive
-                  ? 'bg-[#EDE9FE] text-[#6D28D9] shadow-2xs'
-                  : 'text-[#334155] hover:bg-[#F3F4F6] hover:text-[#6D28D9]'
+                  ? 'bg-primary-container text-on-primary-container shadow-2xs'
+                  : 'text-text-primary hover:bg-surface-container hover:text-primary-text'
               }`"
               @click.prevent="router.push('/admin/users')"
             >
@@ -74,8 +74,8 @@ const handleLogout = async () => {
               href="/admin/stats"
               :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all ${
                 isActive
-                  ? 'bg-[#EDE9FE] text-[#6D28D9] shadow-2xs'
-                  : 'text-[#334155] hover:bg-[#F3F4F6] hover:text-[#6D28D9]'
+                  ? 'bg-primary-container text-on-primary-container shadow-2xs'
+                  : 'text-text-primary hover:bg-surface-container hover:text-primary-text'
               }`"
               @click.prevent="router.push('/admin/stats')"
             >
@@ -93,8 +93,8 @@ const handleLogout = async () => {
               href="/admin/quotas"
               :class="`flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all ${
                 isActive
-                  ? 'bg-[#EDE9FE] text-[#6D28D9] shadow-2xs'
-                  : 'text-[#334155] hover:bg-[#F3F4F6] hover:text-[#6D28D9]'
+                  ? 'bg-primary-container text-on-primary-container shadow-2xs'
+                  : 'text-text-primary hover:bg-surface-container hover:text-primary-text'
               }`"
               @click.prevent="router.push('/admin/quotas')"
             >
@@ -104,10 +104,10 @@ const handleLogout = async () => {
           </RouterLink>
         </nav>
 
-        <div class="p-4 border-t border-[#E5E7EB]">
+        <div class="p-4 border-t border-border">
           <button
             type="button"
-            class="w-full flex items-center justify-center gap-2 text-xs font-bold text-red-600 p-2.5 rounded-xl hover:bg-red-50 transition-colors cursor-pointer border border-transparent hover:border-red-200"
+            class="w-full flex items-center justify-center gap-2 text-xs font-bold text-error p-2.5 rounded-xl hover:bg-error-container transition-colors cursor-pointer border border-transparent hover:border-error-border"
             @click="handleLogout"
           >
             <LogOut class="w-4.5 h-4.5" :stroke-width="2.2" />
@@ -118,12 +118,12 @@ const handleLogout = async () => {
 
       <!-- Admin Content Area -->
       <div class="flex-1 flex flex-col min-w-0">
-        <header class="h-16 bg-white/95 backdrop-blur-md border-b border-[#E5E7EB] px-4 sm:px-6 flex items-center justify-between shrink-0 sticky top-0 z-20">
+        <header class="h-16 bg-surface/95 backdrop-blur-md border-b border-border px-4 sm:px-6 flex items-center justify-between shrink-0 sticky top-0 z-20">
           <div class="flex items-center gap-2.5">
             <Badge variant="primary">Admin Portal</Badge>
-            <span class="text-xs text-[#E5E7EB] hidden sm:inline">|</span>
-            <span class="text-xs text-[#64748B] hidden sm:inline">
-              Phiên quản trị: <strong class="text-[#334155] font-mono">{{ authStore.user?.email }}</strong>
+            <span class="text-xs text-border hidden sm:inline">|</span>
+            <span class="text-xs text-text-secondary hidden sm:inline">
+              Phiên quản trị: <strong class="text-text-primary font-mono">{{ authStore.user?.email }}</strong>
             </span>
           </div>
 
@@ -131,22 +131,22 @@ const handleLogout = async () => {
           <div class="flex md:hidden items-center gap-1">
             <RouterLink
               to="/admin/users"
-              class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-[#64748B]"
-              active-class="bg-[#EDE9FE] !text-[#6D28D9]"
+              class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-text-secondary"
+              active-class="bg-primary-container !text-on-primary-container"
             >
               Học viên
             </RouterLink>
             <RouterLink
               to="/admin/stats"
-              class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-[#64748B]"
-              active-class="bg-[#EDE9FE] !text-[#6D28D9]"
+              class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-text-secondary"
+              active-class="bg-primary-container !text-on-primary-container"
             >
               Thống kê
             </RouterLink>
             <RouterLink
               to="/admin/quotas"
-              class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-[#64748B]"
-              active-class="bg-[#EDE9FE] !text-[#6D28D9]"
+              class="px-2.5 py-1.5 rounded-lg text-xs font-bold text-text-secondary"
+              active-class="bg-primary-container !text-on-primary-container"
             >
               Quotas
             </RouterLink>
@@ -155,7 +155,7 @@ const handleLogout = async () => {
           <div class="flex items-center gap-3">
             <button
               type="button"
-              class="text-xs font-bold text-[#EF4444] hover:underline cursor-pointer flex items-center gap-1.5"
+              class="text-xs font-bold text-error hover:underline cursor-pointer flex items-center gap-1.5"
               @click="handleLogout"
             >
               <LogOut class="w-3.5 h-3.5" :stroke-width="2.2" />

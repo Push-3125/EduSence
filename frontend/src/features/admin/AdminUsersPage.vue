@@ -209,16 +209,16 @@ const handleResetFilters = () => {
 <template>
   <div class="space-y-6">
     <!-- Header & Filters -->
-    <div class="bg-white p-6 rounded-2xl border border-[#E5E7EB] shadow-2xs space-y-4">
+    <div class="bg-surface p-6 rounded-2xl border border-border shadow-[var(--elevation-card)] space-y-4">
       <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <div class="flex items-center gap-2.5">
-            <h1 class="text-xl sm:text-2xl font-extrabold text-[#334155] tracking-tight">
+            <h1 class="text-xl sm:text-2xl font-extrabold text-text-primary tracking-tight">
               Quản lý Người học
             </h1>
             <Badge variant="lavender">{{ meta.total_count }} tài khoản</Badge>
           </div>
-          <p class="text-xs sm:text-sm text-[#64748B] mt-1">
+          <p class="text-xs sm:text-sm text-text-secondary mt-1">
             Danh sách tài khoản học viên, xem chi tiết hồ sơ, khóa/mở khóa và đổi gói dịch vụ thủ công.
           </p>
         </div>
@@ -237,12 +237,12 @@ const handleResetFilters = () => {
       </div>
 
       <!-- Filter Bar -->
-      <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E5E7EB]">
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-border">
         <div class="flex flex-wrap items-center gap-2.5">
           <select
             aria-label="Lọc theo trạng thái tài khoản"
             :value="activeFilter"
-            class="px-3 py-2 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+            class="px-3 py-2 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
             @change="handleActiveFilterChange"
           >
             <option value="all">Tất cả trạng thái</option>
@@ -253,7 +253,7 @@ const handleResetFilters = () => {
           <select
             aria-label="Lọc theo gói dịch vụ"
             :value="planFilter"
-            class="px-3 py-2 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+            class="px-3 py-2 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
             @change="handlePlanFilterChange"
           >
             <option value="all">Tất cả gói dịch vụ</option>
@@ -264,7 +264,7 @@ const handleResetFilters = () => {
           <select
             aria-label="Số dòng mỗi trang"
             :value="pageSize"
-            class="px-3 py-2 rounded-xl border border-[#E5E7EB] bg-[#F8FAFC] text-xs font-medium text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+            class="px-3 py-2 rounded-xl border border-outline bg-surface-container-low text-xs font-medium text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
             @change="handlePageSizeChange"
           >
             <option :value="10">10 / trang</option>
@@ -273,7 +273,7 @@ const handleResetFilters = () => {
           </select>
         </div>
 
-        <span class="text-xs font-mono text-[#64748B]">
+        <span class="text-xs font-mono text-text-secondary">
           Trang <strong>{{ meta.page }}</strong> / {{ meta.total_pages }} ({{ meta.total_count }} kết quả)
         </span>
       </div>
@@ -297,13 +297,13 @@ const handleResetFilters = () => {
     <!-- State 2: Error -->
     <Card
       v-if="isError && !isLoading"
-      class="p-8 text-center space-y-3 border-red-200 bg-red-50/40"
+      class="p-8 text-center space-y-3 border-error-border bg-error-container/50"
     >
-      <AlertCircle class="w-10 h-10 text-[#EF4444] mx-auto" />
-      <h2 class="text-base font-bold text-[#334155]">
+      <AlertCircle class="w-10 h-10 text-error mx-auto" />
+      <h2 class="text-base font-bold text-text-primary">
         Không thể tải danh sách người học
       </h2>
-      <p class="text-xs text-[#64748B]">
+      <p class="text-xs text-text-secondary">
         Đã xảy ra lỗi khi truy vấn danh sách tài khoản học viên. Vui lòng thử lại.
       </p>
       <div>
@@ -318,11 +318,11 @@ const handleResetFilters = () => {
       v-if="!isLoading && !isError && students.length === 0"
       class="p-10 text-center space-y-3"
     >
-      <Users class="w-10 h-10 text-[#7C3AED] mx-auto" />
-      <h2 class="text-base font-bold text-[#334155]">
+      <Users class="w-10 h-10 text-primary-text mx-auto" />
+      <h2 class="text-base font-bold text-text-primary">
         Không tìm thấy tài khoản phù hợp
       </h2>
-      <p class="text-xs text-[#64748B] max-w-md mx-auto">
+      <p class="text-xs text-text-secondary max-w-md mx-auto">
         Không có học viên nào khớp với từ khóa hoặc bộ lọc hiện tại.
       </p>
       <div class="pt-1">
@@ -348,14 +348,14 @@ const handleResetFilters = () => {
             <div class="flex items-start justify-between gap-2">
               <div>
                 <div class="flex flex-wrap items-center gap-2 mb-1">
-                  <h2 class="text-base font-extrabold text-[#334155]">
+                  <h2 class="text-base font-extrabold text-text-primary">
                     {{ s.full_name }}
                   </h2>
                   <Badge :variant="s.roles.includes('admin') ? 'primary' : 'neutral'">
                     {{ s.roles.includes('admin') ? 'Quản trị' : 'Học viên' }}
                   </Badge>
                 </div>
-                <p class="text-xs font-mono text-[#64748B]">{{ s.email }}</p>
+                <p class="text-xs font-mono text-text-secondary">{{ s.email }}</p>
               </div>
 
               <Badge :variant="s.is_active ? 'success' : 'danger'">
@@ -364,27 +364,27 @@ const handleResetFilters = () => {
             </div>
 
             <div
-              class="bg-[#F8FAFC] p-3.5 rounded-xl border border-[#E5E7EB] text-xs space-y-1.5 text-[#334155]"
+              class="bg-surface-container-low p-3.5 rounded-xl border border-border text-xs space-y-1.5 text-text-primary"
             >
               <div class="flex justify-between">
-                <span class="text-[#64748B]">Gói dịch vụ hiện tại:</span>
-                <span class="font-mono font-bold text-[#7C3AED] uppercase">
+                <span class="text-text-secondary">Gói dịch vụ hiện tại:</span>
+                <span class="font-mono font-bold text-primary-text uppercase">
                   {{ s.current_plan_code }}
                 </span>
               </div>
               <div class="flex justify-between">
-                <span class="text-[#64748B]">Đơn vị / Nền tảng học:</span>
+                <span class="text-text-secondary">Đơn vị / Nền tảng học:</span>
                 <span class="font-semibold">
                   {{ s.university || 'Chưa cập nhật' }}
                 </span>
               </div>
               <div class="flex justify-between">
-                <span class="text-[#64748B]">Chuyên ngành:</span>
+                <span class="text-text-secondary">Chuyên ngành:</span>
                 <span class="font-semibold">{{ s.major || 'Chưa cập nhật' }}</span>
               </div>
               <div class="flex justify-between">
-                <span class="text-[#64748B]">Đăng nhập gần nhất:</span>
-                <span class="font-mono text-[#64748B]">
+                <span class="text-text-secondary">Đăng nhập gần nhất:</span>
+                <span class="font-mono text-text-secondary">
                   {{
                     s.last_login_at
                       ? new Date(s.last_login_at).toLocaleDateString('vi-VN')
@@ -404,7 +404,7 @@ const handleResetFilters = () => {
             </Button>
             <Button variant="secondary" size="sm" @click="openPlanModal(s)">
               <template #leftIcon>
-                <Crown class="w-3.5 h-3.5 text-[#7C3AED]" />
+                <Crown class="w-3.5 h-3.5 text-primary-text" />
               </template>
               Đổi gói
             </Button>
@@ -414,7 +414,7 @@ const handleResetFilters = () => {
               @click="openStatusModal(s)"
             >
               <template #leftIcon>
-                <Lock v-if="s.is_active" class="w-3.5 h-3.5 text-[#EF4444]" />
+                <Lock v-if="s.is_active" class="w-3.5 h-3.5 text-error" />
                 <Unlock v-else class="w-3.5 h-3.5" />
               </template>
               {{ s.is_active ? 'Khóa tài khoản' : 'Mở khóa' }}
@@ -425,9 +425,9 @@ const handleResetFilters = () => {
 
       <!-- Pagination -->
       <div
-        class="bg-white p-4 rounded-xl border border-[#E5E7EB] flex flex-col sm:flex-row items-center justify-between gap-3"
+        class="bg-surface p-4 rounded-xl border border-border flex flex-col sm:flex-row items-center justify-between gap-3"
       >
-        <span class="text-xs text-[#64748B]">
+        <span class="text-xs text-text-secondary">
           Hiển thị trang <strong>{{ meta.page }}</strong> trên tổng số{{ ' ' }}
           <strong>{{ meta.total_pages }}</strong> trang ({{ meta.total_count }} tài khoản)
         </span>
@@ -469,13 +469,13 @@ const handleResetFilters = () => {
         <Skeleton class-name="h-28 w-full rounded-xl" />
         <Skeleton class-name="h-24 w-full rounded-xl" />
       </div>
-      <div v-else class="space-y-4 text-xs text-[#334155]">
-        <div class="flex items-center justify-between pb-3 border-b border-[#E5E7EB]">
+      <div v-else class="space-y-4 text-xs text-text-primary">
+        <div class="flex items-center justify-between pb-3 border-b border-border">
           <div>
-            <h3 class="text-base font-extrabold text-[#334155]">
+            <h3 class="text-base font-extrabold text-text-primary">
               {{ studentDetail.full_name }}
             </h3>
-            <p class="font-mono text-[#64748B]">{{ studentDetail.email }}</p>
+            <p class="font-mono text-text-secondary">{{ studentDetail.email }}</p>
           </div>
           <div class="flex items-center gap-1.5">
             <Badge :variant="studentDetail.is_active ? 'success' : 'danger'">
@@ -487,27 +487,27 @@ const handleResetFilters = () => {
           </div>
         </div>
 
-        <div class="bg-[#F8FAFC] p-4 rounded-xl border border-[#E5E7EB] space-y-2">
-          <p class="font-bold text-[#6D28D9] uppercase tracking-wider text-[11px]">
+        <div class="bg-surface-container-low p-4 rounded-xl border border-border space-y-2">
+          <p class="font-bold text-primary-text uppercase tracking-wider text-[11px]">
             Hồ sơ cá nhân (Profile)
           </p>
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <span class="text-[#64748B] block">Tên hiển thị:</span>
+              <span class="text-text-secondary block">Tên hiển thị:</span>
               <strong>{{
                 studentDetail.profile?.display_name || studentDetail.display_name || '—'
               }}</strong>
             </div>
             <div>
-              <span class="text-[#64748B] block">Số điện thoại:</span>
+              <span class="text-text-secondary block">Số điện thoại:</span>
               <strong>{{ studentDetail.profile?.phone_number || '—' }}</strong>
             </div>
             <div>
-              <span class="text-[#64748B] block">Đơn vị / Nền tảng học:</span>
+              <span class="text-text-secondary block">Đơn vị / Nền tảng học:</span>
               <strong>{{ studentDetail.profile?.university || '—' }}</strong>
             </div>
             <div>
-              <span class="text-[#64748B] block">Lĩnh vực / Cấp độ:</span>
+              <span class="text-text-secondary block">Lĩnh vực / Cấp độ:</span>
               <strong>
                 {{ studentDetail.profile?.major || '—' }}{{ ' ' }}
                 {{
@@ -522,26 +522,26 @@ const handleResetFilters = () => {
 
         <div
           v-if="studentDetail.subscription"
-          class="bg-[#F8FAFC] p-4 rounded-xl border border-[#E5E7EB] space-y-2"
+          class="bg-surface-container-low p-4 rounded-xl border border-border space-y-2"
         >
-          <p class="font-bold text-[#6D28D9] uppercase tracking-wider text-[11px]">
+          <p class="font-bold text-primary-text uppercase tracking-wider text-[11px]">
             Thuê bao hiện tại (Subscription)
           </p>
           <div class="grid grid-cols-2 gap-2">
             <div>
-              <span class="text-[#64748B] block">Tên gói:</span>
+              <span class="text-text-secondary block">Tên gói:</span>
               <strong>{{ studentDetail.subscription.plan_name }}</strong>
             </div>
             <div>
-              <span class="text-[#64748B] block">Trạng thái:</span>
+              <span class="text-text-secondary block">Trạng thái:</span>
               <strong>{{ studentDetail.subscription.status }}</strong>
             </div>
             <div>
-              <span class="text-[#64748B] block">Số ngày còn lại:</span>
+              <span class="text-text-secondary block">Số ngày còn lại:</span>
               <strong>{{ studentDetail.subscription.days_remaining ?? 0 }} ngày</strong>
             </div>
             <div>
-              <span class="text-[#64748B] block">Xác thực Email:</span>
+              <span class="text-text-secondary block">Xác thực Email:</span>
               <strong>{{
                 studentDetail.is_email_verified ? 'Đã xác thực' : 'Chưa xác thực'
               }}</strong>
@@ -572,10 +572,10 @@ const handleResetFilters = () => {
         class="space-y-4"
         @submit.prevent="handleConfirmStatusUpdate"
       >
-        <p class="text-xs text-[#64748B]">
+        <p class="text-xs text-text-secondary">
           Bạn đang thực hiện{{ ' ' }}
           <strong>{{ statusTarget.is_active ? 'khóa' : 'mở khóa' }}</strong> tài khoản{{ ' ' }}
-          <strong class="text-[#334155]">{{ statusTarget.email }}</strong>.
+          <strong class="text-text-primary">{{ statusTarget.email }}</strong>.
         </p>
 
         <Input
@@ -617,20 +617,20 @@ const handleResetFilters = () => {
         class="space-y-4"
         @submit.prevent="handleConfirmPlanOverride"
       >
-        <p class="text-xs text-[#64748B]">
+        <p class="text-xs text-text-secondary">
           Cập nhật gói cước cho học viên{{ ' ' }}
-          <strong class="text-[#334155]">{{ planTarget.full_name }}</strong> ({{
+          <strong class="text-text-primary">{{ planTarget.full_name }}</strong> ({{
             planTarget.email
           }}).
         </p>
 
         <div class="space-y-1.5">
-          <label class="block text-sm font-medium text-[#334155]">
+          <label class="block text-sm font-medium text-text-primary">
             Gói dịch vụ mục tiêu *
           </label>
           <select
             v-model="overridePlanCode"
-            class="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] bg-white text-xs sm:text-sm text-[#334155] focus:outline-none focus:ring-2 focus:ring-[#7C3AED]"
+            class="w-full px-3.5 py-2.5 rounded-xl border border-outline bg-surface text-xs sm:text-sm text-text-primary focus:outline-none focus:ring-2 focus:ring-primary"
           >
             <option value="free">Gói Miễn Phí (free)</option>
             <option value="pro">Gói Nâng Cao (pro)</option>
