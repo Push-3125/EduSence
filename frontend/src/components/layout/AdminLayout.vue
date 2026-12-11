@@ -25,7 +25,7 @@ const handleLogout = async () => {
         aria-label="Điều hướng quản trị"
         class="hidden md:flex flex-col w-68 bg-surface border-r border-border shrink-0 sticky top-0 h-screen overflow-y-auto"
       >
-        <div class="p-6 border-b border-border flex items-center justify-between">
+        <div class="h-16 px-6 border-b border-border flex items-center justify-between shrink-0">
           <div class="flex items-center gap-3">
             <Shield class="w-7 h-7 text-primary-text shrink-0" :stroke-width="2.2" />
             <div>
@@ -121,8 +121,8 @@ const handleLogout = async () => {
 
       <!-- Admin Content Area -->
       <div class="flex-1 flex flex-col min-w-0">
-        <header class="bg-surface/95 backdrop-blur-md border-b border-border shrink-0 sticky top-0 z-20">
-          <div class="h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between">
+        <header class="bg-surface/95 backdrop-blur-md border-b border-border shrink-0 sticky top-0 z-20 md:h-16">
+          <div class="h-14 md:h-full px-4 sm:px-6 flex items-center justify-between">
             <div class="flex items-center gap-2.5 min-w-0">
               <Badge variant="primary">Admin Portal</Badge>
               <span class="text-xs text-border hidden sm:inline">|</span>

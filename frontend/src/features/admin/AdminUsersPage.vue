@@ -385,12 +385,12 @@ const handleResetFilters = () => {
           <table class="w-full text-left border-collapse text-xs">
             <thead>
               <tr class="border-b border-border bg-surface-container-low text-text-secondary">
-                <th scope="col" class="py-3 px-4 font-semibold">Người học</th>
-                <th scope="col" class="py-3 px-4 font-semibold">Vai trò</th>
-                <th scope="col" class="py-3 px-4 font-semibold">Gói dịch vụ</th>
-                <th scope="col" class="py-3 px-4 font-semibold">Trạng thái</th>
-                <th scope="col" class="py-3 px-4 font-semibold">Đăng nhập gần nhất</th>
-                <th scope="col" class="py-3 px-4 font-semibold text-right">Thao tác</th>
+                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Người học</th>
+                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Vai trò</th>
+                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Gói dịch vụ</th>
+                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Trạng thái</th>
+                <th scope="col" class="py-3 px-4 font-semibold whitespace-nowrap">Đăng nhập gần nhất</th>
+                <th scope="col" class="py-3 px-4 font-semibold text-right whitespace-nowrap">Thao tác</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-border">
