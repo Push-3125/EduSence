@@ -320,3 +320,212 @@ async def test_postgres_lexical_search_matches_vietnamese_question_and_rejects_o
             await cleanup_session.execute(delete(User).where(User.id == user_id))
             await cleanup_session.commit()
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_retrieval_service_deduplicates_normalized_content_before_top_k_hybrid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Identical normalized chunks (NFC/NFD, whitespace, case) must collapse before slicing top-K."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "hybrid_bm25_enabled", True)
+    user_id = uuid.uuid4()
+    doc1 = uuid.uuid4()
+    doc2 = uuid.uuid4()
+
+    text_nfc = "Tư tưởng Hồ Chí Minh lấy chủ nghĩa Mác - Lênin làm nền tảng lý luận."
+    text_nfd_ws = "tư   tưởng HỒ CHÍ\nMINH lấy chủ nghĩa mác - lênin làm nền tảng lý luận."
+
+    dup_a = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=doc1,
+        chunk_index=1,
+        page_number=1,
+        content=text_nfc,
+        document=SimpleNamespace(title="Doc A"),
+    )
+    dup_b = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=doc2,
+        chunk_index=1,
+        page_number=1,
+        content=text_nfd_ws,
+        document=SimpleNamespace(title="Doc B"),
+    )
+    unique_chunks = [
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            document_id=doc1,
+            chunk_index=10 + i,
+            page_number=2 + i,
+            content=f"Nội dung độc nhất số {i} về phương pháp cách mạng Việt Nam.",
+            document=SimpleNamespace(title="Doc A"),
+        )
+        for i in range(4)
+    ]
+
+    chunk_repo = MagicMock()
+    chunk_repo.search_similar_chunks = AsyncMock(
+        return_value=[
+            (dup_a, 0.90),
+            (dup_b, 0.89),
+            (unique_chunks[0], 0.86),
+            (unique_chunks[1], 0.84),
+            (unique_chunks[2], 0.82),
+            (unique_chunks[3], 0.80),
+        ]
+    )
+    chunk_repo.search_lexical_chunks = AsyncMock(
+        return_value=[
+            (dup_a, 0.88),
+            (dup_b, 0.87),
+            (unique_chunks[0], 0.70),
+            (unique_chunks[1], 0.65),
+            (unique_chunks[2], 0.60),
+            (unique_chunks[3], 0.55),
+        ]
+    )
+
+    embed_adapter = MagicMock()
+    embed_adapter.aembed_query = AsyncMock(return_value=[0.1] * 384)
+
+    svc = RetrievalService(chunk_repo=chunk_repo, embedding_adapter=embed_adapter)
+    result = await svc.retrieve_context(
+        user_id=user_id,
+        query="nền tảng lý luận",
+        top_k=5,
+        min_similarity=0.5,
+    )
+
+    returned_ids = [c.chunk_id for c in result.chunks]
+    assert len(returned_ids) == 5
+    # Only highest-scoring copy (dup_a) kept; dup_b collapsed so unique_chunks[3] enters top-5
+    assert dup_a.id in returned_ids
+    assert dup_b.id not in returned_ids
+    assert unique_chunks[3].id in returned_ids
+
+
+@pytest.mark.asyncio
+async def test_retrieval_service_dedup_keeps_highest_score_copy_vector_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When identical content appears twice with different scores in vector-only mode, keep highest score."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "hybrid_bm25_enabled", False)
+    user_id = uuid.uuid4()
+    doc1 = uuid.uuid4()
+    doc2 = uuid.uuid4()
+
+    low_copy = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=doc1,
+        chunk_index=0,
+        page_number=1,
+        content="Độc lập dân tộc gắn liền với chủ nghĩa xã hội.",
+        document=SimpleNamespace(title="Doc 1"),
+    )
+    high_copy = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=doc2,
+        chunk_index=0,
+        page_number=1,
+        content="  độc lập dân tộc   gắn liền với chủ nghĩa xã hội. ",
+        document=SimpleNamespace(title="Doc 2"),
+    )
+    other = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=doc1,
+        chunk_index=2,
+        page_number=3,
+        content="Đại đoàn kết toàn dân tộc là chiến lược lâu dài.",
+        document=SimpleNamespace(title="Doc 1"),
+    )
+
+    chunk_repo = MagicMock()
+    chunk_repo.search_similar_chunks = AsyncMock(
+        return_value=[(low_copy, 0.78), (other, 0.85), (high_copy, 0.92)]
+    )
+    embed_adapter = MagicMock()
+    embed_adapter.aembed_query = AsyncMock(return_value=[0.1] * 384)
+
+    svc = RetrievalService(chunk_repo=chunk_repo, embedding_adapter=embed_adapter)
+    result = await svc.retrieve_context(
+        user_id=user_id,
+        query="độc lập dân tộc",
+        top_k=2,
+        min_similarity=0.5,
+    )
+
+    assert [c.chunk_id for c in result.chunks] == [high_copy.id, other.id]
+    assert result.chunks[0].similarity_score == pytest.approx(0.92)
+
+
+@pytest.mark.asyncio
+async def test_retrieval_service_dedup_fuses_cross_copy_vector_and_lexical_hits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Identical content in vector (copy A) and lexical (copy B) merges into 1 RRF entry."""
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "hybrid_bm25_enabled", True)
+    user_id = uuid.uuid4()
+    text = "Chủ nghĩa Mác - Lênin là thế giới quan và phương pháp luận khoa học."
+
+    copy_vec = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        chunk_index=4,
+        page_number=5,
+        content=text,
+        document=SimpleNamespace(title="Doc Vec"),
+    )
+    copy_lex = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        chunk_index=4,
+        page_number=5,
+        content=f"  {text}  ",
+        document=SimpleNamespace(title="Doc Lex"),
+    )
+    distractor_a = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        chunk_index=1,
+        page_number=1,
+        content="Nội dung nhiễu A.",
+        document=SimpleNamespace(title="Doc Vec"),
+    )
+    distractor_b = SimpleNamespace(
+        id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        chunk_index=2,
+        page_number=2,
+        content="Nội dung nhiễu B.",
+        document=SimpleNamespace(title="Doc Vec"),
+    )
+
+    chunk_repo = MagicMock()
+    chunk_repo.search_similar_chunks = AsyncMock(
+        return_value=[(distractor_a, 0.88), (copy_vec, 0.84), (distractor_b, 0.80)]
+    )
+    chunk_repo.search_lexical_chunks = AsyncMock(
+        return_value=[(copy_lex, 0.91), (distractor_a, 0.60)]
+    )
+    embed_adapter = MagicMock()
+    embed_adapter.aembed_query = AsyncMock(return_value=[0.1] * 384)
+
+    svc = RetrievalService(chunk_repo=chunk_repo, embedding_adapter=embed_adapter)
+    result = await svc.retrieve_context(
+        user_id=user_id,
+        query="chủ nghĩa Mác - Lênin",
+        top_k=3,
+        min_similarity=0.5,
+    )
+
+    returned_ids = [c.chunk_id for c in result.chunks]
+    assert len(returned_ids) == 3
+    assert copy_vec.id in returned_ids
+    assert copy_lex.id not in returned_ids
+

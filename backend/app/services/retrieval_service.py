@@ -11,7 +11,10 @@ Adheres strictly to EduSense Invariants:
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from typing import Annotated, Any
@@ -62,6 +65,14 @@ class RetrievalResult:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _normalize_chunk_content_hash(content: str) -> str:
+    """Compute SHA-256 over whitespace-collapsed, NFC-normalized, lowercased content."""
+    normalized = re.sub(
+        r"\s+", " ", unicodedata.normalize("NFC", content or "").strip()
+    ).lower()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def format_context_block(chunk: RetrievedChunk) -> str:
@@ -185,39 +196,66 @@ class RetrievalService:
             except Exception as exc:
                 logger.warning("Hybrid lexical search failed; continuing with vector results: %s", exc)
 
-        # Step 4 & 5: Filter by min_similarity, apply RRF fusion if lexical hits exist, limit to top_k
+        # Step 4 & 5: Filter by min_similarity, deduplicate by normalized content hash (keeping highest score),
+        # apply RRF fusion if lexical hits exist, and limit to top_k.
         rrf_k = 60.0
-        chunk_map: dict[uuid.UUID, Any] = {}
-        vector_scores: dict[uuid.UUID, float] = {}
-        rrf_scores: dict[uuid.UUID, float] = {}
-
-        for rank_idx, (chunk, score) in enumerate(raw_results, start=1):
+        best_vector_by_hash: dict[str, tuple[Any, float]] = {}
+        for chunk, score in raw_results:
             score_float = float(score)
             if score_float < min_similarity:
                 continue
-            chunk_map[chunk.id] = chunk
-            vector_scores[chunk.id] = score_float
-            rrf_scores[chunk.id] = rrf_scores.get(chunk.id, 0.0) + (1.0 / (rrf_k + rank_idx))
+            content_hash = _normalize_chunk_content_hash(getattr(chunk, "content", "") or "")
+            existing = best_vector_by_hash.get(content_hash)
+            if existing is None or score_float > existing[1]:
+                best_vector_by_hash[content_hash] = (chunk, score_float)
 
-        for rank_idx, (chunk, lex_score) in enumerate(lexical_results, start=1):
-            if chunk.id not in chunk_map:
-                # Only admit pure lexical hits when vector search returned fewer than top_k or lex_score > 0
-                if float(lex_score) <= 0.0:
-                    continue
-                chunk_map[chunk.id] = chunk
-                vector_scores[chunk.id] = max(min_similarity, min(0.95, float(lex_score)))
-            rrf_scores[chunk.id] = rrf_scores.get(chunk.id, 0.0) + (1.0 / (rrf_k + rank_idx))
+        dedup_vector = sorted(
+            best_vector_by_hash.items(), key=lambda item: item[1][1], reverse=True
+        )
 
-        ordered_ids = (
-            sorted(rrf_scores.keys(), key=lambda cid: rrf_scores[cid], reverse=True)
-            if lexical_results
-            else list(chunk_map.keys())
+        best_lexical_by_hash: dict[str, tuple[Any, float]] = {}
+        for chunk, lex_score in lexical_results:
+            lex_float = float(lex_score)
+            if lex_float <= 0.0:
+                continue
+            content_hash = _normalize_chunk_content_hash(getattr(chunk, "content", "") or "")
+            existing = best_lexical_by_hash.get(content_hash)
+            if existing is None or lex_float > existing[1]:
+                best_lexical_by_hash[content_hash] = (chunk, lex_float)
+
+        dedup_lexical = sorted(
+            best_lexical_by_hash.items(), key=lambda item: item[1][1], reverse=True
+        )
+
+        chunk_map: dict[str, Any] = {}
+        vector_scores: dict[str, float] = {}
+        rrf_scores: dict[str, float] = {}
+
+        for rank_idx, (content_hash, (chunk, score_float)) in enumerate(dedup_vector, start=1):
+            chunk_map[content_hash] = chunk
+            vector_scores[content_hash] = score_float
+            rrf_scores[content_hash] = rrf_scores.get(content_hash, 0.0) + (1.0 / (rrf_k + rank_idx))
+
+        for rank_idx, (content_hash, (chunk, lex_float)) in enumerate(dedup_lexical, start=1):
+            if content_hash not in chunk_map:
+                chunk_map[content_hash] = chunk
+                vector_scores[content_hash] = max(min_similarity, min(0.95, lex_float))
+            rrf_scores[content_hash] = rrf_scores.get(content_hash, 0.0) + (1.0 / (rrf_k + rank_idx))
+
+        ordered_hashes = (
+            sorted(
+                rrf_scores.keys(),
+                key=lambda h: (rrf_scores[h], vector_scores[h]),
+                reverse=True,
+            )
+            if dedup_lexical
+            else [h for h, _ in dedup_vector]
         )
 
         filtered_chunks: list[RetrievedChunk] = []
-        for cid in ordered_ids[:top_k]:
-            chunk = chunk_map[cid]
-            score_float = vector_scores[cid]
+        for content_hash in ordered_hashes[:top_k]:
+            chunk = chunk_map[content_hash]
+            score_float = vector_scores[content_hash]
 
             # Safely determine document title
             doc_title = "Untitled Document"
