@@ -23,7 +23,6 @@ const TOAST_DURATION_MS = 4000;
 const TOAST_FAST_FORWARD_MS = 350;
 
 export const useUIStore = defineStore('ui', () => {
-  const isSidebarCollapsed = ref(false);
   const isMobileDrawerOpen = ref(false);
   const toasts = ref<ToastItem[]>([]);
   const upgradePrompt = ref<UpgradePromptPayload | null>(null);
@@ -45,14 +44,6 @@ export const useUIStore = defineStore('ui', () => {
       activeToastTimer = null;
       removeToast(currentId);
     }, delayMs);
-  };
-
-  const toggleSidebar = () => {
-    isSidebarCollapsed.value = !isSidebarCollapsed.value;
-  };
-
-  const setSidebarCollapsed = (collapsed: boolean) => {
-    isSidebarCollapsed.value = collapsed;
   };
 
   const setMobileDrawerOpen = (open: boolean) => {
@@ -106,12 +97,9 @@ export const useUIStore = defineStore('ui', () => {
   };
 
   return {
-    isSidebarCollapsed,
     isMobileDrawerOpen,
     toasts,
     upgradePrompt,
-    toggleSidebar,
-    setSidebarCollapsed,
     setMobileDrawerOpen,
     addToast,
     removeToast,

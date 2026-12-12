@@ -2,7 +2,6 @@ import { computed, toValue, type MaybeRefOrGetter } from 'vue';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query';
 import * as questionBanksApi from '../../api/questionBanks';
 import * as practiceApi from '../../api/practice';
-import * as documentsApi from '../../api/documents';
 import * as coursesApi from '../../api/courses';
 import * as progressApi from '../../api/progress';
 import type {
@@ -12,10 +11,8 @@ import type {
   CourseQuestionBankQueryParams,
   CourseWeaknessAnalysisData,
   CreateQuizFromBankRequest,
-  DocumentListData,
   GenerateCourseQuestionsRequest,
   GenerateCustomQuestionsRequest,
-  GenerateQuestionsRequest,
   PersonalQuestionBankListData,
   PersonalQuestionBankQueryParams,
   QuestionBankListQueryParams,
@@ -64,18 +61,6 @@ export function usePracticeAttempts(params?: MaybeRefOrGetter<AttemptListQueryPa
   });
 }
 
-export function useBankStatistics(bankId: MaybeRefOrGetter<string | null | undefined>) {
-  const resolvedId = computed(() => toValue(bankId));
-  return useQuery({
-    queryKey: computed(() => ['practice', 'statistics', resolvedId.value]),
-    queryFn: () => {
-      if (!resolvedId.value) return null;
-      return practiceApi.getBankStatistics(resolvedId.value);
-    },
-    enabled: computed(() => Boolean(resolvedId.value)),
-  });
-}
-
 export function useAttemptDetail(
   attemptId: MaybeRefOrGetter<string | null | undefined>,
   options?: { shouldPoll?: MaybeRefOrGetter<boolean> },
@@ -95,18 +80,6 @@ export function useAttemptDetail(
     },
     enabled: computed(() => Boolean(resolvedId.value)),
     refetchInterval: computed(() => (toValue(options?.shouldPoll) ? 3000 : false)),
-  });
-}
-
-export function useGenerateDocQuestions() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: GenerateQuestionsRequest) =>
-      questionBanksApi.generateQuestionBank(payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['question-banks'] });
-      void queryClient.invalidateQueries({ queryKey: ['course-question-bank'] });
-    },
   });
 }
 
@@ -171,24 +144,6 @@ export function useSubmitAttempt() {
   });
 }
 
-export function useReadyDocuments() {
-  return useQuery({
-    queryKey: ['documents', 'embedded'],
-    queryFn: () => documentsApi.listDocuments({ status: 'embedded' }),
-  });
-}
-
-export function useCourseDocuments(courseId?: MaybeRefOrGetter<string | null | undefined>) {
-  const resolvedId = computed(() => toValue(courseId));
-  return useQuery<DocumentListData>({
-    queryKey: computed(() => ['documents', { courseId: resolvedId.value, status: 'embedded' }]),
-    queryFn: () =>
-      documentsApi.listDocuments({ course_id: resolvedId.value!, status: 'embedded', limit: 100 }),
-    enabled: computed(() => Boolean(resolvedId.value)),
-    staleTime: 30 * 1000,
-  });
-}
-
 export function useCourses() {
   return useQuery({
     queryKey: ['courses'],
@@ -203,18 +158,6 @@ export function useCourseChapters(courseId?: MaybeRefOrGetter<string | null | un
     queryFn: () => coursesApi.listCourseChapters(resolvedId.value!),
     enabled: computed(() => Boolean(resolvedId.value)),
     staleTime: 30 * 1000,
-  });
-}
-
-export function useCourseSummary(courseId?: MaybeRefOrGetter<string | null | undefined>) {
-  const resolvedId = computed(() => toValue(courseId));
-  return useQuery({
-    queryKey: computed(() => ['courses', resolvedId.value, 'summary']),
-    queryFn: () => {
-      if (!resolvedId.value) return null;
-      return coursesApi.getCourseSummary(resolvedId.value);
-    },
-    enabled: computed(() => Boolean(resolvedId.value)),
   });
 }
 

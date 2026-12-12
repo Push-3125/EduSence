@@ -1,13 +1,5 @@
-import { useMutation, useQuery } from '@tanstack/vue-query';
+import { useMutation } from '@tanstack/vue-query';
 import * as authApi from '../../api/auth';
-import * as usersApi from '../../api/users';
-
-export function useSettingsProfile() {
-  return useQuery({
-    queryKey: ['users', 'profile', 'me'],
-    queryFn: () => usersApi.getMyProfile(),
-  });
-}
 
 export function useChangePassword() {
   return useMutation({
