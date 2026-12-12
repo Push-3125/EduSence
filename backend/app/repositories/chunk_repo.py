@@ -26,7 +26,7 @@ from sqlalchemy.orm import contains_eager, defer
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.chunk import DocumentChunk
-from app.repositories.chapter_repo import CourseChapter  # noqa: F401
+from app.repositories.chapter_repo import CourseChapter, assert_course_chapter_lock_held  # noqa: F401
 from app.repositories.document_repo import Document
 
 logger = logging.getLogger("edusense.repositories.chunk")
@@ -345,8 +345,11 @@ class DocumentChunkRepository:
         chapter_id: uuid.UUID,
         start_chunk_index: int | None = None,
         end_chunk_index: int | None = None,
+        course_id: uuid.UUID | None = None,
     ) -> int:
         """Assign chapter_id to document chunks, optionally bounded by chunk_index range."""
+        if course_id is not None:
+            assert_course_chapter_lock_held(self.session, course_id)
         stmt = (
             update(DocumentChunk)
             .where(DocumentChunk.document_id == document_id)

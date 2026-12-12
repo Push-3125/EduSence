@@ -8,7 +8,7 @@ import logging
 import os
 import socket
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -27,8 +27,13 @@ from app.core.errors import ChapterLockRequiredError, ChapterLockTimeoutError
 from app.core.security import get_current_active_user
 from app.repositories import chapter_repo as chapter_repo_module
 from app.repositories.chapter_repo import ChapterRepository, effective_origin_mode
+from app.repositories.chunk_repo import DocumentChunkRepository
+from app.repositories.clo_repo import CLORepository
+from app.repositories.course_repo import CourseRepository
 from app.services.auth_service import UserDTO
 from app.services.chapter_service import (
+    CHAPTER_GENERATING_STALE_SECONDS,
+    ChapterAlreadyGeneratingError,
     ChapterConceptItem,
     ChapterDetailDTO,
     ChapterService,
@@ -36,7 +41,7 @@ from app.services.chapter_service import (
     TextbookTOCEntry,
     get_chapter_service,
 )
-from app.services.clo_service import get_clo_service
+from app.services.clo_service import CLOService, get_clo_service
 from app.services.course_summary_service import get_course_summary_service
 from app.services.document_service import (
     DocumentService,
@@ -252,7 +257,7 @@ async def test_summarize_chapter_locks_only_during_final_db_write_outside_llm(
         events.append("acquire_lock")
 
     async def _update(ch: Any, **updates: Any) -> Any:
-        if list(updates.keys()) == ["status"] and updates["status"] == "generating":
+        if updates.get("status") == "generating":
             events.append("update_generating")
         else:
             events.append("update_final")
@@ -685,12 +690,21 @@ async def test_chapter_and_document_routes_return_409_404_422() -> None:
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        # 1. Summarize chapter lock timeout -> 409
+        # 1. Summarize chapter lock timeout -> 409; already generating -> 409
         r_sum = await client.post(
             f"/api/v1/courses/{course_id}/chapters/{chapter_id}/summarize",
             json={"confirm_overwrite": False},
         )
         assert r_sum.status_code == 409, r_sum.text
+
+        mock_chapter_svc.summarize_chapter = AsyncMock(
+            side_effect=ChapterAlreadyGeneratingError("already generating")
+        )
+        r_gen_409 = await client.post(
+            f"/api/v1/courses/{course_id}/chapters/{chapter_id}/summarize",
+            json={"confirm_overwrite": False},
+        )
+        assert r_gen_409.status_code == 409, r_gen_409.text
 
         # 2. Edit chapter summary lock timeout -> 409
         r_edit = await client.patch(
@@ -1050,8 +1064,388 @@ async def test_postgres_lock_guard_expire_all_and_production_fallback(
                         title="Prod Warning Only",
                         status="pending",
                     )
-                assert prod_ch.title == "Prod Warning Only"
-                assert any("acquire_course_lock" in rec.message for rec in caplog.records)
+        assert prod_ch.title == "Prod Warning Only"
+        assert any("acquire_course_lock" in rec.message for rec in caplog.records)
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(text("DELETE FROM users WHERE id = :uid"), {"uid": user_id})
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_summarize_chapter_rejects_fresh_generating_and_recovers_stale_generating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fresh generating chapter raises ChapterAlreadyGeneratingError (409); stale (>5m) recovers."""
+    user_id = uuid.uuid4()
+    course_id = uuid.uuid4()
+    chapter_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+
+    course = SimpleNamespace(id=course_id, user_id=user_id, name="Test Course")
+    fresh_gen_chapter = _make_chapter_obj(
+        course_id=course_id,
+        user_id=user_id,
+        chapter_id=chapter_id,
+        source_document_id=doc_id,
+        status="generating",
+    )
+    fresh_gen_chapter.generating_started_at = datetime.now(UTC) - timedelta(seconds=30)
+
+    chunks = [SimpleNamespace(id=uuid.uuid4(), chunk_index=0, page_number=1, content="Chunk text.")]
+    course_repo = MagicMock()
+    course_repo.get_by_id_and_user = AsyncMock(return_value=course)
+    chunk_repo = MagicMock()
+    chunk_repo.get_text_chunks_by_document = AsyncMock(return_value=chunks)
+    chapter_repo = MagicMock()
+    chapter_repo.session = None
+    chapter_repo.acquire_course_lock = AsyncMock()
+    chapter_repo.get_by_course_and_id = AsyncMock(return_value=fresh_gen_chapter)
+    chapter_repo.list_by_source_document = AsyncMock(return_value=[fresh_gen_chapter])
+
+    async def _update(ch: Any, **updates: Any) -> Any:
+        for k, v in updates.items():
+            setattr(ch, k, v)
+        return ch
+
+    chapter_repo.update = AsyncMock(side_effect=_update)
+    svc = ChapterService(course_repo=course_repo, chapter_repo=chapter_repo, chunk_repo=chunk_repo)
+    monkeypatch.setattr(svc, "_sync_course_summary_chapters", AsyncMock())
+
+    with pytest.raises(ChapterAlreadyGeneratingError):
+        await svc.summarize_chapter(user_id=user_id, course_id=course_id, chapter_id=chapter_id)
+
+    # Now mark generating_started_at older than CHAPTER_GENERATING_STALE_SECONDS -> must recover
+    fresh_gen_chapter.generating_started_at = datetime.now(UTC) - timedelta(
+        seconds=CHAPTER_GENERATING_STALE_SECONDS + 30
+    )
+
+    async def _fake_llm(**kwargs: Any) -> tuple[GeneratedChapterContent, str, float, str]:
+        del kwargs
+        return (
+            GeneratedChapterContent(
+                title="Recovered Chapter",
+                short_description="Short",
+                detailed_summary="Detailed recovered summary.",
+                key_topics=["Topic"],
+                key_concepts=[],
+            ),
+            "ready",
+            0.9,
+            "high",
+        )
+
+    monkeypatch.setattr(svc, "_generate_chapter_summary", _fake_llm)
+    dto = await svc.summarize_chapter(user_id=user_id, course_id=course_id, chapter_id=chapter_id)
+    assert dto.status == "ready"
+    assert fresh_gen_chapter.generating_started_at is None
+
+
+@pytest.mark.asyncio
+async def test_summarize_chapter_and_auto_map_handle_post_llm_deleted_chapters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both summarize_chapter and auto_map_clos_to_chapters skip chapters removed during LLM."""
+    user_id = uuid.uuid4()
+    course_id = uuid.uuid4()
+    ch1_id = uuid.uuid4()
+    ch2_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    clo_id = uuid.uuid4()
+
+    # 1. summarize_chapter: chapter vanishes between commit and final re-fetch
+    course = SimpleNamespace(id=course_id, user_id=user_id, name="Test Course")
+    ch1 = _make_chapter_obj(
+        course_id=course_id,
+        user_id=user_id,
+        chapter_id=ch1_id,
+        source_document_id=doc_id,
+        status="pending",
+    )
+    ch1.generating_started_at = None
+
+    course_repo = MagicMock()
+    course_repo.get_by_id_and_user = AsyncMock(return_value=course)
+    chunk_repo = MagicMock()
+    chunk_repo.get_text_chunks_by_document = AsyncMock(
+        return_value=[SimpleNamespace(id=uuid.uuid4(), chunk_index=0, page_number=1, content="Content")]
+    )
+    chapter_repo = MagicMock()
+    chapter_repo.session = None
+    chapter_repo.acquire_course_lock = AsyncMock()
+    chapter_repo.get_by_course_and_id = AsyncMock(side_effect=[ch1, ch1, None])
+    chapter_repo.list_by_source_document = AsyncMock(return_value=[ch1])
+
+    async def _update(ch: Any, **updates: Any) -> Any:
+        for k, v in updates.items():
+            setattr(ch, k, v)
+        return ch
+
+    chapter_repo.update = AsyncMock(side_effect=_update)
+
+    svc = ChapterService(course_repo=course_repo, chapter_repo=chapter_repo, chunk_repo=chunk_repo)
+
+    async def _fake_llm(**kwargs: Any) -> tuple[GeneratedChapterContent, str, float, str]:
+        del kwargs
+        return (
+            GeneratedChapterContent(
+                title="Snapshot Title",
+                short_description="Short",
+                detailed_summary="Detailed",
+                key_topics=[],
+                key_concepts=[],
+            ),
+            "ready",
+            0.9,
+            "high",
+        )
+
+    monkeypatch.setattr(svc, "_generate_chapter_summary", _fake_llm)
+    dto = await svc.summarize_chapter(user_id=user_id, course_id=course_id, chapter_id=ch1_id)
+    assert dto.id == ch1_id
+    assert dto.status == "ready"
+    # update only called once (to set 'generating'), NOT for final deleted chapter
+    assert chapter_repo.update.await_count == 1
+
+    # 2. auto_map_clos_to_chapters: ch2 deleted during LLM call -> only ch1 persisted, zero FK error
+    clo = SimpleNamespace(id=clo_id, code="CLO1", description="Analyze data structures")
+    live_ch1 = _make_chapter_obj(course_id=course_id, user_id=user_id, chapter_id=ch1_id, chapter_index=1)
+    live_ch2 = _make_chapter_obj(course_id=course_id, user_id=user_id, chapter_id=ch2_id, chapter_index=2)
+
+    clo_repo = MagicMock()
+    clo_repo.list_by_course = AsyncMock(return_value=[clo])
+    clo_repo.replace_chapter_clos = AsyncMock(return_value=[clo])
+
+    map_chapter_repo = MagicMock()
+    map_chapter_repo.session = None
+    map_chapter_repo.acquire_course_lock = AsyncMock()
+    map_chapter_repo.list_by_course = AsyncMock(side_effect=[[live_ch1, live_ch2], [live_ch1]])
+    map_chapter_repo.update = AsyncMock(side_effect=_update)
+
+    clo_svc = CLOService(
+        clo_repo=clo_repo,
+        course_repo=course_repo,
+        chapter_repo=map_chapter_repo,
+    )
+    out = await clo_svc.auto_map_clos_to_chapters(course_id=course_id, user_id=user_id)
+    assert list(out.keys()) == [str(ch1_id)]
+    clo_repo.replace_chapter_clos.assert_awaited_once()
+    assert clo_repo.replace_chapter_clos.await_args.kwargs["chapter_id"] == ch1_id
+
+
+@pytest.mark.postgres
+@pytest.mark.asyncio
+async def test_postgres_savepoint_preserves_lock_and_extended_table_guards() -> None:
+    """Verify begin_nested() commit/rollback preserves lock marker, outer end clears it,
+    and CLORepository + DocumentChunkRepository enforce course chapter lock."""
+    db_url = _resolve_test_db_url()
+    if not db_url:
+        if os.environ.get("REQUIRE_POSTGRES_TESTS") == "1":
+            pytest.fail("REQUIRE_POSTGRES_TESTS=1 but PostgreSQL test database URL is unavailable")
+        pytest.skip("PostgreSQL test database unavailable")
+
+    engine = create_async_engine(db_url, pool_pre_ping=True)
+    user_id = uuid.uuid4()
+    course_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    clo_id = uuid.uuid4()
+
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO users (id, email, password_hash, is_active, is_email_verified, current_plan_code) "
+                    "VALUES (:uid, :email, 'hash', true, true, 'free')"
+                ),
+                {"uid": user_id, "email": f"savept_{user_id.hex[:8]}@edusense.test"},
+            )
+            await conn.execute(
+                text("INSERT INTO courses (id, user_id, name, status) VALUES (:cid, :uid, 'Savepoint', 'active')"),
+                {"cid": course_id, "uid": user_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO documents (id, user_id, course_id, title, original_file_name, "
+                    "storage_object_key, file_type, file_size_bytes, status, document_role) "
+                    "VALUES (:did, :uid, :cid, 'Doc', 'doc.pdf', 'docs/s.pdf', "
+                    "'application/pdf', 64, 'pending', 'lecture')"
+                ),
+                {"did": doc_id, "uid": user_id, "cid": course_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO course_clos (id, course_id, user_id, code, description, source) "
+                    "VALUES (:cloid, :cid, :uid, 'CLO1', 'Understand locking', 'manual')"
+                ),
+                {"cloid": clo_id, "cid": course_id, "uid": user_id},
+            )
+
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            ch_repo = ChapterRepository(session)
+            clo_repo = CLORepository(session)
+            chunk_repo = DocumentChunkRepository(session)
+
+            # 1. Extended guards reject CLO & chunk chapter writes without lock
+            async with session.begin():
+                await ch_repo.acquire_course_lock(course_id)
+                ch = await ch_repo.upsert_chapter(
+                    course_id=course_id,
+                    user_id=user_id,
+                    chapter_index=1,
+                    title="Ch 1",
+                    status="pending",
+                )
+                ch_id = ch.id
+
+            async with session.begin():
+                with pytest.raises(ChapterLockRequiredError):
+                    await clo_repo.replace_chapter_clos(
+                        chapter_id=ch_id,
+                        course_id=course_id,
+                        user_id=user_id,
+                        clo_ids=[clo_id],
+                    )
+                with pytest.raises(ChapterLockRequiredError):
+                    await clo_repo.replace_chapters_clos_bulk(
+                        chapter_to_clo_ids={ch_id: [clo_id]},
+                        course_id=course_id,
+                        user_id=user_id,
+                    )
+                with pytest.raises(ChapterLockRequiredError):
+                    await chunk_repo.assign_chapter_to_document_chunks(
+                        document_id=doc_id,
+                        chapter_id=ch_id,
+                        course_id=course_id,
+                    )
+
+            # 2. Savepoint commit and savepoint rollback MUST NOT clear top-level lock marker
+            async with session.begin():
+                await ch_repo.acquire_course_lock(course_id)
+                async with session.begin_nested():
+                    await ch_repo.update(
+                        (await ch_repo.get_by_course_and_id(course_id, ch_id, user_id)),  # type: ignore[arg-type]
+                        title="Savepoint Committed",
+                    )
+
+                try:
+                    async with session.begin_nested():
+                        raise RuntimeError("rollback nested savepoint")
+                except RuntimeError:
+                    pass
+
+                # Lock marker must STILL be active for subsequent writes in outer tx
+                await clo_repo.replace_chapter_clos(
+                    chapter_id=ch_id,
+                    course_id=course_id,
+                    user_id=user_id,
+                    clo_ids=[clo_id],
+                )
+                await chunk_repo.assign_chapter_to_document_chunks(
+                    document_id=doc_id,
+                    chapter_id=ch_id,
+                    course_id=course_id,
+                )
+
+            # Outer tx committed -> lock marker cleared
+            async with session.begin():
+                with pytest.raises(ChapterLockRequiredError):
+                    await ch_repo.upsert_chapter(
+                        course_id=course_id,
+                        user_id=user_id,
+                        chapter_index=2,
+                        title="Should Fail After Outer Commit",
+                    )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(text("DELETE FROM users WHERE id = :uid"), {"uid": user_id})
+        await engine.dispose()
+
+
+@pytest.mark.postgres
+@pytest.mark.asyncio
+async def test_postgres_cancelled_summarize_restores_status_via_fresh_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """asyncio.CancelledError during LLM must revert status='generating' via fresh AsyncSession."""
+    db_url = _resolve_test_db_url()
+    if not db_url:
+        if os.environ.get("REQUIRE_POSTGRES_TESTS") == "1":
+            pytest.fail("REQUIRE_POSTGRES_TESTS=1 but PostgreSQL test database URL is unavailable")
+        pytest.skip("PostgreSQL test database unavailable")
+
+    engine = create_async_engine(db_url, pool_pre_ping=True)
+    user_id = uuid.uuid4()
+    course_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    chapter_id = uuid.uuid4()
+
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO users (id, email, password_hash, is_active, is_email_verified, current_plan_code) "
+                    "VALUES (:uid, :email, 'hash', true, true, 'free')"
+                ),
+                {"uid": user_id, "email": f"cancel_{user_id.hex[:8]}@edusense.test"},
+            )
+            await conn.execute(
+                text("INSERT INTO courses (id, user_id, name, status) VALUES (:cid, :uid, 'Cancel Course', 'active')"),
+                {"cid": course_id, "uid": user_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO documents (id, user_id, course_id, title, original_file_name, "
+                    "storage_object_key, file_type, file_size_bytes, status, document_role) "
+                    "VALUES (:did, :uid, :cid, 'Cancel Doc', 'c.pdf', 'docs/c.pdf', "
+                    "'application/pdf', 64, 'pending', 'lecture')"
+                ),
+                {"did": doc_id, "uid": user_id, "cid": course_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO document_chunks (id, document_id, chunk_index, content, page_number) "
+                    "VALUES (:ckid, :did, 0, 'Noi dung chuong 1', 1)"
+                ),
+                {"ckid": uuid.uuid4(), "did": doc_id},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO course_chapters (id, course_id, user_id, source_document_id, "
+                    "chapter_index, title, source_mode, origin_mode, status) "
+                    "VALUES (:chid, :cid, :uid, :did, 1, 'Ch 1', 'lecture_1to1', 'lecture_1to1', 'pending')"
+                ),
+                {"chid": chapter_id, "cid": course_id, "uid": user_id, "did": doc_id},
+            )
+
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            svc = ChapterService(
+                course_repo=CourseRepository(session),
+                chapter_repo=ChapterRepository(session),
+                chunk_repo=DocumentChunkRepository(session),
+            )
+
+            async def _cancelled_llm(**kwargs: Any) -> Any:
+                del kwargs
+                raise asyncio.CancelledError()
+
+            monkeypatch.setattr(svc, "_generate_chapter_summary", _cancelled_llm)
+            with pytest.raises(asyncio.CancelledError):
+                await svc.summarize_chapter(
+                    user_id=user_id,
+                    course_id=course_id,
+                    chapter_id=chapter_id,
+                )
+
+        # Verify in an independent session that status reverted cleanly & generating_started_at is NULL
+        async with engine.begin() as conn:
+            row = (
+                await conn.execute(
+                    text("SELECT status, generating_started_at FROM course_chapters WHERE id = :chid"),
+                    {"chid": chapter_id},
+                )
+            ).one()
+            assert row[0] == "pending"
+            assert row[1] is None
     finally:
         async with engine.begin() as conn:
             await conn.execute(text("DELETE FROM users WHERE id = :uid"), {"uid": user_id})

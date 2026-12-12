@@ -130,3 +130,6 @@ Tách rõ 2 pha để tránh giữ lock DB khi gọi AI/embedding và tránh vò
    - Nên lưu `chapter_structure_version` tại thời điểm tạo gợi ý để phát hiện gợi ý lỗi thời khi user bấm áp dụng.
 4. **Cập nhật `content_version` tường minh (không dùng trigger/`before_update` mù)**:
    - Do quan hệ vòng `CourseChapter` ↔ `Document` dùng `post_update=True`, SQLAlchemy sẽ phát sinh thêm câu `UPDATE` sau `INSERT` chương mới. Vì vậy không tăng `content_version` bằng listener `before_update` chung chung hay trigger mù; mọi tăng `content_version` phải được thực hiện tường minh tại service/repository nghiệp vụ (Commit 4).
+5. **Backlog vận hành bổ sung**:
+   - **Cảnh báo & metric Production cho lock guard**: Gắn counter/alert khi cảnh báo thiếu `acquire_course_lock` xuất hiện trên Production để phát hiện sớm đường ghi mới bị sót lock (tránh chìm trong log).
+   - **Dọn file mồ côi trên MinIO**: Thêm Celery Beat / cron job đối soát định kỳ giữa bucket MinIO và bảng `documents` để dọn rác trong các trường hợp upload xong MinIO nhưng lỗi DB hoặc xóa DB thành công nhưng lỗi xóa MinIO.

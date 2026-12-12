@@ -34,6 +34,7 @@ from app.schemas.courses import (
 )
 from app.services.auth_service import UserDTO
 from app.services.chapter_service import (
+    ChapterAlreadyGeneratingError,
     ChapterCourseNotFoundError,
     ChapterEditedConflictError,
     ChapterGroundingError,
@@ -729,7 +730,7 @@ async def summarize_course_chapter(
         )
     except (ChapterCourseNotFoundError, ChapterNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except (ChapterEditedConflictError, ChapterLockTimeoutError) as exc:
+    except (ChapterEditedConflictError, ChapterLockTimeoutError, ChapterAlreadyGeneratingError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except QuotaExceededError as exc:
         raise HTTPException(

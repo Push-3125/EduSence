@@ -681,9 +681,9 @@ class CLOService:
                     error_message=str(exc),
                 )
 
-        # Deterministic keyword-overlap fallback for any unmapped chapter
-        index_to_clo_ids: dict[int, list[uuid.UUID]] = {}
-        for _chid, ch_idx, ch_title, ch_short_desc in chapter_snapshots:
+        # Deterministic keyword-overlap fallback for any unmapped chapter (keyed by chapter_id)
+        snapshot_to_clo_ids: dict[uuid.UUID, list[uuid.UUID]] = {}
+        for chid, ch_idx, ch_title, ch_short_desc in chapter_snapshots:
             clo_ids = mapped_result.get(ch_idx)
             if clo_ids is None:
                 ch_tokens = set(re.findall(r"\w{3,}", f"{ch_title} {ch_short_desc}".lower()))
@@ -694,15 +694,23 @@ class CLOService:
                         scored.append((overlap, clo_id))
                 scored.sort(key=lambda x: x[0], reverse=True)
                 clo_ids = [cid for _, cid in scored[:3]] or [default_clo_id]
-            index_to_clo_ids[ch_idx] = clo_ids
+            snapshot_to_clo_ids[chid] = clo_ids
 
         # Acquire course lock and re-fetch chapters fresh BEFORE persisting mappings & chapter.clo_ids
         await self._acquire_chapter_lock(course_id, lock_timeout_ms=3000)
         fresh_chapters = await self.chapter_repo.list_by_course(course_id=course_id, user_id=user_id)
+        live_chapters = {ch.id: ch for ch in fresh_chapters}
+        dropped_ids = sorted(str(cid) for cid in (snapshot_to_clo_ids.keys() - live_chapters.keys()))
+        if dropped_ids:
+            logger.info(
+                "Skipping CLO auto-map persistence for chapters removed or merged during LLM call in course %s: %s",
+                course_id,
+                dropped_ids,
+            )
         chapter_to_clo_ids: dict[uuid.UUID, list[uuid.UUID]] = {
-            ch.id: index_to_clo_ids[ch.chapter_index]
-            for ch in fresh_chapters
-            if ch.chapter_index in index_to_clo_ids
+            cid: cids
+            for cid, cids in snapshot_to_clo_ids.items()
+            if cid in live_chapters
         }
         if not chapter_to_clo_ids:
             return {}

@@ -11,8 +11,9 @@ from typing import Annotated, Any
 from fastapi import Depends
 from sqlalchemy import delete, event, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session, SessionTransaction
 
 from app.core.config import settings
@@ -34,6 +35,31 @@ def _clear_chapter_lock_on_transaction_end(
     """Clear active course advisory lock markers when a top-level transaction ends."""
     if transaction.parent is None:
         session.info.pop(CHAPTER_LOCK_SESSION_INFO_KEY, None)
+
+
+def _is_strict_lock_guard_env() -> bool:
+    env_val = (getattr(settings, "app_env", "") or "").strip().lower()
+    return (
+        env_val in {"test", "testing", "dev", "development", "local"}
+        or bool(getattr(settings, "debug", False))
+        or "PYTEST_CURRENT_TEST" in os.environ
+    )
+
+
+def assert_course_chapter_lock_held(session: Any, course_id: uuid.UUID | None) -> None:
+    """Enforce that course-chapter mutations happen while holding acquire_course_lock()."""
+    session_info = getattr(session, "info", None)
+    held = session_info.get(CHAPTER_LOCK_SESSION_INFO_KEY) if isinstance(session_info, dict) else None
+    if isinstance(held, set) and (course_id in held if course_id is not None else bool(held)):
+        return
+
+    msg = (
+        f"Course chapter mutation attempted without holding acquire_course_lock("
+        f"course_id={course_id})."
+    )
+    if _is_strict_lock_guard_env():
+        raise ChapterLockRequiredError(msg)
+    logger.warning(msg)
 
 
 def effective_origin_mode(chapter: Any) -> str:
@@ -102,29 +128,41 @@ class ChapterRepository:
         if callable(expire_all):
             expire_all()
 
+    async def restore_status_on_abort(
+        self,
+        *,
+        course_id: uuid.UUID,
+        chapter_id: uuid.UUID,
+        user_id: uuid.UUID,
+        previous_status: str,
+    ) -> None:
+        """Revert 'generating' status in a fresh AsyncSession isolated from cancelled tx."""
+        bind = self.session.get_bind()
+        if isinstance(bind, Engine):
+            async_bind = AsyncEngine(bind)
+        else:
+            async_bind = AsyncEngine(bind.engine)
+        async with AsyncSession(async_bind, expire_on_commit=False) as cleanup_session:
+            cleanup_repo = ChapterRepository(cleanup_session)
+            await cleanup_repo.acquire_course_lock(course_id, lock_timeout_ms=3000)
+            revert_chapter = await cleanup_repo.get_by_course_and_id(
+                course_id=course_id, chapter_id=chapter_id, user_id=user_id
+            )
+            if revert_chapter is not None and revert_chapter.status == "generating":
+                await cleanup_repo.update(
+                    revert_chapter,
+                    status=previous_status,
+                    generating_started_at=None,
+                )
+            await cleanup_session.commit()
+
     @staticmethod
     def _is_strict_lock_guard_env() -> bool:
-        env_val = (getattr(settings, "app_env", "") or "").strip().lower()
-        return (
-            env_val in {"test", "testing", "dev", "development", "local"}
-            or bool(getattr(settings, "debug", False))
-            or "PYTEST_CURRENT_TEST" in os.environ
-        )
+        return _is_strict_lock_guard_env()
 
     def _assert_lock_held(self, course_id: uuid.UUID | None) -> None:
         """Enforce that ChapterRepository mutations happen inside acquire_course_lock()."""
-        session_info = getattr(self.session, "info", None)
-        held = session_info.get(CHAPTER_LOCK_SESSION_INFO_KEY) if isinstance(session_info, dict) else None
-        if isinstance(held, set) and (course_id in held if course_id is not None else bool(held)):
-            return
-
-        msg = (
-            f"Course chapter mutation attempted without holding acquire_course_lock("
-            f"course_id={course_id})."
-        )
-        if self._is_strict_lock_guard_env():
-            raise ChapterLockRequiredError(msg)
-        logger.warning(msg)
+        assert_course_chapter_lock_held(self.session, course_id)
 
     async def create(
         self,
@@ -361,6 +399,7 @@ class ChapterRepository:
             "end_chunk_index",
             "source_mode",
             "status",
+            "generating_started_at",
             "is_edited",
             "clo_ids",
             "summary_scope_mode",
@@ -409,6 +448,7 @@ __all__ = [
     "CHAPTER_LOCK_SESSION_INFO_KEY",
     "ChapterRepository",
     "CourseChapter",
+    "assert_course_chapter_lock_held",
     "effective_origin_mode",
     "get_chapter_repo",
 ]

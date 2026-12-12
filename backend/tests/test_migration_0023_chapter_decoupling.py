@@ -39,7 +39,11 @@ def test_alembic_has_single_head_0023_and_orm_fields_declared() -> None:
     cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["0023_chapter_decoupling_expand"]
+    assert heads == ["0024_generating_started_at"]
+
+    rev_0024 = script.get_revision("0024_generating_started_at")
+    assert rev_0024 is not None
+    assert rev_0024.down_revision == "0023_chapter_decoupling_expand"
 
     rev = script.get_revision("0023_chapter_decoupling_expand")
     assert rev is not None
@@ -49,7 +53,13 @@ def test_alembic_has_single_head_0023_and_orm_fields_declared() -> None:
         assert hasattr(Course, col)
     for col in ("based_on_structure_version", "summary_generation_seq"):
         assert hasattr(CourseSummary, col)
-    for col in ("origin_mode", "content_version", "summary_based_on_version", "summary_generation_seq"):
+    for col in (
+        "origin_mode",
+        "content_version",
+        "summary_based_on_version",
+        "summary_generation_seq",
+        "generating_started_at",
+    ):
         assert hasattr(CourseChapter, col)
     assert hasattr(QuestionBank, "chapter_id")
     assert hasattr(Document, "target_chapter_id")
@@ -77,7 +87,7 @@ async def test_postgres_migration_0023_schema_and_safe_downgrade(monkeypatch: py
     try:
         async with engine.begin() as conn:
             ver = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert ver == "0023_chapter_decoupling_expand"
+            assert ver == "0024_generating_started_at"
 
             cols = (
                 await conn.execute(
@@ -95,7 +105,8 @@ async def test_postgres_migration_0023_schema_and_safe_downgrade(monkeypatch: py
                             ))
                             OR (table_name = 'course_chapters' AND column_name IN (
                               'origin_mode', 'content_version',
-                              'summary_based_on_version', 'summary_generation_seq'
+                              'summary_based_on_version', 'summary_generation_seq',
+                              'generating_started_at'
                             ))
                             OR (table_name = 'question_banks' AND column_name = 'chapter_id')
                             OR (table_name = 'documents' AND column_name IN (
@@ -115,6 +126,7 @@ async def test_postgres_migration_0023_schema_and_safe_downgrade(monkeypatch: py
                 ("course_chapters", "content_version"),
                 ("course_chapters", "summary_based_on_version"),
                 ("course_chapters", "summary_generation_seq"),
+                ("course_chapters", "generating_started_at"),
                 ("question_banks", "chapter_id"),
                 ("documents", "target_chapter_id"),
                 ("documents", "chapters_processed_at"),
@@ -172,17 +184,17 @@ async def test_postgres_migration_0023_schema_and_safe_downgrade(monkeypatch: py
             ver_down = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
             assert ver_down == "0022_add_search_hotpath_indexes"
 
-        res_up = await _run_alembic(db_url, "upgrade", "0023_chapter_decoupling_expand")
+        res_up = await _run_alembic(db_url, "upgrade", "head")
         assert res_up.returncode == 0, res_up.stderr
         async with engine.begin() as conn:
             ver_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert ver_up == "0023_chapter_decoupling_expand"
+            assert ver_up == "0024_generating_started_at"
     finally:
         async with engine.begin() as conn:
             await conn.execute(text("DELETE FROM users WHERE id = :uid"), {"uid": user_id})
             ver_now = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-        if ver_now != "0023_chapter_decoupling_expand":
-            await _run_alembic(db_url, "upgrade", "0023_chapter_decoupling_expand")
+        if ver_now != "0024_generating_started_at":
+            await _run_alembic(db_url, "upgrade", "head")
         await engine.dispose()
 
 

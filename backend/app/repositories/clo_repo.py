@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.models.clo import ChapterCLOMapping, CourseCLO
+from app.repositories.chapter_repo import assert_course_chapter_lock_held
 
 
 class CLORepository:
@@ -209,6 +210,7 @@ class CLORepository:
         clo_ids: list[uuid.UUID],
     ) -> list[CourseCLO]:
         """Atomically replace CLO mappings for a chapter after verifying tenant ownership."""
+        assert_course_chapter_lock_held(self.session, course_id)
         valid_clos = await self.list_by_ids(
             clo_ids=list(dict.fromkeys(clo_ids)),
             course_id=course_id,
@@ -229,6 +231,7 @@ class CLORepository:
         user_id: uuid.UUID,
     ) -> dict[uuid.UUID, list[CourseCLO]]:
         """Batch-replace CLO mappings for multiple chapters in 1 SELECT + 1 DELETE + bulk INSERT (P5.5)."""
+        assert_course_chapter_lock_held(self.session, course_id)
         if not chapter_to_clo_ids:
             return {}
         all_clo_ids = list(
