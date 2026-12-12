@@ -239,6 +239,16 @@ docker compose -f docker-compose.azure.yml logs backend --since 24h | grep rate_
   - Lần `21`: **`HTTP 429`**, `Retry-After: 54`, `X-RateLimit-Limit: 20`, `X-RateLimit-Remaining: 0`, response JSON: `{"success":false,"error":{"code":"RATE_LIMIT_EXCEEDED","message":"Bạn thao tác hơi nhanh, vui lòng thử lại sau 54 giây.","details":{"policy":"heavy_io","limit":20,"retry_after":54}}}`.
 - **Kiểm chứng UI & Log VM**: Khi `Remaining = 0` và bấm **Xuất → Tải PDF — Chỉ đề bài** trên `/practice`, request trả `429` (`Retry-After: 31`) và giao diện hiển thị toast thân thiện **`Không thể xuất tệp PDF`** — **`Bạn thao tác hơi nhanh, vui lòng thử lại sau 31 giây.`**; log container `edusense-backend` ghi nhận đầy đủ `rate_limit_blocked policy=heavy_io count=21 limit=20`.
 
+### 7.3. Tái kiểm chứng Production (`2026-12-12`, [báo cáo chi tiết](../qa/smoke-test-prod-2026-12-12.md))
+
+- **Nén dữ liệu (`Accept-Encoding: zstd, gzip` vs `identity`)**:
+  - `GET /api/v1/documents?course_id=923b27d1-c049-4952-b83e-2d33452c1f9e&limit=50`: `937 B` → **`554 B`** (`Content-Encoding: zstd`, giảm **`40,9%`**).
+  - `GET /api/v1/courses?limit=50`: `632 B` → **`436 B`** (`Content-Encoding: zstd`, giảm **`31,0%`**).
+  - `GET /api/v1/question-banks?limit=50`: `116 B` → `116 B` (không nén do `< 1.000 B`).
+- **Rate Limit (`X-RateLimit-*` & `heavy_io` burst)**:
+  - Các API `/courses`, `/question-banks`, `/usage/summary` đều trả `X-RateLimit-Limit: 300`, `X-RateLimit-Remaining: 299 → 297`, `X-RateLimit-Reset: 1797067761`.
+  - Burst Export PDF (`heavy_io = 20/phút`): lần gọi thứ 21 trong cửa sổ 60s trả **`HTTP 429`**, `Retry-After: 58`, `X-RateLimit-Remaining: 0`, `code: "RATE_LIMIT_EXCEEDED"`.
+
 ---
 
 ## 8. Tóm tắt Kiểm chứng Kỹ thuật (Mục E)
