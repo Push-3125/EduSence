@@ -39,10 +39,10 @@ def upgrade() -> None:
         sa.Column("summary_generation_seq", sa.BigInteger(), server_default="0", nullable=False),
     )
 
-    # 3. course_chapters: origin_mode + per-chapter content CAS counters + syllabus_outline mode
+    # 3. course_chapters: origin_mode (nullable in Expand) + per-chapter CAS counters + syllabus_outline mode
     op.add_column(
         "course_chapters",
-        sa.Column("origin_mode", sa.String(length=30), server_default="lecture_1to1", nullable=False),
+        sa.Column("origin_mode", sa.String(length=30), nullable=True),
     )
     op.add_column(
         "course_chapters",
@@ -66,7 +66,7 @@ def upgrade() -> None:
     op.create_check_constraint(
         "ck_course_chapters_origin_mode",
         "course_chapters",
-        "origin_mode IN ('lecture_1to1', 'textbook_toc', 'syllabus_outline')",
+        "origin_mode IS NULL OR origin_mode IN ('lecture_1to1', 'textbook_toc', 'syllabus_outline')",
     )
 
     # 4. question_banks: canonical chapter_id FK + index
@@ -134,14 +134,28 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["source_chapter_id"], ["course_chapters.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["target_chapter_id"], ["course_chapters.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint(
-            "source_chapter_id", "target_chapter_id", name="uq_chapter_match_suggestions_pair"
-        ),
+    )
+    op.create_index(
+        "uq_chapter_match_suggestions_pending_pair",
+        "chapter_match_suggestions",
+        ["course_id", "source_chapter_id", "target_chapter_id"],
+        unique=True,
+        postgresql_where=sa.text("status = 'pending'"),
     )
     op.create_index(
         "idx_chapter_match_suggestions_course_status",
         "chapter_match_suggestions",
         ["course_id", "status"],
+    )
+    op.create_index(
+        "idx_chapter_match_suggestions_source_chapter_id",
+        "chapter_match_suggestions",
+        ["source_chapter_id"],
+    )
+    op.create_index(
+        "idx_chapter_match_suggestions_target_chapter_id",
+        "chapter_match_suggestions",
+        ["target_chapter_id"],
     )
 
 
@@ -160,7 +174,16 @@ def downgrade() -> None:
         )
 
     op.drop_index(
+        "idx_chapter_match_suggestions_target_chapter_id", table_name="chapter_match_suggestions"
+    )
+    op.drop_index(
+        "idx_chapter_match_suggestions_source_chapter_id", table_name="chapter_match_suggestions"
+    )
+    op.drop_index(
         "idx_chapter_match_suggestions_course_status", table_name="chapter_match_suggestions"
+    )
+    op.drop_index(
+        "uq_chapter_match_suggestions_pending_pair", table_name="chapter_match_suggestions"
     )
     op.drop_table("chapter_match_suggestions")
 

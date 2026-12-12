@@ -76,8 +76,8 @@ class CourseChapter(Base):
     source_mode: Mapped[str] = mapped_column(
         String(30), default="lecture_1to1", server_default="lecture_1to1", nullable=False
     )
-    origin_mode: Mapped[str] = mapped_column(
-        String(30), default="lecture_1to1", server_default="lecture_1to1", nullable=False
+    origin_mode: Mapped[str | None] = mapped_column(
+        String(30), nullable=True
     )
     status: Mapped[str] = mapped_column(
         String(20), default="ready", server_default="ready", nullable=False
@@ -110,7 +110,7 @@ class CourseChapter(Base):
     course: Mapped[Course] = relationship("Course", lazy="select")
     user: Mapped[User] = relationship("User", lazy="select")
     source_document: Mapped[Document | None] = relationship(
-        "Document", foreign_keys=[source_document_id], lazy="select"
+        "Document", foreign_keys=[source_document_id], post_update=True, lazy="select"
     )
 
     __table_args__ = (
@@ -122,7 +122,7 @@ class CourseChapter(Base):
             name="ck_course_chapters_source_mode",
         ),
         CheckConstraint(
-            "origin_mode IN ('lecture_1to1', 'textbook_toc', 'syllabus_outline')",
+            "origin_mode IS NULL OR origin_mode IN ('lecture_1to1', 'textbook_toc', 'syllabus_outline')",
             name="ck_course_chapters_origin_mode",
         ),
         CheckConstraint(
@@ -176,10 +176,17 @@ class ChapterMatchSuggestion(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint(
-            "source_chapter_id", "target_chapter_id", name="uq_chapter_match_suggestions_pair"
+        Index(
+            "uq_chapter_match_suggestions_pending_pair",
+            "course_id",
+            "source_chapter_id",
+            "target_chapter_id",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
         ),
         Index("idx_chapter_match_suggestions_course_status", "course_id", "status"),
+        Index("idx_chapter_match_suggestions_source_chapter_id", "source_chapter_id"),
+        Index("idx_chapter_match_suggestions_target_chapter_id", "target_chapter_id"),
         CheckConstraint(
             "status IN ('pending', 'accepted', 'rejected')",
             name="ck_chapter_match_suggestions_status",

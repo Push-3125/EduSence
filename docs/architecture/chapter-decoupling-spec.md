@@ -76,7 +76,7 @@ Tách rõ 2 pha để tránh giữ lock DB khi gọi AI/embedding và tránh vò
 
 ### 2.7. Mở khóa Bài thi Tổng kết (`Final Exam Unlock`)
 - Định nghĩa "chương cuối" là **chương cuối có nội dung luyện tập thực sự** (có `QuestionBank` hoặc `questions` gắn với chương), bỏ qua `syllabus_outline` rỗng, chương có `has_source_chunks = False` hoặc slide phụ chưa luyện tập.
-- Lưu đơn điệu `courses.final_exam_unlocked_at`: một khi học viên đã mở khóa bài thi tổng kết cho môn học, không bao giờ bị khóa lại khi cấu trúc chương thay đổi hoặc khi tải thêm tài liệu mới.
+- Lưu đơn điệu `courses.final_exam_unlocked_at`: một khi học viên đã mở khóa bài thi tổng kết cho môn học, không bao giờ bị khóa lại khi cấu trúc chương thay đổi hoặc khi tải thêm tài liệu mới. *(Đã xác nhận trên `courses`: mỗi bản ghi `Course` gắn chặt 1 `user_id NOT NULL` là không gian học tập cá nhân, tương đồng với `courses.final_exam_prompted_at`, nên cột trên `courses` đã mang ngữ nghĩa theo từng học viên.)*
 
 ---
 
@@ -84,7 +84,7 @@ Tách rõ 2 pha để tránh giữ lock DB khi gọi AI/embedding và tránh vò
 
 | Commit | Phạm vi & Mục tiêu |
 | :-: | :--- |
-| **1** | **Expand Migration `0023` + ORM Models**: thêm `origin_mode`, các cột version/seq, `courses.final_exam_unlocked_at`, `question_banks.chapter_id`, `documents.target_chapter_id`/`chapters_processed_at`, bảng `chapter_match_suggestions`, nới `ck_course_chapters_source_mode`. **Giữ nguyên** `start/end_chunk_index` và **không đổi hành vi runtime**. `downgrade()` chặn fabricate dữ liệu nếu còn `syllabus_outline`. |
+| **1** | **Expand Migration `0023` + ORM Models**: thêm `origin_mode` (nullable ở Expand — code đọc dùng `COALESCE(origin_mode, source_mode)` để bản `0022` rollback không ghi nhầm), các cột version/seq với `server_default` đầy đủ, `courses.final_exam_unlocked_at`, `question_banks.chapter_id`, `documents.target_chapter_id`/`chapters_processed_at`, `post_update=True` trên `CourseChapter.source_document`, bảng `chapter_match_suggestions` với partial unique index cho `status = 'pending'`, nới `ck_course_chapters_source_mode`. **Giữ nguyên** `start/end_chunk_index` và **không đổi hành vi runtime**. `downgrade()` chặn fabricate dữ liệu nếu còn `syllabus_outline`. |
 | **2** | **Concurrency & Security Guard**: helper `acquire_course_chapter_lock`, `SET LOCAL lock_timeout = '3s'` cho HTTP kèm trả `409`/`503`, kiểm tra IDOR cho `target_chapter_id`, gắn lock vào mọi luồng ghi chương. |
 | **3** | **Batch Backfill + Multi-doc Read Path**: script backfill độc lập (ngoài Alembic) cập nhật `document_chunks.chapter_id` theo batch (phát hiện & log range chồng nhau, `VACUUM ANALYZE`) và `question_banks.chapter_id` (yêu cầu khớp đồng thời cả `chapter_index` + `chapter_name` chuẩn hóa, đối chiếu chéo `questions.chapter_id`; lệch thì giữ `NULL` và xuất báo cáo). Đổi read path `summarize_chapter()` sang `chapter_id` (`70/30` token budget + spillover, fallback range dữ liệu cũ, chặn `chunk_count == 0` phía server). |
 | **4** | **Version Counter & CAS**: tăng `chapter_structure_version` / `content_version` ở mọi điểm thay đổi; ghi CAS với `<=` + `summary_generation_seq` cho tóm tắt tổng quan và tóm tắt chương. |

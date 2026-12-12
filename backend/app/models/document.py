@@ -25,6 +25,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 
 if TYPE_CHECKING:
+    from app.models.chapter import CourseChapter
     from app.models.course import Course
     from app.models.user import User
 
@@ -83,6 +84,9 @@ class Document(Base):
 
     user: Mapped["User"] = relationship("User", lazy="select")
     course: Mapped["Course | None"] = relationship("Course", lazy="select")
+    target_chapter: Mapped["CourseChapter | None"] = relationship(
+        "CourseChapter", foreign_keys=[target_chapter_id], lazy="select"
+    )
 
     __table_args__ = (
         UniqueConstraint("id", "user_id", name="uq_documents_id_user"),
