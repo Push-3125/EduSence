@@ -55,6 +55,11 @@ class QuestionBank(Base):
         ForeignKey("documents.id", ondelete="SET NULL"),
         nullable=True,
     )
+    chapter_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("course_chapters.id", name="fk_question_banks_chapter", ondelete="SET NULL"),
+        nullable=True,
+    )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     bank_type: Mapped[str] = mapped_column(
@@ -113,6 +118,7 @@ class QuestionBank(Base):
         Index("idx_question_banks_course_preset", "course_id", "preset_type"),
         Index("idx_question_banks_user_status_count", "user_id", "status", "question_count"),
         Index("idx_question_banks_document_id", "document_id"),
+        Index("idx_question_banks_chapter_id", "chapter_id"),
     )
 
 

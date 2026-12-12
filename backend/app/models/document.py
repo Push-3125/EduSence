@@ -62,6 +62,14 @@ class Document(Base):
     document_role: Mapped[str] = mapped_column(
         String(30), default="lecture", server_default="lecture", nullable=False
     )
+    target_chapter_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("course_chapters.id", name="fk_documents_target_chapter", ondelete="SET NULL"),
+        nullable=True,
+    )
+    chapters_processed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     notebook_source_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     notebook_sync_status: Mapped[str] = mapped_column(
         String(20), default="PENDING", server_default="PENDING", nullable=False
@@ -79,6 +87,7 @@ class Document(Base):
     __table_args__ = (
         UniqueConstraint("id", "user_id", name="uq_documents_id_user"),
         Index("idx_documents_course_id", "course_id"),
+        Index("idx_documents_target_chapter_id", "target_chapter_id"),
         Index("idx_documents_user_created", "user_id", text("created_at DESC")),
         Index("idx_documents_user_status_created", "user_id", "status", text("created_at DESC")),
         Index("idx_documents_status_updated_at", "status", "updated_at"),

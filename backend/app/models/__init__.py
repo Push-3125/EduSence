@@ -4,7 +4,7 @@ from app.core.database import Base
 from app.models.ai_usage import AIUsageLog
 from app.models.audit import AuditSecurityEvent, LoginAttempt, SystemSetting
 from app.models.batch_checkpoint import BatchJobCheckpoint
-from app.models.chapter import CourseChapter
+from app.models.chapter import ChapterMatchSuggestion, CourseChapter
 from app.models.chat import AIConversation, AIMessage
 from app.models.chunk import DocumentChunk
 from app.models.citation import AnswerCitation
@@ -35,6 +35,7 @@ __all__ = [
     "LoginAttempt",
     "SystemSetting",
     "BatchJobCheckpoint",
+    "ChapterMatchSuggestion",
     "CourseChapter",
     "AIConversation",
     "AIMessage",

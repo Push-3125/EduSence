@@ -63,7 +63,13 @@ class Course(Base):
     reference_mode: Mapped[str] = mapped_column(
         String(30), default="content_driven", server_default="content_driven", nullable=False
     )
+    chapter_structure_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     final_exam_prompted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    final_exam_unlocked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(

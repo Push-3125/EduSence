@@ -7,11 +7,13 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -64,6 +66,12 @@ class CourseSummary(Base):
     )
     summary_scope_mode: Mapped[str] = mapped_column(
         String(30), default="document_outline", server_default="document_outline", nullable=False
+    )
+    based_on_structure_version: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    summary_generation_seq: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

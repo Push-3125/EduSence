@@ -7,9 +7,11 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -74,6 +76,9 @@ class CourseChapter(Base):
     source_mode: Mapped[str] = mapped_column(
         String(30), default="lecture_1to1", server_default="lecture_1to1", nullable=False
     )
+    origin_mode: Mapped[str] = mapped_column(
+        String(30), default="lecture_1to1", server_default="lecture_1to1", nullable=False
+    )
     status: Mapped[str] = mapped_column(
         String(20), default="ready", server_default="ready", nullable=False
     )
@@ -86,6 +91,15 @@ class CourseChapter(Base):
     summary_scope_mode: Mapped[str] = mapped_column(
         String(30), default="chapter_current", server_default="chapter_current", nullable=False
     )
+    content_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    summary_based_on_version: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    summary_generation_seq: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default="0", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -95,15 +109,21 @@ class CourseChapter(Base):
 
     course: Mapped[Course] = relationship("Course", lazy="select")
     user: Mapped[User] = relationship("User", lazy="select")
-    source_document: Mapped[Document | None] = relationship("Document", lazy="select")
+    source_document: Mapped[Document | None] = relationship(
+        "Document", foreign_keys=[source_document_id], lazy="select"
+    )
 
     __table_args__ = (
         UniqueConstraint("course_id", "chapter_index", name="uq_course_chapters_course_index"),
         Index("idx_course_chapters_course_id", "course_id"),
         Index("idx_course_chapters_source_document_id", "source_document_id"),
         CheckConstraint(
-            "source_mode IN ('lecture_1to1', 'textbook_toc')",
+            "source_mode IN ('lecture_1to1', 'textbook_toc', 'syllabus_outline')",
             name="ck_course_chapters_source_mode",
+        ),
+        CheckConstraint(
+            "origin_mode IN ('lecture_1to1', 'textbook_toc', 'syllabus_outline')",
+            name="ck_course_chapters_origin_mode",
         ),
         CheckConstraint(
             "status IN ('pending', 'generating', 'ready', 'failed')",
@@ -116,6 +136,58 @@ class CourseChapter(Base):
     )
 
 
+class ChapterMatchSuggestion(Base):
+    """Pending manual confirmation suggestion when chapter auto-alignment is ambiguous."""
+
+    __tablename__ = "chapter_match_suggestions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    course_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("courses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_chapter_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("course_chapters.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    target_chapter_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("course_chapters.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    similarity_score: Mapped[float] = mapped_column(Float, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(20), default="pending", server_default="pending", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "source_chapter_id", "target_chapter_id", name="uq_chapter_match_suggestions_pair"
+        ),
+        Index("idx_chapter_match_suggestions_course_status", "course_id", "status"),
+        CheckConstraint(
+            "status IN ('pending', 'accepted', 'rejected')",
+            name="ck_chapter_match_suggestions_status",
+        ),
+    )
+
+
 __all__ = [
+    "ChapterMatchSuggestion",
     "CourseChapter",
 ]
