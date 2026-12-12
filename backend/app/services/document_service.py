@@ -24,7 +24,9 @@ from app.clients.storage_client import (
     get_storage_client,
 )
 from app.core.config import settings
+from app.core.errors import ChapterLockTimeoutError
 from app.core.interfaces import EmbeddingAdapterProtocol
+from app.repositories.chapter_repo import ChapterRepository, get_chapter_repo
 from app.repositories.chunk_repo import (
     DocumentChunkRepository,
     get_chunk_repo,
@@ -112,6 +114,10 @@ class DocumentNotFoundError(DocumentServiceError):
     """Raised when a document is not found or does not belong to the user."""
 
 
+class TargetChapterNotFoundError(DocumentServiceError):
+    """Raised when target_chapter_id does not exist in the specified course for this user."""
+
+
 class DocumentValidationError(DocumentServiceError):
     """Raised when document input fails domain validation rules."""
 
@@ -187,6 +193,7 @@ class DocumentDTO:
     download_url: str | None = None
     tags: list[str] = field(default_factory=list)
     document_role: str = "lecture"
+    target_chapter_id: uuid.UUID | None = None
     notebook_source_id: str | None = None
     notebook_sync_status: str = "PENDING"
     is_scanned_pdf: bool = False
@@ -327,6 +334,7 @@ def _to_dto(
         download_url=download_url,
         tags=tags or [],
         document_role=getattr(document, "document_role", None) or "lecture",
+        target_chapter_id=getattr(document, "target_chapter_id", None),
         notebook_source_id=getattr(document, "notebook_source_id", None),
         notebook_sync_status=getattr(document, "notebook_sync_status", None) or "PENDING",
         is_scanned_pdf=is_scanned,
@@ -352,6 +360,7 @@ class DocumentService:
         extraction_service: ExtractionService | None = None,
         chunking_service: ChunkingService | None = None,
         tag_repo: TagRepository | None = None,
+        chapter_repo: ChapterRepository | None = None,
     ) -> None:
         self.document_repo = document_repo
         self.course_repo = course_repo
@@ -361,6 +370,7 @@ class DocumentService:
         self.extraction_service = extraction_service
         self.chunking_service = chunking_service
         self.tag_repo = tag_repo
+        self.chapter_repo = chapter_repo
 
     def _get_extraction_service(self) -> ExtractionService:
         if self.extraction_service is None:
@@ -397,6 +407,7 @@ class DocumentService:
         course_id: uuid.UUID | None = None,
         document_role: str | None = None,
         plan_code: str = "free",
+        target_chapter_id: uuid.UUID | None = None,
     ) -> DocumentDTO:
         """Validate, store, and persist a new study document upload.
 
@@ -506,11 +517,28 @@ class DocumentService:
                 plan_code=entitlements.plan_code,
             )
 
-        # 4. Verify course ownership if course_id provided
+        # 4. Verify course ownership (and optional target chapter IDOR check — NO DB lock held during MinIO I/O)
+        if target_chapter_id is not None and course_id is None:
+            raise DocumentValidationError("course_id is required when target_chapter_id is provided.")
+
         if course_id is not None:
             course = await self.course_repo.get_by_id_and_user(course_id=course_id, user_id=user_id)
             if not course:
                 raise CourseNotFoundError(f"Course '{course_id}' was not found.")
+            if target_chapter_id is not None:
+                if self.chapter_repo is None:
+                    raise DocumentServiceError(
+                        "ChapterRepository is required when target_chapter_id is specified."
+                    )
+                target_chapter = await self.chapter_repo.get_by_course_and_id(
+                    course_id=course_id,
+                    chapter_id=target_chapter_id,
+                    user_id=user_id,
+                )
+                if target_chapter is None:
+                    raise TargetChapterNotFoundError(
+                        f"Target chapter '{target_chapter_id}' was not found in course '{course_id}'."
+                    )
 
         # 5. Determine title
         clean_title: str
@@ -559,37 +587,28 @@ class DocumentService:
         # 8. Persist metadata in PostgreSQL
         try:
             create_params = inspect.signature(self.document_repo.create).parameters
-            supports_role = "document_role" in create_params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in create_params.values()
-            )
-            if supports_role:
-                document = await self.document_repo.create(
-                    id=doc_id,
-                    user_id=user_id,
-                    course_id=course_id,
-                    title=clean_title,
-                    original_file_name=clean_orig_name,
-                    storage_object_key=storage_key,
-                    file_type=canonical_mime,
-                    file_size_bytes=file_size,
-                    page_count=detected_pages,
-                    status="pending",
-                    document_role=resolved_role,
-                )
-            else:
-                document = await self.document_repo.create(
-                    id=doc_id,
-                    user_id=user_id,
-                    course_id=course_id,
-                    title=clean_title,
-                    original_file_name=clean_orig_name,
-                    storage_object_key=storage_key,
-                    file_type=canonical_mime,
-                    file_size_bytes=file_size,
-                    page_count=detected_pages,
-                    status="pending",
-                )
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in create_params.values())
+            create_kwargs: dict[str, object] = {
+                "id": doc_id,
+                "user_id": user_id,
+                "course_id": course_id,
+                "title": clean_title,
+                "original_file_name": clean_orig_name,
+                "storage_object_key": storage_key,
+                "file_type": canonical_mime,
+                "file_size_bytes": file_size,
+                "page_count": detected_pages,
+                "status": "pending",
+            }
+            if has_var_kw or "document_role" in create_params:
+                create_kwargs["document_role"] = resolved_role
+            if (has_var_kw or "target_chapter_id" in create_params) and target_chapter_id is not None:
+                create_kwargs["target_chapter_id"] = target_chapter_id
+            document = await self.document_repo.create(**create_kwargs)  # type: ignore[arg-type]
+            if "document_role" not in create_params and not has_var_kw:
                 document.document_role = resolved_role
+            if target_chapter_id is not None and "target_chapter_id" not in create_params and not has_var_kw:
+                document.target_chapter_id = target_chapter_id
         except Exception:
             # Avoid orphaned objects in MinIO on DB error
             logger.error("Database persistence failed for document '%s'; rolling back storage upload", doc_id)
@@ -839,27 +858,46 @@ class DocumentService:
         if not document:
             raise DocumentNotFoundError(f"Document '{document_id}' was not found.")
 
+        doc_course_id = document.course_id
+        # Lock course structure and re-fetch fresh row BEFORE mutating/deleting DB metadata.
+        # Commit (releasing lock) BEFORE calling MinIO so MinIO I/O never holds DB locks
+        # and a DB failure never leaves a dangling row pointing at a deleted storage object.
+        if doc_course_id is not None and self.chapter_repo is not None:
+            lock_fn = getattr(self.chapter_repo, "acquire_course_lock", None)
+            if callable(lock_fn):
+                await lock_fn(doc_course_id, lock_timeout_ms=3000)
+                document = await self.document_repo.get_by_id_and_user(
+                    document_id=document_id,
+                    user_id=user_id,
+                )
+                if not document:
+                    raise DocumentNotFoundError(f"Document '{document_id}' was not found.")
+
         doc_id = document.id
         doc_course_id = document.course_id
+        storage_key = document.storage_object_key
         doc_source_id = getattr(document, "notebook_source_id", None)
         should_sync_delete = doc_course_id is not None and (
             document.status == "embedded" or bool(doc_source_id)
         )
 
-        # Delete object from MinIO off the asyncio event loop
+        # Delete metadata row from PostgreSQL first and commit (releasing advisory lock)
+        await self.document_repo.delete(document)
+        db_session = getattr(self.document_repo, "session", None)
+        if db_session is not None and hasattr(db_session, "commit"):
+            commit_res = db_session.commit()
+            if inspect.isawaitable(commit_res):
+                await commit_res
+
+        # Delete object from MinIO AFTER DB commit off the asyncio event loop
         try:
-            await asyncio.to_thread(
-                self.storage_client.delete_file, document.storage_object_key
-            )
+            await asyncio.to_thread(self.storage_client.delete_file, storage_key)
         except (StorageError, OSError) as exc:
             logger.warning(
                 "Failed to delete storage object '%s' during document deletion: %s",
-                document.storage_object_key,
+                storage_key,
                 exc,
             )
-
-        # Delete metadata row from PostgreSQL
-        await self.document_repo.delete(document)
 
         if should_sync_delete:
             self._enqueue_notebooklm_sync_safe(
@@ -1453,6 +1491,7 @@ def get_document_service(
     extraction_service: Annotated[ExtractionService, Depends(get_extraction_service)],
     chunking_service: Annotated[ChunkingService, Depends(get_chunking_service)],
     tag_repo: Annotated[TagRepository, Depends(get_tag_repo)],
+    chapter_repo: Annotated[ChapterRepository, Depends(get_chapter_repo)],
 ) -> DocumentService:
     """FastAPI dependency provider for DocumentService."""
     return DocumentService(
@@ -1464,6 +1503,7 @@ def get_document_service(
         extraction_service=extraction_service,
         chunking_service=chunking_service,
         tag_repo=tag_repo,
+        chapter_repo=chapter_repo,
     )
 
 
@@ -1471,6 +1511,7 @@ __all__ = [
     "ALLOWED_EXTENSIONS",
     "ALLOWED_MIME_TYPES",
     "MAX_FILE_SIZE_BYTES",
+    "ChapterLockTimeoutError",
     "CourseNotFoundError",
     "DocumentDTO",
     "DocumentIngestionError",
@@ -1482,6 +1523,7 @@ __all__ = [
     "TagAlreadyExistsError",
     "TagDTO",
     "TagNotFoundError",
+    "TargetChapterNotFoundError",
     "UnsupportedFileTypeError",
     "get_document_service",
     "validate_file_type",

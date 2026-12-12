@@ -26,6 +26,7 @@ from app.schemas.clos import (
 from app.services.auth_service import UserDTO
 from app.services.clo_service import (
     CLODTO,
+    ChapterLockTimeoutError,
     CLOChapterNotFoundError,
     CLOConflictError,
     CLOCourseNotFoundError,
@@ -169,6 +170,8 @@ async def auto_map_course_clos(
         )
     except CLOCourseNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Course not found.") from exc
+    except ChapterLockTimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except QuotaExceededError as exc:
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
     except QuotaServiceUnavailableError as exc:
@@ -217,6 +220,8 @@ async def set_chapter_clos(
         )
     except (CLOCourseNotFoundError, CLOChapterNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ChapterLockTimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return CLOListResponse(
         success=True,
         data=[_to_clo_data(i) for i in items],

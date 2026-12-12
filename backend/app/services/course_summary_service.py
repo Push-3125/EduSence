@@ -600,6 +600,20 @@ class CourseSummaryService:
         preserve_existing_outline = (
             clean_scope != "document_outline" and existing_summary is not None
         )
+        existing_summary_id = getattr(existing_summary, "id", None)
+        will_sync_chapters = (
+            self.chapter_repo is not None
+            and clean_scope == "document_outline"
+            and not existing_chapters
+        )
+        if will_sync_chapters and self.chapter_repo is not None:
+            lock_fn = getattr(self.chapter_repo, "acquire_course_lock", None)
+            if callable(lock_fn):
+                await lock_fn(course_id, lock_timeout_ms=3000)
+                existing_chapters = await self.chapter_repo.list_by_course(
+                    course_id=course_id, user_id=user_id
+                )
+
         summary: Any | None = None
         if not preserve_existing_outline:
             summary = await self.summary_repo.upsert_summary(
@@ -685,7 +699,7 @@ class CourseSummaryService:
 
         now_utc = datetime.now(UTC)
         return CourseSummaryDTO(
-            id=getattr(existing_summary, "id", uuid.uuid4()),
+            id=existing_summary_id or uuid.uuid4(),
             course_id=course_id,
             user_id=user_id,
             overview=overview_text,

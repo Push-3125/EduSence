@@ -37,6 +37,7 @@ from app.services.chapter_service import (
     ChapterCourseNotFoundError,
     ChapterEditedConflictError,
     ChapterGroundingError,
+    ChapterLockTimeoutError,
     ChapterNotFoundError,
     ChapterService,
     ChapterServiceError,
@@ -540,7 +541,7 @@ async def generate_course_summary(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (NoEmbeddedDocumentsError, InvalidCourseSummaryScopeModeError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    except (CourseSummaryLockConflictError, CourseSummaryEditedConflictError) as exc:
+    except (CourseSummaryLockConflictError, CourseSummaryEditedConflictError, ChapterLockTimeoutError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except QuotaExceededError as exc:
         raise HTTPException(
@@ -728,7 +729,7 @@ async def summarize_course_chapter(
         )
     except (ChapterCourseNotFoundError, ChapterNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except ChapterEditedConflictError as exc:
+    except (ChapterEditedConflictError, ChapterLockTimeoutError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except QuotaExceededError as exc:
         raise HTTPException(
@@ -787,6 +788,8 @@ async def edit_course_chapter_summary(
         )
     except (ChapterCourseNotFoundError, ChapterNotFoundError) as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ChapterLockTimeoutError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ChapterGroundingError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)

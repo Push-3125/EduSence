@@ -35,6 +35,7 @@ class DocumentRepository:
         document_role: str = "lecture",
         notebook_source_id: str | None = None,
         notebook_sync_status: str = "PENDING",
+        target_chapter_id: uuid.UUID | None = None,
     ) -> Document:
         """Create and persist a new document metadata record.
 
@@ -73,6 +74,7 @@ class DocumentRepository:
             document_role=document_role,
             notebook_source_id=notebook_source_id,
             notebook_sync_status=notebook_sync_status,
+            target_chapter_id=target_chapter_id,
         )
         self.session.add(doc)
         await self.session.flush()

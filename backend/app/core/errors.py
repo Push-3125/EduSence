@@ -141,6 +141,21 @@ class PlanLimitExceededError(Exception):
         self.plan_code = (plan_code or "free").strip().lower()
 
 
+class ChapterLockTimeoutError(Exception):
+    """Raised when a course chapter advisory lock cannot be acquired within lock_timeout."""
+
+    def __init__(
+        self,
+        message: str = "Khóa học đang có thay đổi cấu trúc chương, vui lòng thử lại.",
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+
+
+class ChapterLockRequiredError(RuntimeError):
+    """Raised when a ChapterRepository write occurs without an active course advisory lock."""
+
+
 from app.core.ai_types import sanitize_error_message  # noqa: E402
 
 logger = logging.getLogger("edusense.errors")

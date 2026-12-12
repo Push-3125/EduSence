@@ -30,6 +30,7 @@ from app.schemas.documents import (
 )
 from app.services.auth_service import UserDTO
 from app.services.document_service import (
+    ChapterLockTimeoutError,
     CourseNotFoundError,
     DocumentDTO,
     DocumentNotFoundError,
@@ -38,6 +39,7 @@ from app.services.document_service import (
     DocumentValidationError,
     FileTooLargeError,
     TagNotFoundError,
+    TargetChapterNotFoundError,
     UnsupportedFileTypeError,
     get_document_service,
 )
@@ -78,6 +80,7 @@ def _to_document_data(dto: DocumentDTO) -> DocumentData:
         download_url=dto.download_url,
         tags=dto.tags,
         document_role=dto.document_role,
+        target_chapter_id=dto.target_chapter_id,
         notebook_source_id=dto.notebook_source_id,
         notebook_sync_status=dto.notebook_sync_status,
         is_scanned_pdf=dto.is_scanned_pdf,
@@ -115,6 +118,10 @@ async def upload_document(
         Literal["lecture", "textbook", "syllabus", "other"] | None,
         Form(description="Optional role ('lecture', 'textbook', 'syllabus', 'other')"),
     ] = None,
+    target_chapter_id: Annotated[
+        str | None,
+        Form(description="Optional target chapter UUID within the course"),
+    ] = None,
 ) -> DocumentResponse:
     """Upload study document with binary storage in private MinIO and metadata in PostgreSQL.
 
@@ -130,6 +137,22 @@ async def upload_document(
                 detail="Invalid course_id UUID format.",
             )
 
+    parsed_target_chapter_id: uuid.UUID | None = None
+    if target_chapter_id and target_chapter_id.strip():
+        cleaned_target = target_chapter_id.strip()
+        if cleaned_target == "00000000-0000-0000-0000-000000000000":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid target_chapter_id UUID format.",
+            )
+        try:
+            parsed_target_chapter_id = uuid.UUID(cleaned_target)
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid target_chapter_id UUID format.",
+            )
+
     try:
         upload_kwargs: dict[str, object] = {
             "user_id": current_user.id,
@@ -140,6 +163,8 @@ async def upload_document(
         }
         if document_role is not None:
             upload_kwargs["document_role"] = document_role
+        if parsed_target_chapter_id is not None:
+            upload_kwargs["target_chapter_id"] = parsed_target_chapter_id
         dto = await document_service.upload_document(**upload_kwargs)  # type: ignore[arg-type]
     except UnsupportedFileTypeError as exc:
         raise HTTPException(
@@ -155,6 +180,11 @@ async def upload_document(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Course not found.",
+        ) from exc
+    except TargetChapterNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Target chapter not found.",
         ) from exc
     except DocumentValidationError as exc:
         raise HTTPException(
@@ -309,6 +339,11 @@ async def delete_document(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Document not found.",
+        ) from exc
+    except ChapterLockTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
         ) from exc
 
     return DocumentActionResponse(

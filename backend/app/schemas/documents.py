@@ -79,6 +79,7 @@ class DocumentData(BaseModel):
     download_url: str | None = None
     tags: list[str] = []
     document_role: str = "lecture"
+    target_chapter_id: uuid.UUID | None = None
     notebook_source_id: str | None = None
     notebook_sync_status: str = "PENDING"
     is_scanned_pdf: bool = False

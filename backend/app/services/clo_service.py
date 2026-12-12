@@ -11,6 +11,7 @@ Security & Audit invariants enforced:
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import time
@@ -24,7 +25,11 @@ from fastapi import Depends
 from pydantic import BaseModel, Field
 
 from app.clients.ai_client import get_llm_client
-from app.core.errors import GeminiAdapterError, TokenBudgetUnavailableError
+from app.core.errors import (
+    ChapterLockTimeoutError,
+    GeminiAdapterError,
+    TokenBudgetUnavailableError,
+)
 from app.core.interfaces import LLMAdapterProtocol, UsageLoggerProtocol
 from app.repositories.chapter_repo import ChapterRepository, get_chapter_repo
 from app.repositories.chunk_repo import DocumentChunkRepository, get_chunk_repo
@@ -389,6 +394,27 @@ class CLOService:
         rows = await self.clo_repo.get_chapter_clos(chapter_id=chapter_id, user_id=user_id)
         return [CLODTO.from_orm(r) for r in rows]
 
+    async def _acquire_chapter_lock(
+        self,
+        course_id: uuid.UUID,
+        *,
+        lock_timeout_ms: int | None = 3000,
+    ) -> None:
+        if self.chapter_repo is None:
+            return
+        lock_fn = getattr(self.chapter_repo, "acquire_course_lock", None)
+        if callable(lock_fn):
+            await lock_fn(course_id, lock_timeout_ms=lock_timeout_ms)
+
+    async def _commit_if_chapter_session(self) -> None:
+        if self.chapter_repo is None:
+            return
+        db_session = getattr(self.chapter_repo, "session", None)
+        if db_session is not None and hasattr(db_session, "commit"):
+            commit_res = db_session.commit()
+            if inspect.isawaitable(commit_res):
+                await commit_res
+
     async def set_chapter_clos(
         self,
         course_id: uuid.UUID,
@@ -399,6 +425,7 @@ class CLOService:
         await self._require_course(course_id, user_id)
         if self.chapter_repo is None:
             raise CLOServiceError("ChapterRepository is not configured.")
+        await self._acquire_chapter_lock(course_id, lock_timeout_ms=3000)
         chapter = await self.chapter_repo.get_by_course_and_id(
             course_id=course_id, chapter_id=chapter_id, user_id=user_id
         )
@@ -572,17 +599,26 @@ class CLOService:
         if not clos or not chapters:
             return {}
 
-        code_to_clo = {c.code.strip().upper(): c for c in clos}
-        chapter_by_idx = {ch.chapter_index: ch for ch in chapters}
+        code_to_clo_id = {c.code.strip().upper(): c.id for c in clos}
+        clo_id_to_desc_tokens = {
+            c.id: set(re.findall(r"\w{3,}", c.description.lower())) for c in clos
+        }
+        default_clo_id = clos[0].id
+        chapter_snapshots = [
+            (ch.id, ch.chapter_index, ch.title, ch.short_description or "") for ch in chapters
+        ]
+        chapter_indices = {idx for _chid, idx, _t, _d in chapter_snapshots}
         mapped_result: dict[int, list[uuid.UUID]] = {}
 
         if self.gemini_adapter is not None:
             clo_context = build_sanitized_clo_context(clos, self.sanitizer)
             chapter_lines = [
-                f"- Chương {ch.chapter_index}: {sanitize_clo_text(ch.title, self.sanitizer, 160)} | "
-                f"{sanitize_clo_text(ch.short_description or '', self.sanitizer, 220)}"
-                for ch in chapters[:30]
+                f"- Chương {idx}: {sanitize_clo_text(title, self.sanitizer, 160)} | "
+                f"{sanitize_clo_text(short_desc, self.sanitizer, 220)}"
+                for _chid, idx, title, short_desc in chapter_snapshots[:30]
             ]
+            # Close read transaction before LLM call so Postgres does not stay idle in transaction
+            await self._commit_if_chapter_session()
             system_base = (
                 "Bạn là trợ lý sư phạm EduSense. Hãy ánh xạ mỗi chương học với các mã CLO phù hợp "
                 "chỉ sử dụng đúng các mã CLO có trong danh sách ngữ cảnh. Trả về JSON {mappings: [{chapter_index,"
@@ -622,10 +658,10 @@ class CLOService:
                     )
 
                 for entry in resp.mappings or []:
-                    if entry.chapter_index in chapter_by_idx:
+                    if entry.chapter_index in chapter_indices:
                         valid_codes = filter_valid_clo_codes(entry.clo_codes, clos)
                         mapped_result[entry.chapter_index] = [
-                            code_to_clo[c.upper()].id for c in valid_codes if c.upper() in code_to_clo
+                            code_to_clo_id[c.upper()] for c in valid_codes if c.upper() in code_to_clo_id
                         ]
                 await self._log_ai_call(
                     user_id=user_id,
@@ -646,20 +682,30 @@ class CLOService:
                 )
 
         # Deterministic keyword-overlap fallback for any unmapped chapter
-        chapter_to_clo_ids: dict[uuid.UUID, list[uuid.UUID]] = {}
-        for ch in chapters:
-            clo_ids = mapped_result.get(ch.chapter_index)
+        index_to_clo_ids: dict[int, list[uuid.UUID]] = {}
+        for _chid, ch_idx, ch_title, ch_short_desc in chapter_snapshots:
+            clo_ids = mapped_result.get(ch_idx)
             if clo_ids is None:
-                ch_tokens = set(re.findall(r"\w{3,}", f"{ch.title} {ch.short_description}".lower()))
+                ch_tokens = set(re.findall(r"\w{3,}", f"{ch_title} {ch_short_desc}".lower()))
                 scored: list[tuple[int, uuid.UUID]] = []
-                for clo in clos:
-                    clo_tokens = set(re.findall(r"\w{3,}", clo.description.lower()))
+                for clo_id, clo_tokens in clo_id_to_desc_tokens.items():
                     overlap = len(ch_tokens & clo_tokens)
                     if overlap > 0:
-                        scored.append((overlap, clo.id))
+                        scored.append((overlap, clo_id))
                 scored.sort(key=lambda x: x[0], reverse=True)
-                clo_ids = [cid for _, cid in scored[:3]] or [clos[0].id]
-            chapter_to_clo_ids[ch.id] = clo_ids
+                clo_ids = [cid for _, cid in scored[:3]] or [default_clo_id]
+            index_to_clo_ids[ch_idx] = clo_ids
+
+        # Acquire course lock and re-fetch chapters fresh BEFORE persisting mappings & chapter.clo_ids
+        await self._acquire_chapter_lock(course_id, lock_timeout_ms=3000)
+        fresh_chapters = await self.chapter_repo.list_by_course(course_id=course_id, user_id=user_id)
+        chapter_to_clo_ids: dict[uuid.UUID, list[uuid.UUID]] = {
+            ch.id: index_to_clo_ids[ch.chapter_index]
+            for ch in fresh_chapters
+            if ch.chapter_index in index_to_clo_ids
+        }
+        if not chapter_to_clo_ids:
+            return {}
 
         summary_out: dict[str, list[str]] = {}
         if isinstance(self.clo_repo, CLORepository) and hasattr(self.clo_repo, "session"):
@@ -668,12 +714,16 @@ class CLOService:
                 course_id=course_id,
                 user_id=user_id,
             )
-            for ch in chapters:
+            for ch in fresh_chapters:
+                if ch.id not in chapter_to_clo_ids:
+                    continue
                 persisted = persisted_map.get(ch.id, [])
                 await self.chapter_repo.update(ch, clo_ids=[str(c.id) for c in persisted])
                 summary_out[str(ch.id)] = [c.code for c in persisted]
         else:
-            for ch in chapters:
+            for ch in fresh_chapters:
+                if ch.id not in chapter_to_clo_ids:
+                    continue
                 persisted = await self.clo_repo.replace_chapter_clos(
                     chapter_id=ch.id,
                     course_id=course_id,
@@ -767,6 +817,7 @@ __all__ = [
     "CLOService",
     "CLOServiceError",
     "CLOValidationError",
+    "ChapterLockTimeoutError",
     "build_sanitized_clo_context",
     "filter_valid_clo_codes",
     "get_clo_service",

@@ -112,3 +112,21 @@ Tách rõ 2 pha để tránh giữ lock DB khi gọi AI/embedding và tránh vò
 1. **Ngưỡng khớp tiêu đề bằng `intfloat/multilingual-e5-small`**: cần calibrate thực nghiệm ngưỡng `top1` cosine và khoảng cách `margin = top1 - top2` (cùng prefix `passage:`) trên các bộ giáo trình/đề cương tiếng Việt và song ngữ thật của dự án (như `POS361`).
 2. **Thời gian thực thi `WeaknessService` trong lock**: cần đo p95 latency thực tế của hàm tính lại weakness khi giữ advisory lock trên dữ liệu staging; nếu vượt ngưỡng chấp nhận, chuyển sang phương án giữ bảng đệm trung gian và recompute batch bất đồng bộ sau commit.
 3. **Chính sách xóa thủ công chương đang có câu hỏi/lịch sử**: chốt UX khi người học chủ động bấm "Xóa chương" đối với chương đã có ngân hàng câu hỏi hoặc lượt làm bài (chuyển `questions.chapter_id = NULL` vào mục "Chưa phân loại", yêu cầu chọn chương đích để chuyển, hay cho phép ẩn/archive chương).
+
+---
+
+## 6. Ghi chú hệ quả kiến trúc bổ sung (mang theo từ Commit 1)
+
+1. **`effective_origin_mode` và bẫy `NULL` từ Expand → Contract**:
+   - Trong pha Expand (migration `0023`), `course_chapters.origin_mode` được giữ nullable để tương thích khi rollback về code `0022`.
+   - Mọi đường đọc ở Python PHẢI đi qua helper `effective_origin_mode(chapter)` (`chapter.origin_mode or chapter.source_mode`) và mọi truy vấn SQL PHẢI dùng `COALESCE(origin_mode, source_mode)`. Không bao giờ so sánh trực tiếp `chapter.origin_mode != 'syllabus_outline'` vì `None != 'syllabus_outline'` là `True` trong Python trong khi `NULL != 'syllabus_outline'` là `NULL` (falsy) trong SQL.
+   - Mọi luồng code mới tạo chương phải gán `origin_mode` tường minh; migration Contract sau này phải chạy `UPDATE course_chapters SET origin_mode = source_mode WHERE origin_mode IS NULL` trước khi siết `NOT NULL`.
+2. **`Course` thuộc sở hữu một học viên (`user_id` đơn nhất)**:
+   - Mỗi khóa học chỉ gắn với 1 `user_id`, nên tính lại weakness (`WeaknessService`) trong transaction gộp chương chỉ xử lý cho 1 user — độ trễ hoàn toàn kiểm soát được trong course advisory lock.
+   - Chống IDOR cho `target_chapter_id` chỉ cần xác minh khóa học/chương đích thuộc `current_user.id` và đúng `course_id`.
+3. **Ràng buộc & lịch sử `chapter_match_suggestions`**:
+   - Partial unique index `uq_chapter_match_suggestions_pending_pair` dùng `WHERE status = 'pending'`. Lưu ý nếu sau này có gợi ý với `target_chapter_id IS NULL` (tạo chương mới), cần cân nhắc `NULLS NOT DISTINCT` ở Postgres 16 để tránh trùng lặp.
+   - Gợi ý gắn FK `ON DELETE CASCADE` tới `course_chapters`: khi chấp nhận gộp và xóa chương nguồn, bản ghi gợi ý cũng bị dọn theo (hoặc cần chuyển sang `SET NULL` + snapshot tên chương nếu về sau muốn giữ audit log).
+   - Nên lưu `chapter_structure_version` tại thời điểm tạo gợi ý để phát hiện gợi ý lỗi thời khi user bấm áp dụng.
+4. **Cập nhật `content_version` tường minh (không dùng trigger/`before_update` mù)**:
+   - Do quan hệ vòng `CourseChapter` ↔ `Document` dùng `post_update=True`, SQLAlchemy sẽ phát sinh thêm câu `UPDATE` sau `INSERT` chương mới. Vì vậy không tăng `content_version` bằng listener `before_update` chung chung hay trigger mù; mọi tăng `content_version` phải được thực hiện tường minh tại service/repository nghiệp vụ (Commit 4).
