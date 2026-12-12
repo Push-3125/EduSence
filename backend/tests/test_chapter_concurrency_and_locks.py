@@ -33,6 +33,7 @@ from app.repositories.course_repo import CourseRepository
 from app.services.auth_service import UserDTO
 from app.services.chapter_service import (
     CHAPTER_GENERATING_STALE_SECONDS,
+    DEFAULT_WORKER_LOCK_TIMEOUT_MS,
     ChapterAlreadyGeneratingError,
     ChapterConceptItem,
     ChapterDetailDTO,
@@ -330,7 +331,7 @@ async def test_process_lecture_and_textbook_lock_ordering_and_origin_mode(
 
     async def _lecture_lock(cid: uuid.UUID, *, lock_timeout_ms: int | None = None) -> None:
         assert cid == course_id
-        assert lock_timeout_ms is None
+        assert lock_timeout_ms == DEFAULT_WORKER_LOCK_TIMEOUT_MS
         lecture_events.append("acquire_lock")
 
     async def _lecture_list_by_doc(**kwargs: Any) -> list[Any]:
@@ -400,7 +401,7 @@ async def test_process_lecture_and_textbook_lock_ordering_and_origin_mode(
 
     async def _tb_lock(cid: uuid.UUID, *, lock_timeout_ms: int | None = None) -> None:
         assert cid == course_id
-        assert lock_timeout_ms is None
+        assert lock_timeout_ms == DEFAULT_WORKER_LOCK_TIMEOUT_MS
         tb_events.append("acquire_lock")
 
     async def _tb_list_by_doc(**kwargs: Any) -> list[Any]:

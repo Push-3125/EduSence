@@ -16,6 +16,7 @@ tests/
 scripts/*
 !scripts/run_migrations.py
 !scripts/backfill_embeddings.py
+!scripts/backfill_chapter_links.py
 !scripts/rechunk_documents.py
 !scripts/update_quota_policies.py
 swagger.json

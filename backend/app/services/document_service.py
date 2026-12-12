@@ -1160,6 +1160,7 @@ class DocumentService:
         document_id: uuid.UUID,
         user_id: uuid.UUID,
         raise_on_error: bool = False,
+        skip_if_embedded: bool = False,
     ) -> Document:
         """Execute full document processing pipeline: download -> extract -> chunk -> embed -> store.
 
@@ -1198,6 +1199,14 @@ class DocumentService:
         document = await self.document_repo.get_by_id_and_user(document_id=document_id, user_id=user_id)
         if not document:
             raise DocumentNotFoundError(f"Document '{document_id}' was not found for user '{user_id}'.")
+
+        if skip_if_embedded and document.status == "embedded" and (document.total_chunks or 0) > 0:
+            logger.info(
+                "Document %s already embedded (%s chunks); skipping duplicate re-embedding on retry.",
+                document_id,
+                document.total_chunks,
+            )
+            return document
 
         # C4 Level 4 / R-01: Atomic claim when pending to prevent duplicate worker processing
         session = getattr(self.document_repo, "session", None)

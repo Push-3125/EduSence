@@ -59,10 +59,11 @@ from app.services.sanitizer import PromptSanitizer, get_prompt_sanitizer
 from app.services.token_budget_service import (
     TokenBudgetService,
     consume_reserved_daily_tokens,
-    fit_contexts_to_token_budget,
+    count_tokens,
     fit_prompt_to_budget,
     get_feature_token_budget,
     get_token_budget_service,
+    truncate_text_to_tokens,
 )
 from app.services.usage_service import get_usage_logger
 
@@ -104,10 +105,119 @@ class ChapterGroundingError(ChapterServiceError):
 
 
 CHAPTER_GENERATING_STALE_SECONDS: int = 300
+DEFAULT_WORKER_LOCK_TIMEOUT_MS: int = 45_000
 
 
 class ChapterAlreadyGeneratingError(ChapterServiceError):
     """Raised when a chapter is already actively generating a summary."""
+
+
+class ChapterEmptySourceError(ChapterServiceError):
+    """Raised when a chapter has no readable chunks for summarization."""
+
+
+def _normalize_source_bucket(role: str | None) -> str:
+    norm = (role or "lecture").strip().lower()
+    if norm == "textbook":
+        return "textbook"
+    if norm == "other":
+        return "other"
+    return "lecture"
+
+
+def pack_chapter_chunks_by_source_budget(
+    chunks_with_roles: list[tuple[str, str]],
+    *,
+    max_tokens: int,
+) -> list[str]:
+    """Allocate chapter context budget across textbook (70%), lecture (30%), and other (15%) with spillover."""
+    if max_tokens <= 0:
+        return []
+
+    buckets: dict[str, list[tuple[int, str, int]]] = {"textbook": [], "lecture": [], "other": []}
+    for orig_pos, (raw_text, role) in enumerate(chunks_with_roles):
+        clean = (raw_text or "").strip()
+        if not clean:
+            continue
+        tok = max(1, count_tokens(clean))
+        buckets[_normalize_source_bucket(role)].append((orig_pos, clean, tok))
+
+    active = [name for name in ("textbook", "lecture", "other") if buckets[name]]
+    if not active:
+        return []
+
+    target_budgets: dict[str, int] = {"textbook": 0, "lecture": 0, "other": 0}
+    if len(active) == 1:
+        target_budgets[active[0]] = max_tokens
+    elif "textbook" in active and "lecture" in active and "other" not in active:
+        tb_b = int(max_tokens * 0.70)
+        target_budgets["textbook"] = tb_b
+        target_budgets["lecture"] = max_tokens - tb_b
+    elif "textbook" in active and "lecture" in active and "other" in active:
+        other_b = int(max_tokens * 0.15)
+        lec_b = int(max_tokens * 0.30)
+        target_budgets["other"] = other_b
+        target_budgets["lecture"] = lec_b
+        target_budgets["textbook"] = max_tokens - other_b - lec_b
+    else:
+        primary = "textbook" if "textbook" in active else "lecture"
+        other_b = int(max_tokens * 0.15)
+        target_budgets["other"] = other_b
+        target_budgets[primary] = max_tokens - other_b
+
+    selected: list[tuple[int, str]] = []
+    remaining_items: dict[str, list[tuple[int, str, int]]] = {}
+    used_tokens = 0
+
+    for name in active:
+        quota = target_budgets[name]
+        bucket_used = 0
+        leftover: list[tuple[int, str, int]] = []
+        blocked = False
+        for item in buckets[name]:
+            pos, txt, tok = item
+            if not blocked and bucket_used + tok <= quota:
+                selected.append((pos, txt))
+                bucket_used += tok
+                used_tokens += tok
+            else:
+                blocked = True
+                leftover.append(item)
+        if leftover:
+            remaining_items[name] = leftover
+
+    # Spillover pool: redistribute unused quota from smaller buckets to larger ones
+    spillover = max(0, max_tokens - used_tokens)
+    while spillover > 0 and remaining_items:
+        progressed = False
+        for name in ("textbook", "lecture", "other"):
+            items = remaining_items.get(name)
+            if not items:
+                remaining_items.pop(name, None)
+                continue
+            pos, txt, tok = items[0]
+            if tok <= spillover:
+                selected.append((pos, txt))
+                spillover -= tok
+                items.pop(0)
+                if not items:
+                    remaining_items.pop(name, None)
+                progressed = True
+        if not progressed:
+            break
+
+    if spillover >= 120 and remaining_items:
+        for name in ("textbook", "lecture", "other"):
+            items = remaining_items.get(name)
+            if items:
+                pos, txt, _tok = items[0]
+                truncated = truncate_text_to_tokens(txt, spillover).strip()
+                if truncated:
+                    selected.append((pos, truncated))
+                break
+
+    selected.sort(key=lambda pair: pair[0])
+    return [txt for _pos, txt in selected]
 
 
 # ---------------------------------------------------------------------------
@@ -506,10 +616,9 @@ class ChapterService:
             updates["key_concepts"] = key_concepts
 
         updated = await self.chapter_repo.update(chapter, **updates)
-        if updated.source_document_id is not None:
-            await self._sync_course_summary_chapters(
-                course=course, user_id=user_id, source_document_id=updated.source_document_id
-            )
+        await self._sync_course_summary_chapters(
+            course=course, user_id=user_id, source_document_id=updated.source_document_id
+        )
         return self._to_detail_dto(course, updated)
 
     async def summarize_chapter(
@@ -540,17 +649,29 @@ class ChapterService:
         if self.chunk_repo is None:
             raise ChapterServiceError("DocumentChunkRepository is required to summarize a chapter.")
 
-        chunks: list[DocumentChunk] = []
-        if chapter.source_document_id is not None:
+        chunks_with_roles: list[tuple[Any, str]] = []
+        primary_with_role_fn = getattr(self.chunk_repo, "get_text_chunks_with_role_by_chapter", None)
+        primary_plain_fn = getattr(self.chunk_repo, "get_text_chunks_by_chapter", None)
+        if inspect.iscoroutinefunction(primary_with_role_fn):
+            chunks_with_roles = list(
+                await primary_with_role_fn(user_id=user_id, chapter_id=chapter.id)
+            )
+        elif inspect.iscoroutinefunction(primary_plain_fn):
+            plain_chunks = await primary_plain_fn(user_id=user_id, chapter_id=chapter.id)
+            chunks_with_roles = [(c, "lecture") for c in plain_chunks]
+
+        # Legacy range fallback (pre-backfill chapters before Contract migration)
+        if not chunks_with_roles and chapter.source_document_id is not None:
             doc_chunks = await self.chunk_repo.get_text_chunks_by_document(chapter.source_document_id)
+            legacy_chunks: list[DocumentChunk] = []
             if chapter.start_chunk_index is not None and chapter.end_chunk_index is not None:
                 start_idx = chapter.start_chunk_index
                 end_idx = chapter.end_chunk_index
-                chunks = [
+                legacy_chunks = [
                     c for c in doc_chunks
                     if start_idx <= c.chunk_index <= end_idx
                 ]
-            if not chunks:
+            if not legacy_chunks:
                 # Never fall back to whole document when sibling chapters share the same source file
                 sibling_count = 1
                 list_by_doc = getattr(self.chapter_repo, "list_by_source_document", None)
@@ -566,10 +687,11 @@ class ChapterService:
                         "Chương này chưa được gắn phạm vi đoạn văn bản hợp lệ trong tài liệu nguồn. "
                         "Vui lòng kiểm tra lại cấu trúc chương hoặc tài liệu gốc."
                     )
-                chunks = doc_chunks
+                legacy_chunks = doc_chunks
+            chunks_with_roles = [(c, "lecture") for c in legacy_chunks]
 
-        if not chunks:
-            raise ChapterServiceError("Chưa có dữ liệu văn bản cho chương này để tóm tắt.")
+        if not chunks_with_roles:
+            raise ChapterEmptySourceError("Chưa có dữ liệu văn bản cho chương này để tóm tắt.")
 
         # Fetch only target chapter's mapped CLOs (YC 5)
         target_clos: list[Any] = []
@@ -604,8 +726,9 @@ class ChapterService:
                 chunk_index=c.chunk_index,
                 page_number=getattr(c, "page_number", None),
                 content=c.content,
+                document_role=role,
             )
-            for c in chunks
+            for c, role in chunks_with_roles
         ]
         clo_snapshots: list[Any] = [
             SimpleNamespace(
@@ -730,10 +853,9 @@ class ChapterService:
             clo_ids=clo_ids_out,
             summary_scope_mode="chapter_current",
         )
-        if updated.source_document_id is not None:
-            await self._sync_course_summary_chapters(
-                course=fresh_course, user_id=user_id, source_document_id=updated.source_document_id
-            )
+        await self._sync_course_summary_chapters(
+            course=fresh_course, user_id=user_id, source_document_id=updated.source_document_id
+        )
         return self._to_detail_dto(fresh_course, updated)
 
     # -----------------------------------------------------------------------
@@ -904,7 +1026,7 @@ class ChapterService:
         start_chunk = min(c.chunk_index for c in chunks)
         end_chunk = max(c.chunk_index for c in chunks)
 
-        await self._acquire_course_lock(course_id)
+        await self._acquire_course_lock(course_id, lock_timeout_ms=DEFAULT_WORKER_LOCK_TIMEOUT_MS)
         existing_doc_chapters = await self.chapter_repo.list_by_source_document(
             source_document_id=doc_id,
             user_id=doc_user_id,
@@ -992,7 +1114,7 @@ class ChapterService:
         )
         normalized_entries = self._normalize_toc_entries(toc_entries, chunk_snapshots)
 
-        await self._acquire_course_lock(course_id)
+        await self._acquire_course_lock(course_id, lock_timeout_ms=DEFAULT_WORKER_LOCK_TIMEOUT_MS)
         existing_doc_chapters = await self.chapter_repo.list_by_source_document(
             source_document_id=doc_id,
             user_id=doc_user_id,
@@ -1275,8 +1397,16 @@ class ChapterService:
         target_clos: list[Any] | None = None,
     ) -> tuple[GeneratedChapterContent, str, float | None, str | None]:
         """Generate on-demand chapter summary with sanitized CLO context, token budget & real confidence."""
-        raw_texts = [c.content.strip() for c in chunks if c.content and c.content.strip()]
-        chunk_texts = fit_contexts_to_token_budget(raw_texts, feature="summary")
+        summary_budget = get_feature_token_budget("summary")
+        raw_inputs = [
+            (c.content.strip(), str(getattr(c, "document_role", "lecture") or "lecture"))
+            for c in chunks
+            if c.content and c.content.strip()
+        ]
+        chunk_texts = pack_chapter_chunks_by_source_budget(
+            raw_inputs,
+            max_tokens=max(512, summary_budget.max_input_tokens - 600),
+        )
         if self.gemini_adapter is None or self.sanitizer is None or not chunk_texts:
             excerpt = chunk_texts[0][:300] if chunk_texts else default_title
             return (
@@ -1325,7 +1455,7 @@ class ChapterService:
                 f"Tuyệt đối không thêm kiến thức ngoài tài liệu."
             ),
             required_contexts=[clo_block] if clo_block else None,
-            contexts=raw_texts,
+            contexts=chunk_texts,
             response_schema=GeneratedChapterContent,
             feature="summary",
         )
@@ -1422,7 +1552,7 @@ class ChapterService:
         self,
         course: Course,
         user_id: uuid.UUID,
-        source_document_id: uuid.UUID,
+        source_document_id: uuid.UUID | None = None,
     ) -> None:
         """Sync course_chapters back into course_summaries.chapters for backward compatibility."""
         if self.summary_repo is None:
@@ -1451,7 +1581,7 @@ class ChapterService:
                 doc_ids.append(uuid.UUID(str(raw_id)))
             except ValueError:
                 continue
-        if source_document_id not in doc_ids:
+        if source_document_id is not None and source_document_id not in doc_ids:
             doc_ids.append(source_document_id)
         model_name = existing.model_name
 
@@ -1541,10 +1671,12 @@ def get_chapter_service(
 
 __all__ = [
     "CONTENT_DRIVEN_STATUS_MESSAGE",
+    "DEFAULT_WORKER_LOCK_TIMEOUT_MS",
     "ChapterAlreadyGeneratingError",
     "ChapterCourseNotFoundError",
     "ChapterDetailDTO",
     "ChapterEditedConflictError",
+    "ChapterEmptySourceError",
     "ChapterGroundingError",
     "ChapterLockTimeoutError",
     "ChapterNotFoundError",
@@ -1560,4 +1692,5 @@ __all__ = [
     "effective_origin_mode",
     "get_chapter_read_service",
     "get_chapter_service",
+    "pack_chapter_chunks_by_source_budget",
 ]

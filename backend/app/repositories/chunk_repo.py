@@ -376,7 +376,7 @@ class DocumentChunkRepository:
                 DocumentChunk.chapter_id == chapter_id,
                 Document.user_id == user_id,
             )
-            .order_by(DocumentChunk.chunk_index.asc())
+            .order_by(Document.created_at.asc(), Document.id.asc(), DocumentChunk.chunk_index.asc())
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
@@ -397,10 +397,45 @@ class DocumentChunkRepository:
                 DocumentChunk.chapter_id == chapter_id,
                 Document.user_id == user_id,
             )
-            .order_by(DocumentChunk.chunk_index.asc())
+            .order_by(Document.created_at.asc(), Document.id.asc(), DocumentChunk.chunk_index.asc())
         )
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def get_text_chunks_with_role_by_chapter(
+        self,
+        user_id: uuid.UUID,
+        chapter_id: uuid.UUID,
+    ) -> list[tuple[DocumentChunk, str]]:
+        """Fetch (chunk, document_role) pairs for a chapter ordered deterministically."""
+        stmt = (
+            select(DocumentChunk, Document.document_role)
+            .options(defer(DocumentChunk.embedding))
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                DocumentChunk.chapter_id == chapter_id,
+                Document.user_id == user_id,
+            )
+            .order_by(Document.created_at.asc(), Document.id.asc(), DocumentChunk.chunk_index.asc())
+        )
+        result = await self.session.execute(stmt)
+        return [(chunk, (role or "lecture")) for chunk, role in result.all()]
+
+    async def count_chunks_by_chapter(
+        self,
+        user_id: uuid.UUID,
+        chapter_id: uuid.UUID,
+    ) -> int:
+        """Count chunks belonging to a chapter enforcing tenant isolation via Document."""
+        stmt = (
+            select(func.count(DocumentChunk.id))
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(
+                DocumentChunk.chapter_id == chapter_id,
+                Document.user_id == user_id,
+            )
+        )
+        return int((await self.session.scalar(stmt)) or 0)
 
     async def get_text_chunks_by_documents(
         self,
@@ -438,7 +473,12 @@ class DocumentChunkRepository:
                 DocumentChunk.chapter_id.in_(chapter_ids),
                 Document.user_id == user_id,
             )
-            .order_by(DocumentChunk.chapter_id.asc(), DocumentChunk.chunk_index.asc())
+            .order_by(
+                DocumentChunk.chapter_id.asc(),
+                Document.created_at.asc(),
+                Document.id.asc(),
+                DocumentChunk.chunk_index.asc(),
+            )
         )
         result = await self.session.execute(stmt)
         for chunk in result.scalars().all():

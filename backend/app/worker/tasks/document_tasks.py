@@ -15,6 +15,7 @@ from typing import Any
 from app.clients.storage_client import get_storage_client
 from app.core.config import settings
 from app.core.database import create_worker_session_factory
+from app.core.errors import ChapterLockTimeoutError
 from app.providers.embedding_adapter import get_embedding_adapter
 from app.providers.gemini_adapter import get_gemini_adapter
 from app.providers.usage_logger import AIUsageLogger
@@ -99,6 +100,7 @@ def ingest_document_task(
                     document_id=doc_uuid,
                     user_id=resolved_user_uuid,
                     raise_on_error=True,
+                    skip_if_embedded=True,
                 )
                 doc_role = getattr(processed_doc, "document_role", None) or "lecture"
                 if (
@@ -128,6 +130,8 @@ def ingest_document_task(
                     try:
                         # QĐ #8 Phương án A: dựng khung chương 'pending' (0 token tóm tắt chi tiết) + trích CLO syllabus
                         await chapter_service.process_document_post_ingestion(processed_doc)
+                    except ChapterLockTimeoutError:
+                        raise
                     except Exception:
                         logger.exception(
                             "Post-ingestion chapter/syllabus processing failed for document %s",
@@ -135,6 +139,9 @@ def ingest_document_task(
                         )
                 await session.commit()
                 return processed_doc.status
+            except ChapterLockTimeoutError:
+                await session.rollback()
+                raise
             except Exception:
                 await session.commit()
                 raise
@@ -145,6 +152,16 @@ def ingest_document_task(
             "document_id": document_id,
             "status": final_status,
         }
+    except ChapterLockTimeoutError as exc:
+        retries = int(getattr(self.request, "retries", 0) or 0)
+        countdown = min(300, 15 * (2**retries))
+        logger.warning(
+            "Course chapter lock timeout during document %s ingestion (retry=%s); retrying in %ss.",
+            document_id,
+            retries,
+            countdown,
+        )
+        raise self.retry(exc=exc, countdown=countdown)
     except Exception:
         logger.exception("Task ingest_document_task failed for document %s", document_id)
         # Re-raise for Celery retry policy if transient
