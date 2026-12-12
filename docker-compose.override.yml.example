@@ -1,3 +1,4 @@
+# Copy thành docker-compose.override.yml để dùng local. KHÔNG dùng trên production.
 # ==============================================================================
 # EduSense Local Development Overrides (docker-compose.override.yml)
 # Automatically loaded by `docker compose up` for local development.
@@ -7,7 +8,7 @@
 services:
   postgres:
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
 
   backend:
     develop:
