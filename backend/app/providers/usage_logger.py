@@ -65,9 +65,6 @@ from app.core.ai_types import (
     infer_provider_from_model as _infer_provider_from_model,
 )
 from app.core.ai_types import (
-    peek_last_llm_usage as peek_last_llm_usage,
-)
-from app.core.ai_types import (
     record_last_llm_usage as record_last_llm_usage,
 )
 from app.core.ai_types import (
@@ -88,7 +85,6 @@ from app.repositories.ai_usage_repo import (
 
 logger = logging.getLogger("edusense.providers.usage_logger")
 
-_FREE_PROVIDERS = frozenset({"ollama", "local_ollama", "degraded", "notebooklm"})
 _BUDGET_TTL_SECONDS = 86400 * 2
 
 
@@ -406,7 +402,6 @@ __all__ = [
     "consume_reserved_daily_tokens",
     "get_ai_usage_logger",
     "get_model_pricing",
-    "peek_last_llm_usage",
     "record_last_llm_usage",
     "sanitize_error_message",
     "start_llm_usage_scope",

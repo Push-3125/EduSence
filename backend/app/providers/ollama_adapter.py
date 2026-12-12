@@ -422,17 +422,6 @@ class OllamaAdapter:
                 await self._release_cluster_slot()
             sem.release()
 
-    async def ahealth_check(self) -> bool:
-        """Return True when Ollama endpoint responds to `/api/tags`."""
-        if not self.is_configured:
-            return False
-        try:
-            client = get_shared_http_client()
-            resp = await client.get(f"{self._base_url}/api/tags", timeout=3.0)
-            return resp.status_code == 200
-        except Exception:
-            return False
-
     async def agenerate_text(
         self,
         prompt: str,

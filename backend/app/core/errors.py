@@ -9,7 +9,6 @@ from typing import Any
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
@@ -225,21 +224,6 @@ class GlobalChatExceptionHandler:
                     await res
 
         return spec
-
-
-class ErrorDetail(BaseModel):
-    """Payload format for standardized error responses."""
-
-    code: str
-    message: str
-    details: Any = None
-
-
-class ErrorEnvelope(BaseModel):
-    """Standardized API error response envelope: {success: false, error: {...}}."""
-
-    success: bool = False
-    error: ErrorDetail
 
 
 def _sanitize_validation_errors(errors: Sequence[Any]) -> list[dict[str, Any]]:

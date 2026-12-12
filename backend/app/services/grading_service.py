@@ -2074,41 +2074,6 @@ class GradingService:
         c_stripped = _strip_prefix(correct_norm)
         return bool(s_stripped and c_stripped and s_stripped == c_stripped)
 
-    @staticmethod
-    def _is_short_answer_exact_match(student_ans: str, correct_ans: str) -> bool:
-        """Evaluate whether a student's short answer matches the reference answer deterministically.
-
-        Normalizes both strings:
-        - strips leading/trailing whitespace
-        - case-folding (lowercase)
-        - removes trailing punctuation (. , : ; !)
-        - collapses multiple internal whitespaces to a single space
-        - supports multiple candidate answers separated by ;, /, or | in correct_ans
-        """
-        import re
-
-        def _normalize(text: str) -> str:
-            t = (text or "").strip().lower()
-            t = re.sub(r"[\s\t\n]+", " ", t)
-            t = re.sub(r"[.,;:!]+$", "", t)
-            return t.strip()
-
-        student_norm = _normalize(student_ans)
-        if not student_norm:
-            return False
-
-        # Support candidate delimiters in correct answer (e.g. "MVC; Model View Controller")
-        raw_candidates = re.split(r"[;/|]", correct_ans or "")
-        candidates = [c.strip() for c in raw_candidates if c.strip()]
-        if not candidates:
-            candidates = [correct_ans or ""]
-
-        for cand in candidates:
-            if student_norm == _normalize(cand):
-                return True
-
-        return False
-
 
 # ---------------------------------------------------------------------------
 # Dependency Provider

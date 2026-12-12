@@ -4,7 +4,6 @@ import * as coursesApi from '../../api/courses';
 import * as studyPlansApi from '../../api/studyPlans';
 import type {
   BulkItemActionRequest,
-  CreateStudyPlanRequest,
   GenerateStudyPlanRequest,
   StudyPlanDTO,
   StudyPlanListQueryParams,
@@ -44,17 +43,6 @@ export function useGenerateStudyPlan() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (payload: GenerateStudyPlanRequest) => studyPlansApi.generateStudyPlan(payload),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['study-plans'] });
-      queryClient.invalidateQueries({ queryKey: ['calendar'] });
-    },
-  });
-}
-
-export function useCreateStudyPlan() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: CreateStudyPlanRequest) => studyPlansApi.createStudyPlan(payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['study-plans'] });
       queryClient.invalidateQueries({ queryKey: ['calendar'] });

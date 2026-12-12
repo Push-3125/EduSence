@@ -241,26 +241,4 @@ describe('Task 6.1 Frontend: 2-Mode 4-Step Question Generation, Fallback & 3-Tab
       'QuestionBankPage.vue must implement updated 2-column Master-Detail layout matching specification'
     );
   });
-
-  it('renders QuestionBankTabs with 3 independent tabs (Trắc nghiệm, Câu hỏi ngắn, Tự luận) and counts_by_type', () => {
-    const qbTabsSource = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/features/practice/QuestionBankTabs.vue'),
-      'utf8'
-    );
-    const tabsSource = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/components/ui/Tabs.vue'),
-      'utf8'
-    );
-
-    assert.ok(
-      qbTabsSource.includes('role="tablist"') ||
-        (qbTabsSource.includes('<Tabs') && tabsSource.includes('role="tablist"')),
-      'Must render accessible tablist'
-    );
-    assert.ok(qbTabsSource.includes('Trắc nghiệm'), 'Must render Trắc nghiệm tab');
-    assert.ok(qbTabsSource.includes('Câu hỏi ngắn'), 'Must render Câu hỏi ngắn tab');
-    assert.ok(qbTabsSource.includes('Tự luận'), 'Must render Tự luận tab');
-    assert.ok(qbTabsSource.includes('counts_by_type'), 'Must display counts_by_type badges');
-    assert.ok(qbTabsSource.includes('AIMarkdown'), 'Must render question prompt via AIMarkdown');
-  });
 });

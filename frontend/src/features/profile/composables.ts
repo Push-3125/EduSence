@@ -26,20 +26,3 @@ export function useUpdateProfilePut() {
     },
   });
 }
-
-export function useUpdateProfilePatch() {
-  const queryClient = useQueryClient();
-  const authStore = useAuthStore();
-  return useMutation({
-    mutationFn: (payload: UpdateProfileRequest) => usersApi.updateMyProfilePatch(payload),
-    onSuccess: (updatedProfile) => {
-      authStore.updateUser({
-        full_name: updatedProfile.full_name,
-        display_name: updatedProfile.display_name ?? null,
-        avatar_url: updatedProfile.avatar_url ?? null,
-      });
-      queryClient.invalidateQueries({ queryKey: ['users', 'profile', 'me'] });
-      queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
-    },
-  });
-}

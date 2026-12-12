@@ -436,12 +436,6 @@ def record_last_llm_usage(
     )
 
 
-def peek_last_llm_usage() -> RecordedLLMUsage | None:
-    """Read the accumulated provider telemetry without clearing it."""
-    acc = _LLM_USAGE_ACCUMULATOR.get()
-    return acc.snapshot() if acc is not None else None
-
-
 def consume_last_llm_usage() -> RecordedLLMUsage | None:
     """Read and clear accumulated provider token entries in place."""
     acc = _LLM_USAGE_ACCUMULATOR.get()
@@ -791,7 +785,6 @@ __all__ = [
     "get_model_pricing",
     "get_or_create_usage_accumulator",
     "infer_provider_from_model",
-    "peek_last_llm_usage",
     "record_last_llm_usage",
     "sanitize_error_message",
     "set_reserved_daily_tokens",

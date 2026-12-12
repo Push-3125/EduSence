@@ -13,7 +13,7 @@ import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 import docx
 from PIL import Image
@@ -95,19 +95,6 @@ class ScannedPDFNotSupportedError(EmptyDocumentError):
 
 class GeminiOCRDisabledError(ExtractionError):
     """Raised when OCR via Gemini is attempted or requested but disabled in settings."""
-
-
-# ---------------------------------------------------------------------------
-# OCR Handler Protocol & Default Implementation
-# ---------------------------------------------------------------------------
-
-
-class OCRHandler(Protocol):
-    """Protocol for OCR engines transforming PIL Image into extracted text."""
-
-    def __call__(self, image: Image.Image) -> str:
-        """Process PIL Image and return extracted text."""
-        ...
 
 
 def gemini_ocr_engine(image: Image.Image, mime_type: str = "image/png") -> str:
@@ -858,7 +845,6 @@ __all__ = [
     "ExtractionService",
     "GeminiOCRDisabledError",
     "ImageExtractor",
-    "OCRHandler",
     "PDFExtractor",
     "PageLimitExceededError",
     "PptxExtractor",

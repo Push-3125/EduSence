@@ -220,15 +220,6 @@
     --motion-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
     --motion-normal: 220ms cubic-bezier(0.4, 0, 0.2, 1);
     --motion-slow: 350ms cubic-bezier(0.16, 1, 0.3, 1);
-
-    /* Legacy variable aliases preserved for backward compatibility */
-    --edusense-primary: var(--primary);
-    --edusense-deep: var(--primary-hover);
-    --edusense-lavender: var(--primary-container);
-    --edusense-bg: var(--background);
-    --edusense-text: var(--text-primary);
-    --edusense-card: var(--surface);
-    --edusense-border: var(--border);
   }
 
   .dark {
@@ -441,8 +432,7 @@
   color: #A78BFA !important;
 }
 
-.dark .text-\[\#334155\],
-.dark .text-\[\#1E293B\] {
+.dark .text-\[\#334155\] {
   color: var(--text-primary) !important;
 }
 
@@ -453,8 +443,7 @@
   color: var(--text-secondary) !important;
 }
 
-.dark .border-\[\#E5E7EB\],
-.dark .border-\[\#E2E8F0\] {
+.dark .border-\[\#E5E7EB\] {
   border-color: var(--border) !important;
 }
 

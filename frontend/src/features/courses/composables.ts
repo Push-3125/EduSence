@@ -25,7 +25,6 @@ import type {
   CourseUpdateRequest,
   DocumentListData,
   ExamListData,
-  GenerateCourseQuestionsRequest,
   GenerateCustomQuestionsRequest,
   PaginatedResult,
   PracticeQuestionBankDTO,
@@ -413,22 +412,6 @@ export function useCourseQuestionBanks(courseId: MaybeRefOrGetter<string | undef
     queryKey: computed(() => ['question-banks', { courseId: resolvedId.value }]),
     queryFn: () => questionBanksApi.listQuestionBanks({ course_id: resolvedId.value }),
     enabled: computed(() => Boolean(resolvedId.value)),
-  });
-}
-
-export function useGenerateChapterQuestionBank() {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: ({
-      courseId,
-      payload,
-    }: {
-      courseId: string;
-      payload: GenerateCourseQuestionsRequest;
-    }) => questionBanksApi.generateCourseQuestionBank(courseId, payload),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['question-banks'] });
-    },
   });
 }
 
