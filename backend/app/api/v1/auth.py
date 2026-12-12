@@ -60,10 +60,6 @@ def _rate_limit_subject(identifier: str) -> str:
     return hashlib.sha256(identifier.strip().lower().encode("utf-8")).hexdigest()[:32]
 
 
-def _rate_limit_key(scope: str, identifier: str) -> str:
-    return f"edusense:auth_rl:{scope}:{_rate_limit_subject(identifier)}"
-
-
 def _rate_limit_429_response(
     retry_after: int,
     message: str = "Too many requests. Please try again later.",

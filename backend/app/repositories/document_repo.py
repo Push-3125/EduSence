@@ -244,26 +244,6 @@ class DocumentRepository:
             document_role=document_role,
         )
 
-    async def list_by_course_and_role(
-        self,
-        user_id: uuid.UUID,
-        course_id: uuid.UUID,
-        document_role: str | None = None,
-        status: str | None = None,
-    ) -> list[Document]:
-        """Fetch all documents for a course owned by user, optionally filtered by role and status."""
-        stmt = select(Document).where(
-            Document.user_id == user_id,
-            Document.course_id == course_id,
-        )
-        if document_role is not None:
-            stmt = stmt.where(Document.document_role == document_role)
-        if status is not None:
-            stmt = stmt.where(Document.status == status)
-        stmt = stmt.order_by(Document.created_at.asc())
-        result = await self.session.execute(stmt)
-        return list(result.scalars().all())
-
     async def update_notebook_sync_status(
         self,
         document_id: uuid.UUID,

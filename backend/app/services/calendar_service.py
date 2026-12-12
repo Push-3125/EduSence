@@ -3,7 +3,7 @@
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import Depends
 
@@ -29,7 +29,6 @@ from app.repositories.study_plan_repo import (
 )
 from app.services.course_service import CourseNotFoundError
 
-CalendarEventType = Literal["class_session", "exam", "study_plan_item"]
 VALID_EVENT_TYPES: set[str] = {"class_session", "exam", "study_plan_item"}
 
 
@@ -400,7 +399,6 @@ def get_calendar_service(
 __all__ = [
     "CalendarAggregatedDTO",
     "CalendarEventDTO",
-    "CalendarEventType",
     "CalendarService",
     "CalendarServiceError",
     "CalendarValidationError",

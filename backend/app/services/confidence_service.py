@@ -206,26 +206,6 @@ def compute_summary_confidence(
     )
 
 
-def compute_question_gen_confidence(
-    *,
-    avg_grounding_score: float,
-    dedup_pass_ratio: float = 1.0,
-) -> ConfidenceResult:
-    """Compute confidence telemetry for AI question generation."""
-    g_score = _clamp01(avg_grounding_score)
-    dedup = _clamp01(dedup_pass_ratio)
-    score = _clamp01(0.75 * g_score + 0.25 * dedup)
-    return ConfidenceResult(
-        score=score,
-        level=classify_confidence_level(score),
-        breakdown={
-            "source": "question_gen",
-            "avg_grounding_score": g_score,
-            "dedup_pass_ratio": dedup,
-        },
-    )
-
-
 ConfidenceReport = ConfidenceResult
 
 
@@ -281,7 +261,6 @@ __all__ = [
     "classify_confidence_level",
     "compute_generation_confidence",
     "compute_grading_confidence",
-    "compute_question_gen_confidence",
     "compute_rag_confidence",
     "compute_summary_confidence",
     "evaluate_rag_retrieval_gate",

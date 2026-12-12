@@ -453,19 +453,6 @@ class QuestionRepository:
             )
         return created
 
-    async def add_questions_bulk(
-        self,
-        bank_id: uuid.UUID,
-        questions_data: list[dict[str, Any]],
-        course_id: uuid.UUID | None = None,
-    ) -> list[Question]:
-        """Bulk-insert enriched questions into a bank and centralized course question pool."""
-        return await self.add_questions(
-            bank_id=bank_id,
-            questions_data=questions_data,
-            course_id=course_id,
-        )
-
     async def list_by_course(
         self,
         user_id: uuid.UUID,
@@ -683,19 +670,6 @@ class QuestionRepository:
         )
         res = await self.session.execute(stmt)
         return list(res.scalars().all())
-
-    async def update_question_embedding(
-        self,
-        question_id: uuid.UUID,
-        embedding: list[float],
-    ) -> None:
-        """Update question_embedding vector for similarity searches."""
-        stmt = select(Question).where(Question.id == question_id)
-        res = await self.session.execute(stmt)
-        q = res.scalar_one_or_none()
-        if q:
-            q.question_embedding = embedding
-            await self.session.flush()
 
     async def get_question(
         self,

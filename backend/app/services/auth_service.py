@@ -415,28 +415,6 @@ class AuthService:
         token_h = hash_token(refresh_token)
         return await self.user_repo.revoke_refresh_session(token_h)
 
-    async def get_user_by_id(self, user_id: uuid.UUID) -> UserDTO | None:
-        """Retrieve a user by primary UUID and map to UserDTO."""
-        user = await self.user_repo.get_by_id(user_id)
-        if not user:
-            return None
-
-        role_name = user.roles[0].name if user.roles else "student"
-        profile_name = user.profile.full_name if user.profile else user.email
-
-        return UserDTO(
-            id=user.id,
-            email=user.email,
-            full_name=profile_name,
-            role=role_name,
-            current_plan_code=user.current_plan_code,
-            is_active=user.is_active,
-            is_email_verified=user.is_email_verified,
-            created_at=user.created_at,
-            display_name=user.profile.display_name if user.profile else None,
-            avatar_url=user.profile.avatar_url if user.profile else None,
-        )
-
     def generate_google_auth_url(self, state: str | None = None) -> str:
         """Generate official Google OAuth 2.0 authorization URL for student social login."""
         return generate_google_auth_url(state=state)

@@ -241,50 +241,6 @@ class NotebookSyncService:
                 )
             raise
 
-    async def sync_course(
-        self,
-        *,
-        course_id: uuid.UUID,
-        user_id: uuid.UUID,
-    ) -> dict[str, Any]:
-        """Synchronize all embedded documents belonging to a course into its isolated notebook."""
-        course = await self.course_repo.get_by_id_and_user(
-            course_id=course_id,
-            user_id=user_id,
-        )
-        if course is None:
-            raise NotebookSyncError(f"Course '{course_id}' not found for user '{user_id}'.")
-
-        docs, _ = await self.document_repo.list_by_user(
-            user_id=user_id,
-            course_id=course_id,
-            status="embedded",
-            limit=200,
-        )
-        if not docs:
-            return {
-                "course_id": str(course_id),
-                "synced_documents": 0,
-                "status": "skipped",
-            }
-
-        synced_count = 0
-        for doc in docs:
-            res = await self.sync_course_document(
-                course_id=course_id,
-                document_id=doc.id,
-                user_id=user_id,
-                action="upsert",
-            )
-            if res.get("status") == "SYNCED":
-                synced_count += 1
-
-        return {
-            "course_id": str(course_id),
-            "synced_documents": synced_count,
-            "status": "SYNCED" if synced_count > 0 else "skipped",
-        }
-
     async def delete_course_notebook(
         self,
         *,

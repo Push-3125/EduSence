@@ -38,8 +38,6 @@ from app.services.token_budget_service import (
 
 logger = logging.getLogger("edusense.services.usage")
 
-_FREE_PROVIDERS = frozenset({"ollama", "local_ollama", "degraded", "notebooklm"})
-
 
 from app.schemas.usage import (
     FeatureUsageItemDTO,
