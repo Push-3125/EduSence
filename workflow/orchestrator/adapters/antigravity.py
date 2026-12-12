@@ -319,7 +319,7 @@ class AgentAPIAdapter(AntigravityAdapter):
         prompt = (
             f"You are the autonomous engineering agent assigned to implement task `{spec.task_id}` for EduSense.\n\n"
             f"# Task Details: {spec.task_id} — {spec.title}\n"
-            f"- Workspace Root: `d:/LENOVO/Documents/Capstone 1/EduSence`\n"
+            f"- Workspace Root: `{REPO_ROOT.as_posix()}`\n"
             f"- Milestone: {spec.milestone}\n"
             f"- Category: {spec.category}\n"
             f"- Dependencies: {spec.dependencies}\n"
