@@ -7,8 +7,6 @@ import * as progressApi from '../../api/progress';
 import type {
   AttemptListQueryParams,
   CourseChapterListData,
-  CourseQuestionBankData,
-  CourseQuestionBankQueryParams,
   CourseWeaknessAnalysisData,
   CreateQuizFromBankRequest,
   GenerateCourseQuestionsRequest,
@@ -36,20 +34,6 @@ export function useQuestionBankDetail(bankId: MaybeRefOrGetter<string | null | u
       return questionBanksApi.getQuestionBank(resolvedId.value);
     },
     enabled: computed(() => Boolean(resolvedId.value)),
-  });
-}
-
-export function useCourseQuestionBank(
-  courseId: MaybeRefOrGetter<string | null | undefined>,
-  params?: MaybeRefOrGetter<CourseQuestionBankQueryParams | undefined>,
-) {
-  const resolvedCourseId = computed(() => toValue(courseId));
-  const resolvedParams = computed(() => toValue(params));
-  return useQuery<CourseQuestionBankData>({
-    queryKey: computed(() => ['course-question-bank', resolvedCourseId.value, resolvedParams.value]),
-    queryFn: () => questionBanksApi.getCourseQuestionBank(resolvedCourseId.value!, resolvedParams.value),
-    enabled: computed(() => Boolean(resolvedCourseId.value)),
-    staleTime: 30 * 1000,
   });
 }
 
