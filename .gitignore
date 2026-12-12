@@ -50,3 +50,6 @@ Thumbs.db
 # Claude Code local overrides
 .claude/settings.local.json
 CLAUDE.local.md
+
+# local override, copy from docker-compose.override.yml.example
+docker-compose.override.yml

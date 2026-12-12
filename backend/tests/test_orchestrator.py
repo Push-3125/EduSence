@@ -24,6 +24,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from workflow.orchestrator.adapters.antigravity import (
+    REPO_ROOT as ADAPTER_REPO_ROOT,
+)
+from workflow.orchestrator.adapters.antigravity import (
+    AgentAPIAdapter,
     InteractiveFallbackAdapter,
     SimulatedAdapter,
 )
@@ -377,3 +381,19 @@ def test_dummy_task_end_to_end_lifecycle(tmp_path, monkeypatch):
         if orig_branch and orig_branch != "HEAD":
             _run_git(["checkout", orig_branch])
             _run_git(["branch", "-D", "task/task-dummy-test"])
+
+
+def test_agent_api_adapter_build_task_prompt_resolves_repo_root_from_other_cwd(tmp_path, monkeypatch):
+    """Ensure workspace root is resolved relative to adapter file, even when run from another directory."""
+    monkeypatch.chdir(tmp_path)
+    adapter = AgentAPIAdapter(project_id="test", agentapi_exe="agentapi")
+    spec = TaskExecutionSpec(
+        task_id="TASK-PATH-TEST",
+        milestone="M0.5",
+        title="Verify dynamic workspace root",
+        category="chore",
+    )
+    prompt = adapter.build_task_prompt(spec)
+    assert f"- Workspace Root: `{ADAPTER_REPO_ROOT.as_posix()}`" in prompt
+    assert tmp_path.as_posix() not in prompt
+    assert (ADAPTER_REPO_ROOT / "workflow" / "workflow.py").is_file()
