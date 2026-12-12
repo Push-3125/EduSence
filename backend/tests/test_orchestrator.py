@@ -25,6 +25,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from workflow.orchestrator.adapters.antigravity import (
     REPO_ROOT as ADAPTER_REPO_ROOT,
+)
+from workflow.orchestrator.adapters.antigravity import (
     AgentAPIAdapter,
     InteractiveFallbackAdapter,
     SimulatedAdapter,
