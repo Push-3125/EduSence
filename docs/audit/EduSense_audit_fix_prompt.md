@@ -187,7 +187,7 @@ Khi dừng: cập nhật `progress.md`, viết `final-report.md` với những g
 - **Test**: sai 5 lần → token bị khóa; OTP của user A không dùng được với email của user B; vượt rate limit → 429; reset thành công → refresh token cũ bị từ chối.
 
 ### P1.2 · [N1] Tài khoản demo được seed khi khởi động API
-- **Vị trí**: module seed (logger `edusense.seed`), được gọi trong `app/core/lifespan.py`. Log local: `Successfully seeded demo accounts (student@edusense.vn, admin@edusense.vn) and POS 361 course.` — xuất hiện **2 lần** vì `WEB_CONCURRENCY=2`.
+- **Vị trí**: module seed (logger `edusense.seed`), được gọi trong `app/core/lifespan.py`. Log local: `Successfully seeded demo accounts (<tài-khoản-sinh-viên-test>, <tài-khoản-admin>) and POS 361 course.` — xuất hiện **2 lần** vì `WEB_CONCURRENCY=2`.
 - **Rủi ro**: (a) nếu seed chạy khi `APP_ENV=production`, server public có tài khoản admin với mật khẩu ai đọc code cũng biết; (b) 2 worker uvicorn chạy seed song song → race.
 - **Sửa**:
   - Bỏ seed khỏi lifespan của API. Chạy một lần duy nhất sau migration: trong `scripts/run_migrations.py` (container `migration`) hoặc script riêng `scripts/seed_demo.py` được gọi ngay sau migration.
